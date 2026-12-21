@@ -12,7 +12,10 @@ const NOW = Date.UTC(2026, 11, 21, 12);
 const graph = buildGraph(demoGraph(NOW));
 
 /** The demo usage with these amounts used. */
-function usageWith(used: Partial<Record<UsageMetric, number | null>>, over: Partial<UsageSummary> = {}): UsageSummary {
+function usageWith(
+  used: Partial<Record<UsageMetric, number | null>>,
+  over: Partial<UsageSummary> = {},
+): UsageSummary {
   const base = demoUsage(NOW);
   return {
     ...base,
@@ -97,7 +100,8 @@ describe("UsageSection", () => {
           {
             analytics: {
               status: "missing-permission",
-              message: "The Cloudflare API token lacks Account Analytics: Read, so kitshn shows only what it counts itself.",
+              message:
+                "The Cloudflare API token lacks Account Analytics: Read, so kitshn shows only what it counts itself.",
               polledAt: NOW,
               zones: "missing-permission",
             },

@@ -98,11 +98,14 @@ function analyticsApi(answer: {
 }) {
   const calls: string[] = [];
   const fetcher = (async (_url: string, init: RequestInit) => {
-    const { query } = JSON.parse(String(init.body)) as { query: string };
+    const { query } = JSON.parse(init.body as string) as { query: string };
     const name = /query (\w+)/.exec(query)![1]!;
     calls.push(name);
     if (answer.denied)
-      return Response.json({ data: null, errors: [{ message: "not authorized", extensions: { code: "authz" } }] });
+      return Response.json({
+        data: null,
+        errors: [{ message: "not authorized", extensions: { code: "authz" } }],
+      });
     if (name === "KitshnUsage")
       return Response.json({
         data: {
@@ -121,7 +124,9 @@ function analyticsApi(answer: {
     if (name === "KitshnUsageRows")
       return Response.json({
         data: {
-          viewer: { accounts: [{ periodic: [{ sum: { rowsRead: answer.rowsRead ?? 0, rowsWritten: 10 } }] }] },
+          viewer: {
+            accounts: [{ periodic: [{ sum: { rowsRead: answer.rowsRead ?? 0, rowsWritten: 10 } }] }],
+          },
         },
       });
     return Response.json({
@@ -288,6 +293,26 @@ describe("free-plan usage", () => {
     expect(muted.status).toBe(200);
     await configure(object, analyticsApi({ doRequests: 95_000 }));
     expect(await tick(object, Date.now())).toEqual([]);
+  });
+
+  it("wakes the alarm a whole tick after start once requests were counted, and not for none", async () => {
+    const object = await seed();
+    const alarm = () =>
+      runInDurableObject(stub(object), async (instance, state) => {
+        instance.meterWakes = true;
+        await state.storage.deleteAlarm();
+        await (instance as unknown as { scheduleAlarm(at: null): Promise<void> }).scheduleAlarm(null);
+        return {
+          at: await state.storage.getAlarm(),
+          started: (instance as unknown as { startedAt: number }).startedAt,
+        };
+      });
+    // Only the other due times of the object, such as the daily History retention.
+    const quiet = await alarm();
+    expect(quiet.at).toBeGreaterThan(quiet.started + USAGE_TICK_MS);
+    await request(object, "ana", "/api/state");
+    const { at, started } = await alarm();
+    expect(at).toBe(started + USAGE_TICK_MS);
   });
 
   it("wakes only for the usage tick without running the reconciler", async () => {

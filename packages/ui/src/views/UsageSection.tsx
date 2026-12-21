@@ -51,7 +51,9 @@ export function UsageSection(props: {
     <div className="usage-card" aria-label="Cloudflare free plan">
       <div className="usage-head">
         <h3>Cloudflare free plan</h3>
-        <Tag tone={measured ? "green" : "stone"}>{measured ? "Cloudflare analytics" : "kitshn count only"}</Tag>
+        <Tag tone={measured ? "green" : "stone"}>
+          {measured ? "Cloudflare analytics" : "kitshn count only"}
+        </Tag>
         <span className="grow" />
         <span className="muted usage-day">
           {usage.day} UTC
@@ -99,9 +101,7 @@ function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
     <li className={cx("usage-quota", quota.tier >= 90 ? "critical" : quota.tier >= 80 ? "warning" : null)}>
       <div className="usage-quota-head">
         <span className="usage-quota-label">{quota.label}</span>
-        {quota.used !== null && (
-          <Tag tone={tierTone(quota.tier)}>{`${quota.percent ?? 0}%`}</Tag>
-        )}
+        {quota.used !== null && <Tag tone={tierTone(quota.tier)}>{`${quota.percent ?? 0}%`}</Tag>}
         <span className="mono usage-quota-num">
           {quota.used === null
             ? "not measured"
@@ -118,7 +118,10 @@ function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
         aria-valuetext={quota.used === null ? "not measured" : `${quota.percent ?? 0}%`}
       >
         {quota.used !== null && (
-          <span className="usage-bar-fill" style={{ inlineSize: `${Math.min(100, Math.max(percent, 0))}%` }} />
+          <span
+            className="usage-bar-fill"
+            style={{ inlineSize: `${Math.min(100, Math.max(percent, 0))}%` }}
+          />
         )}
       </div>
       {quota.source === "local" && (
@@ -135,8 +138,7 @@ function AnomalyBanner(props: {
   readonly nav: EntityNav;
 }) {
   const { anomaly, graph, nav, usage } = props;
-  const card =
-    anomaly.culprit?.kind === "card" ? graph.cards.get(anomaly.culprit.id as CardId) : undefined;
+  const card = anomaly.culprit?.kind === "card" ? graph.cards.get(anomaly.culprit.id as CardId) : undefined;
   const label = usage.quotas.find((quota) => quota.key === anomaly.metric)?.label ?? anomaly.metric;
   return (
     <li className="usage-anomaly">

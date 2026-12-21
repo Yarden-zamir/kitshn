@@ -18,7 +18,13 @@ export function CardUsage(props: {
   return <CardUsageRead {...props} />;
 }
 
-function CardUsageRead({ cardId, read }: { readonly cardId: CardId; readonly read: () => Promise<UsageSummary> }) {
+function CardUsageRead({
+  cardId,
+  read,
+}: {
+  readonly cardId: CardId;
+  readonly read: () => Promise<UsageSummary>;
+}) {
   const { state } = useLoad(read, cardId);
   if (state.status !== "ready") return null;
   const row = state.data.cards.find((each) => each.id === cardId);

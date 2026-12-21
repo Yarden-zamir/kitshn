@@ -241,7 +241,9 @@ export const emptyUsage = (now: number, analytics: AnalyticsStatus = "unconfigur
 });
 
 const isTally = (value: unknown): value is Tally =>
-  Array.isArray(value) && value.length === 4 && value.every((n) => typeof n === "number" && Number.isFinite(n));
+  Array.isArray(value) &&
+  value.length === 4 &&
+  value.every((n) => typeof n === "number" && Number.isFinite(n));
 const isTotals = (value: unknown): value is UsageTotals =>
   typeof value === "object" &&
   value !== null &&
@@ -290,14 +292,12 @@ export function decodeUsage(raw: string | null): UsageState | null {
     tiers: isTotals(row["tiers"]) ? (row["tiers"] as UsageState["tiers"]) : {},
     samples: Array.isArray(row["samples"])
       ? row["samples"].filter(
-          (s): s is [number, UsageTotals] =>
-            Array.isArray(s) && typeof s[0] === "number" && isTotals(s[1]),
+          (s): s is [number, UsageTotals] => Array.isArray(s) && typeof s[0] === "number" && isTotals(s[1]),
         )
       : [],
     history: Array.isArray(row["history"])
       ? row["history"].filter(
-          (s): s is [string, UsageTotals] =>
-            Array.isArray(s) && typeof s[0] === "string" && isTotals(s[1]),
+          (s): s is [string, UsageTotals] => Array.isArray(s) && typeof s[0] === "string" && isTotals(s[1]),
         )
       : [],
     cooldowns: isTotals(row["cooldowns"]) ? (row["cooldowns"] as Record<string, number>) : {},
@@ -330,9 +330,7 @@ const weight = (tally: Readonly<Tally>) =>
 
 const top = (entries: Iterable<[string, Tally]>, limit: number): Record<string, Tally> =>
   Object.fromEntries(
-    [...entries]
-      .sort((a, b) => weight(b[1]) - weight(a[1]) || (a[0] < b[0] ? -1 : 1))
-      .slice(0, limit),
+    [...entries].sort((a, b) => weight(b[1]) - weight(a[1]) || (a[0] < b[0] ? -1 : 1)).slice(0, limit),
   );
 
 /** Today's counters with the memory's: hostnames count for the card that holds them, or for no card. */
@@ -518,7 +516,11 @@ export function usageTick(input: {
   if (input.analytics) state = applyAnalytics(state, input.analytics, now, hostCards);
   const totals = totalsOf(state, null, r2Bytes);
   const plain = plainTotals(totals);
-  state = { ...state, flushedAt: now, samples: [...state.samples, [now, plain] as const].slice(-STORED_SAMPLES) };
+  state = {
+    ...state,
+    flushedAt: now,
+    samples: [...state.samples, [now, plain] as const].slice(-STORED_SAMPLES),
+  };
   const cards = rowsOf(state.cards, null, STORED_CARDS);
   const ops = rowsOf(state.ops, null, STORED_OPS);
   const alerts: UsageAlert[] = [];
@@ -569,8 +571,7 @@ export function applyAnalytics(
   now: number,
   hostCards: ReadonlyMap<string, string>,
 ): UsageState {
-  const cloud =
-    result.status === "ok" ? { ...(state.cloud ?? {}), ...result.totals } : state.cloud;
+  const cloud = result.status === "ok" ? { ...state.cloud, ...result.totals } : state.cloud;
   let cards = state.cards;
   if (result.zones === "ok") {
     const http = new Map<string, number>();
@@ -636,7 +637,9 @@ const ZONES_QUERY = `query KitshnUsageHosts($zones: [String!]!, $start: Time!, $
   } }
 }`;
 
-type Gql = { readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly denied: boolean; readonly message: string };
+type Gql =
+  | { readonly ok: true; readonly data: unknown }
+  | { readonly ok: false; readonly denied: boolean; readonly message: string };
 
 const DENIED = /not authori[sz]ed|permission|forbidden|unauthori[sz]ed|access denied|authz/i;
 
@@ -654,7 +657,11 @@ async function graphql(
       body: JSON.stringify({ query, variables }),
     });
   } catch (error) {
-    return { ok: false, denied: false, message: `The analytics API did not answer: ${String(error).slice(0, 120)}` };
+    return {
+      ok: false,
+      denied: false,
+      message: `The analytics API did not answer: ${String(error).slice(0, 120)}`,
+    };
   }
   if (response.status === 401 || response.status === 403)
     return { ok: false, denied: true, message: `HTTP ${response.status}` };
@@ -668,10 +675,12 @@ async function graphql(
   const errors = (record as { errors?: unknown }).errors;
   if (Array.isArray(errors) && errors.length > 0) {
     const messages = errors
-      .map((e) => (typeof e === "object" && e !== null ? String((e as { message?: unknown }).message ?? "") : ""))
+      .map((e) => (typeof e === "object" && e !== null ? str((e as { message?: unknown }).message) : ""))
       .filter((m) => m !== "");
     const codes = errors.map((e) =>
-      typeof e === "object" && e !== null ? String((e as { extensions?: { code?: unknown } }).extensions?.code ?? "") : "",
+      typeof e === "object" && e !== null
+        ? str((e as { extensions?: { code?: unknown } }).extensions?.code)
+        : "",
     );
     const text = messages.join("; ").slice(0, 200) || "The analytics query failed.";
     return { ok: false, denied: codes.includes("authz") || DENIED.test(text), message: text };
@@ -682,9 +691,11 @@ async function graphql(
 
 const dig = (value: unknown, ...path: (string | number)[]): unknown =>
   path.reduce<unknown>(
-    (at, key) => (typeof at === "object" && at !== null ? (at as Record<string | number, unknown>)[key] : undefined),
+    (at, key) =>
+      typeof at === "object" && at !== null ? (at as Record<string | number, unknown>)[key] : undefined,
     value,
   );
+const str = (value: unknown) => (typeof value === "string" ? value : "");
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 /** Cloudflare bills a Durable Object at 128 MB while it is active; `activeTime` is in microseconds. */
 export const gbSeconds = (activeMicros: number) => (activeMicros / 1_000_000) * 0.125;
@@ -721,7 +732,7 @@ export async function pollAnalytics(
     const r2 = dig(at, "r2");
     if (Array.isArray(r2))
       for (const group of r2) {
-        const bucket = String(dig(group, "dimensions", "bucketName") ?? "");
+        const bucket = str(dig(group, "dimensions", "bucketName"));
         // Newest first: the first row of each bucket is its current size.
         if (!buckets.has(bucket))
           buckets.set(bucket, num(dig(group, "max", "payloadSize")) + num(dig(group, "max", "metadataSize")));
@@ -753,7 +764,7 @@ export async function pollAnalytics(
           const groups = dig(zone, "hosts");
           if (!Array.isArray(groups)) continue;
           for (const group of groups) {
-            const host = normalHost(String(dig(group, "dimensions", "clientRequestHTTPHost") ?? ""));
+            const host = normalHost(str(dig(group, "dimensions", "clientRequestHTTPHost")));
             if (host !== null) hosts.set(host, (hosts.get(host) ?? 0) + num(dig(group, "count")));
           }
         }
@@ -787,7 +798,13 @@ export const alertKind = (alert: UsageAlert) => (alert.kind === "quota" ? "usage
 export function alertMessage(
   alert: UsageAlert,
   titleOf: (cardId: string) => string | null,
-): { readonly id: string; readonly tag: string; readonly title: string; readonly body: string; readonly path: string } {
+): {
+  readonly id: string;
+  readonly tag: string;
+  readonly title: string;
+  readonly body: string;
+  readonly path: string;
+} {
   const who = (culprit: UsageCulprit | null) => {
     if (culprit === null) return null;
     if (culprit.kind === "op") return `the operation ${culprit.id}`;

@@ -700,6 +700,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private alarmOwed: number | null | "unknown" = "unknown";
   /** The last usage tick (`flushedAt` of the row), read once. */
   private usageTickAt: number | undefined;
+  /** When this instance started: the first usage tick waits a whole tick after it, never a wake at once. */
+  private readonly startedAt = Date.now();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -896,7 +898,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** SiteDO retains the event on a budget hold or an exception. No subscribers or a removed card need no delivery. */
   publishSiteSubmission(event: SiteSubmission): SubmissionReply {
-    return this.usage.run("site.submission", { card: event.siteId }, () => this.publishSiteSubmissionServed(event));
+    return this.usage.run("site.submission", { card: event.siteId }, () =>
+      this.publishSiteSubmissionServed(event),
+    );
   }
 
   private publishSiteSubmissionServed(event: SiteSubmission): SubmissionReply {
@@ -2236,7 +2240,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const pending = onlyCards(this.usage.take(), (id) => graph.cards.has(id as CardId));
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
-      config !== null && analyticsDue(stored, now) ? await pollAnalytics(config, now, this.usageFetch()) : null;
+      config !== null && analyticsDue(stored, now)
+        ? await pollAnalytics(config, now, this.usageFetch())
+        : null;
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 || analytics?.zones === "ok" ? claimedHostnames(sql, graph) : new Map();
     // The poll awaited: read the row again, so a tick that a read or another wake ran meanwhile is not undone.
@@ -2270,10 +2276,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
-  /** When the next usage tick is due: while analytics are set up or the memory holds counts. null: none. */
+  /** Whether counts in memory alone wake the alarm for a tick. The kernel tests that pin alarm times turn it off. */
+  protected usageWakes(): boolean {
+    return true;
+  }
+
+  /**
+   * When the next usage tick is due: while analytics are set up, or while the memory holds counts. null: none. A tick
+   * is due a whole tick after the last one, or after this instance started.
+   */
   private usageDue(sql: SqlStorage): number | null {
-    if (this.usageAnalytics() === null && !this.usage.dirty) return null;
-    this.usageTickAt ??= decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0;
+    if (this.usageAnalytics() === null && !(this.usage.dirty && this.usageWakes())) return null;
+    this.usageTickAt ??= Math.max(
+      decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0,
+      this.startedAt,
+    );
     return this.usageTickAt + USAGE_TICK_MS;
   }
 
@@ -2779,7 +2796,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * that the Worker verified from an Access token, or null.
    */
   content(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
-    return this.usage.run("content", { host: request.kind === "host" ? request.hostname : null }, () => this.contentServed(request, login));
+    return this.usage.run("content", { host: request.kind === "host" ? request.hostname : null }, () =>
+      this.contentServed(request, login),
+    );
   }
 
   private contentServed(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
@@ -2813,10 +2832,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * id of an Access service token, which only an inbound webhook route sends.
    */
   activeSite(hostname: string, login: ContentLogin | null, service: string | null = null): ActiveSiteAnswer {
-    return this.usage.run("activeSite", { host: hostname }, () => this.activeSiteServed(hostname, login, service));
+    return this.usage.run("activeSite", { host: hostname }, () =>
+      this.activeSiteServed(hostname, login, service),
+    );
   }
 
-  private activeSiteServed(hostname: string, login: ContentLogin | null, service: string | null = null): ActiveSiteAnswer {
+  private activeSiteServed(
+    hostname: string,
+    login: ContentLogin | null,
+    service: string | null = null,
+  ): ActiveSiteAnswer {
     return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() }, service);
   }
 
@@ -2832,7 +2857,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * (`siteButtonRefusal`). The router checked CSRF, Pause and the level on the site.
    */
   siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
-    return this.usage.run("siteOp", { card: siteId }, () => this.siteOpProgressServed(siteId, button, leaf, id));
+    return this.usage.run("siteOp", { card: siteId }, () =>
+      this.siteOpProgressServed(siteId, button, leaf, id),
+    );
   }
 
   private siteOpProgressServed(siteId: string, button: string, leaf: MemberId, id: string) {
@@ -2952,7 +2979,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * leaves the kernel.
    */
   inboundSecretMatches(siteId: string, name: string, token: string): Promise<boolean> {
-    return this.usage.run("site.inbound", { card: siteId }, () => this.inboundSecretMatchesServed(siteId, name, token));
+    return this.usage.run("site.inbound", { card: siteId }, () =>
+      this.inboundSecretMatchesServed(siteId, name, token),
+    );
   }
 
   private async inboundSecretMatchesServed(siteId: string, name: string, token: string): Promise<boolean> {
@@ -3017,7 +3046,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * (the run is skipped, never queued), null when the cron or its hook went.
    */
   resolveCron(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
-    return this.usage.run("site.cron", { card: siteId }, () => this.resolveCronServed(siteId, name, scheduledAt));
+    return this.usage.run("site.cron", { card: siteId }, () =>
+      this.resolveCronServed(siteId, name, scheduledAt),
+    );
   }
 
   private resolveCronServed(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
@@ -3169,10 +3200,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * reads its Turnstile secret.
    */
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
-    return this.usage.run("site.hook", { card: siteId }, () => this.resolveHookServed(siteId, hook, withTurnstile));
+    return this.usage.run("site.hook", { card: siteId }, () =>
+      this.resolveHookServed(siteId, hook, withTurnstile),
+    );
   }
 
-  private async resolveHookServed(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
+  private async resolveHookServed(
+    siteId: string,
+    hook: string,
+    withTurnstile: boolean,
+  ): Promise<HookResolution> {
     const sql = this.ctx.storage.sql;
     const host = this.deployment()?.host ?? null;
     return resolveHook(
@@ -3398,10 +3435,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * and starts it as a Job of its `grantedBy`. Every refusal reads the same, so the route tells nothing about cards.
    */
   actionWebhook(cardId: string, actionName: string, token: string): Promise<WebhookAnswer> {
-    return this.usage.run("action.webhook", { card: cardId }, () => this.actionWebhookServed(cardId, actionName, token));
+    return this.usage.run("action.webhook", { card: cardId }, () =>
+      this.actionWebhookServed(cardId, actionName, token),
+    );
   }
 
-  private async actionWebhookServed(cardId: string, actionName: string, token: string): Promise<WebhookAnswer> {
+  private async actionWebhookServed(
+    cardId: string,
+    actionName: string,
+    token: string,
+  ): Promise<WebhookAnswer> {
     const refused: WebhookAnswer = {
       status: 404,
       body: { ok: false, error: { code: "not-found", message: "No such webhook." } },
@@ -3480,7 +3523,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.usage.run("proxy", { card: call.cardId }, () => this.endpointProxyServed(verified, call));
   }
 
-  private async endpointProxyServed(verified: typeof ForwardedCaller.Type, call: ProxyCall): Promise<ProxyTarget> {
+  private async endpointProxyServed(
+    verified: typeof ForwardedCaller.Type,
+    call: ProxyCall,
+  ): Promise<ProxyTarget> {
     const sql = this.ctx.storage.sql;
     const admission = this.admit(sql, verified);
     if (!admission.ok)

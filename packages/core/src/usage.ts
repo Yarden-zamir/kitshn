@@ -4,12 +4,7 @@
 
 /** A metric with a free-plan limit. */
 export type UsageMetric =
-  | "workerRequests"
-  | "doRequests"
-  | "sqlRowsRead"
-  | "sqlRowsWritten"
-  | "doGbSeconds"
-  | "r2Bytes";
+  "workerRequests" | "doRequests" | "sqlRowsRead" | "sqlRowsWritten" | "doGbSeconds" | "r2Bytes";
 
 export interface UsageQuota {
   readonly key: UsageMetric;
@@ -30,7 +25,8 @@ export const USAGE_QUOTAS: readonly UsageQuota[] = [
   { key: "r2Bytes", label: "R2 storage", limit: 10_000_000_000, unit: "bytes", daily: false },
 ];
 
-export const quotaOf = (metric: UsageMetric): UsageQuota => USAGE_QUOTAS.find((quota) => quota.key === metric)!;
+export const quotaOf = (metric: UsageMetric): UsageQuota =>
+  USAGE_QUOTAS.find((quota) => quota.key === metric)!;
 
 /** The highest warning tier that a quota reached today. */
 export type UsageTier = 0 | 80 | 90 | 100;

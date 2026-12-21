@@ -450,7 +450,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       env.CLOUDFLARE_ZONE_ID,
       ...parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.id),
     ].filter((id): id is string => typeof id === "string" && id !== "");
-    return { accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN, zoneIds: [...new Set(zoneIds)] };
+    return {
+      accountId: env.CLOUDFLARE_ACCOUNT_ID,
+      token: env.CLOUDFLARE_API_TOKEN,
+      zoneIds: [...new Set(zoneIds)],
+    };
   }
 
   protected override zones(): readonly string[] {

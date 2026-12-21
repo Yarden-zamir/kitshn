@@ -33,7 +33,10 @@ const noHosts = new Map<string, string>();
 /** A state of `day` with these samples and `days` of quiet history. */
 const withHistory = (history: UsageTotals, days = 7): UsageState => ({
   ...emptyUsage(DAY0),
-  history: Array.from({ length: days }, (_, i) => [`2026-12-${String(13 + i).padStart(2, "0")}`, history] as const),
+  history: Array.from(
+    { length: days },
+    (_, i) => [`2026-12-${String(13 + i).padStart(2, "0")}`, history] as const,
+  ),
 });
 
 const fakeCursor = (rowsRead: number, rowsWritten: number) =>
@@ -105,14 +108,26 @@ describe("routes and inputs", () => {
   });
 
   it("drops cards the map does not hold", () => {
-    const pending: PendingUsage = { ...none, cards: new Map([["app", [1, 0, 0, 0]], ["made-up", [9, 0, 0, 0]]]) };
+    const pending: PendingUsage = {
+      ...none,
+      cards: new Map([
+        ["app", [1, 0, 0, 0]],
+        ["made-up", [9, 0, 0, 0]],
+      ]),
+    };
     expect([...onlyCards(pending, (id) => id === "app").cards.keys()]).toEqual(["app"]);
   });
 });
 
 describe("the stored row", () => {
   it("reads back what a tick wrote, and starts again from a row that does not read", () => {
-    const { state } = usageTick({ state: emptyUsage(DAY0), pending: none, hostCards: noHosts, now: DAY0, r2Bytes: null });
+    const { state } = usageTick({
+      state: emptyUsage(DAY0),
+      pending: none,
+      hostCards: noHosts,
+      now: DAY0,
+      r2Bytes: null,
+    });
     expect(decodeUsage(JSON.stringify(state))).toEqual(state);
     expect(decodeUsage("{not json")).toBeNull();
     expect(decodeUsage(JSON.stringify({ v: 2 }))).toBeNull();
@@ -120,19 +135,39 @@ describe("the stored row", () => {
   });
 
   it("stays small with full lists", () => {
-    const cards = new Map(Array.from({ length: 80 }, (_, i) => [`card-${String(i).padStart(3, "0")}`, [i, i * 100, i, i] as [number, number, number, number]]));
-    const ops = new Map(Array.from({ length: 80 }, (_, i) => [`some.operation.${i}`, [i, i * 100, i, 0] as [number, number, number, number]]));
+    const cards = new Map(
+      Array.from({ length: 80 }, (_, i) => [
+        `card-${String(i).padStart(3, "0")}`,
+        [i, i * 100, i, i] as [number, number, number, number],
+      ]),
+    );
+    const ops = new Map(
+      Array.from({ length: 80 }, (_, i) => [
+        `some.operation.${i}`,
+        [i, i * 100, i, 0] as [number, number, number, number],
+      ]),
+    );
     let state = mergePending(emptyUsage(DAY0), { ...none, cards, ops }, noHosts);
     for (let i = 0; i < 6; i++)
-      state = usageTick({ state, pending: none, hostCards: noHosts, now: DAY0 + i * USAGE_TICK_MS, r2Bytes: 1 }).state;
+      state = usageTick({
+        state,
+        pending: none,
+        hostCards: noHosts,
+        now: DAY0 + i * USAGE_TICK_MS,
+        r2Bytes: 1,
+      }).state;
     expect(JSON.stringify(state).length).toBeLessThan(8_000);
   });
 
   it("rolls a new UTC day: yesterday joins the 7-day history and tiers start again", () => {
     let state: UsageState = { ...emptyUsage(DAY0), local: [500, 1_000, 10, 0], tiers: { doRequests: 90 } };
-    for (let day = 1; day <= 9; day++) state = rollDay({ ...state, local: [500, 1_000, 10, 0] }, DAY0 + day * 24 * HOUR);
+    for (let day = 1; day <= 9; day++)
+      state = rollDay({ ...state, local: [500, 1_000, 10, 0] }, DAY0 + day * 24 * HOUR);
     expect(state.history).toHaveLength(HISTORY_DAYS);
-    expect(state.history.at(-1)).toEqual(["2026-12-29", { doRequests: 500, sqlRowsRead: 1_000, sqlRowsWritten: 10 }]);
+    expect(state.history.at(-1)).toEqual([
+      "2026-12-29",
+      { doRequests: 500, sqlRowsRead: 1_000, sqlRowsWritten: 10 },
+    ]);
     expect(state.tiers).toEqual({});
     expect(state.local).toEqual([0, 0, 0, 0]);
   });
@@ -148,11 +183,20 @@ describe("thresholds", () => {
     hosts: new Map(),
   });
   const run = (state: UsageState, doRequests: number, now: number) =>
-    usageTick({ state, pending: none, hostCards: noHosts, now, r2Bytes: null, analytics: analytics(doRequests) });
+    usageTick({
+      state,
+      pending: none,
+      hostCards: noHosts,
+      now,
+      r2Bytes: null,
+      analytics: analytics(doRequests),
+    });
 
   it("notifies the highest new tier once: a jump from 0 to 95% is one 90% alert", () => {
     const first = run(emptyUsage(DAY0), 95_000, DAY0 + HOUR);
-    expect(first.alerts).toEqual([expect.objectContaining({ kind: "quota", metric: "doRequests", tier: 90 })]);
+    expect(first.alerts).toEqual([
+      expect.objectContaining({ kind: "quota", metric: "doRequests", tier: 90 }),
+    ]);
     const again = run(first.state, 96_000, DAY0 + 2 * HOUR);
     expect(again.alerts).toEqual([]);
     expect(run(again.state, 100_000, DAY0 + 3 * HOUR).alerts).toEqual([
@@ -161,7 +205,11 @@ describe("thresholds", () => {
   });
 
   it("names the quota, the numbers and the top culprit, at the urgency of its tier", () => {
-    const pending: PendingUsage = { ...none, cards: new Map([["blog", [900, 0, 0, 0]]]), ops: new Map([["content", [900, 0, 0, 0]]]) };
+    const pending: PendingUsage = {
+      ...none,
+      cards: new Map([["blog", [900, 0, 0, 0]]]),
+      ops: new Map([["content", [900, 0, 0, 0]]]),
+    };
     const { alerts } = usageTick({
       state: emptyUsage(DAY0),
       pending,
@@ -179,11 +227,19 @@ describe("thresholds", () => {
       path: "/#health",
     });
     expect(alertUrgency(alerts[0]!)).toBe("normal");
-    expect(alertUrgency({ ...(alerts[0] as Extract<(typeof alerts)[number], { kind: "quota" }>), tier: 90 })).toBe("high");
+    expect(
+      alertUrgency({ ...(alerts[0] as Extract<(typeof alerts)[number], { kind: "quota" }>), tier: 90 }),
+    ).toBe("high");
   });
 
   it("warns about R2 storage from the size that the backup run measured", () => {
-    const { alerts } = usageTick({ state: emptyUsage(DAY0), pending: none, hostCards: noHosts, now: DAY0, r2Bytes: 9.2e9 });
+    const { alerts } = usageTick({
+      state: emptyUsage(DAY0),
+      pending: none,
+      hostCards: noHosts,
+      now: DAY0,
+      r2Bytes: 9.2e9,
+    });
     expect(alerts).toEqual([expect.objectContaining({ metric: "r2Bytes", tier: 90 })]);
     expect(alertMessage(alerts[0]!, () => null).body).toBe("9.20 GB of 10.00 GB, 92%.");
   });
@@ -201,7 +257,14 @@ describe("anomalies", () => {
         hostCards: noHosts,
         now: start + i * USAGE_TICK_MS,
         r2Bytes: null,
-        analytics: { status: "ok", message: null, totals: { doRequests }, zones: "unconfigured", zonesMessage: null, hosts: new Map() },
+        analytics: {
+          status: "ok",
+          message: null,
+          totals: { doRequests },
+          zones: "unconfigured",
+          zonesMessage: null,
+          hosts: new Map(),
+        },
       });
       next = result.state;
       alerts.push(...result.alerts);
@@ -220,7 +283,8 @@ describe("anomalies", () => {
       expect.objectContaining({
         kind: "spike",
         metric: "doRequests",
-        reason: "Durable Object requests run at 12,000/h, 12.0× the 7-day average of 1,000/h, a pace of 288,000 of 100,000 a day.",
+        reason:
+          "Durable Object requests run at 12,000/h, 12.0× the 7-day average of 1,000/h, a pace of 288,000 of 100,000 a day.",
       }),
     ]);
   });
@@ -228,17 +292,33 @@ describe("anomalies", () => {
   it("flags no spike that matters little, or without a baseline", () => {
     // 3× a tiny baseline, but 600 an hour is far from 10% of the quota or half of it in a day.
     expect(ticks(withHistory({ doRequests: 2_400 }), [0, 150, 300, 450, 600], DAY0).alerts).toEqual([]);
-    expect(ticks(emptyUsage(DAY0), [0, 5_000, 10_000, 15_000, 20_000], DAY0).alerts.filter((a) => a.kind === "anomaly" && a.anomaly.kind === "spike")).toEqual([]);
+    expect(
+      ticks(emptyUsage(DAY0), [0, 5_000, 10_000, 15_000, 20_000], DAY0).alerts.filter(
+        (a) => a.kind === "anomaly" && a.anomaly.kind === "spike",
+      ),
+    ).toEqual([]);
   });
 
   it("flags a runaway card and operation above the floor, and repeats it only after its cooldown", () => {
     const pending: PendingUsage = {
       total: [5_000, 300_000, 0, 0],
-      cards: new Map([["blog", [3_000, 250_000, 0, 0]], ["notes", [200, 1_000, 0, 0]]]),
-      ops: new Map([["content", [3_200, 260_000, 0, 0]], ["state.read", [1_800, 40_000, 0, 0]]]),
+      cards: new Map([
+        ["blog", [3_000, 250_000, 0, 0]],
+        ["notes", [200, 1_000, 0, 0]],
+      ]),
+      ops: new Map([
+        ["content", [3_200, 260_000, 0, 0]],
+        ["state.read", [1_800, 40_000, 0, 0]],
+      ]),
       hosts: new Map(),
     };
-    const first = usageTick({ state: emptyUsage(DAY0), pending, hostCards: noHosts, now: DAY0 + HOUR, r2Bytes: null });
+    const first = usageTick({
+      state: emptyUsage(DAY0),
+      pending,
+      hostCards: noHosts,
+      now: DAY0 + HOUR,
+      r2Bytes: null,
+    });
     const ids = first.alerts.flatMap((a) => (a.kind === "anomaly" ? [a.anomaly.id] : []));
     expect(ids.toSorted()).toEqual([
       "runaway:doRequests:card:blog",
@@ -246,19 +326,41 @@ describe("anomalies", () => {
       "runaway:sqlRowsRead:card:blog",
       "runaway:sqlRowsRead:op:content",
     ]);
-    const message = alertMessage(first.alerts.find((a) => a.kind === "anomaly")!, (id) => (id === "blog" ? "Blog" : null));
+    const message = alertMessage(
+      first.alerts.find((a) => a.kind === "anomaly")!,
+      (id) => (id === "blog" ? "Blog" : null),
+    );
     expect(message.title).toBe("Runaway usage: Durable Object requests from the card Blog");
     expect(message.body).toBe("60% of today's durable object requests (3,000 of 5,000).");
     // Still running away an hour later: no push within 6 hours, one after.
-    const later = usageTick({ state: first.state, pending: none, hostCards: noHosts, now: DAY0 + 2 * HOUR, r2Bytes: null });
+    const later = usageTick({
+      state: first.state,
+      pending: none,
+      hostCards: noHosts,
+      now: DAY0 + 2 * HOUR,
+      r2Bytes: null,
+    });
     expect(later.alerts).toEqual([]);
-    const after = usageTick({ state: later.state, pending: none, hostCards: noHosts, now: DAY0 + HOUR + ANOMALY_COOLDOWN_MS, r2Bytes: null });
+    const after = usageTick({
+      state: later.state,
+      pending: none,
+      hostCards: noHosts,
+      now: DAY0 + HOUR + ANOMALY_COOLDOWN_MS,
+      r2Bytes: null,
+    });
     expect(after.alerts.filter((a) => a.kind === "anomaly")).toHaveLength(4);
   });
 
   it("flags nothing below the floor, however large the share", () => {
-    const pending: PendingUsage = { total: [1_000, 0, 0, 0], cards: new Map([["blog", [1_000, 0, 0, 0]]]), ops: new Map(), hosts: new Map() };
-    expect(usageTick({ state: emptyUsage(DAY0), pending, hostCards: noHosts, now: DAY0, r2Bytes: null }).alerts).toEqual([]);
+    const pending: PendingUsage = {
+      total: [1_000, 0, 0, 0],
+      cards: new Map([["blog", [1_000, 0, 0, 0]]]),
+      ops: new Map(),
+      hosts: new Map(),
+    };
+    expect(
+      usageTick({ state: emptyUsage(DAY0), pending, hostCards: noHosts, now: DAY0, r2Bytes: null }).alerts,
+    ).toEqual([]);
   });
 });
 
@@ -266,7 +368,7 @@ describe("Cloudflare analytics", () => {
   const config = { accountId: "acct", token: "token", zoneIds: ["zone-1"] };
   const answer = (handlers: Record<string, () => Response>) =>
     (async (_url: string, init: RequestInit) => {
-      const { query } = JSON.parse(String(init.body)) as { query: string };
+      const { query } = JSON.parse(init.body as string) as { query: string };
       return handlers[/query (\w+)/.exec(query)![1]!]!();
     }) as unknown as typeof fetch;
   const account = () =>
@@ -297,16 +399,34 @@ describe("Cloudflare analytics", () => {
         KitshnUsageRows: () => Response.json({ errors: [{ message: "unknown field rowsRead" }] }),
         KitshnUsageHosts: () =>
           Response.json({
-            data: { viewer: { zones: [{ hosts: [{ count: 900, dimensions: { clientRequestHTTPHost: "Blog.Example.com" } }] }] } },
+            data: {
+              viewer: {
+                zones: [
+                  { hosts: [{ count: 900, dimensions: { clientRequestHTTPHost: "Blog.Example.com" } }] },
+                ],
+              },
+            },
           }),
       }),
     );
     expect(result.status).toBe("ok");
     expect(result.message).toContain("SQL rows come from kitshn's own count");
-    expect(result.totals).toEqual({ workerRequests: 70_000, doRequests: 40_000, doGbSeconds: 0.1, r2Bytes: 3.001e9 });
+    expect(result.totals).toEqual({
+      workerRequests: 70_000,
+      doRequests: 40_000,
+      doGbSeconds: 0.1,
+      r2Bytes: 3.001e9,
+    });
     expect(result.zones).toBe("ok");
     expect([...result.hosts]).toEqual([["blog.example.com", 900]]);
-    const state = usageTick({ state: emptyUsage(DAY0), pending: none, hostCards: new Map([["blog.example.com", "blog"]]), now: DAY0 + HOUR, r2Bytes: null, analytics: result }).state;
+    const state = usageTick({
+      state: emptyUsage(DAY0),
+      pending: none,
+      hostCards: new Map([["blog.example.com", "blog"]]),
+      now: DAY0 + HOUR,
+      r2Bytes: null,
+      analytics: result,
+    }).state;
     expect(state.cards["blog"]).toEqual([0, 0, 0, 900]);
   });
 
@@ -322,7 +442,14 @@ describe("Cloudflare analytics", () => {
     );
     expect(denied).toMatchObject({ status: "missing-permission", zones: "missing-permission", totals: {} });
     expect(denied.message).toContain("Account Analytics: Read");
-    const state = usageTick({ state: emptyUsage(DAY0), pending: none, hostCards: noHosts, now: DAY0, r2Bytes: null, analytics: denied }).state;
+    const state = usageTick({
+      state: emptyUsage(DAY0),
+      pending: none,
+      hostCards: noHosts,
+      now: DAY0,
+      r2Bytes: null,
+      analytics: denied,
+    }).state;
     expect(analyticsDue(state, DAY0 + USAGE_TICK_MS)).toBe(false);
     expect(analyticsDue(state, DAY0 + 6 * HOUR)).toBe(true);
   });
@@ -333,7 +460,14 @@ describe("Cloudflare analytics", () => {
     }) as unknown as typeof fetch);
     expect(failed.status).toBe("error");
     expect(failed.zones).toBe("unconfigured");
-    const state = usageTick({ state: emptyUsage(DAY0), pending: none, hostCards: noHosts, now: DAY0, r2Bytes: null, analytics: failed }).state;
+    const state = usageTick({
+      state: emptyUsage(DAY0),
+      pending: none,
+      hostCards: noHosts,
+      now: DAY0,
+      r2Bytes: null,
+      analytics: failed,
+    }).state;
     expect(analyticsDue(state, DAY0 + USAGE_TICK_MS)).toBe(true);
   });
 });

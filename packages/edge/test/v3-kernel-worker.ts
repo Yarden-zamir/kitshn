@@ -268,6 +268,11 @@ export class TestKitshnV3 extends KitshnV3 {
   protected override usageFetch(): typeof fetch {
     return this.analyticsFetch;
   }
+  /** Off, so the tests that pin alarm times see only their own due times; analytics still wake the alarm. */
+  meterWakes = false;
+  protected override usageWakes(): boolean {
+    return this.meterWakes;
+  }
 
   protected override deployment(): Deployment {
     return { version: "3.0.0-test", host: "kit.example.com", zone: "example.com" };
