@@ -308,7 +308,7 @@ export function decodeUsage(raw: string | null): UsageState | null {
 export function rollDay(state: UsageState, now: number, r2Bytes: number | null = null): UsageState {
   const day = utcDay(now);
   if (day === state.day) return state;
-  const yesterday = totalsOf(state, null, r2Bytes);
+  const yesterday = plainTotals(totalsOf(state, null, r2Bytes));
   const measured = Object.keys(yesterday).length > 0;
   return {
     ...emptyUsage(now, state.analytics.status),

@@ -18,6 +18,7 @@ import { sqlCards, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
+import type { UsageAnalyticsConfig } from "../src/v3/kernel/usage.ts";
 
 /** The v3 kernel behind a stand-in verifier, with the edge plugins on fakes and a recording Cloudflare client. */
 
@@ -209,8 +210,17 @@ export class TestKitshnV3 extends KitshnV3 {
   }
 
   /** An endpoint that holds `gone` answers 410, as a push service does for a subscription that ended. */
-  protected override sendPush(target: PushTarget, message: object): Promise<PushResult> {
+  /** The urgency of each push, in the order of `pushes`. */
+  readonly pushUrgencies: string[] = [];
+  protected override sendPush(
+    target: PushTarget,
+    message: object,
+    _key?: unknown,
+    _subject?: string,
+    options?: { readonly urgency?: string },
+  ): Promise<PushResult> {
     this.pushes.push({ endpoint: target.endpoint, message });
+    this.pushUrgencies.push(options?.urgency ?? "normal");
     return Promise.resolve(target.endpoint.includes("gone") ? "gone" : "delivered");
   }
 
@@ -247,6 +257,16 @@ export class TestKitshnV3 extends KitshnV3 {
   zoneNames?: readonly string[];
   protected override zones(): readonly string[] {
     return this.zoneNames ?? [];
+  }
+
+  /** The usage analytics: none, as without a token, unless a test sets them. */
+  analytics: UsageAnalyticsConfig | null = null;
+  analyticsFetch: typeof fetch = () => Promise.reject(new Error("No analytics in this test."));
+  protected override usageAnalytics(): UsageAnalyticsConfig | null {
+    return this.analytics;
+  }
+  protected override usageFetch(): typeof fetch {
+    return this.analyticsFetch;
   }
 
   protected override deployment(): Deployment {
