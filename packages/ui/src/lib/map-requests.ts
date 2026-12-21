@@ -1,6 +1,6 @@
 import type { RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
-import { holdPage } from "./reload.ts";
+import { ASK_HOLD_MS, holdPage } from "./reload.ts";
 
 type Pending = { op: string; retry: () => Promise<PluginOpResult> };
 type Watch = (id: string, operation: Pending) => void;
@@ -20,7 +20,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
   waiting = mine;
   const register: Watch = (id, operation) => {
     if (watch !== register || mine.has(id)) return;
-    mine.set(id, { ...operation, release: holdPage() });
+    mine.set(id, { ...operation, release: holdPage(ASK_HOLD_MS) });
     refresh();
   };
   watch = register;
