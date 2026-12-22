@@ -22,6 +22,7 @@ import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
 const DAY = 86_400_000;
@@ -752,7 +753,8 @@ async function measure(state: DurableObjectState, n: number) {
   original.transactionSync(() => seed(db, n));
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
-  let now = Date.now();
+  // Keep the simulated refreshes and uploads on the same UTC day.
+  let now = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
   const alarms = vi.fn(async () => null);
@@ -807,6 +809,15 @@ async function measure(state: DurableObjectState, n: number) {
     return { app, mark, started, ack, refresh, message, cost: measured.cost };
   }
   try {
+    // Charge first use once for every built-in and source. The weighted calls below are repeats.
+    const firstUses = trackSql(db);
+    const operations = new OperationUsage();
+    for (const name of builtinOperations)
+      for (const source of OPERATION_SOURCES) operations.record(firstUses.sql, name, source, now);
+    costs.firstUses = firstUses.cost();
+    expect(costs.firstUses.rowsWritten).toBeLessThanOrEqual(
+      builtinOperations.size * OPERATION_SOURCES.length + 1,
+    );
     const warm = start();
     await Promise.all(warm.started);
     warm.mark("wake");
@@ -1229,6 +1240,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     coldLease: refreshes,
     fullPolicy: 200,
     coldSessionHealth: messages - refreshes - 200,
+    firstUses: 1,
     coldContent: 500,
     content: 10_500,
     publicSite: 10_000,

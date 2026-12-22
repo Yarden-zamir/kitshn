@@ -9,6 +9,14 @@ export const identityMapOperations = [
   "card.stage_icon",
 ] as const satisfies readonly OpName[];
 
+/** Every operation that can ask for combined approvals. Sharing and the verification settings have a review of their own. */
+export const combinedOperations = [
+  ...identityMapOperations,
+  "wire.set",
+  "wire.delete",
+  "identity.trust",
+] as const;
+
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
 
 /** Reuse the same id only when recovering the same intention. */

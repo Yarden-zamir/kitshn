@@ -507,6 +507,8 @@ describe("the versions of a page", () => {
         ops.map(({ id, hits, rowsRead, rowsWritten }) => [id, { hits, rowsRead, rowsWritten }]),
       );
     };
+    // As for deploy, upload and activate in first(), pay the day's first-use write before measuring repeats.
+    await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
     const before = await cost();
     await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
     const update = await next(object, agent, cardId, files);

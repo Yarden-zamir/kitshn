@@ -132,6 +132,10 @@ export function causeLabel(id: string): string {
   return USAGE_CALLERS[caller as UsageCaller] + ": " + activity;
 }
 
+export const OPERATION_SOURCES = ["map", "cli", "mcp", "ci", "kitshn"] as const;
+export type OperationSource = (typeof OPERATION_SOURCES)[number];
+export type OperationDays = Partial<Record<OperationSource, string>>;
+
 /** The read of `GET /api/usage`. */
 export interface UsageSummary {
   readonly day: string;
@@ -150,6 +154,11 @@ export interface UsageSummary {
   /** The busiest cards and operations today, by Durable Object requests then rows read. */
   readonly cards: readonly UsageRow[];
   readonly ops: readonly UsageRow[];
+  /** Last UTC day per built-in operation and source. Older kernels omit this section. */
+  readonly operationUsage?: {
+    readonly since: string;
+    readonly lastUsed: Readonly<Record<string, OperationDays>>;
+  };
   /** Top five caller and operation pairs by largest share of a daily quota, counted locally. */
   readonly causes: readonly UsageRow[];
 }

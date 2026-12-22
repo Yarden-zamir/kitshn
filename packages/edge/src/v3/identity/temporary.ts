@@ -1,5 +1,6 @@
 import {
   canonicalJson,
+  describeOperations,
   normalizeWireRequirements,
   opPatternCovers,
   targetKey,
@@ -18,8 +19,8 @@ import type { RequestTransport } from "./transport.ts";
 type Snapshot = ReturnType<ReturnType<typeof sharingAdapter>["snapshot"]>;
 type Share = (path: string, body: unknown) => Promise<unknown>;
 const hour = 3600000;
-const label = (w: PolicyWire) =>
-  [w.who, targetKey(w), w.level, w.ops?.join(", ") ?? "all operations"].join(" · ");
+const label = (w: PolicyWire, defaultAgeMs: number) =>
+  [w.who, targetKey(w), w.level, describeOperations(w, defaultAgeMs)].join(" · ");
 
 // Only count distinct consumed parents. Bound reads even when the inbox is invalidated often.
 // History can suggest an edit, never supply authority or proof for it.
@@ -114,7 +115,7 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
       {
         id,
         count,
-        label: label({ ...wire, ops: [op] }),
+        label: label({ ...wire, ops: [op] }, snapshot.trust.defaultAgeMs),
         expiresAt: Math.min(now + hour, wire.endsAt ?? Infinity),
         scope,
       },
@@ -127,7 +128,9 @@ async function choices(s: Sessions, actor: Session, share: Share) {
   requireValid(snapshot.viewer === actor.member);
   const now = s.now();
   const grants = snapshot.wires.flatMap((w) =>
-    w.endsAt !== null && w.endsAt > now ? [{ id: w.id, label: label(w), expiresAt: w.endsAt }] : [],
+    w.endsAt !== null && w.endsAt > now
+      ? [{ id: w.id, label: label(w, snapshot.trust.defaultAgeMs), expiresAt: w.endsAt }]
+      : [],
   );
   return { snapshot, grants, suggested: snapshot.extendedWrites ? suggestions(s, snapshot, now) : [] };
 }
