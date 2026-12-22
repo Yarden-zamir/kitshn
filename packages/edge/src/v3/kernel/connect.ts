@@ -130,6 +130,7 @@ import {
   withHostAccess,
 } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
+import { chosenRelease } from "./ask-names.ts";
 import { ComposeDeployFields, passesOn } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import {
@@ -2253,6 +2254,17 @@ export class ConnectBridge {
                   "invalid",
                   `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
+              // The approval said which release starts, so the machine does not choose another one.
+              const chosen =
+                context.caller.approvalId === undefined || plugin.external
+                  ? {}
+                  : chosenRelease(
+                      this.ctx.storage.sql,
+                      loadGraph(this.ctx.storage.sql),
+                      cardId,
+                      name,
+                      rawInput,
+                    );
               // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
               if (
                 !plugin.external &&
@@ -2266,7 +2278,7 @@ export class ConnectBridge {
                 });
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
-                  input: { ...rawInput, env: env.values, secretKeys: env.secretKeys },
+                  input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },
                 });
               }
               return !plugin.external && name === COMPOSE_DEPLOY_OP
@@ -2281,7 +2293,10 @@ export class ConnectBridge {
                     },
                     (input) => this.call(placeId, { ...message(context.caller.memberId), input }),
                   )
-                : this.call(placeId, message(context.caller.memberId));
+                : this.call(placeId, {
+                    ...message(context.caller.memberId),
+                    ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
+                  });
             },
           })
         : callOp({

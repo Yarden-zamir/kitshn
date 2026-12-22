@@ -794,8 +794,8 @@ export function githubPlugin(config: GithubConfig): Plugin {
           text: details.content("Text"),
           annotations: details("Notes on lines", (notes: readonly Annotation[] | undefined) =>
             (notes ?? []).map(
-              ({ path, startLine, level, message }) =>
-                said`${level} at ${path}, line ${startLine}: ${message}`,
+              ({ path, startLine, level, title, message }) =>
+                said`${level} at ${path}, line ${startLine}: ${title === undefined ? message : [title, message]}`,
             ),
           ),
           detailsUrl: details("Links to"),

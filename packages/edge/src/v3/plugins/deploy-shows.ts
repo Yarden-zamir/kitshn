@@ -1,6 +1,19 @@
 // What a Compose deploy changes about its card besides the app itself, for the page of its request: `compose.deploy`
 // (a call to the machine) and `deploy.start` (a Session) take the same settings.
-import { decides, details, said, type AskNames, type Place, type Said, type Shows } from "@kitshn/core";
+import {
+  decides,
+  details,
+  inside,
+  parts,
+  said,
+  type AskNames,
+  type Place,
+  type Said,
+  type Shows,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import { bundleShows } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { ComposeBundleInput } from "../../../../daemon/src/v3/protocol.ts";
 import type {
   RecipeActions,
   RecipePreviewLimits,
@@ -51,7 +64,7 @@ const mayText = ({ who, level, ops, needsPasskey, asks, expiresIn }: SuggestedWi
     who.kind === "everyone"
       ? said`Anyone, also without a login,`
       : who.kind === "email"
-        ? said`${who.email}`
+        ? said`The person ${who.email}`
         : who.kind === "repo"
           ? said`The workflows of ${who.repo}`
           : said`${who.kind === "machine" ? said`The machine` : said`The person or group`} ${who.name}`;
@@ -63,3 +76,12 @@ export const suggestShows: Shows<Suggest> = {
   room: decides("Room of a new preview"),
   wires: decides.line((wires: Suggest["wires"]) => (wires ?? []).map(mayText)),
 };
+
+const decodeBundle = Schema.decodeUnknownOption(ComposeBundleInput);
+/** The machine decodes the bundle, so here it can hold anything. What kitshn does not know shows by its name. */
+export const bundlePlace = parts((bundle: Readonly<Record<string, unknown>>, _input: unknown, names) => {
+  const known = Option.getOrNull(decodeBundle(bundle));
+  return known === null
+    ? inside(null, {}, bundle, names)
+    : inside(null, bundleShows, { ...bundle, ...known }, names);
+});

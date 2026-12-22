@@ -112,8 +112,7 @@ import {
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { bundleShows } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { deployExtras, suggestShows } from "../plugins/deploy-shows.ts";
+import { bundlePlace, deployExtras, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -1532,9 +1531,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           cardId: TARGET,
           key: PLUMBING,
           hostnames: addresses,
-          bundle: parts((bundle: Readonly<Record<string, unknown>>, _input: unknown, names) =>
-            inside(null, bundleShows as AnyShows as Shows<object>, bundle, names),
-          ),
+          bundle: bundlePlace,
           ...deployExtras,
         },
         after: BY_CALL,
@@ -1874,10 +1871,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }));
         },
         shows: {
-          source: details("Commit", ({ commit }: RecipeSnapshot["source"]) =>
-            commit === null ? null : said`${commit}`,
-          ),
-          inputs: details("Repository", ({ repo }: RecipeSnapshot["inputs"]) => said`${repo.slug}`),
+          source: details.line(({ commit, sha256 }: RecipeSnapshot["source"]) => [
+            ...(commit === null ? [] : [said`Commit: ${commit}`]),
+            said`SHA-256 of the recipe: ${sha256}`,
+          ]),
+          inputs: details.line(({ repo, zone, zones }: RecipeSnapshot["inputs"]) => [
+            said`Repository: ${repo.slug}`,
+            said`Domains: ${[...new Set([zone, ...zones])]}`,
+          ]),
           apps: details(
             "Apps of the recipe",
             (apps: RecipeSnapshot["apps"]) => said`${Object.keys(apps).sort()}`,

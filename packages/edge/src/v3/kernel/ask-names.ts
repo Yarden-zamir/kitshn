@@ -80,6 +80,25 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
   return live.find((each) => each.revision !== current)?.revision ?? null;
 }
 
+const RELEASE_FIELDS: Readonly<Record<string, string>> = {
+  "compose.rollback": "releaseTag",
+  "site.rollback": "release",
+};
+/** The release that the page of a rollback named, for a call that names none itself. */
+export function chosenRelease(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  op: string,
+  input: unknown,
+): Readonly<Record<string, string>> {
+  const field = Object.hasOwn(RELEASE_FIELDS, op) ? RELEASE_FIELDS[op]! : null;
+  if (field === null || (typeof input === "object" && input !== null && Object.hasOwn(input, field)))
+    return {};
+  const release = previousRelease(sql, graph, cardId);
+  return release === null ? {} : { [field]: release };
+}
+
 /**
  * Names for the lines of a request. A name shows only when everybody who can answer for the approver may see it, and
  * else the id stays. Two cards or Rooms with one name show their ids too.

@@ -191,8 +191,10 @@ const envKeys = ((env: EnvSchema | undefined, _input, names) =>
         .sort()
         .map((name) => {
           const spec = env[name]!;
-          const from = spec.kind === "literal" ? undefined : spec.from;
-          return from === undefined ? said`${name}` : said`${name} (of ${names.card(from)})`;
+          if (spec.kind === "literal") return said`${name}`;
+          const { from, key = name } = spec;
+          const there = key === name ? said`` : said` from the key ${key}`;
+          return said`${name}${there}${from === undefined ? said`` : said` of ${names.card(from)}`}`;
         })}`) satisfies Named;
 const bindingText = ((bindings: EnvBindingsType | undefined, _input, names) => {
   if (bindings === undefined) return null;
