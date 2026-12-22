@@ -13,6 +13,7 @@ import type { AskSource } from "./source.ts";
 import { useHold } from "../lib/reload.ts";
 import { onTabVisible, tabHidden } from "../lib/visible.ts";
 
+/** Shorter than the 7 s of an edited value: an approval delays somebody who waits. */
 export const UNDO_MS = 5_000;
 
 type Decision = "undo" | "commit" | "flush";

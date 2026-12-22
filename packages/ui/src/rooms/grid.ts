@@ -1,6 +1,7 @@
 // The pure logical grid of the Rooms map, adapted from the kitshn 2 launcher grid. Every hit test runs on
 // logical cells, not on DOM boxes, so CSS transitions never make a drop target jitter. The `ui_layout` body
 // is visual only: security never reads it (docs/v3/pillars.md section 6).
+import { isRecord } from "@kitshn/core/client";
 
 export const CELL_W = 112;
 export const CELL_H = 88;
@@ -449,8 +450,6 @@ export interface Layout {
 
 export const EMPTY_LAYOUT: Layout = { version: 1, rooms: {}, slots: {}, windows: {}, display: {} };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
 const isCoord = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 

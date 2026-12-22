@@ -88,6 +88,7 @@ import {
   type SqlParam,
 } from "@kitshn/core/active-site";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
+import { readLimited } from "./read-limited.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
 import { SDK_SOURCE } from "./site-sdk.ts";
 
@@ -245,31 +246,8 @@ async function readBody(request: Request, maxBytes = MAX_BODY_BYTES): Promise<{ 
   const length = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(length) && length > maxBytes)
     return fail(413, "too-large", `A body holds at most ${maxBytes} bytes.`);
-  const body = request.body;
-  if (body === null) return fail(400, "invalid", "The body is not JSON.");
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return fail(413, "too-large", `A body holds at most ${maxBytes} bytes.`);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const bytes = await readLimited(request.body, maxBytes);
+  if (bytes === null) return fail(413, "too-large", `A body holds at most ${maxBytes} bytes.`);
   const text = new TextDecoder().decode(bytes);
   try {
     return { value: JSON.parse(text) as Json };
