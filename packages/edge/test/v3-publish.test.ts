@@ -1,6 +1,6 @@
 // Issue #672: an agent that may only ask publishes a page. One approval covers the page, its address, its files and
 // who can open it. A day approval covers new versions for the same people, and ends with Revoke and Lockdown.
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
@@ -24,6 +24,7 @@ import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
+import { runAlarm } from "./alarm.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
 
 type Identity = { verifier: string; externalId: string };
@@ -1338,7 +1339,7 @@ describe("a Card without a file", () => {
       ? op(object, ana, "ask.answer", { askId, answer: "deny" })
       : op(object, agent, "ask.cancel", { askId }));
     await vi.waitFor(async () => {
-      await runDurableObjectAlarm(stub(object));
+      await runAlarm(stub(object));
       expect(await there()).toBe(false);
     });
   });
