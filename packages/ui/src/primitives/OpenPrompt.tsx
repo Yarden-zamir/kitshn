@@ -7,7 +7,12 @@ import { Toast } from "./Toast.tsx";
 
 /** The dialog on top. It makes the page around it inert, so the toast has to be in it. */
 const topDialog = () => [...document.querySelectorAll<HTMLElement>("dialog[open]")].at(-1) ?? null;
-const loadPage = (href: string) => window.location.assign(href);
+/** Loads the page. An address that differs from this one in its hash alone changes the hash and loads nothing. */
+function loadPage(href: string) {
+  const { origin, pathname, search } = window.location;
+  window.location.assign(href);
+  if (href.startsWith(`${origin}${pathname}${search}#`)) window.location.reload();
+}
 
 export function OpenPrompt({
   show,

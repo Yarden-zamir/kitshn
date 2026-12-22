@@ -130,6 +130,19 @@ describe("the map", () => {
     await userEvent.keyboard("{Control>}k{/Control}");
     await waitFor(() => expect(screen.getByText(PROMPT).closest("dialog")).toBeNull());
   });
+
+  // Only a load closes a dialog, and an address that differs in its hash alone loads nothing by itself.
+  it("loads the page to leave a dialog for another view of the map", async () => {
+    await start();
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await waitFor(() => expect(document.querySelector("dialog[open]")).toBeTruthy());
+    installed();
+    await tap("/#health");
+    const loaded = vi.fn();
+    vi.spyOn(window.location, "reload").mockImplementation(() => loaded(window.location.hash));
+    await userEvent.click(screen.getByRole("button", { name: "Open it" }));
+    expect(loaded).toHaveBeenCalledExactlyOnceWith("#health");
+  });
 });
 
 describe("a page that shows nothing in place", () => {
