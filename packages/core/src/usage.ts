@@ -121,7 +121,12 @@ export const SPIKE_HOUR_SHARE = 0.1;
 export const SPIKE_DAY_SHARE = 0.5;
 /** A runaway card or operation holds more than this share of today's total. */
 export const RUNAWAY_SHARE = 0.4;
-/** ...and at least this much, so a quiet map flags nothing. */
+/**
+ * ...only once the metric matters today: its total reached this share of the daily quota, or its latest hourly rate
+ * paces to `SPIKE_DAY_SHARE` of it in a day. A map with one busy card holds most of a small total every day.
+ */
+export const RUNAWAY_DAY_SHARE = 0.25;
+/** ...and the culprit spent at least this much, so a quiet map flags nothing. */
 export const RUNAWAY_FLOOR: Readonly<Partial<Record<UsageMetric, number>>> = {
   doRequests: 2_000,
   workerRequests: 2_000,
@@ -135,9 +140,12 @@ const HOUR = 60 * 60 * 1000;
 export const RATE_MIN_SPAN_MS = 30 * 60 * 1000;
 
 export interface AnomalyInput {
-  /** Today's totals at each poll, oldest first, all of the same UTC day. */
+  /**
+   * Today's totals at each poll, oldest first, all of the same UTC day. Each metric compares only with values of the
+   * same source: the caller leaves a metric out of a sample or day that another source measured.
+   */
   readonly samples: readonly (readonly [at: number, totals: UsageTotals])[];
-  /** The totals of up to the last 7 whole days. */
+  /** The totals of up to the last 7 whole days, under the same rule of one source. */
   readonly history: readonly UsageTotals[];
   /** Today's totals now, to share the runaway rule against. */
   readonly totals: UsageTotals;
@@ -204,7 +212,8 @@ const culpritKey = (culprit: UsageCulprit | null) =>
 /**
  * The anomalies now. A spike: the latest hourly rate is above `SPIKE_FACTOR` times the 7-day hourly average and also
  * spends 10% of the daily quota in an hour or paces to half of it in a day. A runaway: one card or operation holds
- * more than `RUNAWAY_SHARE` of today's total of a metric, above `RUNAWAY_FLOOR`.
+ * more than `RUNAWAY_SHARE` of today's total of a metric, above `RUNAWAY_FLOOR`, once that total matters
+ * (`RUNAWAY_DAY_SHARE`).
  */
 export function detectAnomalies(input: AnomalyInput): UsageAnomaly[] {
   const found: UsageAnomaly[] = [];
@@ -228,7 +237,11 @@ export function detectAnomalies(input: AnomalyInput): UsageAnomaly[] {
     const key = field(metric)!;
     const total = input.totals[metric];
     if (total === undefined || total <= 0) continue;
-    const { label } = quotaOf(metric);
+    const { label, limit } = quotaOf(metric);
+    const rate = hourlyRate(input.samples, metric);
+    const matters =
+      total >= RUNAWAY_DAY_SHARE * limit || (rate !== null && rate * 24 >= SPIKE_DAY_SHARE * limit);
+    if (!matters) continue;
     for (const [kind, rows] of [
       ["card", input.cards],
       ["op", input.ops],

@@ -247,7 +247,7 @@ export default function AccountsLoginModal({
             "askId" in result
               ? "The login waits for an approval. Start again once someone approves the Ask."
               : result.error.code === "passkey"
-                ? "The login needs a fresh passkey. Confirm it to start."
+                ? `The login needs a fresh passkey. ${result.error.message}`
                 : `kitshn refused the login: ${result.error.message}`,
           ...(noSession ? { suggestLocal: true } : {}),
         });

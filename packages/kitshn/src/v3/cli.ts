@@ -26,7 +26,7 @@ import { type AssetSession, uploadAssets } from "../assets.ts";
 import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "@kitshn/core/media";
-import { skillText } from "../skill.ts";
+import { showSkill, skillText } from "../skill.ts";
 
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
@@ -901,7 +901,10 @@ async function waitForExactApproval(target: remote.Remote, name: string, askId: 
   const signal = AbortSignal.timeout(approvalMs);
   const { state, data } = await remote.pollAsk(target, askId, approvalMs, signal);
   if (signal.aborted || state === "pending")
-    throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
+    throw new AskedError(
+      `${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`,
+      askId,
+    );
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
   if (approvalDecision(data, askId, name) !== "retryExact")
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before trying again.`);
@@ -1186,6 +1189,7 @@ async function deployApp(
                 : "The asset session needs approval before upload.";
             throw new AskedError(
               `${name} waits for approval: ${link}${warning}\n${note} Run the deploy with --wait-for-approval 120 and choose Once at each link it prints.`,
+              askId,
             );
           }
           return dataOf(client, name, answer);
@@ -1197,6 +1201,7 @@ async function deployApp(
           throw new AskedError(
             `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}` +
               (retry.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+            retry.identityRequest ? undefined : retry.askId,
           );
         return dataOf(client, name, retry);
       };
@@ -1803,6 +1808,7 @@ async function share(
       throw new AskedError(
         `files.publish still needs approval after one retry: ${askLink(client.server, answer.askId)}. Check this Ask before trying again.` +
           (answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+        answer.identityRequest ? undefined : answer.askId,
       );
   }
   const data = dataOf(client, "files.publish", answer);
@@ -1920,6 +1926,7 @@ export const OPTIONS = {
   detach: { type: "boolean" },
   notify: { type: "boolean" },
   json: { type: "boolean" },
+  sh: { type: "string" },
   timeout: { type: "string" },
   "wait-for-approval": { type: "string" },
   user: { type: "string" },
@@ -2119,8 +2126,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const rest = positionals.slice(1);
     if (command === "ready" && rest.length === 0) return listReadiness(io, values.json);
     if (command === "skill") {
-      if (sub !== "show" || own.length !== 2 || tail.length) return usage("Use kitshn skill show.");
-      await io.write(new TextEncoder().encode(skillText()));
+      const text = await showSkill(rest[1], io.env["KITSHN_SERVER"], skillText, io.err, io.fetch);
+      await io.write(new TextEncoder().encode(text));
       return EXIT.ok;
     }
     const dir = resolve(io.cwd, values.dir ?? ".");
@@ -2191,6 +2198,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       notify: values.notify ?? false,
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
+      sh: values.sh,
     };
     switch (command) {
       case "access":

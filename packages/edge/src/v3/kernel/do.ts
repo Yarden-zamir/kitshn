@@ -108,6 +108,7 @@ import {
   routeOp,
   usageSummary,
   usageTick,
+  zonesDue,
   type AnalyticsResult,
   type UsageAnalyticsConfig,
   type UsageTag,
@@ -333,6 +334,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  NO_CHANGE,
   unchanged,
   commit,
   pauseModeOf,
@@ -381,6 +383,7 @@ import {
   noteMachineOffline,
   parityRoute,
   removePushDevice,
+  signOutAll,
   takeOfflineDue,
   type PushDeviceTarget,
 } from "./parity.ts";
@@ -415,6 +418,7 @@ import {
   USAGE_PATH,
   error,
   isParityPath,
+  isSignOutPath,
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
@@ -552,7 +556,7 @@ function topRoomRefusal(
     : error(
         403,
         "passkey",
-        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
+        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}.`,
       );
 }
 
@@ -2266,7 +2270,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
       config !== null && analyticsDue(stored, now)
-        ? await pollAnalytics(config, now, this.usageFetch())
+        ? await pollAnalytics(config, now, this.usageFetch(), { zones: zonesDue(stored, now) })
         : null;
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 || analytics?.zones === "ok" ? claimedHostnames(sql, graph) : new Map();
@@ -2289,8 +2293,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const targets = new Map<string, readonly PushDeviceTarget[]>();
     for (const alert of alerts) {
       const kind = alertKind(alert);
-      if (!targets.has(kind)) targets.set(kind, ownerIssueTargets(sql, graph, kind, now));
-      const to = targets.get(kind)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
+      // An anomaly of a card is the Health issue of that card, so an Ignore on that card silences its push too.
+      const culprit = alert.kind === "anomaly" ? alert.anomaly.culprit : null;
+      const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? culprit.id : null;
+      const key = `${kind}:${cardId ?? ""}`;
+      if (!targets.has(key)) targets.set(key, ownerIssueTargets(sql, graph, kind, now, cardId));
+      const to = targets.get(key)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
       if (to.length === 0) continue;
       const message = alertMessage(alert, title);
       try {
@@ -3296,9 +3304,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         config: accounts as unknown as JsonObject,
         grantedBy: memberId,
       });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `accounts.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3325,9 +3334,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         links: vaultId === null ? others : [...others, { relation: "uses", toCardId: vaultId, config: {} }],
       });
       setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3356,6 +3366,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
       } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
         writer,
@@ -3365,7 +3376,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         null,
       );
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3389,11 +3400,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } else
         setCapability(sql, writer, cardId, "actions", { config: actions as JsonObject, grantedBy: null });
       const now = Date.now();
-      const id = commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
+      const id = !writer.patch.length
+        ? NO_CHANGE
+        : commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
       syncSchedules(sql, loadGraph(sql), now);
       return id;
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -4063,7 +4076,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
+    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4309,7 +4322,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { labels, plugin } = resolved;
     if (resolved.memberId === null) {
       if (incomplete) return error(400, "invalid", "The op needs JSON input.");
-      if (passive) return error(403, "refused", "Passive discovery requires an existing Member.");
+      if (passive)
+        return error(
+          403,
+          "refused",
+          "Run kitshn op state.read with this same identity to register it as a Member, then repeat your search. Discovery alone cannot register you.",
+        );
       // An attested subject with no leaf never called an op: it made no Ask, and it runs no MCP tool.
       if (path !== "/mcp") return error(404, "not-found", "No such Ask.");
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
@@ -4369,6 +4387,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (refused !== null) return refused;
       return this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
     }
+    if (isSignOutPath(path) && request.method === "POST")
+      return (
+        topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
+        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+          this.pushGrants();
+          invalidate(this.ctx, this.identityRuntime());
+        })
+      );
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -4531,17 +4557,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        signedOut: () => {
-          this.pushGrants();
-          invalidate(this.ctx, this.identityRuntime());
-        },
         checkSiteFiles: this.checkSiteFiles,
         sql,
         graph,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        cloudflare: this.cloudflare()?.client ?? null,
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
       });
     return error(404, "not-found", "No such kernel route.");

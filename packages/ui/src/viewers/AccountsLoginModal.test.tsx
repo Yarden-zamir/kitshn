@@ -225,6 +225,15 @@ describe("AccountsLoginModal", () => {
     );
   });
 
+  it("says why the passkey prompt ended", async () => {
+    const message = "Passkey confirmation cancelled.";
+    const { dialog } = renderModal(fakeLogin({ ok: false, error: { code: "passkey", message } }).source);
+    await start();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      `The login needs a fresh passkey. ${message}`,
+    );
+  });
+
   it("explains local sign-in on a zoneless install and opens no Session", async () => {
     const { source, login } = fakeLogin();
     const { dialog } = renderModal(source, { zoneless: true });

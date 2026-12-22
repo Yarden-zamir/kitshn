@@ -1,19 +1,21 @@
 name: kitshn v3
 
-# Checks the TypeScript code of kitshn. On main, it publishes the v3 Worker bundle, daemons and CLI as edge-<sha12> and
-# the rolling release "edge" (K-1203), then deploys the Worker through packages/edge/public/install using the
-# `kitshn-edge` GitHub Environment.
+# On main, publish changed inputs as edge-<sha12> and the rolling release "edge" (K-1203).
+# Deploy the published Worker through packages/edge/public/install in the kitshn-edge environment.
 on:
   pull_request:
   merge_group:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: [packages/**, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json, .bun-version, .github/workflows/edge.yml]
   # K-723: a prerelease of a PR head, for the CI of a provider in another repo. Its tag `pr-<n>-<sha12>` is never an
   # `edge-<sha12>`, so no deploy, join or daemon update picks it up.
   workflow_dispatch:
     inputs:
+      force:
+        description: Deploy this commit again. If it already has a release, reuse its original files even after a rebuild.
+        type: boolean
+        default: false
       pr:
         description: Optional PR number whose head to build (leave empty to release and deploy main)
         required: false
@@ -27,13 +29,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: kitshn v3 checks
+  source:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     outputs:
       sha: ${{ steps.source.outputs.commit }}
-      worker: ${{ steps.worker.outputs.artifact-id }}
     steps:
       - if: github.event_name == 'workflow_dispatch'
         env:
@@ -45,16 +44,30 @@ jobs:
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+
+  static:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - &pnpm
+        uses: pnpm/action-setup@v6
+      - &node
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           package-manager-cache: false
-      # The pinned Bun runs format, lint, type checks and the core, daemon and UI suites.
-      - uses: oven-sh/setup-bun@v2
+      - &bun
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - run: pnpm install --frozen-lockfile
+      - &install
+        run: pnpm install --frozen-lockfile
       # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
       # mean that the tests and `wrangler dev` run different runtimes.
       - name: workerd lockstep
@@ -62,20 +75,105 @@ jobs:
           versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
           echo "$versions"
           test "$(echo "$versions" | wc -l)" -eq 1
-      - run: pnpm run check
+      - run: pnpm run check:static
       - run: bun test scripts/delivery.test.ts
       - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-      - run: pnpm --filter @kitshn/edge run build
+
+  tests:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
+      - run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
+
+  workers:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter @kitshn/edge run test
         env:
-          KITSHN_SHA: ${{ steps.source.outputs.commit }}
-      - run: pnpm --filter @kitshn/ui exec playwright install --with-deps chromium
+          KITSHN_WORKER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  browser:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - &chromium
+        run: pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium
       - run: pnpm --filter @kitshn/ui overflow
+
+  plan:
+    outputs:
+      worker: ${{ steps.worker.outputs.artifact-id }}
+      release: ${{ steps.plan.outputs.release }}
+      rebuild: ${{ steps.plan.outputs.rebuild }}
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: node scripts/release.ts fingerprint
+      - id: plan
+        env:
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
+          GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.pr && github.token || '' }}
+          KITSHN_SERVER: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.pr && vars.KITSHN_SERVER || '' }}
+          FORCE: ${{ inputs.force }}
+          COMPARE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.force && !inputs.pr }}
+        run: node scripts/release.ts plan
+      - id: worker
+        uses: actions/upload-artifact@v7
+        with:
+          name: kitshn-edge-${{ github.run_attempt }}
+          path: |
+            packages/edge/dist/kitshn-v3-edge.tar.gz
+            packages/edge/dist/release.json
+          if-no-files-found: error
+
+  packaging:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter @kitshn/ui build
+      - *chromium
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - run: pnpm --filter @kitshn/ui exec node scripts/tabs.ts
       - name: Build and pack the CLI and check its standalone declarations (K-801)
         working-directory: packages/kitshn
         env:
-          KITSHN_SHA: ${{ steps.source.outputs.commit }}
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
         run: |
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
@@ -83,7 +181,7 @@ jobs:
       # The release compiles each daemon ahead of time on its own platform (K-601). This runner is linux-x64.
       - name: Build the native daemon for this runner (K-618)
         env:
-          KITSHN_SHA: ${{ steps.source.outputs.commit }}
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
         run: |
           sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"
           gzip -t packages/daemon/dist/release/kitshn-linux-x64.gz
@@ -99,12 +197,20 @@ jobs:
         run: |
           pnpm exec tsc -p scripts/app-recipes
           node scripts/check-app-recipes.ts
-      - id: worker
-        uses: actions/upload-artifact@v7
-        with:
-          name: kitshn-edge-${{ github.run_attempt }}
-          path: packages/edge/dist/kitshn-v3-edge.tar.gz
-          if-no-files-found: error
+
+  check:
+    name: kitshn v3 checks
+    if: always()
+    needs: [source, static, tests, workers, browser, packaging, plan]
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ needs.source.outputs.sha }}
+    steps:
+      - name: Require every check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
 
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.
@@ -113,9 +219,10 @@ jobs:
   # its own runner (docs/internals/machines.md).
   daemon:
     if: >-
+      needs.plan.outputs.rebuild == 'true' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [check]
+    needs: [source, plan]
     name: daemon ${{ matrix.platform }}
     strategy:
       matrix:
@@ -134,12 +241,12 @@ jobs:
     permissions:
       contents: read
     env:
-      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+      KITSHN_SHA: ${{ needs.source.outputs.sha }}
       PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.check.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -165,9 +272,10 @@ jobs:
   windows-kitshn:
     if: >-
       vars.KITSHN_WINDOWS_BUILDER != '' && !inputs.pr &&
+      needs.plan.outputs.rebuild == 'true' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [check]
+    needs: [source, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: kitshn-windows-builder
@@ -177,11 +285,11 @@ jobs:
     outputs:
       daemon: ${{ steps.upload.outputs.artifact-id }}
     env:
-      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+      KITSHN_SHA: ${{ needs.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.check.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
       # The CLI of the release that the server runs, as kitshn-deploy.yml fetches it.
@@ -229,10 +337,11 @@ jobs:
   # The fallback when no Windows builder is set or its build failed: GitHub's own Windows runner.
   windows-actions:
     if: >-
-      !cancelled() && needs.check.result == 'success' && needs.windows-kitshn.outputs.daemon == '' &&
+      !cancelled() && needs.plan.result == 'success' && needs.windows-kitshn.outputs.daemon == '' &&
+      needs.plan.outputs.rebuild == 'true' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [check, windows-kitshn]
+    needs: [source, plan, windows-kitshn]
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -243,7 +352,7 @@ jobs:
       run:
         shell: bash
     env:
-      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+      KITSHN_SHA: ${{ needs.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         # Keep LF endings for the shared shell script and .bun-version on Git for Windows.
@@ -252,7 +361,7 @@ jobs:
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: "false"
         with:
-          ref: ${{ needs.check.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -274,23 +383,25 @@ jobs:
 
   build-release:
     if: >-
-      !cancelled() && needs.check.result == 'success' && needs.daemon.result == 'success' &&
-      (needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.outputs.daemon != '') &&
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' &&
+      (needs.plan.outputs.rebuild == 'false' ||
+        (needs.daemon.result == 'success' &&
+         (needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.outputs.daemon != ''))) &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [check, daemon, windows-kitshn, windows-actions]
+    needs: [source, plan, daemon, windows-kitshn, windows-actions]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     env:
-      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+      KITSHN_SHA: ${{ needs.source.outputs.sha }}
     outputs:
       release: ${{ steps.assets.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.check.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
       - uses: pnpm/action-setup@v6
@@ -310,21 +421,44 @@ jobs:
           pnpm pack --out dist/kitshn.tgz
       - uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.check.outputs.worker || 'missing' }}
+          artifact-ids: ${{ needs.plan.outputs.worker || 'missing' }}
           merge-multiple: true
           path: ${{ runner.temp }}/worker
+      - name: Reuse the original daemon downloads
+        if: needs.plan.outputs.rebuild == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/worker"
+          revision=$(jq -er .daemonRevision release.json)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          tag="edge-${revision:0:12}"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$revision"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -D ../reused -p 'kitshn-*-*.gz' -p SHA256SUMS -p release.json
+          cd ../reused
+          test "$(jq -er .revision release.json)" = "$revision"
+          test "$(jq -er .daemon release.json)" = "$(jq -er .daemon ../worker/release.json)"
+          for name in release.json kitshn-{linux,darwin}-{x64,arm64}.gz kitshn-windows-x64.exe.gz; do
+            sum=$(sha256sum "$name")
+            grep -Fxq "$sum" SHA256SUMS
+          done
       # Download the winning Windows daemon by exact artifact ID so a partial upload never conflicts and reruns stay pinned.
       - uses: actions/download-artifact@v8
+        if: needs.plan.outputs.rebuild == 'true'
         with:
           artifact-ids: ${{ needs.windows-kitshn.outputs.daemon || needs.windows-actions.outputs.daemon || 'missing' }}
           merge-multiple: true
           path: ${{ runner.temp }}/windows
       # Each matrix platform keeps its attempt in its name so a rerun of failed jobs picks the newest build of each platform.
       - uses: actions/download-artifact@v8
+        if: needs.plan.outputs.rebuild == 'true'
         with:
           pattern: kitshn-daemon-*
           path: ${{ runner.temp }}/daemons
       - name: Collect the release files
+        env:
+          REBUILD: ${{ needs.plan.outputs.rebuild }}
         run: |
           # Not "assets/": the repo has a folder of that name.
           out="$RUNNER_TEMP/release"
@@ -332,53 +466,61 @@ jobs:
           # The bootstrap downloads this exact file name (K-1203).
           worker="$RUNNER_TEMP/worker/kitshn-v3-edge.tar.gz"
           test "$(tar -xOf "$worker" ./version)" = "${KITSHN_SHA:0:12}"
+          cp "$RUNNER_TEMP/worker/release.json" "$out/"
+          test "$(jq -er .revision "$out/release.json")" = "$KITSHN_SHA"
+          daemon_sha=$(jq -er .daemonRevision "$out/release.json")
+          test "$(tar -xOf "$worker" ./daemon-version)" = "${daemon_sha:0:12}"
           cp "$worker" "$out/kitshn-edge.tar.gz"
           cp packages/kitshn/dist/kitshn.mjs packages/kitshn/dist/kitshn.tgz "$out"/
           # K-636: each release includes its bootstrap.
           cp packages/edge/public/install "$out/kitshn-install.sh"
           cp packages/edge/public/install.ps1 "$out/kitshn-install.ps1"
-          # Reject any unexpected artifact folder or extra file inside a downloaded daemon artifact.
-          while IFS= read -r -d '' dir; do
-            base="${dir##*/}"
-            [[ "$base" =~ ^kitshn-daemon-(linux-x64|linux-arm64|darwin-arm64|darwin-x64)-[1-9][0-9]*$ ]] || {
-              echo "Unexpected daemon artifact: $base"; exit 1;
-            }
-            platform="${BASH_REMATCH[1]}"
-            files=()
+          if [ "$REBUILD" = false ]; then
+            cp "$RUNNER_TEMP"/reused/kitshn-{linux,darwin}-{x64,arm64}.gz "$RUNNER_TEMP/reused/kitshn-windows-x64.exe.gz" "$out/"
+          else
+            test "$daemon_sha" = "$KITSHN_SHA"
+            # Reject any unexpected artifact folder or extra file inside a downloaded daemon artifact.
+            while IFS= read -r -d '' dir; do
+              base="${dir##*/}"
+              [[ "$base" =~ ^kitshn-daemon-(linux-x64|linux-arm64|darwin-arm64|darwin-x64)-[1-9][0-9]*$ ]] || {
+                echo "Unexpected daemon artifact: $base"; exit 1;
+              }
+              platform="${BASH_REMATCH[1]}"
+              files=()
+              while IFS= read -r -d '' entry; do
+                files+=("${entry##*/}")
+              done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+              test "${files[*]}" = "kitshn-$platform.gz" || {
+                echo "Unexpected files in $base: ${files[*]}"; exit 1;
+              }
+            done < <(find "$RUNNER_TEMP/daemons" -mindepth 1 -maxdepth 1 -print0)
+            win_files=()
             while IFS= read -r -d '' entry; do
-              files+=("${entry##*/}")
-            done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
-            test "${files[*]}" = "kitshn-$platform.gz" || {
-              echo "Unexpected files in $base: ${files[*]}"; exit 1;
+              win_files+=("${entry##*/}")
+            done < <(find "$RUNNER_TEMP/windows" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+            test "${win_files[*]}" = "kitshn-windows-x64.exe.gz" || {
+              echo "Unexpected files in windows artifact: ${win_files[*]}"; exit 1;
             }
-          done < <(find "$RUNNER_TEMP/daemons" -mindepth 1 -maxdepth 1 -print0)
-          win_files=()
-          while IFS= read -r -d '' entry; do
-            win_files+=("${entry##*/}")
-          done < <(find "$RUNNER_TEMP/windows" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
-          test "${win_files[*]}" = "kitshn-windows-x64.exe.gz" || {
-            echo "Unexpected files in windows artifact: ${win_files[*]}"; exit 1;
-          }
-          # K-601: one daemon per platform, each built and version-checked on its own platform. The names are the
-          # ones that join and the daemon update (releaseAsset) download.
-          for platform in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
-            name="kitshn-$platform"
-            for attempt in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
-              daemon="$RUNNER_TEMP/daemons/kitshn-daemon-$platform-$attempt/$name.gz"
-              if [ -f "$daemon" ]; then
-                cp "$daemon" "$out/"
-                break
-              fi
+            # K-601: one daemon per platform, each built and version-checked on its own platform. The names are the
+            # ones that join and the daemon update (releaseAsset) download.
+            for platform in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+              name="kitshn-$platform"
+              for attempt in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
+                daemon="$RUNNER_TEMP/daemons/kitshn-daemon-$platform-$attempt/$name.gz"
+                if [ -f "$daemon" ]; then
+                  cp "$daemon" "$out/"
+                  break
+                fi
+              done
+              test -s "$out/$name.gz" || { echo "No daemon for $platform"; exit 1; }
             done
-            test -s "$out/$name.gz" || { echo "No daemon for $platform"; exit 1; }
-            gzip -t "$out/$name.gz"
-          done
-          cp "$RUNNER_TEMP/windows/kitshn-windows-x64.exe.gz" "$out/"
-          test -s "$out/kitshn-windows-x64.exe.gz"
-          gzip -t "$out/kitshn-windows-x64.exe.gz"
+            cp "$RUNNER_TEMP/windows/kitshn-windows-x64.exe.gz" "$out/"
+            test -s "$out/kitshn-windows-x64.exe.gz"
+          fi
+          gzip -t "$out"/kitshn-{linux,darwin}-{x64,arm64}.gz "$out/kitshn-windows-x64.exe.gz"
           # Exactly the expected files, in C order, none empty.
           expected=(kitshn-darwin-arm64.gz kitshn-darwin-x64.gz kitshn-edge.tar.gz kitshn-install.ps1 kitshn-install.sh
-            kitshn-linux-arm64.gz kitshn-linux-x64.gz kitshn-windows-x64.exe.gz kitshn.mjs kitshn.tgz)
+            kitshn-linux-arm64.gz kitshn-linux-x64.gz kitshn-windows-x64.exe.gz kitshn.mjs kitshn.tgz release.json)
           actual=()
           while IFS= read -r -d '' file; do
             test -s "$file"
@@ -418,9 +560,8 @@ jobs:
           artifact-ids: ${{ needs.build-release.outputs.release || 'missing' }}
           merge-multiple: true
           path: release
-      # K-617: one release per commit, edge-<version>, that nothing changes later, with SHA256SUMS. The
-      # Worker names its version; join, update and deploy download from that release only. The rolling
-      # "edge" release stays for the bootstrap of a new account.
+      # K-617: keep versioned releases immutable. Join and update can still need an older
+      # daemon tag. The rolling "edge" release bootstraps new accounts.
       - name: Publish edge-<version> and the rolling edge release, or pr-<n>-<version>
         shell: bash
         env:
@@ -446,13 +587,13 @@ jobs:
           cd release
           test -f kitshn-edge.tar.gz
           # Use the build's file names. Never follow paths from either checksum file with a write token.
-          assets=(kitshn*)
+          assets=(kitshn* release.json)
           sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
           files=("${assets[@]}" SHA256SUMS)
           # K-723: a provider build gets its own prerelease.
           tag="edge-$version"
           title="kitshn v3 $version"
-          notes="kitshn v3 Worker bundle, daemon and CLI from $KITSHN_SHA."
+          notes="kitshn v3 release manifest, Worker bundle, daemons and CLI for $KITSHN_SHA."
           if [ -n "$PR" ]; then
             tag="pr-$PR-$version"
             title="kitshn v3 provider test build $version"
@@ -469,7 +610,7 @@ jobs:
           elif [ -z "$PR" ]; then
             verify_tag "$tag"
             # A rebuild can differ. Promote only the original bytes, with no fallback to local files.
-            gh release download "$tag" --dir ../published -p 'kitshn*' -p SHA256SUMS
+            gh release download "$tag" --dir ../published -p 'kitshn*' -p release.json -p SHA256SUMS
             cd ../published
             sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
           fi
@@ -554,11 +695,13 @@ jobs:
             sleep 5
           done
           # The Cloudflare edge serves the new Worker after a short lag, so poll up to 12 x 5 s.
+          daemon_version=$(tar -xOf kitshn-edge.tar.gz ./daemon-version)
           live=""
           for try in $(seq 1 12); do
             live="$(curl -fsS "https://$KITSHN_HOST/deploy/version" || true)"
-            echo "try $try: live $live (expected: $expected)"
-            if [ "$live" = "$expected" ]; then
+            daemon_live="$(curl -fsS "https://$KITSHN_HOST/join/version" || true)"
+            echo "try $try: Worker $live (expected $expected), daemon $daemon_live (expected $daemon_version)"
+            if [ "$live" = "$expected" ] && [ "$daemon_live" = "$daemon_version" ]; then
               break
             fi
             if [ "$try" != 12 ]; then
@@ -566,3 +709,4 @@ jobs:
             fi
           done
           test "$live" = "$expected"
+          test "$daemon_live" = "$daemon_version"

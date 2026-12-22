@@ -30,6 +30,7 @@ import {
   grantOf,
   machineOf,
   openSession,
+  runArgv,
   runJobSession,
   sessionRoute,
   stderrOf,
@@ -338,10 +339,6 @@ export async function syncRun(
   sync: SyncFlags,
 ): Promise<number> {
   const { client, io } = remote;
-  if (argv.length === 0)
-    return usage("run --sync needs a command after --, such as kitshn run box --sync -- make.");
-  if (flags.json || flags.detach || flags.timeoutMs !== null)
-    return usage("run --sync streams the command in a Session: it takes no --json, --detach or --timeout.");
   const subdir = flags.cwd === null ? "." : insidePath(flags.cwd, "--cwd");
   const out = sync.out.map((path) => insidePath(path, "--out"));
   if (!existsSync(sync.dir) || !statSync(sync.dir).isDirectory())
@@ -350,10 +347,11 @@ export async function syncRun(
   const root = realpathSync(sync.dir);
   const machine = await machineOf(client, target);
   const cardId = machine.placeId;
+  const command = runArgv(machine, argv, flags.sh);
   const route = await sessionRoute(remote);
   // Deterministic per (machine, dir, cwd, out, argv) so an Ask approved "once" matches on retry.
   const id = createHash("sha256")
-    .update(JSON.stringify([cardId, root, subdir, out, argv]))
+    .update(JSON.stringify([cardId, root, subdir, out, command]))
     .digest("hex")
     .slice(0, 16);
   const keepScratch = out.length > 0;
@@ -368,12 +366,12 @@ export async function syncRun(
   let needsCleanup = false;
   try {
     const key = await sessionKey();
-    const runArgv = keepScratch
-      ? shell(UNPACK_AND_RUN, id, subdir, ...argv)
-      : shell(UNPACK_AND_RUN_CLEAN, subdir, ...argv);
+    const wrapped = keepScratch
+      ? shell(UNPACK_AND_RUN, id, subdir, ...command)
+      : shell(UNPACK_AND_RUN_CLEAN, subdir, ...command);
     const data = await callData(client, "exec.run", {
       cardId,
-      argv: runArgv,
+      argv: wrapped,
       ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
       ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
       ...(flags.notify ? { notify: true } : {}),
@@ -393,7 +391,7 @@ export async function syncRun(
     packed.catch(() => {});
     let code: number;
     try {
-      code = await runJobSession(io, session, tar.stdout! as AsyncIterable<Uint8Array>);
+      code = await runJobSession(io, session, tar.stdout! as AsyncIterable<Uint8Array>, flags.timeoutMs);
     } finally {
       if (tar.exitCode === null) tar.kill();
     }

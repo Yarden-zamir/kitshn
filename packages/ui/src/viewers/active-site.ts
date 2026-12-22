@@ -26,8 +26,7 @@ import type {
   SiteSnapshot,
 } from "@kitshn/core/active-site";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export type {
   ActiveConfig,
@@ -87,14 +86,14 @@ export interface RowsPage {
 export interface SitesSource {
   /** `site.configure`: the whole `active` config replaces the stored one. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => Promise<void>;
-  readonly kvGet: (cardId: CardId, key: string) => Promise<EntryView>;
+  readonly kvGet: (cardId: CardId, key: string, call?: ReadCall) => Promise<EntryView>;
   readonly kvSet: (
     cardId: CardId,
     key: string,
     value: Json,
     ifVersion?: number | string,
   ) => Promise<EntryView>;
-  readonly rows: (cardId: CardId, query: RowsQuery) => Promise<RowsPage>;
+  readonly rows: (cardId: CardId, query: RowsQuery, call?: ReadCall) => Promise<RowsPage>;
   readonly deleteRow: (
     cardId: CardId,
     collection: string,
@@ -102,8 +101,8 @@ export interface SitesSource {
     ifVersion: number | string,
   ) => Promise<void>;
   readonly sql: (cardId: CardId, sql: string) => Promise<QueryResult>;
-  readonly uploadStats: (cardId: CardId) => Promise<UploadStats>;
-  readonly deliveries: (cardId: CardId) => Promise<readonly HookDelivery[]>;
+  readonly uploadStats: (cardId: CardId, call?: ReadCall) => Promise<UploadStats>;
+  readonly deliveries: (cardId: CardId, call?: ReadCall) => Promise<readonly HookDelivery[]>;
   readonly replay: (cardId: CardId, deliveryId: string) => Promise<HookDelivery>;
   readonly exportData: (cardId: CardId) => Promise<SiteSnapshot>;
   readonly importData: (cardId: CardId, snapshot: SiteImport) => Promise<{ kv: number; rows: number }>;
@@ -165,14 +164,14 @@ export function importOf(text: string): SiteImport | { readonly problem: string 
   return { version: 1, ...(kv === undefined ? {} : { kv }), ...(rows === undefined ? {} : { rows }) };
 }
 
-const call = async (name: `site.${string}`, input: unknown, interactive = true) =>
-  pluginData(await callPluginOpWithPasskey(name, input, null, { interactive }));
+const call = async (name: `site.${string}`, input: unknown, opts?: ReadCall) =>
+  pluginData(await callPluginOp(name, input, null, opts));
 
 export const httpSites: SitesSource = {
   async configure(cardId, active) {
     await call("site.configure", { cardId, active });
   },
-  kvGet: async (cardId, key) => decodeEntry(await call("site.kv_get", { cardId, key }, false)),
+  kvGet: async (cardId, key, opts) => decodeEntry(await call("site.kv_get", { cardId, key }, opts)),
   kvSet: async (cardId, key, value, ifVersion) =>
     decodeEntry(
       await call("site.kv_set", {
@@ -183,18 +182,18 @@ export const httpSites: SitesSource = {
       }),
       "site.kv_set",
     ),
-  rows: async (cardId, query) => decodeRows(await call("site.rows_list", { cardId, ...query }, false)),
+  rows: async (cardId, query, opts) => decodeRows(await call("site.rows_list", { cardId, ...query }, opts)),
   async deleteRow(cardId, collection, id, ifVersion) {
     await call("site.rows_mutate", { cardId, collection, action: "delete", id, ifVersion });
   },
   sql: async (cardId, sql) => decodeQuery(await call("site.sql", { cardId, sql })),
-  async uploadStats(cardId) {
-    const data = await call("site.uploads_stats", { cardId }, false);
+  async uploadStats(cardId, opts) {
+    const data = await call("site.uploads_stats", { cardId }, opts);
     if (!isRecord(data) || typeof data.count !== "number" || typeof data.totalBytes !== "number")
       return fail("site.uploads_stats");
     return { count: data.count, totalBytes: data.totalBytes };
   },
-  deliveries: async (cardId) => decodeDeliveries(await call("site.deliveries", { cardId }, false)),
+  deliveries: async (cardId, opts) => decodeDeliveries(await call("site.deliveries", { cardId }, opts)),
   async replay(cardId, deliveryId) {
     const data = await call("site.replay", { cardId, deliveryId });
     if (!isDelivery(data)) return fail("site.replay");
