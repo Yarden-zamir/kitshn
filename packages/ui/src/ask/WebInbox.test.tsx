@@ -65,6 +65,12 @@ function routes(overrides: Record<string, () => unknown> = {}) {
   vi.stubGlobal("fetch", calls);
   return calls;
 }
+/** Presses a button once it works: Approve and Verify wait until the request was on screen. */
+async function press(name: string) {
+  const button = () => screen.getByRole("button", { name });
+  await waitFor(() => expect(button().matches(":disabled, :disabled *")).toBe(false));
+  fireEvent.click(button());
+}
 beforeEach(() => {
   vi.spyOn(op, "identityLogin").mockResolvedValue(undefined);
   vi.stubGlobal("location", new URL(origin));
@@ -173,7 +179,7 @@ it("requires a fresh approval gesture after Access proof and never retries a los
     },
   });
   render(<MobileInbox opened="one" />);
-  fireEvent.click(await screen.findByText("Approve once"));
+  await press("Approve once");
   fireEvent.click(await screen.findByText(/Cloudflare · valid/));
   await screen.findByText(/Verification recorded/);
   expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
@@ -221,7 +227,7 @@ it("closes a verification dialog on remote resolution before requesting proof", 
     }),
   });
   render(<MobileInbox opened="one" />);
-  fireEvent.click(await screen.findByText("Verify"));
+  await press("Verify");
   await screen.findByRole("dialog");
   resolved = true;
   await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: '{"type":"changed"}' })));
@@ -306,7 +312,7 @@ it("holds the page while the passkey sheet is open, for a proof and for an enrol
   });
   let purpose = "key:device-1";
   render(<MobileInbox opened="one" />);
-  fireEvent.click(await screen.findByText("Verify"));
+  await press("Verify");
   fireEvent.click(await screen.findByText(/Use browser passkey/));
   await waitFor(() => expect(credentials.get).toHaveBeenCalledOnce());
   expect(screen.queryByRole("dialog")).toBeNull();
