@@ -2110,6 +2110,8 @@ export function createAsk(
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
       ask.oneUse === true ||
+      // The caller holds the access already. A second, equal Wire would outlive the removal of the first.
+      ask.again === true ||
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
     ...(ask.personPasskey ? { personPasskey: true } : {}),
@@ -2364,7 +2366,13 @@ export async function gateDeployEnsure(
   let pending: AskVerdict["pending"];
   if (verdict.verdict === "ask") pending = verdict.pending;
   else {
-    const approver = approverAgain(graph, caller, options.requirements, changed!.approver, options.now);
+    const approver = approverAgain(
+      graph,
+      caller,
+      options.requirements,
+      { earlier: changed!.approver, machines: options.first?.machines },
+      options.now,
+    );
     if (approver === null)
       throw new OpFailure(
         "refused",
@@ -2963,6 +2971,7 @@ async function answer(
         });
     const answer = {
       by: caller.memberId,
+      at: now,
       ...(spec.publish ? { login: loginOfMember(graph, caller.memberId) ?? caller.memberId } : {}),
       passkey: caller.passkey,
       ...(caller.passkey ? { passkeyAt: caller.passkeyAt ?? now } : {}),

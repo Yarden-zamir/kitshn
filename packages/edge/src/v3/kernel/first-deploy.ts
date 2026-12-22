@@ -2,12 +2,14 @@
 // counts. A caller with lasting access would otherwise deploy the suggestion that the approver changed (#721).
 import {
   asTarget,
+  EVERYONE_MEMBER_ID,
   callerLeaves,
+  canUsePasskey,
   canonicalJson,
   covers,
   effectiveAudience,
+  evaluateAnswer,
   isRestrictedVerifier,
-  leavesOf,
   line,
   showValue,
   type AskLine,
@@ -27,6 +29,8 @@ export interface FirstDeploy {
   readonly cardId: CardId;
   /** Where the card goes when no approver chooses. null: nowhere yet. */
   readonly placeId: CardId | null;
+  /** What each machine needs that an approver can choose. Missing: the app runs on the edge. */
+  readonly machines?: readonly Requirement[];
 }
 
 export interface ChangedAnswer {
@@ -36,9 +40,10 @@ export interface ChangedAnswer {
 }
 
 /**
- * The newest approval that a deploy without it would not repeat. A used, replaced or withdrawn one counts too: it still
- * says what its approver wanted for this app. A changed recipe or release makes another request, so the exact input does
- * not matter here.
+ * An approval that a deploy without it would not repeat. The newest answer decides for each suggestion, so an approver
+ * can take a change back, and an approval for another recipe says nothing about this one. A used or replaced approval
+ * counts too: it still says what its approver wanted. A new release makes another request, so the exact input does not
+ * matter here.
  */
 export function changedAnswer(
   sql: SqlStorage,
@@ -46,19 +51,25 @@ export function changedAnswer(
   first: FirstDeploy,
 ): ChangedAnswer | null {
   const text = firstDeployText(op, first.cardId);
-  const rows = sql
+  const approvals = sql
     .exec<{ id: string }>(
       `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ?
-         AND substr(json_extract(spec, '$.text'), 1, ?) = ? ORDER BY created_at DESC, rowid DESC`,
+         AND substr(json_extract(spec, '$.text'), 1, ?) = ?
+       ORDER BY coalesce(json_extract(spec, '$.answer.at'), created_at) DESC, rowid DESC`,
       caller,
       op,
       text.length,
       text,
     )
     .toArray();
-  for (const { id } of rows) {
+  const decided = new Set<string>();
+  for (const { id } of approvals) {
     const ask = store.getAsk(sql, id)!;
-    const changes = changesOf(decodeSpec(ask.spec), first.placeId);
+    const spec = decodeSpec(ask.spec);
+    const { deploy, placeCriteria } = spec;
+    const suggestion = canonicalJson([deploy?.roomId, deploy?.missingRoom, deploy?.wires, placeCriteria]);
+    if (decided.has(suggestion)) continue;
+    const changes = changesOf(spec, first.placeId);
     if (changes.length > 0)
       return {
         approver: ask.approver as MemberId,
@@ -66,6 +77,8 @@ export function changedAnswer(
           `An earlier approval ${changes.join(" and ")}. It no longer counts, so choose again.`,
         ),
       };
+    // A withdrawn approval allows nothing, so it does not take an older change back.
+    if (!spec.revoked) decided.add(suggestion);
   }
   return null;
 }
@@ -94,30 +107,43 @@ function changesOf({ deploy, answer }: AskSpec, placeId: CardId | null): string[
 }
 
 /**
- * Who answers a caller that already holds the access: an approver that its Wires name now, the earlier one first. null:
- * no person is left to answer.
+ * Who answers a caller that already holds the access: an approver that its Wires name now, the earlier one first. Only
+ * one with somebody who can approve the call at this moment, by the rule that judges the answer. null: nobody can.
  */
 export function approverAgain(
   graph: Graph,
   { memberId, passkey }: { readonly memberId: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
-  earlier: MemberId,
+  { earlier, machines }: { readonly earlier: MemberId; readonly machines: FirstDeploy["machines"] },
   now: number,
 ): MemberId | null {
   const leaves = callerLeaves(graph, memberId);
-  const named = requirements
-    .map((need) =>
-      effectiveAudience(graph, asTarget(need), now).grants.flatMap((grant) =>
-        grant.asks !== null && leaves.has(grant.leafId) && covers(grant, need, passkey) ? [grant.asks] : [],
+  const named = requirements.flatMap((need) =>
+    effectiveAudience(graph, asTarget(need), now).grants.flatMap((grant) =>
+      grant.asks !== null && leaves.has(grant.leafId) && covers(grant, need, passkey) ? [grant.asks] : [],
+    ),
+  );
+  const people = [...graph.members.values()].filter(
+    (member) =>
+      member.kind === "leaf" && member.id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(member.verifier),
+  );
+  const calls = machines ? machines.map((machine) => [...requirements, machine]) : [requirements];
+  const canApprove = (approverId: MemberId) =>
+    people.some((person) =>
+      calls.some(
+        (call) =>
+          evaluateAnswer(
+            graph,
+            {
+              approver: person.id,
+              passkey: person.kind === "leaf" && canUsePasskey(person.verifier),
+              ask: { caller: memberId, approverId, requirements: call },
+              grant: null,
+            },
+            now,
+          ).verdict === "run",
       ),
-    )
-    .filter((approvers) => approvers.length > 0);
-  const common = (named[0] ?? []).filter((id) => named.every((approvers) => approvers.includes(id)));
-  const order = common.includes(earlier) ? [earlier] : [...common, earlier];
-  const answers = (id: MemberId) =>
-    [...leavesOf(graph, id)].some((leaf) => {
-      const member = graph.members.get(leaf);
-      return member?.kind === "leaf" && !isRestrictedVerifier(member.verifier);
-    });
-  return order.find(answers) ?? null;
+    );
+  const order = named.includes(earlier) ? [earlier, ...named] : [...named, earlier];
+  return [...new Set(order)].find(canApprove) ?? null;
 }

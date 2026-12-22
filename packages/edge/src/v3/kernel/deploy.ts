@@ -1011,7 +1011,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               placeCriteria: runsOn === undefined ? {} : { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
-              first: { cardId, placeId: direct?.id ?? null },
+              first: {
+                cardId,
+                placeId: direct?.id ?? null,
+                machines: candidates.map((place) => placeNeed(place.id)),
+              },
               bind,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),

@@ -12,7 +12,6 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
-
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
@@ -59,11 +58,12 @@ async function asked(object: string, extra = {}) {
   expect(await appOf(object)).toBeNull();
   return answer.askId!;
 }
-const respond = (object: string, askId: string, extra = {}) =>
+/** For good while the request allows that, which gives the repo lasting access. A request that comes again is once. */
+const respond = async (object: string, askId: string, extra = {}) =>
   op(object, ana, "ask.answer", {
     askId,
     answer: "approve",
-    duration: "forever",
+    duration: (await askView(object, askId)).oneUse ? "once" : "forever",
     targetScope: "room",
     opScope: "level",
     ...extra,
@@ -81,7 +81,7 @@ async function askView(object: string, askId: string, who: object = ana) {
     }),
     testEnv,
   );
-  return (await response.json()) as { effects: string[] };
+  return (await response.json()) as { effects: string[]; oneUse: boolean };
 }
 /** Where the app runs and who has a Wire on it, or null while it does not exist. */
 const appOf = (object: string) =>
@@ -231,32 +231,123 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     expect((await askView(object, second, shop)).effects).toEqual([]);
   });
 
+  /** Who gets the request that a deploy makes now. */
+  async function approverOf(object: string) {
+    const askId = await asked(object);
+    return inDb(object, (sql) => sql.exec("SELECT approver FROM asks WHERE id = ?", askId).one()["approver"]);
+  }
+  const NOBODY = {
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("nobody can answer a new one") },
+  };
+
   it("goes to the approver that the repo has now, else to the earlier one, and says when nobody is left", async () => {
     const object = await seed();
     await approve(object, await asked(object), { wires: [] });
     await aDayLater(object);
-    const approver = async () => {
-      const askId = await asked(object);
-      return inDb(
-        object,
-        (sql) => sql.exec("SELECT approver FROM asks WHERE id = ?", askId).one()["approver"],
-      );
-    };
     await inDb(object, (sql) => {
       putWire(sql, wire("w-bob-runs", { targetId: "deployments", who: "bob" }));
       putWire(sql, wire("w-shop", { targetId: "deployments", who: SHOP, asks: "bob" }));
     });
-    expect(await approver()).toBe("bob");
+    expect(await approverOf(object)).toBe("bob");
     await inDb(object, (sql) => deleteWire(sql, "w-shop"));
-    expect(await approver()).toBe("approvers");
+    expect(await approverOf(object)).toBe("approvers");
     await inDb(object, (sql) => {
       sql.exec("DELETE FROM member_edges WHERE set_id = 'approvers'");
     });
-    expect(await deploy(object)).toMatchObject({
-      ok: false,
-      error: { code: "refused", message: expect.stringContaining("nobody can answer a new one") },
-    });
+    expect(await deploy(object)).toMatchObject(NOBODY);
     expect(await appOf(object)).toBeNull();
+  });
+
+  it("goes only to somebody who can approve it now", async () => {
+    const object = await seed();
+    await approve(object, await asked(object), { wires: [] });
+    await aDayLater(object);
+    expect(await approverOf(object)).toBe("approvers");
+    // bob is the owner now. ana still approves for the repo, but holds nothing that she could approve.
+    await inDb(object, (sql) => putWire(sql, wire("w-owner", { who: "bob" })));
+    expect(await deploy(object)).toMatchObject(NOBODY);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-shop-bob", { targetId: "deployments", who: SHOP, asks: "bob" })),
+    );
+    expect(await approverOf(object)).toBe("bob");
+    await inDb(object, (sql) => {
+      deleteWire(sql, "w-shop");
+      deleteWire(sql, "w-shop-bob");
+    });
+    expect(await deploy(object)).toMatchObject(NOBODY);
+    // A passkey may still be missing. The approver confirms with it on the page.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-ana-passkey", { targetId: "deployments", who: "ana", needsPasskey: true })),
+    );
+    expect(await approverOf(object)).toBe("approvers");
+  });
+
+  it("gives the repo no second access when it asks again", async () => {
+    const object = await seed();
+    await approve(object, await asked(object), { wires: [] });
+    await aDayLater(object);
+    const second = await asked(object);
+    const onRoom = () =>
+      inDb(object, (sql) =>
+        loadGraph(sql)
+          .wiresOn.get("room:deployments")!
+          .map((each) => each.id),
+      );
+    const before = await onRoom();
+    expect((await askView(object, second)).oneUse).toBe(true);
+    expect(await respond(object, second, { duration: "forever", wires: [] })).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("one-time approval") },
+    });
+    await approve(object, second, { duration: "once", wires: [] });
+    expect(await deploy(object)).toMatchObject({ ok: true, data: { created: true } });
+    expect(await onRoom()).toEqual(before);
+  });
+
+  describe("the newest approval of a suggestion decides", () => {
+    const release = (letter: string) => ({ releaseDigest: letter.repeat(64) });
+
+    it("deploys at once when the approver took the share back in", async () => {
+      const object = await seed();
+      await approve(object, await asked(object, release("a")), { wires: [] });
+      await approve(object, await asked(object, release("b")));
+      await aDayLater(object);
+      expect(await deploy(object, release("b"))).toMatchObject({ ok: true, data: { created: true } });
+      expect(await appOf(object)).toEqual(OPEN);
+    });
+
+    it("asks again when the approver only approved another suggestion since", async () => {
+      const object = await seed();
+      await approve(object, await asked(object), { wires: [] });
+      await approve(object, await asked(object, { suggest: { room: "Deployments" } }));
+      await aDayLater(object);
+      await asked(object);
+    });
+
+    it("goes by the time of the answer, not of the request", async () => {
+      const object = await seed();
+      const older = await asked(object, release("a"));
+      const newer = await asked(object, release("b"));
+      await approve(object, newer, { duration: "once" });
+      await scheduler.wait(5);
+      await approve(object, older, { duration: "once", wires: [] });
+      await allowRepo(object);
+      await asked(object, release("c"));
+    });
+
+    it("does not count an approval that was withdrawn", async () => {
+      const object = await seed();
+      await approve(object, await asked(object, release("a")), { duration: "once", wires: [] });
+      await scheduler.wait(5);
+      const second = await asked(object, release("b"));
+      await approve(object, second);
+      expect(await op(object, ana, "ask.answer", { askId: second, answer: "revoke" })).toMatchObject({
+        ok: true,
+      });
+      await allowRepo(object);
+      await asked(object, release("b"));
+    });
   });
 
   it("takes no answer after the repo lost its access, and asks anew once it may ask", async () => {
@@ -348,6 +439,24 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
         ok: true,
         data: { created: true, placeId: "m-b" },
       });
+    });
+
+    it("goes only to somebody who can approve one of the machines", async () => {
+      const object = await seedMachines(["m-a"]);
+      await approve(object, await asked(object, compose), { choice: "m-a", wires: [] });
+      await aDayLater(object);
+      await asked(object, compose);
+      // ana keeps the Room, and bob owns the machines.
+      await inDb(object, (sql) => {
+        putWire(sql, wire("w-owner", { who: "bob" }));
+        putWire(sql, wire("w-ana-room", { targetId: "deployments", who: "ana" }));
+      });
+      expect(await deploy(object, compose)).toMatchObject(NOBODY);
+      await inDb(object, (sql) =>
+        putWire(sql, wire("w-ana-m-b", { targetKind: "card", targetId: "m-b", who: "ana" })),
+      );
+      await approve(object, await asked(object, compose), { choice: "m-b", wires: [] });
+      expect(await deploy(object, compose)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
     });
 
     it("keeps the shares that the approver removed", async () => {

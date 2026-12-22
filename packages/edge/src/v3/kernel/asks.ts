@@ -251,6 +251,8 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      /** When an approval was given. Missing on one from before this field. */
+      at: Schema.optionalKey(Schema.Number),
       /** The login of a page's approver, since a day approval outlives the call. */
       login: Schema.optionalKey(Schema.String),
       passkey: Schema.optionalKey(Schema.Boolean),
