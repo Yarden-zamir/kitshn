@@ -10,8 +10,10 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { useState, type CSSProperties } from "react";
-import { AskDoes, AskSays, AskWho } from "../ask/AskParts.tsx";
-import { approveInput, defaultChoice } from "../ask/model.ts";
+import { ApprovalCard } from "../ask/ApprovalCard.tsx";
+import { sentenceOf } from "../ask/consequences.ts";
+import { Decision, Pill } from "../ask/Decision.tsx";
+import type { AskAnswer } from "../ask/model.ts";
 import { answerAsk, type AskSource } from "../ask/source.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -316,13 +318,10 @@ export interface PendingMoveDialogProps {
   readonly complete: boolean;
   readonly viewer: MemberId;
   readonly now: number;
-  readonly onApprove: (move: PendingMove) => Promise<void>;
-  readonly onDeny: (move: PendingMove) => Promise<void>;
+  readonly onAnswer: (move: PendingMove, input: AskAnswer) => Promise<void>;
   readonly onCancel: (move: PendingMove) => Promise<void>;
-  /** The map can answer Asks; else only Open in Inbox shows. */
+  /** The map can answer Asks; else the buttons stay off. */
   readonly canAnswer: boolean;
-  /** Opens the Inbox, with the scopes and durations of a full approval. */
-  readonly onOpenInbox: () => void;
   readonly onClose: () => void;
 }
 
@@ -370,94 +369,84 @@ export function PendingMoveDiff({
   );
 }
 
-/** The move of an Ask, with its matrix diff and the answer that the viewer can give. */
+/** The move of an Ask on the same decision screen as the Inbox, or your own move with its Cancel. */
 export function PendingMoveDialog(props: PendingMoveDialogProps) {
   const { move, graph, complete, now, onClose } = props;
   const [busy, setBusy] = useState(false);
   const { ask } = move;
-  const act = (action: (move: PendingMove) => Promise<void>) => async () => {
+  const act = async (action: () => Promise<void>) => {
     setBusy(true);
     try {
-      await action(move);
+      await action();
       onClose();
     } finally {
       setBusy(false);
     }
   };
-  // The raw window name (`once`, `1h`, `forever`): the strip labels of ask/model.ts stay in the /ask bundle.
-  const duration = defaultChoice(ask).duration;
+  const diff = <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />;
   return (
     <Dialog
       open
       onClose={onClose}
       heading="Pending move"
-      footer={
-        move.mine ? (
-          <>
-            <Button autoFocus onClick={onClose}>
-              Close
-            </Button>
-            <Button variant="danger" disabled={busy} onClick={() => void act(props.onCancel)()}>
-              Cancel request
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button autoFocus={!props.canAnswer} onClick={props.onOpenInbox}>
-              Open in Inbox
-            </Button>
-            {props.canAnswer && (
-              <>
-                <Button variant="danger" disabled={busy} onClick={() => void act(props.onDeny)()}>
-                  Deny
-                </Button>
-                <Button
-                  variant="primary"
-                  autoFocus
-                  disabled={busy}
-                  onClick={() => void act(props.onApprove)()}
-                >
-                  {`Approve · ${duration}${ask.needsPasskey ? " 🔑" : ""}`}
-                </Button>
-              </>
-            )}
-          </>
-        )
+      className="decision-dialog"
+      headerActions={
+        <Button size="sm" icon aria-label="Close" onClick={onClose}>
+          ✕
+        </Button>
       }
     >
-      <div className="pending-detail">
-        <AskDoes ask={ask}>
-          <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />
-        </AskDoes>
-        <AskSays ask={ask} />
-        <AskWho ask={ask} />
-        <p className="pending-status">
-          <span className={cx("tag", move.mine ? "info" : "accent")}>
-            {move.mine ? "Yours" : "To answer"}
-          </span>
-          <span>{whoLine(move)}</span>
-          <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
-        </p>
-        {move.mine && (
-          <p className="muted">
+      {move.mine ? (
+        <Decision
+          who={ask.caller}
+          title={sentenceOf(ask).text}
+          pills={
+            <>
+              <Pill icon="clock" tone="warning">
+                Waits for {ask.approver}
+              </Pill>
+              <Pill icon="clock">expires {endsIn(ask.expiresAt, now)}</Pill>
+            </>
+          }
+          counts={null}
+          actions={[
+            {
+              label: "Cancel request",
+              variant: "danger",
+              disabled: busy,
+              run: () => void act(() => props.onCancel(move)),
+            },
+          ]}
+        >
+          {diff}
+          <p className="decision-note">
             When {ask.approver} approves, move the {move.subject.kind === "folder" ? "Folder" : "card"} again:
             the approved move runs once.
           </p>
-        )}
-      </div>
+        </Decision>
+      ) : (
+        <ApprovalCard
+          ask={ask}
+          position={0}
+          total={1}
+          now={now}
+          busy={busy || !props.canAnswer}
+          extra={ask.decision.lines.length ? undefined : diff}
+          onAnswer={(input) => void act(() => props.onAnswer(move, input))}
+          onRevoke={() => {}}
+          onGo={() => {}}
+        />
+      )}
     </Dialog>
   );
 }
-
-/** The `ask.answer` input of the quick Approve: the window and scopes that the caller asked for. */
-export const quickApprove = (move: PendingMove) => approveInput(move.ask, defaultChoice(move.ask));
 
 /**
  * Approves or denies the Ask of `move` from the map, and returns the notice for people. Call it on the stack of the
  * click: an approval that needs a passkey opens the login popup at once when the page knows it is missing.
  */
-export async function answerMove(source: AskSource, move: PendingMove, approve: boolean): Promise<string> {
-  const input = approve ? quickApprove(move) : { askId: move.ask.id, answer: "deny" as const };
+export async function answerMove(source: AskSource, move: PendingMove, input: AskAnswer): Promise<string> {
+  const approve = input.answer === "approve";
   const passkey = approve && move.ask.needsPasskey;
   // Before the first `await`: the browser blocks a popup that opens later.
   const login = passkey ? (source.preparePasskey?.() ?? null) : null;

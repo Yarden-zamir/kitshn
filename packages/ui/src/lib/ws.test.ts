@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SETTLE_MS } from "./reload.ts";
+import { onPlanLimit } from "./op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "./ws.ts";
 
 class FakeSocket {
@@ -68,6 +69,34 @@ describe("connectLive", () => {
     vi.advanceTimersByTime(100);
     expect(sockets).toHaveLength(4);
     expect(statuses.slice(0, 3)).toEqual(["connecting", "open", "closed"]);
+  });
+
+  it("probes only one failed tab upgrade per outage and surfaces its reset", async () => {
+    vi.useFakeTimers();
+    const show = vi.fn();
+    const stop = onPlanLimit(show);
+    const fetcher = vi.fn(
+      async () =>
+        new Response(null, { status: 503, headers: { "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" } }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const socket = new FakeSocket();
+    const connection = connectLive({
+      url: liveUrl(window.location),
+      onMessage: () => {},
+      socket: () => socket as unknown as WebSocket,
+    });
+    try {
+      socket.onclose?.();
+      await vi.advanceTimersByTimeAsync(500);
+      socket.onclose?.();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(show).toHaveBeenCalledWith(Date.parse("2027-01-01T00:00:00.000Z"));
+    } finally {
+      connection.close();
+      stop();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("stops reconnecting after close", () => {

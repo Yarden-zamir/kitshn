@@ -1,6 +1,6 @@
 // The name and notes of a card in its panel, which `card.set_data` saves (control on the card). A viewer who may not
 // change them reads the notes only.
-import type { Card, Graph, MemberId } from "@kitshn/core/client";
+import { CARD_NAME_MAX, type Card, type Graph, type MemberId } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -12,8 +12,7 @@ import { kernelGate, type GateOptions } from "./impact.ts";
 import type { RoomsStore } from "./store.ts";
 import { useHold } from "../lib/reload.ts";
 
-/** The limits of `card.set_data` (`CardName` and `Notes` of the core ops). */
-const MAX_NAME = 120;
+/** The limit of `card.set_data` (`Notes` of the core ops). */
 const MAX_NOTES = 4000;
 
 export interface CardAboutProps {
@@ -79,7 +78,7 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
       <Field
         label="Name"
         value={name}
-        maxLength={MAX_NAME}
+        maxLength={CARD_NAME_MAX}
         error={nameError}
         onChange={({ target }) => setName(target.value === card.name ? null : target.value)}
       />

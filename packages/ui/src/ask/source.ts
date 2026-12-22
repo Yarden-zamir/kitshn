@@ -1,6 +1,7 @@
 // Where the Approval UI reads Asks and sends answers. `httpSource` talks to the Worker; demo.ts fakes it.
 import {
   higherLevel,
+  type AskDecision,
   type AskId,
   type CardId,
   type OpResult,
@@ -10,6 +11,7 @@ import {
 import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
 import { callOp, isPasskeyRefusal, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
+import { decisionOf } from "./consequences.ts";
 import {
   defaultChoice,
   type AskAnswer,
@@ -62,7 +64,7 @@ const SOMEONE = "an approver";
 
 type Review = KernelAsk & {
   readonly oneUse?: boolean;
-  readonly publicWire?: boolean;
+  readonly decision?: AskDecision;
   readonly newVersions?: boolean;
   readonly review?: string;
   readonly effects?: readonly string[];
@@ -104,6 +106,11 @@ export function toAskView(ask: Review): AskView {
   if (
     (ask.effects != null &&
       (!Array.isArray(ask.effects) || !ask.effects.every((line) => typeof line === "string"))) ||
+    (ask.decision != null &&
+      !(
+        Array.isArray(ask.decision.lines) &&
+        ask.decision.lines.every((line) => typeof line?.text === "string")
+      )) ||
     (ask.review != null && typeof ask.review !== "string") ||
     (ask.grants != null &&
       ![
@@ -127,9 +134,8 @@ export function toAskView(ask: Review): AskView {
   return {
     id: ask.id,
     ...(ask.oneUse && { oneUse: true }),
-    ...(ask.publicWire === true && { publicWire: true }),
     ...(ask.newVersions === true && { newVersions: true }),
-    ...(ask.effects && { effects: ask.effects }),
+    decision: decisionOf(ask),
     ...(ask.review && { review: ask.review }),
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),
     caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },

@@ -4,6 +4,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { RequestText, useRequestClock } from "./RequestPrompt.tsx";
 import { useHold } from "../lib/reload.ts";
+import { whenVisible } from "../lib/visible.ts";
 
 type Entry = { id: string; label: string; expiresAt: number };
 type List = {
@@ -129,15 +130,17 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
   }
   useEffect(() => {
     const load = () => void refresh();
-    const unsubscribe = subscribe?.(load);
+    const unseen = whenVisible(load);
+    const unsubscribe = subscribe?.(unseen.run);
     window.addEventListener("focus", load);
-    window.addEventListener("online", load);
+    window.addEventListener("online", unseen.run);
     load();
     return () => {
       generation.current++;
       unsubscribe?.();
+      unseen.cancel();
       window.removeEventListener("focus", load);
-      window.removeEventListener("online", load);
+      window.removeEventListener("online", unseen.run);
     };
   }, [scope, subscribe, snapshot]);
   async function start(item: Entry, grant: boolean) {

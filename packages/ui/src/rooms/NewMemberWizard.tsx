@@ -3,6 +3,7 @@
 // first Wires with a live matrix diff, and step 4 shows the invite of a device. `member.set` runs first, then the
 // Wires; the made Member stays locked, so a retry after a failed Wire never makes a second one.
 import {
+  EMAIL_PATTERN,
   EVERYONE_MEMBER_ID,
   LEVELS,
   PRIVATE_ROOM_ID,
@@ -46,7 +47,14 @@ import { canAssignMember, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, o
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
 import { reachedTargets, signInCandidates } from "./who-model.ts";
-import { AsksPicker, EXPIRY_PRESETS, OpsField, passkeyHelps } from "./WireEditor.tsx";
+import {
+  AsksPicker,
+  EXPIRY_OPTIONS,
+  EXPIRY_PRESETS,
+  LEVEL_OPTIONS,
+  OpsField,
+  passkeyHelps,
+} from "./WireEditor.tsx";
 import "./new-member-wizard.css";
 import { plural } from "../lib/format.ts";
 
@@ -169,9 +177,6 @@ const KIND_KEYS: Partial<Record<string, number>> = {
   ArrowUp: -2,
 };
 
-const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
-const EXPIRY_OPTIONS = EXPIRY_PRESETS.map(({ value, label }) => ({ value, label }));
-
 /** `Name` of the OpRegistry, and `DeviceName` of the device plugin. */
 const MAX_NAME = 80;
 const MAX_DEVICE_NAME = 60;
@@ -187,13 +192,7 @@ export const normalizeEmail = (text: string) => text.trim().toLowerCase();
 
 export function emailError(text: string): string | null {
   const email = text.trim();
-  if (email === "") return null;
-  if (email.length > MAX_EXTERNAL) return `At most ${MAX_EXTERNAL} characters.`;
-  const at = email.split("@");
-  const [local, domain] = at;
-  if (at.length !== 2 || !local || !domain || !domain.includes(".") || /\s/.test(email))
-    return "An email looks like alex@example.com.";
-  return null;
+  return email === "" || EMAIL_PATTERN.test(email) ? null : "An email looks like alex@example.com.";
 }
 
 /** The leaf of another Member with the same identity (case-insensitive), which `member.set` refuses. */

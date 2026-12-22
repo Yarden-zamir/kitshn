@@ -1,0 +1,58 @@
+# Turn on combined approvals
+
+With combined approvals on, a share can need several approvals, a recent passkey check, or both. People can also approve from a device that they trust. This is off until an owner turns it on.
+
+## Before you start
+
+- Update kitshn and connect your machines, so that they run the current daemon.
+- Resume kitshn if it is paused.
+- Decide whether you may need an older release. After the first start, this kitshn cannot go back to a release from before combined approvals. You can still turn the feature off.
+
+## Turn it on
+
+1. Open **Settings → Combined approvals & trusted devices** on the map as an owner.
+2. Fix anything that the section lists, then select **Check again**.
+3. Select **Turn on…**, confirm, and use your passkey.
+4. Wait about two minutes. Your machines switch to the new rules first. You can cancel until then.
+5. When the section says that it is on, select **Access rules changed** at the bottom of the page. This reloads the tab. Other open tabs show the same button. They never reload by themselves after this change, so you can finish what you are writing first.
+
+If a machine is offline when you start, kitshn asks before it continues. That machine may keep its current rules until it reconnects. A machine that goes offline while you wait does not stop the start, because its old rules end within the two minutes. A machine that connects with an older daemon gets no rules until you update it.
+
+If a check fails while you wait, kitshn stops the start and leaves everything as it was. The History names the reason.
+
+To check it, share something with two approvals. The recipient's request should stay open until both people approve.
+
+## Turn it off
+
+Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Shares that only combined approvals can enforce give no access until you turn it on again. The section shows how many there are. Other shares keep working.
+
+## If passkey confirmation stops working
+
+After the first start, kitshn checks each passkey login more strictly, even while the feature is off. The login must be from the last ten minutes, and the passkey app in Cloudflare Access must have the settings that kitshn gave it.
+
+- If someone changed that app, run the kitshn installer again to repair it.
+- If kitshn cannot reach Cloudflare, try again in a minute.
+
+You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one.
+
+A share that asks for a recent passkey also limits how long an approval waits. Ten minutes after the passkey login of the person who asked or approved, that login no longer counts. Send the request again to renew it. An approval that you give for a longer time does not depend on that login afterwards.
+
+## Remove a person or device
+
+kitshn refuses to remove a person or device while a share needs their approval. The same applies when too few people would remain to give every approval, also after you edit a group. Change the approvers of that share first. You can always remove someone who only receives the share.
+
+If you delete a Room, a Card or a person that has access through combined approvals, Undo brings the share back with all its approvals. It refuses if an approver is gone or too few people remain to give every approval. The same applies to a Card that you move to Private, which loses its own shares.
+
+History shows each change under Share with the access before and after it. You cannot undo such a change. Undo of an older change refuses when somebody changed or removed the same share later.
+
+## Use the CLI
+
+Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.
+
+```sh
+kitshn op identity.status
+kitshn op identity.set '{"enabled":true}'
+kitshn op identity.set '{"enabled":false}'
+```
+
+To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. A machine that drops later needs its own consent. After a start, read `identity.status` until `state` is `on`.

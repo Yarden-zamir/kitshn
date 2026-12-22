@@ -212,7 +212,7 @@ export function IdentitySettings({
                 {inherited.length} visible {inherited.length === 1 ? "Wire follows" : "Wires follow"} this
                 default. Overrides stay unchanged. Review any loss of access before saving.
               </p>
-              {!identity.partial ? (
+              {identity.signedChecks === false && !providers.length ? null : !identity.partial ? (
                 <>
                   <h3>Signed checks</h3>
                   <p>

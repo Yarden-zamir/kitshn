@@ -17,7 +17,7 @@ import {
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
-import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
+import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -42,7 +42,7 @@ import {
   type ReviewedWire,
   type RoomsSource,
 } from "./source.ts";
-import { ASK_HOLD_MS, holdPage, holdWhile, loginExpired, loginWorks } from "../lib/reload.ts";
+import { ASK_HOLD_MS, holdPage, holdWhile, loginExpired, loginWorks, reloadView } from "../lib/reload.ts";
 import { whenVisible, type VisibleWork } from "../lib/visible.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
@@ -384,16 +384,19 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (result.status === "stale") return;
     if (result.status === "error") {
       const { error } = result;
+      if (error instanceof PlanLimitError) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
+      // The reload prompt already says why, and another try cannot work.
+      const told = reloadView().reason === "rules";
       if (!initial) {
         if (error instanceof KernelReadError && error.status === 401) return "login" as const;
-        setNotice("Could not refresh the agent status. Try again when the map reconnects.");
+        if (!told) setNotice("Could not refresh the agent status. Try again when the map reconnects.");
         return;
       }
       if (auth && mounted.current) loginExpired(blank);
       setLoad({ status: "failed", message: auth ? MAP_SESSION_EXPIRED : message(error), auth });
-      if (!blank && !auth) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
+      if (!blank && !auth && !told) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
       return;
     }
     loginWorks();

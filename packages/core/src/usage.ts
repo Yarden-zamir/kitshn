@@ -90,6 +90,48 @@ export interface UsageQuotaView {
   readonly daily: boolean;
 }
 
+export const USAGE_CALLERS = {
+  browser: "Browser tabs",
+  cli: "CLI and agents",
+  machine: "Machines",
+  visitor: "Site visitors",
+  alarm: "kitshn",
+} as const;
+export type UsageCaller = keyof typeof USAGE_CALLERS;
+
+const activities: Readonly<Record<string, string>> = {
+  "stores.check": "check environments",
+  "stores.checks": "read environment checks",
+  "state.read": "load the map",
+  "state.access": "check access",
+  "release.upload": "upload releases",
+  "release.inspect": "inspect releases",
+  "ask.read": "read an approval request",
+  "asks.pending": "list pending approvals",
+  "asks.mine": "list my requests",
+  asks: "read an approval request",
+  "device.machines": "list machines",
+  "ws.message": "send updates",
+  ws: "connect to the map",
+  connect: "connect to kitshn",
+  content: "open files and sites",
+  "content.auth": "check site access",
+  activeSite: "use active sites",
+  alarm: "run maintenance",
+  "alarm.usage": "check usage",
+  "alarm.start": "start the control plane",
+  "usage.read": "check usage",
+  "diagnostics.read": "inspect health",
+};
+
+/** Labels are presentation only. The stored key never contains a caller identity. */
+export function causeLabel(id: string): string {
+  const [caller, op] = id.split(":");
+  if (!caller || !op || !Object.hasOwn(USAGE_CALLERS, caller)) return "Other activity";
+  const activity = Object.hasOwn(activities, op) ? activities[op] : op.replace(/[._-]/g, " ");
+  return USAGE_CALLERS[caller as UsageCaller] + ": " + activity;
+}
+
 /** The read of `GET /api/usage`. */
 export interface UsageSummary {
   readonly day: string;
@@ -108,6 +150,8 @@ export interface UsageSummary {
   /** The busiest cards and operations today, by Durable Object requests then rows read. */
   readonly cards: readonly UsageRow[];
   readonly ops: readonly UsageRow[];
+  /** Top five caller and operation pairs by largest share of a daily quota, counted locally. */
+  readonly causes: readonly UsageRow[];
 }
 
 export type UsageTotals = Partial<Record<UsageMetric, number>>;
@@ -276,3 +320,38 @@ export function anomaliesToNotify(
   for (const anomaly of notify) kept[anomaly.id] = now;
   return { notify, cooldowns: kept };
 }
+
+/** Machine-readable even on a failed WebSocket upgrade probe. Forwarders may only retain the JSON body. */
+export const PLAN_LIMIT_CLOSE = 4429;
+export const PLAN_RESET_HEADER = "x-kitshn-plan-reset";
+export function planReset(response: Response, body?: unknown): number | null {
+  if (response.status !== 503) return null;
+  const stamp =
+    response.headers.get(PLAN_RESET_HEADER) ??
+    (typeof body === "object" &&
+    body !== null &&
+    "code" in body &&
+    body.code === "daily-limit" &&
+    "resetAt" in body &&
+    typeof body.resetAt === "string"
+      ? body.resetAt
+      : null);
+  return parseReset(stamp);
+}
+
+export function parseReset(stamp: string | null): number | null {
+  if (!stamp || !/^\d{4}-\d\d-\d\dT00:00:00\.000Z$/.test(stamp)) return null;
+  const reset = Date.parse(stamp);
+  return Number.isFinite(reset) && new Date(reset).toISOString() === stamp ? reset : null;
+}
+
+export const resetTime = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+export const planMessage = (at: number) =>
+  `Cloudflare's daily free-plan limit was reached. The limit resets at ${resetTime(at)}.`;

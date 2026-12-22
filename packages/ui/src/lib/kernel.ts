@@ -1,6 +1,6 @@
 // The JSON reads of the KitshnV3 Durable Object (packages/edge/src/v3/kernel/do.ts) and their decoders. The
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
-import { identityEnabled } from "./identity-enabled.ts";
+import { identityEnabled, noteServerIdentity } from "./identity-enabled.ts";
 import {
   LEVELS,
   STANDARD_VERIFIERS,
@@ -23,7 +23,7 @@ import {
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
 import { DURATION_ORDER, type DeployPart } from "../ask/model.ts";
-import { isRedirectResponse } from "./op.ts";
+import { checkPlan, isRedirectResponse } from "./op.ts";
 
 /** The `ui_layout` scope of the Rooms map. */
 export const LAYOUT_SCOPE = "map";
@@ -36,6 +36,8 @@ export interface SiteReleaseStatus {
 
 export interface KernelState {
   readonly siteStorageBound?: boolean;
+  /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
+  readonly canSwitchIdentity?: boolean;
   readonly reservedSites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
@@ -161,9 +163,11 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
     redirect: "manual",
     headers,
   });
+  checkPlan(response);
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }
+  noteServerIdentity(response.headers.get("Kitshn-Identity"));
   if (!response.ok) throw new KernelReadError(path, response.status);
   return response.json();
 }

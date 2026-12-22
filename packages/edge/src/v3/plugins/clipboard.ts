@@ -3,7 +3,16 @@
 // so a restart of the object drops every slot. Without a card the slot is the caller's own: every leaf of one identity
 // shares it, and no other Member reaches it. With a `place` card the slot belongs to that machine, and the one rule
 // checks `use` on the card with the op name, so a Wire with `ops`, `asks` or `needsPasskey` gates it.
-import { EVERYONE_MEMBER_ID, cardTarget, isMachineCard, type CardId, type MemberId } from "@kitshn/core";
+import {
+  EVERYONE_MEMBER_ID,
+  cardTarget,
+  isMachineCard,
+  type CardId,
+  type MemberId,
+  BY_CALL,
+  READS,
+  lost,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
 
@@ -137,6 +146,7 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
           text: "write to the clipboard[ of {card}][, burnt on its first read{once}]",
           secret: ["text"],
         },
+        after: BY_CALL,
         async run(context, input) {
           const { key, slot } = slotOf(context.caller, input);
           const bytes = utf8Bytes(input.text);
@@ -177,6 +187,7 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
         requires: clipboardNeeds,
         ownSlotOnly,
         ask: { text: "read the clipboard[ of {card}][ and clear it{clear}]" },
+        after: ({ clear }) => (clear === true ? lost("The clipboard is empty after this read.") : READS),
         async run(context, input) {
           const { key } = slotOf(context.caller, input);
           const slot = store.get(key, context.now);
@@ -197,6 +208,7 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
         // Deleting text only takes it away, so it also runs during a Pause (K-1504).
         lowersAccess: true,
         ask: { text: "clear the clipboard[ of {card}]" },
+        after: lost("The text on the clipboard goes for good."),
         async run(context, input) {
           const { key } = slotOf(context.caller, input);
           return { ok: true as const, cleared: store.delete(key, context.now) };

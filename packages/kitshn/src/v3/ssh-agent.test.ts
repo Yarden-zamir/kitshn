@@ -96,11 +96,6 @@ function io(extra: Partial<CliIo> = {}): CliIo {
   };
 }
 
-async function until(check: () => boolean) {
-  for (let n = 0; n < 200 && !check(); n++) await new Promise((done) => setTimeout(done, 10));
-  expect(check()).toBe(true);
-}
-
 /** Sends one message to the agent at `path` and answers its reply. */
 function request(path: string, message: Uint8Array): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
@@ -118,12 +113,21 @@ function request(path: string, message: Uint8Array): Promise<Uint8Array> {
   });
 }
 
-/** Starts `kitshn ssh-agent --target home --socket <path>` and waits until it listens. */
+/** Starts `kitshn ssh-agent --target home --socket <path>` and waits until it says that it listens. */
 async function agent(answer: (call: Recorded) => Reply, flags: readonly string[] = []) {
   server = await fakeKitshn(answer);
   const path = join(dir, "s", "agent.sock");
-  const exit = runCli(["ssh-agent", "--target", "home", "--socket", path, ...flags], io());
-  await until(() => existsSync(path));
+  let listens = () => {};
+  const ready = new Promise<void>((done) => (listens = done));
+  const err = (line: string) => {
+    lines.push(line);
+    if (line.includes(`listens on ${path}`)) listens();
+  };
+  const exit = runCli(["ssh-agent", "--target", "home", "--socket", path, ...flags], io({ err }));
+  await Promise.race([
+    ready,
+    exit.then((code) => Promise.reject(new Error(`The agent ended with ${code}: ${lines.join(" ")}`))),
+  ]);
   return { path, exit };
 }
 

@@ -1,8 +1,17 @@
 // The `?demo=1` fixture: a queue of Asks, the pending moves of the demo map and a fake Worker, so the route runs
 // with no backend.
-import type { AskId, CardId, MemberId, RoomId, WireId } from "@kitshn/core/client";
+import {
+  line,
+  type AskDecision,
+  type AskId,
+  type CardId,
+  type MemberId,
+  type RoomId,
+  type WireId,
+} from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
+import { demoKindAsks } from "./demo-kinds.ts";
 import { answerDemoAsk, readDemoQueue, unanswered } from "./demo-queue.ts";
 import type { AskSource } from "./source.ts";
 
@@ -10,6 +19,14 @@ import type { AskSource } from "./source.ts";
 export const DEMO_VIEWER = "you" as MemberId;
 const MINUTE = 60_000;
 const LATENCY_MS = 350;
+
+/** The decision of an op whose effects are all in its text. */
+export const says = (undo: AskDecision["undo"]): AskDecision => ({
+  headline: null,
+  lines: [],
+  undo,
+  access: "none",
+});
 
 export function demoAsks(now: number): AskView[] {
   return [
@@ -23,6 +40,7 @@ export function demoAsks(now: number): AskView[] {
       level: "use",
       command: "compose.deploy riffle\n  image: ghcr.io/example/riffle:sha-4f2c1d9\n  env:   +FEED_LIMIT=200",
       intent: "Ship the feed limit fix that the tests passed on.",
+      decision: says("call"),
       requested: "once",
       needsPasskey: false,
       expiresAt: now + 30 * MINUTE,
@@ -67,6 +85,7 @@ export function demoAsks(now: number): AskView[] {
       level: "control",
       command: "run docker builder prune --force in /srv on studio",
       intent: "Disk is at 94%. Free the build cache.",
+      decision: says({ lost: "Undo cannot take back what a command did." }),
       requested: "1h",
       needsPasskey: true,
       expiresAt: now + 12 * MINUTE,
@@ -85,12 +104,17 @@ export function demoAsks(now: number): AskView[] {
       op: "card.create",
       level: "control",
       command: 'publish the page "Trek report" at https://trek-report.example.com',
-      effects: [
-        'New page "Trek report" in Sites.',
-        "Address: https://trek-report.example.com",
-        "Who can open it: dana@example.com, sam@example.com.",
-        "3 files: index.html, map.svg, style.css. Digest 4f1c09a7d2be6835.",
-      ],
+      decision: {
+        headline: 'New page "Trek report" in Sites.',
+        lines: [
+          'New page "Trek report" in Sites.',
+          "Address: https://trek-report.example.com",
+          "Who can open it: dana@example.com, sam@example.com.",
+          "3 files: index.html, map.svg, style.css. Digest 4f1c09a7d2be6835.",
+        ].map(line.change),
+        undo: "history",
+        access: "forever",
+      },
       newVersions: true,
       intent: "The report that you asked for.",
       requested: "once",
@@ -111,6 +135,7 @@ export function demoAsks(now: number): AskView[] {
       op: "secrets.set",
       level: "control",
       command: "secrets.set trek-secrets MAP_TOKEN=•••• (sealed)",
+      decision: says({ lost: "A value that this replaces goes for good." }),
       intent: null,
       requested: "24h",
       needsPasskey: false,
@@ -137,10 +162,11 @@ function moveAsk(
   approver: string,
   cardRef: { readonly id: string; readonly name: string },
   from: { readonly id: string; readonly name: string },
-  toRoomId: string,
+  to: { readonly id: string; readonly name: string },
   intent: string | null,
   expiresAt: number,
 ): AskView {
+  const headline = `Move ${cardRef.name} → ${JSON.stringify(to.name).replace(/^"(\w+)"$/, "$1")}`;
   return {
     id: id as AskId,
     caller,
@@ -148,9 +174,9 @@ function moveAsk(
     card: { id: cardRef.id as CardId, name: cardRef.name },
     room: { id: from.id as RoomId, name: from.name },
     op: "card.move",
-    effects: [`${from.name} → ${toRoomId}`],
+    decision: { headline, lines: [line.change(headline)], undo: "history", access: "none" },
     level: "control",
-    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId })}`,
+    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId: to.id })}`,
     intent,
     requested: "once",
     needsPasskey: false,
@@ -173,7 +199,7 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
         "you",
         { id: "docs", name: "docs" },
         { id: "sites", name: "Sites" },
-        "home-lab",
+        { id: "home-lab", name: "Home lab" },
         "Serve the docs next to riffle on the home lab.",
         now + 40 * MINUTE,
       ),
@@ -185,7 +211,7 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
         "dana",
         { id: "minecraft", name: "minecraft" },
         { id: "games", name: "Games" },
-        "sites",
+        { id: "sites", name: "Sites" },
         null,
         now + 55 * MINUTE,
       ),
@@ -196,7 +222,7 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
           "dana",
           { id: "previews", name: "Previews" },
           { id: "sites", name: "Sites" },
-          "games",
+          { id: "games", name: "Games" },
           null,
           now + 50 * MINUTE,
         ),
@@ -227,6 +253,7 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
           ...demoAsks(now),
           ...(moves ? demoMoveAsks(now).toAnswer : []),
           ...demoDeployAsks(now),
+          ...demoKindAsks(now),
           ...queue.made,
         ],
         queue,

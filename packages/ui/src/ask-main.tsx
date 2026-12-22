@@ -1,7 +1,8 @@
 // The standalone /ask/<askId> entry. It never imports the main app or the map (bundle-guard.ts checks it).
 import type { AskId } from "@kitshn/core/client";
-import { StrictMode, Suspense, lazy } from "react";
+import { Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
+import { PlanBoundary } from "./lib/PlanBoundary.tsx";
 import { AskApp } from "./ask/AskApp.tsx";
 import { httpSource, type AskSource } from "./ask/source.ts";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
@@ -18,36 +19,34 @@ const fromPath = window.location.pathname.split("/")[2];
 
 const DeployAsk = lazy(() => import("./ask/DeployAsk.tsx"));
 const MobileInbox = lazy(() => import("./ask/WebInbox.tsx"));
+const RequestInbox = lazy(async () => ({ default: (await import("./ask/RequestInbox.tsx")).RequestInbox }));
 
 const start = async () => {
   if (fromPath?.startsWith("client-")) {
     const id = /^\/ask\/client-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(location.pathname)?.[1];
     const ClientConsent = lazy(() => import("./ask/ClientConsent.tsx"));
     createRoot(root).render(
-      <StrictMode>
+      <PlanBoundary>
         <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
           <ReloadPrompt />
           {id ? <ClientConsent connectionId={id} /> : <p className="ask-note">Invalid app access link.</p>}
         </Suspense>
-      </StrictMode>,
+      </PlanBoundary>,
     );
     return;
   }
   const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;
+  const requests = demo ? (await import("./ask/demo-requests.ts")).demoRequests() : null;
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
   createRoot(root).render(
-    <StrictMode>
+    <PlanBoundary>
       <ReloadPrompt />
       {askId === null ? (
         <p className="ask-note">This link has no ask.</p>
       ) : new URLSearchParams(location.search).get("request") === "1" ? (
         <main className="ask">
           <Suspense fallback={<p className="ask-note">Loading request…</p>}>
-            {!demo ? (
-              <MobileInbox opened={askId} />
-            ) : (
-              <p className="ask-note">Request review is unavailable on this installation.</p>
-            )}
+            {requests ? <RequestInbox source={requests} opened={askId} /> : <MobileInbox opened={askId} />}
           </Suspense>
         </main>
       ) : (
@@ -55,13 +54,13 @@ const start = async () => {
           askId={askId}
           source={source}
           deployOf={(props) => (
-            <Suspense fallback={<div className="ask-body">{props.intro}</div>}>
+            <Suspense fallback={props.screen({ approve: "Approve", onApprove: null })}>
               <DeployAsk {...props} />
             </Suspense>
           )}
         />
       )}
-    </StrictMode>,
+    </PlanBoundary>,
   );
 };
 void start();

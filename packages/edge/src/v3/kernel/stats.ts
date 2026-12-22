@@ -34,6 +34,7 @@ import {
   isPlaceCard,
   workloadDriver,
   machinePlace,
+  READS,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -135,7 +136,14 @@ export async function runStats(
   const card = statsCard(graph, input.cardId);
   // A read runs during a Pause too, and writes nothing unless an approval of an Ask is used.
   const paused = pauseModeOf(sql) !== "off";
-  const gated = gate(storage, graph, caller, { op: name, text, hash, requirements }, paused, now);
+  const gated = gate(
+    storage,
+    graph,
+    caller,
+    { op: name, text, hash, requirements, after: READS },
+    paused,
+    now,
+  );
   if (gated.kind === "ask") return gated.outcome;
   const placeId = statsPlace(name, card);
   if (gated.approval !== null) {

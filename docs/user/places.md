@@ -59,7 +59,7 @@ A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` 
 
 1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
 2. Merge the change. The deploy of a GitHub Actions run of the repo moves the card: a local deploy cannot find the card of an app without `card`, so it cannot move one. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
-3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
+3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. If a long list of deletions does not fit, read it to the end to turn on **Approve**. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
 
 After approval, kitshn reruns the workflow. The card keeps its id, Room, Wires, links and keys.
 

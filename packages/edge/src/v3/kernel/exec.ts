@@ -13,6 +13,7 @@ import {
   workloadDriver,
   WAIT_OUTPUT_MAX_BYTES,
   WAIT_TIMEOUT_MS,
+  actionAfter,
   actionAsk,
   actionOp,
   actionOpInput,
@@ -39,6 +40,7 @@ import {
   type Requirement,
   machinePlace,
   PLACE_EDGE_ID,
+  afterOf,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -482,6 +484,7 @@ export async function runExec(
         text: plan.text,
         hash,
         requirements: plan.requirements,
+        after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
         ...(run === undefined ? {} : { run }),
       },
       paused,

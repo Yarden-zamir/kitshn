@@ -8,6 +8,7 @@ import {
   effectiveAudience,
   evaluateAnswer,
   isFullGrant,
+  line,
   roomTarget,
   showValue,
   type AskId,
@@ -21,8 +22,8 @@ import {
 } from "@kitshn/core";
 import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
-import { decodeSpec, type AskSpec } from "./asks.ts";
-import { nameOf } from "./graph.ts";
+import { decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
+import { graphForProof, nameOf } from "./graph.ts";
 import { askableVerdict } from "./op.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -103,11 +104,13 @@ export function pageAsk(
   caller: MemberId,
   page: PageRequest,
   now: number,
-): { readonly publish: NonNullable<AskSpec["publish"]>; readonly effects: string[] } {
-  const viewers = viewersOf(graph, page.cardId ? cardTarget(page.cardId) : roomTarget(page.roomId), now);
+): Proposal & { readonly publish: NonNullable<AskSpec["publish"]> } {
+  const target = page.cardId ? cardTarget(page.cardId) : roomTarget(page.roomId);
+  const viewers = viewersOf(graph, target, now);
   const added = page.live?.publish ? newViewers(page.live, viewers) : [];
   const digest = createHash("sha256").update(canonicalJson(page.files)).digest("hex");
   const room = showValue(graph.rooms.get(page.roomId)?.name ?? page.roomId);
+  const headline = `${page.cardId ? "New files for the page" : "New page"} ${showValue(page.name)} in ${room}.`;
   return {
     publish: {
       cardId: page.cardId,
@@ -116,20 +119,31 @@ export function pageAsk(
       addresses: page.addresses,
       viewers: [...viewers.keys()].sort(),
     },
-    effects: [
-      `${page.cardId ? "New files for the page" : "New page"} ${showValue(page.name)} in ${room}.`,
-      page.addresses.length ? `Address: ${page.addresses.join(", ")}` : "The page has no address.",
+    headline,
+    lines: [
+      line.change(headline),
+      line.change(
+        page.addresses.length ? `Address: ${page.addresses.join(", ")}` : "The page has no address.",
+      ),
       [...viewers.values()].includes(EVERYONE_MEMBER_ID)
-        ? "Anyone on the internet can open it."
-        : viewers.size
-          ? `Who can open it: ${namesOf(graph, viewers.values())}.`
-          : "Nobody can open it yet.",
-      ...(added.length ? [`New since the live version was approved: ${namesOf(graph, added)}.`] : []),
-      `${page.files.length} ${page.files.length === 1 ? "file" : "files"}: ${listed(
-        page.files.map((file) => showValue(file.path)),
-        20,
-      )}. Digest ${digest.slice(0, 16)}.`,
+        ? line.open("Anyone on the internet can open it.")
+        : line.change(
+            viewers.size
+              ? `Who can open it: ${namesOf(graph, viewers.values())}.`
+              : "Nobody can open it yet.",
+          ),
+      ...(added.length
+        ? [line.change(`New since the live version was approved: ${namesOf(graph, added)}.`)]
+        : []),
+      line.change(
+        `${page.files.length} ${page.files.length === 1 ? "file" : "files"}: ${listed(
+          page.files.map((file) => showValue(file.path)),
+          20,
+        )}. Digest ${digest.slice(0, 16)}.`,
+      ),
     ],
+    // New files give nobody access. A new page opens to everybody who can open its Room.
+    gained: page.cardId ? [] : effectiveAudience(graph, target, now).grants.filter(isFullGrant),
   };
 }
 
@@ -159,7 +173,8 @@ const approvalsOf = (sql: SqlStorage, caller: MemberId, cardId: CardId) =>
 /**
  * The approval that covers this release: the one of the page itself for its first files, or a day approval for new
  * versions. The caller must still ask the same approver, and the approver must still hold everything. A staged release
- * names its approval in `consentId`, so its uploads read that one row.
+ * names its approval in `consentId`, so its uploads read that one row. As in `reusable`, a day approval and a release
+ * that already runs on its approval do not lapse with the approver's passkey login. A one-time approval does.
  */
 export function pageConsent(
   sql: SqlStorage,
@@ -194,6 +209,10 @@ export function pageConsent(
     const first = spec.op === "card.create" && publish.requestId === release.requestId && ask.expiresAt > now;
     const day = answer.until !== undefined && now < answer.until;
     const by = answer.by as MemberId;
+    const answerGraph =
+      answer.passkey === true && !day && !release.consentId
+        ? graphForProof(graph, answer.passkeyAt ?? 0, now)
+        : graph;
     return (
       (first || day) &&
       publish.publisher === loginOfMember(graph, caller.memberId) &&
@@ -202,7 +221,7 @@ export function pageConsent(
       !newViewers(spec, viewers).length &&
       verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)) &&
       evaluateAnswer(
-        graph,
+        answerGraph,
         {
           approver: by,
           passkey: answer.passkey === true,

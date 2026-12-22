@@ -18,11 +18,12 @@ import {
   type MemberId,
   type SetMember,
   machinePlace,
+  lost,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
-import { Writer } from "./changes.ts";
+import { approvedWires, lostApprovals, Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, loadGraph, madeByInvite, serviceTokenIdOf } from "./graph.ts";
@@ -211,6 +212,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         }),
         level: "control",
         requires: onTopRoom,
+        after: { undo: "call", access: { ms: 365 * 24 * 60 * 60_000 } },
         async run(context, input) {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
@@ -253,6 +255,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         level: "control",
         requires: onTopRoom,
         lowersAccess: true,
+        after: lost("The token stops for good. The device must pair again."),
         async run(context, input) {
           const graph = loadGraph(sql);
           const leafId = input.memberId as MemberId;
@@ -260,7 +263,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (leaf === undefined) throw new PluginError("not-found", `No member ${input.memberId}.`);
           if (leaf.kind !== "leaf" || leaf.verifier !== "token")
             throw new PluginError("invalid", `Member ${input.memberId} is no token.`);
-          const approves = [...graph.wires.values()].filter((wire) => wire.asks === leafId);
+          const approves = approvedWires(sql, graph).filter((wire) => wire.approvers.includes(leafId));
           if (approves.length > 0)
             throw new PluginError(
               "invalid",
@@ -275,7 +278,6 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           // token that the revoke deletes, so the restored Member names no token and reaches nothing through Access.
           const changeId = storage.transactionSync(() => {
             const writer = new Writer(sql);
-            for (const wire of graph.wires.values()) if (wire.who === leafId) writer.wire(wire.id, null);
             for (const holder of graph.members.values()) {
               const children = childrenOf(holder);
               if (!children.includes(leafId)) continue;
@@ -287,6 +289,12 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               });
             }
             writer.member(leafId, null);
+            const lost = lostApprovals(sql, graph, loadGraph(sql), context.now);
+            if (lost.length > 0)
+              throw new PluginError(
+                "invalid",
+                `Without ${leaf.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
+              );
             if (deletes) forgetServiceToken(writer, leafId);
             return commit(
               sql,

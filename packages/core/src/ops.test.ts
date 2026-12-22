@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
-import { CARD_ICON_SYMBOLS, CARD_ICON_COLORS } from "./card.ts";
+import { CARD_ICON_SYMBOLS, CARD_ICON_COLORS, CARD_NAME_MAX } from "./card.ts";
 import { renderAsk } from "./ask.ts";
 import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
 import {
@@ -190,6 +190,12 @@ describe("OpRegistry", () => {
       "symbol:" + "a".repeat(33) + ":blue",
     ])
       expect(() => decode(icon)).toThrow();
+  });
+
+  it("takes a card name up to the limit that the forms use", () => {
+    const named = (length: number) => ({ ...samples["card.create"], name: "x".repeat(length) });
+    expect(decodeOpInput("card.create", named(CARD_NAME_MAX))).toEqual(named(CARD_NAME_MAX));
+    expect(() => decodeOpInput("card.create", named(CARD_NAME_MAX + 1))).toThrow();
   });
 
   it("rejects input that breaks a schema", () => {

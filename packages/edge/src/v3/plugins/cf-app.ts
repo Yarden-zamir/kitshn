@@ -8,6 +8,9 @@ import {
   previewOf,
   workerScriptProblem,
   workloadDriver,
+  BY_CALL,
+  READS,
+  lost,
 } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
 import type { AppAccess } from "@kitshn/core/machine";
@@ -331,6 +334,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         output: Schema.Struct({ created: Schema.Array(Schema.String) }),
         ...onCard("control"),
+        after: BY_CALL,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
           if (input.kv.length === 0) return { created: [] };
@@ -361,6 +365,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           uploadUrl: Schema.String,
         }),
         ...onCard("control"),
+        after: BY_CALL,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
           const manifest = parseManifest(input.manifest);
@@ -395,6 +400,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ jwt: Schema.NullOr(Schema.String) }),
         ...onCard("control"),
         body: "bytes",
+        after: BY_CALL,
         async run(context, input) {
           scriptOf(input.cardId);
           if (context.body === null)
@@ -424,6 +430,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ script: Script, observedVersion: Schema.optionalKey(Schema.String) }),
         ...onCard("control"),
         job: "deploy",
+        after: BY_CALL,
         async run(context, input) {
           const current = scriptOf(input.cardId);
           const { script } = current;
@@ -534,6 +541,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("control"),
         job: "teardown",
         lowersAccess: true,
+        after: lost("The Worker script and its KV namespaces go for good."),
         async run(_context, input) {
           await retireWorker(
             config.api,
@@ -556,6 +564,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         output: LogAnswerSchema,
         ...onCard("use"),
+        after: READS,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
           return searchWorker(config.api.call, config.accountId, script, input);
@@ -572,6 +581,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("use"),
         // The CLI sends a Session key to every live-logs op (`compose.logs_live` answers a Pass); this one ignores it.
         unbound: ["key"],
+        after: READS,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
           const { id, url } = await startWorkerTail(config.api.call, config.accountId, script);

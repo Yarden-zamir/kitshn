@@ -17,6 +17,12 @@ kitshn login
 
 `kitshn skill show` prints the short agent guide. Add a task name, for example `kitshn skill show machines`. These public reads need no login. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
 
+### Check the free plan
+
+If you control the top Room, open **Health → Free plan usage** or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. Local estimates can miss calls before hibernation. Account totals can include other services.
+
+If the service reports a daily limit, wait until the displayed local reset time (00:00 UTC). Machines reconnect automatically. The map and approval page check again while visible. Use **Try again now** after a plan change. Local apps can keep running, but expired access stays closed. Verify any outstanding change before repeating it. A generic 1101 error alone does not identify a daily limit.
+
 ### Find the browser login helper
 
 `kitshn login` runs `cloudflared` for the browser sign-in. It finds it on `PATH`, in the data folder of a joined machine (the daemon downloads its own copy there), or in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. To use another copy, set `KITSHN_CLOUDFLARED=/path/to/cloudflared`.
@@ -90,7 +96,7 @@ On older installations, remove `--preview` to submit one change. A new grant cre
 
 ## Verify and answer requests
 
-On installations with identity requests enabled, run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it displays a code, open the printed link on a device signed in as the same person. Check the installation, originating device, operation, effects and verification lifetime. Enter the code only on that installation. Keep the code private.
+An owner turns this on under **Settings → Combined approvals & trusted devices** on the map. See [Turn on combined approvals](combined-approvals.md). Once it is on, run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it displays a code, open the printed link on a device signed in as the same person. Check the installation, originating device, operation, effects and verification lifetime. Enter the code only on that installation. Keep the code private.
 
 The original command waits up to 15 minutes by default. When the request is ready, it repeats the exact operation once under the same login. Check the result in the original terminal. If you change logins, stop waiting or lose the reply, check the request and target before running anything again. Stopping a wait does not undo an accepted change.
 
