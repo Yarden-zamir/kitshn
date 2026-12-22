@@ -25,12 +25,22 @@ it("asks for a reload only when the marker of the page disagrees with the server
   expect(reasonAfter("on")).toBeNull();
 });
 
-it("learns it from a refused read", async () => {
+it("learns it from any answer of the map, also a good one", async () => {
+  const answers = (status: number, server: string) =>
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response("{}", { status, headers: { "Kitshn-Identity": server } }),
+    );
   page(false);
-  vi.stubGlobal(
-    "fetch",
-    async () => new Response("{}", { status: 403, headers: { "Kitshn-Identity": "on" } }),
-  );
+  answers(403, "on");
   await expect(readJson("/api/state")).rejects.toBeInstanceOf(KernelReadError);
+  expect(reloadView().reason).toBe("rules");
+
+  page(false);
+  answers(200, "off");
+  await readJson("/api/state");
+  expect(reloadView().reason).toBeNull();
+  answers(200, "on");
+  await readJson("/api/state");
   expect(reloadView().reason).toBe("rules");
 });

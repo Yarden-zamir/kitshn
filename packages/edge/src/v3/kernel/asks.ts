@@ -59,7 +59,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
-import { cardTitle, nameOf, reviewMember } from "./graph.ts";
+import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { isOAuth } from "./oauth-members.ts";
@@ -138,6 +138,8 @@ const AskSpec = Schema.Struct({
   releaseRequest: Schema.optionalKey(Schema.String),
   verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
+  /** Only a person with a passkey can approve it (`personPasskey` of the op). */
+  personPasskey: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
   /** When the login behind `callerPasskey` was made. */
@@ -484,7 +486,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             };
           }),
     /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
-    needsPasskey: approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
+    needsPasskey:
+      spec.personPasskey === true || approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
     cardId: main.targetKind === "card" ? main.targetId : null,
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,
@@ -703,16 +706,38 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
-const permission = (graph: Graph, grant: Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">) =>
-  [
+type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt"> & {
+  readonly id?: WireId;
+  readonly source?: Grant["source"];
+};
+const requirementsOf = (graph: Graph, grant: Permission) => {
+  const id = grant.source?.wireId ?? grant.id;
+  return id === undefined ? undefined : combinedRequirements(graph, id);
+};
+/** Everybody whose approval a Wire needs. A combined Wire can need several. */
+const approversOf = (graph: Graph, wire: Permission): readonly MemberId[] =>
+  requirementsOf(graph, wire)?.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])) ??
+  (wire.asks === null ? [] : [wire.asks]);
+const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
+const permission = (graph: Graph, grant: Permission) => {
+  const approvers = approversOf(graph, grant).map((id) => showValue(nameOf(graph, id)));
+  return [
     grant.level,
     grant.ops?.join(", "),
-    grant.needsPasskey ? "with passkey" : null,
-    grant.asks ? `with approval from ${showValue(nameOf(graph, grant.asks))}` : null,
+    ...(requirementsOf(graph, grant)?.map((row) => {
+      if (row.kind === "approval") return null;
+      if (row.kind === "signed-check") return `with the signed check ${showValue(row.predicate)}`;
+      if (row.maxAgeMs === null) return "with passkey";
+      return row.maxAgeMs === 0
+        ? "with passkey every time"
+        : `with a passkey login from the last ${ageText(row.maxAgeMs)}`;
+    }) ?? [grant.needsPasskey ? "with passkey" : null]),
+    approvers.length ? `with approval from ${approvers.join(" and ")}` : null,
     grant.endsAt === null ? null : `until ${new Date(grant.endsAt).toISOString()}`,
   ]
     .filter(Boolean)
     .join(" ");
+};
 const source = (graph: Graph, grant: Grant) =>
   `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
 
@@ -747,7 +772,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
   return {
     members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
     wires: [...graph.wires.values()].filter(
-      (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
+      (wire) => isActive(wire, now) && [wire.who, ...approversOf(graph, wire)].some((id) => ids.has(id)),
     ),
   };
 }
@@ -755,10 +780,11 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
 /** Describe changes to each Wire, including alternate membership paths and approval duties. */
 export function memberReview(
   sql: SqlStorage,
-  graph: Graph,
+  ordinary: Graph,
   input: OpInput<"member.set"> | OpInput<"member.delete">,
   now: number,
 ) {
+  const graph = reviewGraph(ordinary);
   const id = input.memberId ?? (crypto.randomUUID() as MemberId);
   const before = graph.members.get(id);
   const next = "kind" in input ? input : null;
@@ -835,7 +861,7 @@ export function memberReview(
       for (const who of after) if (!prior.has(who)) effects.push(who + " gains " + detail);
     };
     describe(wire.who, false);
-    if (wire.asks) describe(wire.asks, true);
+    for (const approver of approversOf(graph, wire)) describe(approver, true);
   }
   return { subjects, effects };
 }
@@ -843,12 +869,13 @@ export function memberReview(
 /** Include the identities and conditions of access that changes, and the actual content revision of each target.
  * Never send this material to clients. A deploy answer also binds its chosen Room, recipients and machine. */
 export function reviewKey(
-  graph: Graph,
+  ordinary: Graph,
   ask: Pick<store.Ask, "argsHash" | "caller" | "approver">,
   spec: AskSpec,
   now: number,
   answer?: AskSpec["answer"],
 ) {
+  const graph = reviewGraph(ordinary);
   const audience =
     spec.oneUse ||
     moves.has(spec.op) ||
@@ -892,14 +919,22 @@ export function reviewKey(
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
     newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
+  const membership =
+    spec.op === "member.set" || spec.op === "member.delete"
+      ? membershipContext(graph, subjects, now)
+      : undefined;
+  // A grant only describes combined requirements, so the exact ones go in beside it.
+  const combined = combinedOf(graph, [
+    ...targets.flatMap((target) => target?.grants.map((grant) => grant.source.wireId) ?? []),
+    ...(membership?.wires.map((wire) => wire.id) ?? []),
+  ]);
   return fingerprint(ask.argsHash, {
     caller: reviewMember(graph.members.get(ask.caller as MemberId)),
     approver: ask.approver,
     targets,
     members,
-    ...(spec.op === "member.set" || spec.op === "member.delete"
-      ? { membership: membershipContext(graph, subjects, now) }
-      : {}),
+    ...(membership ? { membership } : {}),
+    ...(combined.length ? { combined } : {}),
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,
@@ -913,16 +948,29 @@ export function reviewKey(
   });
 }
 
+const combinedOf = (graph: Graph, ids: readonly string[]) =>
+  [...new Set(ids)].sort().flatMap((id) => {
+    const requirements = combinedRequirements(graph, id);
+    return requirements ? [[id, requirements] as const] : [];
+  });
+
 /** Bind the form's additional Room, machine and recipient choices, including inherited access. */
-export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
-  const base = spec.review ?? reviewKey(graph, ask, spec, now);
+export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+  const base = spec.review ?? reviewKey(ordinary, ask, spec, now);
   if (!spec.deploy || spec.deploy.transition) return base;
+  const graph = reviewGraph(ordinary);
+  const wires = [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now));
+  const combined = combinedOf(
+    graph,
+    wires.map((wire) => wire.id),
+  );
   return fingerprint(ask.argsHash, [
     base,
     [...graph.rooms.values()],
     [...graph.members.values()].map(reviewMember),
-    [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now)),
+    wires,
     [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
+    ...(combined.length ? [combined] : []),
   ]);
 }
 
@@ -957,7 +1005,8 @@ export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">, p
 }
 
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
-export function proposedEffects(graph: Graph, spec: AskSpec, now: number): string[] {
+export function proposedEffects(ordinary: Graph, spec: AskSpec, now: number): string[] {
+  const graph = reviewGraph(ordinary);
   const effects: string[] = [];
   const diff = (a: readonly Grant[], b: readonly Grant[], action: string, suffix = "") => {
     const same = new Set(b.map(canonicalJson));
@@ -1046,9 +1095,10 @@ export function grantOrigin(wire: store.Wire): Origin {
   return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, wire) };
 }
 
-export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
+export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
   const origins = spec.answer?.grants;
   if (!origins?.length) return null;
+  const graph = reviewGraph(ordinary);
   const active: WireId[] = [];
   const changed: WireId[] = [];
   const details: string[] = [];
@@ -1057,7 +1107,8 @@ export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<
     const id = origin.id as WireId;
     const current = graph.wires.get(id);
     if (!current) continue;
-    if (grantOrigin(current).revision !== origin.revision) changed.push(id);
+    if (combinedRequirements(graph, id) || grantOrigin(current).revision !== origin.revision)
+      changed.push(id);
     else if (isActive(current, now)) {
       active.push(id);
       details.push(
@@ -1142,7 +1193,8 @@ export function decisionDetails(
   };
 }
 
-function inheritedAccess(graph: Graph, id: RoomId, now: number) {
+function inheritedAccess(ordinary: Graph, id: RoomId, now: number) {
+  const graph = reviewGraph(ordinary);
   return effectiveAudience(graph, roomTarget(id), now).grants.map(
     (g) => `${showValue(nameOf(graph, g.leafId))} · ${source(graph, g)}`,
   );

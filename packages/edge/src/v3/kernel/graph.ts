@@ -14,7 +14,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
-import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
+import { ACCESS_WINDOW_MS, type WireRequirement } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
@@ -150,7 +150,7 @@ export function graphEntities({
   cards,
   members,
   edges,
-}: Omit<ReturnType<typeof store.graphRows>, "wires" | "omitted" | "verifying">) {
+}: Omit<ReturnType<typeof store.graphRows>, "wires" | "recorded">) {
   const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
   return {
     rooms: rooms.map(toRoom),
@@ -164,24 +164,56 @@ export function graphEntities({
 // Cache only validated facts. Policy checks still use the request's identity, proof and current time.
 // The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
 const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
+interface Recorded {
+  readonly wires: readonly store.RecordedWire[];
+  /** The combined requirements by Wire id. */
+  readonly requirements: ReadonlyMap<string, readonly WireRequirement[]>;
+}
+/** Every stored Wire of a graph, those too that the ordinary kernel cannot enforce. */
+const recordings = new WeakMap<Graph, Recorded>();
 /** How many Wires the ordinary kernel cannot enforce, so it left them out of this graph. */
-const omissions = new WeakMap<Graph, number>();
-export const omittedWires = (graph: Graph) => omissions.get(graph) ?? 0;
-/** The Wires whose combined requirements ask for a recent login. */
-const verifying = new WeakMap<Graph, ReadonlySet<string>>();
+export const omittedWires = (graph: Graph) =>
+  (recordings.get(graph)?.wires.length ?? graph.wires.size) - graph.wires.size;
+/** The combined requirements of a Wire, or undefined for an ordinary one. */
+export const combinedRequirements = (graph: Graph, wireId: string) =>
+  recordings.get(graph)?.requirements.get(wireId);
+
+const reviews = new WeakMap<Graph, Graph>();
+/**
+ * The graph with every stored Wire, to show and to bind what a person reviews. It never decides: `asks` and
+ * `needsPasskey` only describe a combined Wire here, so a rule on this graph could grant what the Wire does not.
+ */
+export function reviewGraph(graph: Graph): Graph {
+  const recorded = recordings.get(graph);
+  if (!recorded || recorded.wires.length === graph.wires.size) return graph;
+  const known = reviews.get(graph);
+  if (known) return known;
+  const review = buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...graph.members.values()],
+    wires: recorded.wires.map(toWire),
+  });
+  recordings.set(review, recorded);
+  reviews.set(graph, review);
+  return review;
+}
 
 /**
  * The graph for a passkey login that an Ask recorded at `provedAt`. The proof of a combined Wire ends after its window,
  * so an old one no longer opens that Wire. A Wire of the older kind asks for a passkey once, at the call or the answer.
  */
 export function graphForProof(graph: Graph, provedAt: number, now: number): Graph {
-  const ids = verifying.get(graph);
-  if (!ids?.size || now - provedAt <= ACCESS_WINDOW_MS) return graph;
+  if (now - provedAt <= ACCESS_WINDOW_MS) return graph;
+  const verifies = (wire: Wire) =>
+    combinedRequirements(graph, wire.id)?.some((row) => row.kind === "verification") === true;
+  const wires = [...graph.wires.values()];
+  if (!wires.some(verifies)) return graph;
   return buildGraph({
     rooms: [...graph.rooms.values()],
     cards: [...graph.cards.values()],
     members: [...graph.members.values()],
-    wires: [...graph.wires.values()].filter((wire) => !ids.has(wire.id)),
+    wires: wires.filter((wire) => !verifies(wire)),
   });
 }
 
@@ -191,8 +223,12 @@ export function loadGraph(sql: SqlStorage): Graph {
   if (previous && previous.revision === revision) return previous.graph;
   const rows = sampleSql(sql, "graph.load", (sql) => graphRowsAt(sql, revision));
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
-  omissions.set(graph, rows.omitted);
-  verifying.set(graph, rows.verifying);
+  recordings.set(graph, {
+    wires: rows.recorded,
+    requirements: new Map(
+      rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
+    ),
+  });
   if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }

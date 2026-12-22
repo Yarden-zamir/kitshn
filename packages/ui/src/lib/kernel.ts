@@ -166,10 +166,8 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }
-  if (!response.ok) {
-    noteServerIdentity(response.headers.get("Kitshn-Identity"));
-    throw new KernelReadError(path, response.status);
-  }
+  noteServerIdentity(response.headers.get("Kitshn-Identity"));
+  if (!response.ok) throw new KernelReadError(path, response.status);
   return response.json();
 }
 

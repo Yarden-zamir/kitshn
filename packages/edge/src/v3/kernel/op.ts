@@ -166,6 +166,7 @@ import {
   cardTitle,
   findLeaf,
   graphForProof,
+  reviewGraph,
   loadGraph,
   madeByInvite,
   nameOf,
@@ -721,8 +722,7 @@ async function run(
   const route = call.op === "routes.configure" ? routeApproval(storage.sql, call.input) : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
-    const before = loadGraph(storage.sql);
-    binding = organizeBinding(before, organizeEffects(before, call.input, now));
+    binding = planOrganization(storage.sql, call.input, now);
   }
   const planned = binding?.plan ?? null;
   const text =
@@ -821,10 +821,7 @@ async function run(
     }
   }
   if (call.op === "organize.createRoomAndMove") {
-    if (
-      canonicalJson(binding) !==
-      canonicalJson(organizeBinding(graph, organizeEffects(graph, call.input, now)))
-    )
+    if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
       throw invalid("Access changed. Check the map again.");
     for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
   }
@@ -1236,6 +1233,16 @@ export function operationVerdict(
   return verdict;
 }
 
+const isPerson = (graph: Graph, id: string) => {
+  const member = graph.members.get(id as MemberId);
+  return member?.kind === "leaf" && member.verifier === "person";
+};
+const personNeeded = (op: string) =>
+  new OpFailure(
+    "passkey",
+    `This needs a person with a passkey: call it on /op/passkey/${op}, or through a share that asks a person for approval.`,
+  );
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -1256,6 +1263,8 @@ export function gate(
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: () => void;
     oneUse?: boolean;
+    /** The op's `personPasskey` for this call. */
+    personPasskey?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
     wire?: string;
@@ -1345,7 +1354,9 @@ export function gate(
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
   const effects = call.oneTimeReview?.();
+  const needsPerson = call.personPasskey === true && !(caller.passkey && isPerson(graph, caller.memberId));
   if (verdict.verdict === "run") {
+    if (needsPerson) throw personNeeded(call.op);
     command?.requireExactAsk(undefined);
     if (caller.siteAction?.approval) {
       // A longer approval installs a Wire. The graph already authorizes this call outright.
@@ -1396,6 +1407,8 @@ export function gate(
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
       throw new OpFailure("refused", "The button approval changed.");
+    const by = decodeSpec(approval.spec).answer;
+    if (needsPerson && !(by?.passkey === true && isPerson(graph, by.by))) throw personNeeded(call.op);
     caller.siteAction?.action.started(approval.id);
     return { kind: "run", approval };
   }
@@ -1420,6 +1433,16 @@ export function gate(
     throw new OpFailure("refused", "This continuation is no longer valid.");
   }
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
+  // A request that nobody could approve helps no one, so an approver without a person is no approver here.
+  const pending = needsPerson
+    ? verdict.pending.map((entry) => ({
+        ...entry,
+        approvers: entry.approvers.filter((id) =>
+          [...leavesOf(graph, id)].some((leaf) => leaf !== caller.memberId && isPerson(graph, leaf)),
+        ),
+      }))
+    : verdict.pending;
+  if (pending.some(({ approvers }) => approvers.length === 0)) throw personNeeded(call.op);
   // Any Ask of a GitHub Actions run reruns that run once approved, not only `deploy.ensure_card`.
   const repoRun = repoRunOf(graph, caller);
   return {
@@ -1432,7 +1455,8 @@ export function gate(
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
         ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
-        pending: verdict.pending,
+        personPasskey: needsPerson,
+        pending,
         ...(repoRun === undefined ? {} : { repoRun }),
       },
       now,
@@ -1618,6 +1642,7 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
+          ...(call.op.personPasskey?.(call.input) ? { personPasskey: true } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
           ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
         },
@@ -1934,6 +1959,7 @@ export function createAsk(
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
     oneUse?: boolean;
+    personPasskey?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
     wire?: string;
@@ -1960,6 +1986,7 @@ export function createAsk(
       ask.oneUse === true ||
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
+    ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire
@@ -2377,6 +2404,13 @@ export function reusable(
   return true;
 }
 
+/** The plan that the text shows and the write follows, from every Wire. The rule still reads the ordinary graph. */
+function planOrganization(sql: SqlStorage, input: OpInput<"organize.createRoomAndMove">, now: number) {
+  for (const id of input.promoteWireIds) editableWire(sql, id);
+  const graph = reviewGraph(loadGraph(sql));
+  return organizeBinding(graph, organizeEffects(graph, input, now));
+}
+
 /** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
 function editableWire(sql: SqlStorage, wireId: WireId) {
   if (store.isExtendedWire(sql, wireId))
@@ -2504,6 +2538,10 @@ async function answer(
   const spec = decodeSpec(ask.spec);
   if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
   if (spec.oneUse && input.duration !== "once") throw invalid("This request needs a one-time approval.");
+  if (spec.personPasskey && !isPerson(graph, caller.memberId))
+    throw new OpFailure("refused", "Only a person can approve this request.");
+  if (spec.personPasskey && !caller.passkey)
+    throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
@@ -3123,8 +3161,8 @@ function undoRequirements(
         }
         break;
       case "wires": {
-        const now = graph.wires.get(entry.id as WireId);
-        if (now !== undefined) add(asTarget(now));
+        const now = store.recordedWire(sql, entry.id);
+        if (now !== null) add(wireTarget(now));
         if (entry.before !== null) add(wireTarget(entry.before));
         break;
       }
@@ -3183,7 +3221,7 @@ function undo(
   const capabilities = [...change.patch].reverse().filter((entry) => entry.table === "card_capabilities");
   for (const entry of [...rows, ...capabilities]) {
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
-    if (entry.before === null && hasDependents(loadGraph(sql), store.extendedWires(sql), entry))
+    if (entry.before === null && hasDependents(sql, loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
     const conflict = restoreConflict(sql, entry);
     if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
@@ -3409,8 +3447,7 @@ function execute(
       const { cardId, toRoomId } = call.input;
       writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), roomId: toRoomId });
       // Private safety (section 2.1): a card that enters Private loses its direct Wires; Undo brings them back.
-      if (toRoomId === PRIVATE_ROOM_ID)
-        for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
+      if (toRoomId === PRIVATE_ROOM_ID) writer.dropWires("cards", cardId);
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
     }
     case "routes.configure": {
@@ -3511,7 +3548,6 @@ function execute(
       // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
       if (store.valueKeys(sql, cardId).length > 0)
         throw invalid(`Card ${cardId} holds values. Delete them first.`);
-      for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }
@@ -3608,8 +3644,6 @@ function execute(
         throw invalid(`Room ${roomId} holds cards. Move them out first.`);
       if ([...graph.rooms.values()].some((each) => each.parentRoomId === roomId))
         throw invalid(`Room ${roomId} holds folders. Move them out first.`);
-      // Through the Writer, so Undo brings the Wires back; the SQLite trigger would drop them unrecorded.
-      for (const wire of graph.wiresOn.get(targetKey(roomTarget(roomId))) ?? []) writer.wire(wire.id, null);
       writer.room(roomId, null);
       return { changeId: done(`room.delete ${room.name} ${roomId}`) };
     }
@@ -3852,7 +3886,6 @@ function memberDelete(
     throw invalid(
       `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
     );
-  for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
   for (const holder of graph.members.values()) {
     const children = childrenOf(holder);
     // The edges of an automated set go with the row, and its keeper puts them back; History holds none of them.

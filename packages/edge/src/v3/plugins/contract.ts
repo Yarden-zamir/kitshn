@@ -233,6 +233,11 @@ interface OpBase<I extends Schema.Top> {
   /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
   oneTimeReview?(input: I["Type"], binding: string): readonly string[];
   /**
+   * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
+   * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
+   */
+  personPasskey?(input: I["Type"]): boolean;
+  /**
    * Top-level input fields that an approval does not bind (K-1714), because each call sends its own: the Session key
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.
    */

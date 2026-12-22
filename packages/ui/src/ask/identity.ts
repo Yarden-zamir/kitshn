@@ -4,7 +4,7 @@ import { mapRequestsWait } from "../lib/map-requests.ts";
 import { identityLogin } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";
 
-import { identityEnabled } from "../lib/identity-enabled.ts";
+import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 export { identityEnabled };
@@ -111,6 +111,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     redirect: "error",
     signal,
   });
+  noteServerIdentity(result.headers.get("Kitshn-Identity"));
   if (result.status === 401 || result.status === 403) throw new Refused();
   check(result.ok && !result.redirected);
   const data: unknown = await result.json();

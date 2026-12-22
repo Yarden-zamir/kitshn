@@ -427,17 +427,18 @@ export function rawGraphRows(sql: SqlStorage) {
  * kernel enforces in full, or not at all, so it never grants more here than under the policy reader.
  */
 export function graphRows(rows: ReturnType<typeof rawGraphRows>) {
-  /** The combined Wires that ask for a recent login. */
-  const verifying = new Set<string>();
   const { defaultAge } = rows;
-  const wires =
-    defaultAge === null
-      ? rows.wires.map(wire)
-      : rows.wires.map(policyWire).flatMap((each) => {
-          if (each.requirements?.some((row) => row.kind === "verification")) verifying.add(each.id);
-          return ordinaryWire(defaultAge)(each);
-        });
-  return { ...graphBase(rows), wires, verifying, omitted: rows.wires.length - wires.length };
+  if (defaultAge === null) {
+    const wires: Wire[] = rows.wires.map(wire);
+    return { ...graphBase(rows), wires, recorded: wires as RecordedWire[] };
+  }
+  const stored = rows.wires.map(policyWire);
+  return {
+    ...graphBase(rows),
+    wires: stored.flatMap(ordinaryWire(defaultAge)),
+    /** Every Wire with all its requirements, only to show and to bind what a person reviews. */
+    recorded: stored.map(describedWire),
+  };
 }
 
 /** The cards that link to `cardId`, with the relation. */
@@ -736,8 +737,9 @@ export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>
 /** A Wire for History: with combined requirements it keeps them all, and `asks` and `needsPasskey` only describe them. */
 export type RecordedWire = Wire & { readonly requirements?: readonly WireRequirement[] };
 
-function recorded(row: PolicyRow): RecordedWire {
-  const wire = policyWire(row);
+const recorded = (row: PolicyRow) => describedWire(policyWire(row));
+
+export function describedWire(wire: StoredPolicyWire): RecordedWire {
   if (!("requirements" in wire) || wire.requirements === undefined) return wire;
   return {
     ...wire,
@@ -766,6 +768,25 @@ export const extendedWires = (sql: SqlStorage) =>
           return { ...wire, approvers };
         })
     : [];
+
+/**
+ * Every Wire that goes when this Room, Card or Member goes, those with combined requirements too. The only list to use
+ * before such a removal: the ordinary graph leaves out the Wires that it cannot enforce.
+ */
+export function wiresOfRow(sql: SqlStorage, table: "rooms" | "cards" | "members", id: string): string[] {
+  const own =
+    table === "members"
+      ? sql.exec<{ id: string }>("SELECT id FROM wires WHERE who=?1 OR asks=?1 ORDER BY id", id)
+      : sql.exec<{ id: string }>(
+          "SELECT id FROM wires WHERE target_kind=? AND target_id=? ORDER BY id",
+          table === "rooms" ? "room" : "card",
+          id,
+        );
+  const ids = new Set(own.toArray().map((row) => row.id));
+  if (table === "members")
+    for (const wire of extendedWires(sql)) if (wire.approvers.includes(id as MemberId)) ids.add(wire.id);
+  return [...ids];
+}
 
 /** Adds a Wire with combined requirements, which must be reviewed or come from History. */
 export function insertExtendedWire(

@@ -41,11 +41,13 @@ A share that asks for a recent passkey also limits how long an approval waits. T
 
 kitshn refuses to remove a person or device while a share needs their approval. The same applies when too few people would remain to give every approval, also after you edit a group. Change the approvers of that share first. You can always remove someone who only receives the share.
 
-If you delete a Room, a Card or a person that has access through combined approvals, Undo brings the share back with all its approvals. It refuses if an approver is gone or too few people remain to give every approval.
+If you delete a Room, a Card or a person that has access through combined approvals, Undo brings the share back with all its approvals. It refuses if an approver is gone or too few people remain to give every approval. The same applies to a Card that you move to Private, which loses its own shares.
+
+History shows each change under Share with the access before and after it. You cannot undo such a change. Undo of an older change refuses when somebody changed or removed the same share later.
 
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person: an agent can do it only through a share that asks for approval. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.
+Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.
 
 ```sh
 kitshn op identity.status

@@ -3,7 +3,7 @@ import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import MobileInbox from "./WebInbox.tsx";
 import { useIdentity } from "./use-identity.ts";
 import * as op from "../lib/op.ts";
-import { reloadView } from "../lib/reload.ts";
+import { reloadView, resetReload } from "../lib/reload.ts";
 import { jsonBody } from "../lib/kernel-fixture.ts";
 
 const origin = "https://home.example";
@@ -125,6 +125,21 @@ it("reads nothing in a hidden tab, and catches up when it returns", async () => 
   visibility.mockReturnValue("visible");
   await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
   await waitFor(() => expect(calls).toHaveBeenCalled());
+});
+
+it("asks for a reload once an owner turned combined approvals off", async () => {
+  let off = false;
+  routes({
+    "/api/identity/inbox": () =>
+      off ? Response.json({}, { status: 404, headers: { "Kitshn-Identity": "off" } }) : inbox,
+  });
+  const { result } = renderHook(() => useIdentity(true, "sam"));
+  await waitFor(() => expect(result.current?.count).toBe(1));
+  expect(reloadView().reason).toBeNull();
+  off = true;
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+  await waitFor(() => expect(reloadView().reason).toBe("rules"));
+  resetReload();
 });
 
 it("rejects a different map viewer and duplicate request IDs", async () => {

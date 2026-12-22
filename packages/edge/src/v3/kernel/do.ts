@@ -610,6 +610,9 @@ export type WebhookAnswer = {
     | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 };
 
+const tellsIdentity = (path: string) =>
+  path === STATE_PATH || path === STORE_CHECKS_PATH || identityPath(path);
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
@@ -619,7 +622,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async identityUiEnabledServed(): Promise<boolean> {
-    return !!this.identityRuntime()?.bindings.runtime;
+    return this.identityOn();
+  }
+
+  /** What the marker of a new page says. */
+  private identityOn(): boolean {
+    return store.identityEnabled(this.ctx.storage.sql) && !!this.identityBindings()?.runtime;
   }
 
   /** What this Worker lacks for identity, and the live check of its passkey policy; the base class has no Access. */
@@ -3912,7 +3920,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       )
         throw new PluginError("not-found", `No token ${memberId} of the proxy ${cardId}.`);
       const writer = new Writer(sql);
-      for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
       writer.member(memberId, null);
       return commit(sql, writer, caller, `proxy.revoke_token ${cardId} ${member.name}`, Date.now(), null);
     });
@@ -4132,7 +4139,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** One request to the object: counted for its operation and card in memory (usage.ts), then served. */
   override fetch(request: Request): Promise<Response> {
-    return this.usage.run(routeOp(new URL(request.url).pathname), null, (tag) => this.serve(request, tag));
+    const { pathname } = new URL(request.url);
+    return this.usage.run(routeOp(pathname), null, async (tag) => {
+      const response = await this.serve(request, tag);
+      // An open tab learns here that an owner turned identity on or off after its page loaded.
+      if (response.status !== 101 && tellsIdentity(pathname))
+        response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
+      return response;
+    });
   }
 
   private async serve(request: Request, tag: UsageTag): Promise<Response> {
@@ -4264,12 +4278,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
-    if (mapRead && !mapRuntime) {
-      const refusal = error(403, "refused", "Combined approvals are off. Reload the page.");
-      // An open tab still sends the identity marker of its page. This tells it to load a page without one.
-      refusal.headers.set("Kitshn-Identity", "off");
-      return refusal;
-    }
+    // An open tab still sends the identity marker of its page.
+    if (mapRead && !mapRuntime) return error(403, "refused", "Combined approvals are off. Reload the page.");
     const keepIdentity =
       machineEvent ||
       !!automated ||
@@ -4406,15 +4416,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (
         (floored && store.identityEnabled(sql)) ||
         (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
-      ) {
-        const refusal = error(
+      )
+        return error(
           403,
           "refused",
           "This client is too old for the access rules of this kitshn. Reload the page or update the CLI.",
         );
-        refusal.headers.set("Kitshn-Identity", "on");
-        return refusal;
-      }
     }
     if (infrastructureRead || infrastructureWrite) {
       if (

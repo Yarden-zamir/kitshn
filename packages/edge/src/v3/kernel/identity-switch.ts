@@ -304,7 +304,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
       }),
       set: callOp({
         description:
-          "Turn combined approvals and trusted devices on or off. Turning on needs a passkey or an approval and takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. acceptOffline: the ids of the offline machines that may keep their current rules until they reconnect, from the blockers of identity.status.",
+          "Turn combined approvals and trusted devices on or off. Turning on needs a person with a passkey, as the caller or as the approver, and takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. acceptOffline: the ids of the offline machines that may keep their current rules until they reconnect, from the blockers of identity.status.",
         input: Schema.Struct({
           enabled: Schema.Boolean,
           acceptOffline: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -318,6 +318,8 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
           text: "set combined approvals and trusted devices to {enabled}[, even with the offline machines {acceptOffline}]",
         },
         oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
+        // The start proves that the passkey login works for a person, before anything depends on it.
+        personPasskey: ({ enabled }) => enabled,
         beforeAsk({ enabled }) {
           const blockers = enabled ? localBlockers(source, Date.now()) : [];
           if (blockers.length > 0)
@@ -326,15 +328,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         async run(context, { enabled, acceptOffline = [] }) {
           const { caller, now } = context;
           if (!enabled) await stop(source, caller.memberId, now);
-          else {
-            // The start proves that the passkey login works for a person, before anything depends on it.
-            if (!caller.passkey && caller.approvalId === undefined)
-              throw new PluginError(
-                "passkey",
-                "Turning this on needs a person: confirm with your passkey, or call through a share that asks for approval.",
-              );
-            await start(source, context, acceptOffline);
-          }
+          else await start(source, context, acceptOffline);
           return identityStatus(source, Date.now());
         },
       }),

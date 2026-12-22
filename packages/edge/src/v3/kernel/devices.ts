@@ -275,7 +275,6 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           // token that the revoke deletes, so the restored Member names no token and reaches nothing through Access.
           const changeId = storage.transactionSync(() => {
             const writer = new Writer(sql);
-            for (const wire of graph.wires.values()) if (wire.who === leafId) writer.wire(wire.id, null);
             for (const holder of graph.members.values()) {
               const children = childrenOf(holder);
               if (!children.includes(leafId)) continue;

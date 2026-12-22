@@ -542,7 +542,13 @@ scenario(
     expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
     expect(
       sql.exec("SELECT member,summary,patch FROM changes WHERE summary='Updated sharing'").toArray(),
-    ).toEqual([{ member: "jo", summary: "Updated sharing", patch: "[]" }]);
+    ).toEqual([
+      {
+        member: "jo",
+        summary: "Updated sharing",
+        patch: JSON.stringify([{ table: "wires", id: proposal.wires[0]!.id, before: null }]),
+      },
+    ]);
     expect(await (await (await login("jo")).post("sharing/status", { requestId })).json()).toEqual({
       state: "stale",
     });
@@ -1523,6 +1529,59 @@ scenario(
   },
 );
 
+scenario(
+  "Undo of an older change never brings back what a sharing change took away",
+  async ({ sql, admin, snapshot }) => {
+    const run = async (name: string, input: object) => {
+      const response = await admin.legacy("/op/passkey/" + name, input);
+      return response.json<{ ok: boolean; data: { wireId: string; changeId: string } }>();
+    };
+    const fields = {
+      targetKind: "room",
+      targetId: "garden",
+      who: "sam",
+      level: "control",
+      ops: null,
+      endsAt: null,
+    } as const;
+    const ordinary = { ...fields, asks: null, needsPasskey: false };
+    const share = async (edit: object) => {
+      const review = await admin.post("sharing/review", {
+        viewer: "owner",
+        requestId: crypto.randomUUID(),
+        revision: (await snapshot()).revision,
+        wires: [edit],
+      });
+      expect(await (await admin.post("sharing/commit", await review.json())).json()).toEqual({
+        state: "committed",
+      });
+    };
+    const later = { ok: false, error: { message: expect.stringMatching(/later change touches/) } };
+    for (const edit of [
+      { delete: true },
+      { ...fields, level: "view", requirements: [] },
+      { ...fields, level: "view", requirements: [second, approval] },
+    ]) {
+      const made = await run("wire.set", { ...ordinary, wireId: null });
+      expect(made).toMatchObject({ ok: true });
+      const id = made.data.wireId;
+      const ended = await run("wire.set", { ...ordinary, wireId: id, endsAt: Date.now() + 3_600_000 });
+      expect(ended).toMatchObject({ ok: true });
+      await share({ id, ...edit });
+      const stored = () => sql.exec("SELECT level,ends_at FROM wires WHERE id=?", id).toArray();
+      const after = stored();
+      for (const { changeId } of [ended.data, made.data])
+        expect(await run("change.undo", { changeId })).toMatchObject(later);
+      expect(stored()).toEqual(after);
+      const [last] = sql.exec<{ id: number }>("SELECT id FROM changes ORDER BY id DESC LIMIT 1").toArray();
+      expect(await run("change.undo", { changeId: String(last!.id) })).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: expect.stringMatching(/Review the current access/) },
+      });
+    }
+  },
+);
+
 for (const verifier of ["oauth", "proxy_token"] as const)
   scenario(
     "revoking the last " + verifier + " grant retires the credential atomically",
@@ -1609,6 +1668,14 @@ for (const verifier of ["oauth", "proxy_token"] as const)
       flags.fail = false;
       expect(await (await commit()).json()).toEqual({ state: "committed" });
       expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
+      // History names the credential, so Undo of an older change cannot miss that it went.
+      const [last] = sql
+        .exec<{ patch: string }>("SELECT patch FROM changes ORDER BY id DESC LIMIT 1")
+        .toArray();
+      expect(JSON.parse(last!.patch)).toMatchObject([
+        { table: "wires", id: wire.id, before: { who } },
+        { table: "members", id: who, before: { member: { id: who, verifier } } },
+      ]);
       expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
       if (verifier === "oauth") {
         expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(0);

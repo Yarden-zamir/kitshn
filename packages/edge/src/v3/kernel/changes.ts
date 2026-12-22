@@ -120,6 +120,7 @@ export function undoMoves(patch: readonly RowPatch[]) {
 }
 export type MemberState = typeof MemberState.Type;
 type WireState = typeof WireRow.Type;
+type PolicyRows = Pick<ReturnType<typeof store.policyGraphRows>, "wires" | "members" | "edges">;
 export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
 
 /** The patch id of one capability of a card. A card id holds no `/`. */
@@ -170,14 +171,13 @@ export class Writer {
     this.patch.push(entry);
   }
 
-  /** SQLite drops the combined Wires of a deleted row unrecorded, so each goes first, for Undo. */
-  #dropExtended(table: RowPatch["table"], id: string) {
-    for (const wire of store.extendedWires(this.#sql))
-      if (namesRow(wire, table, id)) this.wire(wire.id, null);
+  /** Removes every Wire of a row. A deleted row drops its Wires here too, because SQLite would drop them unrecorded. */
+  dropWires(table: "rooms" | "cards" | "members", id: string) {
+    for (const wire of store.wiresOfRow(this.#sql, table, id)) this.wire(wire, null);
   }
 
   room(id: string, next: store.Room | null) {
-    if (next === null) this.#dropExtended("rooms", id);
+    if (next === null) this.dropWires("rooms", id);
     const before = store.getRoom(this.#sql, id);
     if (same(before, next)) return;
     this.#record({ table: "rooms", id, before });
@@ -190,7 +190,7 @@ export class Writer {
    * capability whose config changes takes the next version; the version that `next` names is ignored.
    */
   card(id: string, next: store.Card | null) {
-    if (next === null) this.#dropExtended("cards", id);
+    if (next === null) this.dropWires("cards", id);
     const before = store.getCard(this.#sql, id);
     const row = before === null ? null : rowState(before);
     const changed = !same(row, next, storedCard);
@@ -288,7 +288,7 @@ export class Writer {
   }
 
   member(id: string, next: MemberState | null) {
-    if (next === null) this.#dropExtended("members", id);
+    if (next === null) this.dropWires("members", id);
     const sql = this.#sql;
     const member = store.getMember(sql, id);
     const memberIds = store.membersOf(sql, id);
@@ -384,6 +384,37 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
   }
 }
 
+/**
+ * The rows that a sharing change wrote, for History and for `touchedLater`. Trust settings, keys and evidence are in
+ * no patch, and a retired app connection or proxy token leaves only its Member row.
+ */
+export function sharingPatch(before: PolicyRows, after: PolicyRows): RowPatch[] {
+  const wires = (rows: PolicyRows) =>
+    new Map(rows.wires.map((wire) => [wire.id, store.describedWire(wire) as WireState]));
+  const [old, next] = [wires(before), wires(after)];
+  const members = new Set(after.members.map((member) => member.id));
+  return [
+    ...[...new Set([...old.keys(), ...next.keys()])].flatMap((id): RowPatch[] => {
+      const was = old.get(id) ?? null;
+      return same(was, next.get(id) ?? null) ? [] : [{ table: "wires", id, before: was }];
+    }),
+    ...before.members.flatMap((member): RowPatch[] =>
+      members.has(member.id)
+        ? []
+        : [
+            {
+              table: "members",
+              id: member.id,
+              before: {
+                member,
+                memberIds: before.edges.get(member.id)?.map((edge) => edge.member_id) ?? [],
+              },
+            },
+          ],
+    ),
+  ];
+}
+
 export const encodePatch = (patch: readonly RowPatch[]): store.Json => Schema.encodeSync(Patch)(patch);
 
 export interface StoredChange {
@@ -423,40 +454,27 @@ export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
 }
 
 /** True when deleting the row would drop or orphan rows that later changes made. */
-export function hasDependents(
-  graph: Graph,
-  extended: ReturnType<typeof store.extendedWires>,
-  entry: RowPatch,
-): boolean {
-  if (extended.some((wire) => namesRow(wire, entry.table, entry.id))) return true;
+export function hasDependents(sql: SqlStorage, graph: Graph, entry: RowPatch): boolean {
+  if (entry.table === "card_capabilities" || entry.table === "wires") return false;
+  if (store.wiresOfRow(sql, entry.table, entry.id).length > 0) return true;
   switch (entry.table) {
     case "rooms":
       return (
         [...graph.cards.values()].some((card) => card.roomId === entry.id) ||
-        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id) ||
-        (graph.wiresOn.get(targetKey(roomTarget(entry.id as RoomId)))?.length ?? 0) > 0
+        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id)
       );
     case "cards":
-      return (
-        [...graph.cards.values()].some(
-          (card) => card.placeId === entry.id || card.links.some((link) => link.toCardId === entry.id),
-        ) || (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
+      return [...graph.cards.values()].some(
+        (card) => card.placeId === entry.id || card.links.some((link) => link.toCardId === entry.id),
       );
-    case "card_capabilities":
-      return false;
     case "members":
       // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
-      return (
-        [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
-        // An automated set (`all:people`) is no dependent: its keeper drops the edge with the row.
-        [...graph.members.values()].some(
-          (member) =>
-            !(member.kind === "set" && member.managedBy !== undefined) &&
-            childrenOf(member).includes(entry.id as MemberId),
-        )
+      return [...graph.members.values()].some(
+        (member) =>
+          // An automated set (`all:people`) is no dependent: its keeper drops the edge with the row.
+          !(member.kind === "set" && member.managedBy !== undefined) &&
+          childrenOf(member).includes(entry.id as MemberId),
       );
-    case "wires":
-      return false;
   }
 }
 
@@ -538,16 +556,6 @@ const namesGrant = (value: JsonValue): boolean =>
       Object.entries(value).some(
         ([key, inner]) => (key === "grantedBy" && typeof inner === "string") || namesGrant(inner),
       );
-
-/** Whether a Wire goes when this Room, Card or Member goes. */
-const namesRow = (
-  wire: ReturnType<typeof store.extendedWires>[number],
-  table: RowPatch["table"],
-  id: string,
-) =>
-  table === "members"
-    ? wire.who === id || wire.approvers.includes(id as MemberId)
-    : wire.targetId === id && table === (wire.targetKind === "room" ? "rooms" : "cards");
 
 /**
  * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
@@ -723,10 +731,6 @@ export function undoProblem(
   for (const entry of patch)
     if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
       return `it deletes ${entry.id}, which holds keys. Delete its keys first`;
-  // A sharing edit writes no patch, so `touchedLater` misses it.
-  for (const entry of patch)
-    if (entry.table === "wires" && store.isExtendedWire(sql, entry.id))
-      return `the Wire ${entry.id} has combined requirements now. Change it under Share on the map`;
   for (const entry of patch) {
     const problem =
       linkUndoProblem(sql, entry) ??

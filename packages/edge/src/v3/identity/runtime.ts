@@ -3,6 +3,7 @@ import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
+import { encodePatch, sharingPatch } from "../kernel/changes.ts";
 import { supportsOperation } from "../kernel/operation-references.ts";
 import {
   operationKernel,
@@ -107,13 +108,14 @@ export function runtimeRequests(
       // A possible method alone cannot establish owner viability on an edit.
       if (s.auth.passkeyPolicyPossible) requireValid(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey());
       requireValid(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
-      // Keep public keys, request details and evidence out of ordinary history.
+      // Keep public keys, request details and evidence out of ordinary history. The patch names the rows, so Undo of
+      // an older change never brings back what this one took away.
       const trust = before.trust.revision !== after.trust.revision;
       const id = addChange(s.sql, {
         at: s.now(),
         member,
         summary: trust ? "Updated verification settings" : "Updated sharing",
-        patch: [],
+        patch: encodePatch(sharingPatch(before, after)),
         undoes: null,
         undoBlocked: "Review the current access before changing it again.",
       });

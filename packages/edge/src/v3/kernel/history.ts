@@ -49,7 +49,7 @@ import {
   type RowPatch,
   type StoredChange,
 } from "./changes.ts";
-import { cardTitle, nameOf, toCard, toMember, toRoom, toWire } from "./graph.ts";
+import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
 import { error } from "./router.ts";
 
 /** What the History reads of the map and the viewer. `reach`: the cards that the viewer reaches. */
@@ -250,7 +250,7 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
         rooms.push(entry.id);
         break;
       case "wires":
-        for (const wire of [entry.before, graph.wires.get(entry.id as never) ?? null])
+        for (const wire of [entry.before, reviewGraph(graph).wires.get(entry.id as never) ?? null])
           if (wire !== null) {
             (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
             words.push(nameOf(graph, wire.who), wire.level);
@@ -760,7 +760,6 @@ export async function changeDetail(
     } as ChangePatchDiff;
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
-  const extended = store.extendedWires(sql);
   const reason =
     row.undo_blocked ??
     (undoneBy !== null
@@ -769,7 +768,7 @@ export async function changeDetail(
         ? "This change wrote no rows."
         : next.size > 0
           ? "A later change modified the same rows."
-          : patch.some((entry) => entry.before === null && hasDependents(graph, extended, entry))
+          : patch.some((entry) => entry.before === null && hasDependents(sql, graph, entry))
             ? "Later changes depend on rows this change created."
             : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
   const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();

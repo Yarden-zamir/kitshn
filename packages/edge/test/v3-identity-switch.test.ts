@@ -1,4 +1,4 @@
-import { KITSHN_ROOM_ID, LEASE_MS, type MemberId } from "@kitshn/core";
+import { KITSHN_ROOM_ID, LEASE_MS, PRIVATE_ROOM_ID, type MemberId } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
@@ -119,7 +119,9 @@ async function fixture(state: DurableObjectState) {
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   /** `age`: how many seconds ago the login was issued. */
   const fetchAs = async (person: string, path: string, init: RequestInit = {}, age = 0) => {
-    const claims = person === "bot" ? { common_name: "bot-client" } : { email: person + "@example.com" };
+    const claims = ["bot", "pad"].includes(person)
+      ? { common_name: person + "-client" }
+      : { email: person + "@example.com" };
     const passkey = path.startsWith("/op/passkey/");
     const token = await accessToken(passkey ? "step" : "admin", claims, {
       issuedAt: Math.floor(Date.now() / 1000) - age,
@@ -860,26 +862,104 @@ scenario(
   },
 );
 
-scenario("Undo of an earlier edit never removes combined requirements that came later", async (f) => {
+const direct = (targetId: string) =>
+  combined(["owner", "sam"], { id: targetId, targetKind: "card", targetId });
+
+scenario("a card that moves to Private loses its combined Wires, and Undo brings them back", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
-  const set = (await f.op("wire.set", {
-    wireId: null,
-    targetKind: "room",
-    targetId: "garden",
-    who: "sam",
-    level: "view",
-    ops: null,
-    needsPasskey: false,
-    asks: null,
-    endsAt: null,
-  })) as unknown as { data: { wireId: string; changeId: string } };
-  f.share(combined(["owner", "sam"], { id: set.data.wireId as StoredPolicyWire["id"], who: "sam" }));
-  expect(await f.op("change.undo", { changeId: set.data.changeId })).toMatchObject({
-    ok: false,
-    error: { message: expect.stringMatching(/combined requirements now/) },
+  putCard(f.sql, card("shed", { roomId: "garden" }));
+  // The ordinary rules cannot enforce this Wire.
+  f.share(direct("shed"));
+  const before = f.shares();
+  const moved = await f.op("card.move", { cardId: "shed", toRoomId: PRIVATE_ROOM_ID });
+  expect(moved).toMatchObject({ ok: true });
+  expect(f.shares()).toEqual([]);
+  const { changeId } = (moved as unknown as { data: { changeId: string } }).data;
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
+  expect(f.shares()).toEqual(before);
+});
+
+scenario("a preview goes together with its combined Wires", async (f) => {
+  await f.turnOn();
+  putCard(f.sql, card("app"));
+  putCard(
+    f.sql,
+    card("app-pr-42", { links: [{ relation: "preview_of", toCardId: "app", config: { pr: 42 } }] }),
+  );
+  // The ordinary rules enforce the first one, and leave out the second.
+  f.share(
+    combined(["owner"], { id: "one", targetKind: "card", targetId: "app-pr-42" }),
+    direct("app-pr-42"),
+    direct("app"),
+  );
+  expect(await f.op("deploy.preview_remove", { cardId: "app", pr: 42 })).toMatchObject({
+    ok: true,
+    data: { removed: true },
   });
-  expect(f.shares()).toHaveLength(1);
+  expect(f.shares().map((wire) => wire.id)).toEqual(["app"]);
+});
+
+scenario("an approver reads what a change does to combined access, and approves only that", async (f) => {
+  await f.turnOn();
+  for (const id of ["garden", "yard"]) putRoom(f.sql, { id, name: id, parentRoomId: null });
+  putRoom(f.sql, { id: "beds", name: "beds", parentRoomId: "garden" });
+  putRoom(f.sql, { id: "pond", name: "pond", parentRoomId: null });
+  putCard(f.sql, card("shed", { roomId: "garden" }));
+  putCard(f.sql, card("path", { roomId: "yard" }));
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  addMemberEdge(f.sql, "crew", "bob");
+  putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, asks: "owner" as MemberId });
+  const share = (minutes: number) =>
+    f.share(
+      ...(
+        [
+          ["garden", "room", "garden"],
+          ["pond", "room", "pond"],
+          ["path", "card", "path"],
+        ] as const
+      ).map(([id, targetKind, targetId]) => {
+        const wire = combined(["owner", "sam"], { id, who: "crew", targetKind, targetId }, true);
+        const [login] = wire.requirements!.slice(-1);
+        return {
+          ...wire,
+          requirements: [...wire.requirements!.slice(0, -1), { ...login!, maxAgeMs: minutes * MINUTE }],
+        } as StoredPolicyWire;
+      }),
+    );
+  share(10);
+  const terms = "with a passkey login from the last 10 min with approval from owner and sam";
+  const cases = [
+    [
+      "member.set",
+      { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bob", "alice"] },
+      `person alice@example.com gains view ${terms} on garden via Crew`,
+    ],
+    ["member.delete", { memberId: "crew" }, `person bob@example.com loses view ${terms} on garden via Crew`],
+    ["card.move", { cardId: "shed", toRoomId: "yard" }, `bob loses view ${terms} via Crew on garden`],
+    ["room.move", { roomId: "yard", toParentRoomId: "garden" }, `bob gains view ${terms} via Crew on garden`],
+    ["card.delete", { cardId: "path" }, `bob loses view ${terms} via Crew on path`],
+    ["room.delete", { roomId: "pond" }, `bob loses view ${terms} via Crew on pond`],
+  ] as const;
+  const asked = [];
+  for (const [name, input, effect] of cases) {
+    const answer = approve(await f.op(name, input, { person: "sam", passkey: false }));
+    const { effects } = await (
+      await f.fetchAs("owner", `/api/asks/${answer.askId}`)
+    ).json<{ effects: string[] }>();
+    expect(effects, name).toContain(effect);
+    asked.push(answer);
+  }
+  // The same access now needs another login, so no approver saw these terms.
+  f.advance(1);
+  share(5);
+  for (const answer of asked)
+    expect(await f.op("ask.answer", answer)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/effects changed/) },
+    });
 });
 
 scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {
@@ -978,6 +1058,76 @@ scenario("an agent with full control turns it off alone, but cannot turn it on",
   await f.set(true);
   expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
 });
+
+scenario("only a person with a passkey can approve that an agent turns it on", async (f) => {
+  putMember(f.sql, { kind: "leaf", id: "pad", verifier: "token", externalId: "pad-client", body: {} });
+  for (const id of ["pad", "sam"]) putWire(f.sql, { ...admin, id, who: id as MemberId });
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "pad" as MemberId });
+  const asBot = (enabled = true) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
+  // No person could answer this request.
+  expect(await asBot()).toMatchObject({ ok: false, error: { code: "passkey" } });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["pad", "sam"]) addMemberEdge(f.sql, "crew", id);
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "crew" as MemberId });
+  const answer = approve(await asBot());
+  const view = await (await f.fetchAs("sam", `/api/asks/${answer.askId}`)).json<{ needsPasskey: boolean }>();
+  expect(view.needsPasskey).toBe(true);
+  expect(await f.op("ask.answer", answer, { person: "pad", passkey: false })).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect(await f.op("ask.answer", answer, { person: "sam", passkey: false })).toMatchObject({
+    ok: false,
+    error: { code: "passkey" },
+  });
+  expect((await f.status()).state).toBe("off");
+  expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+  expect(await asBot()).toMatchObject({ ok: true, data: { state: "starting" } });
+  // Turning off needs no person, so an agent can approve it.
+  const off = approve(await asBot(false));
+  expect(await f.op("ask.answer", off, { person: "pad", passkey: false })).toMatchObject({ ok: true });
+  expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario(
+  "every map read and inbox answer says whether it is on, and a turn off reaches the inbox",
+  async (f) => {
+    const says = async (path: string, init: RequestInit = {}) => {
+      const response = await f.fetchAs("owner", path, init);
+      return [response.status, response.headers.get("Kitshn-Identity")];
+    };
+    const post = (extra: Record<string, string> = {}) => ({
+      method: "POST",
+      body: "{}",
+      headers: { origin, ...extra },
+    });
+    expect(await says("/api/state")).toEqual([200, "off"]);
+    expect(await says("/api/identity/inbox", post())).toEqual([404, "off"]);
+    await f.turnOn();
+    // An older page and a new one, while the ordinary rules enforce every Wire.
+    expect(await says("/api/state")).toEqual([200, "on"]);
+    expect(await says("/api/state", { headers: { "Kitshn-Identity": "1" } })).toEqual([200, "on"]);
+    expect(await says("/api/identity/inbox", post())).toEqual([403, "on"]);
+
+    const login = await f.fetchAs("owner", "/api/identity/capabilities", {
+      ...post(),
+      body: JSON.stringify({ version: 1 }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const events = await f.fetchAs("owner", "/api/identity/events", {
+      headers: { origin, cookie, upgrade: "websocket" },
+    });
+    const socket = events.webSocket!;
+    socket.accept();
+    const closed = new Promise<number>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+    expect(await closed).toBe(4001);
+    expect(await says("/api/identity/inbox", post({ cookie }))).toEqual([404, "off"]);
+    expect(await says("/api/state")).toEqual([200, "off"]);
+  },
+);
 
 scenario("an owner whose share needs a passkey can still reach the switch once it is on", async (f) => {
   putWire(f.sql, { ...admin, needsPasskey: true });
