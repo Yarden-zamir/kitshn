@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
 import { PlanBoundary } from "./PlanBoundary.tsx";
 import { reloadView, resetReload, useDraftHold } from "./reload.ts";
 import { checkPlan, PlanLimitError } from "./op.ts";
@@ -90,15 +91,17 @@ it("checks early on request, and only resumes when the read succeeds", async () 
 
 it("hands an expired session back to the login prompt after the limit", async () => {
   vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+  const reload = vi.fn();
   render(
     <PlanBoundary>
-      <input aria-label="Draft" />
+      <ReloadPrompt reload={reload} />
     </PlanBoundary>,
   );
   act(() => {
     expect(() => checkPlan(limited())).toThrow(PlanLimitError);
   });
   fireEvent.click(screen.getByRole("button", { name: "Try again now" }));
-  expect(await screen.findByRole("textbox")).toBeTruthy();
-  expect(reloadView()).toMatchObject({ reason: "login", held: false });
+  fireEvent.click(await screen.findByRole("button", { name: /Sign in again/ }));
+  // The page is back a moment before the boundary lets it go. A press in between reloads as soon as it does.
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
 });
