@@ -253,8 +253,8 @@ const FEATURES = [
   },
   {
     key: "anyLogin",
-    label: "Anyone who signs in can use it",
-    hint: "On a public site, a visitor who signs in with any email gets use. They need no account in kitshn.",
+    label: "Any login",
+    hint: "On a public site, anyone who signs in can use it, with or without an account in kitshn.",
   },
 ] as const;
 

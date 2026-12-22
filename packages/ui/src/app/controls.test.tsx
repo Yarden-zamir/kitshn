@@ -377,6 +377,9 @@ describe("App card tabs", () => {
     expect(access.textContent).toContain(
       "Anyone can view and submit to open collections. Other changes need sign-in with use.",
     );
+    await userEvent.click(screen.getByRole("switch", { name: "Any login" }));
+    expect(configure).toHaveBeenCalledWith("trek-site", expect.objectContaining({ anyLogin: true }));
+    await waitFor(() => expect(access.textContent).toContain("Anyone who signs in can use it."));
     await userEvent.click(screen.getByRole("switch", { name: "Shared state" }));
     expect(configure).toHaveBeenCalledWith("trek-site", expect.not.objectContaining({ state: true }));
     // The change lands on the map, so the switch reads the new card body.

@@ -332,11 +332,16 @@ export function accessSummary(graph: Graph, cardId: CardId, now: number): Access
     const openCreate =
       card !== undefined &&
       Object.values(activeOf(card).collections ?? {}).some((col) => col.rules?.create === "view");
+    const anyLogin = card !== undefined && activeOf(card).anyLogin === true;
     return {
       exposure: "mixed",
-      headline: openCreate
-        ? "Anyone can view and submit to open collections. Other changes need sign-in with use."
-        : "Anyone can view. Only signed-in Members with use can interact.",
+      headline: anyLogin
+        ? openCreate
+          ? "Anyone can view and submit to open collections. Anyone who signs in can use it."
+          : "Anyone can view. Anyone who signs in can use it."
+        : openCreate
+          ? "Anyone can view and submit to open collections. Other changes need sign-in with use."
+          : "Anyone can view. Only signed-in Members with use can interact.",
       rule: "Everyone: view",
       levels,
       limited,
