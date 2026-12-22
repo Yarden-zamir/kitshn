@@ -59,8 +59,9 @@ export async function drainSubmissions(
   sql: SqlStorage,
   publish: (event: SiteSubmission) => Promise<SubmissionReply>,
   limit: number,
+  stopped = () => false,
 ): Promise<void> {
-  for (let i = 0; i < limit; i++) {
+  for (let i = 0; i < limit && !stopped(); i++) {
     const head = first(sql);
     const start = Date.now();
     if (!head || head.due > start) return;

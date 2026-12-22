@@ -54,9 +54,9 @@ import {
 import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
 import { checkRequest, commitRequest } from "../shared/site-receipts.ts";
+import { SITE_CLOSED } from "../shared/site-closed.ts";
 import { SiteData, type LiveSocket } from "../shared/site-data.ts";
-import { CHANGES_TIME } from "../plugins/site-time.ts";
-import { GoBack, SITE_CLOSED, cloudflareHistory, type GoBackStep, type PointInTime } from "./go-back.ts";
+import { GoBack, cloudflareHistory, type GoBackStep, type PointInTime } from "./go-back.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
 export const VIEWER_HEADER = "x-kitshn-site-viewer";
@@ -132,8 +132,6 @@ export function holdMs(code: string): number | null {
       return 60 * 60_000;
     case "token-pending":
       return 5 * 60_000;
-    case SITE_CLOSED:
-      return 60_000;
     default:
       return null;
   }
@@ -162,15 +160,11 @@ const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
 /** The kernel calls of the alarm: where a hook goes now, and what a cron sends now, read fresh from the map. */
 interface HookResolver {
   siteRowShapes(id: string): Promise<{ shapes: Record<string, RowShape>; observed: number }>;
-  /** `change`: the last change of the time that the data of the call went through (`GoBack.change`). */
-  publishSiteSubmission(event: SiteSubmission, change: number): Promise<SubmissionReply>;
-  resolveHook(siteId: string, hook: string, withTurnstile: boolean, change: number): Promise<HookResolution>;
-  resolveCron(
-    siteId: string,
-    name: string,
-    scheduledAt: number,
-    change: number,
-  ): Promise<CronFire | "paused" | null>;
+  /** Whether data that went through this change of the time is the data of now (`GoBack.mayAct`). */
+  siteMayAct(siteId: string, change: number): Promise<boolean>;
+  publishSiteSubmission(event: SiteSubmission): Promise<SubmissionReply>;
+  resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
+  resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
 }
 
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */
@@ -236,6 +230,8 @@ export class SiteDO extends DurableObject {
   private readonly inflight = new Set<string>();
   /** The first new-row event can be on its way to the kernel. */
   private publishing = false;
+  /** The calls of schedules can be on their way. */
+  private firing = false;
   /** The KV keys, rows, queries, uploads and live events of the site (`shared/site-data.ts`). */
   private readonly store: SiteData;
   /** The app goes back to an earlier time (`site/go-back.ts`). */
@@ -258,7 +254,7 @@ export class SiteDO extends DurableObject {
       storage: ctx.storage,
       data: this.store,
       history: () => this.history(),
-      out: () => ({ calls: this.inflight, event: this.publishing }),
+      out: () => ({ calls: this.inflight, event: this.publishing, crons: this.firing }),
       wake: () => this.schedule(),
       bucket: (env as { BUCKET?: R2Bucket }).BUCKET ?? null,
     });
@@ -467,6 +463,7 @@ export class SiteDO extends DurableObject {
   }
 
   async delivery(id: string) {
+    void this.data;
     const row = this.row(id);
     return row ? deliveryOf(row) : null;
   }
@@ -545,6 +542,7 @@ export class SiteDO extends DurableObject {
     readonly status?: DeliveryStatus;
     readonly limit: number;
   }): Promise<readonly HookDelivery[]> {
+    void this.data;
     const where: string[] = [];
     const bindings: (string | number)[] = [];
     if (filter.hook !== undefined) {
@@ -589,7 +587,8 @@ export class SiteDO extends DurableObject {
 
   /**
    * RPC of the kernel: the machine of `placeId` connected again, so every waiting call to one of its cards comes due
-   * in `FLUSH_DELAY_MS` instead of at its next retry. Returns how many calls it moved.
+   * in `FLUSH_DELAY_MS` instead of at its next retry. Returns how many calls it moved. A closed app takes it too: the
+   * call goes out once the app is open again.
    */
   async flushTargetPlace(placeId: string): Promise<number> {
     const due = Date.now() + FLUSH_DELAY_MS;
@@ -605,7 +604,8 @@ export class SiteDO extends DurableObject {
 
   /**
    * RPC of the kernel after `site.configure`: the crons of the site. A new or changed schedule counts from now; a
-   * cron that the config no longer holds goes.
+   * cron that the config no longer holds goes. A closed app takes them too, because this data stays when it cannot go
+   * back. Data that settles gets the schedules of now anyway.
    */
   async syncCrons(siteId: string, crons: readonly CronSchedule[]): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -648,7 +648,7 @@ export class SiteDO extends DurableObject {
    * Runs every due cron once. Each one moves to its next run from now before it fires, so a crash or a failed run
    * never fires the same run twice, and a Pause or a long sleep skips the missed runs instead of sending a backlog.
    */
-  private async runCrons(now: number, change: number): Promise<void> {
+  private async runCrons(now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
     const due = sql
       .exec<CronRow>(
@@ -666,17 +666,21 @@ export class SiteDO extends DurableObject {
       );
     await Promise.all(
       due.map((row) =>
-        this.fireCron(row, now, change).catch((error: unknown) => {
+        this.fireCron(row, now).catch((error: unknown) => {
           console.error(`v3 site cron ${row.name} failed`, error);
         }),
       ),
     );
   }
 
-  /** One cron run: the kernel resolves what it sends; a `queue` hook queues it, a `sync` hook sends it once now. */
-  private async fireCron(row: CronRow, now: number, change: number): Promise<void> {
+  /**
+   * One cron run: the kernel resolves what it sends; a `queue` hook queues it, a `sync` hook sends it once now. An app
+   * that closes meanwhile skips the run, as a Pause does.
+   */
+  private async fireCron(row: CronRow, now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const fire = await this.resolver().resolveCron(row.site_id, row.name, row.next_run_at ?? now, change);
+    const fire = await this.resolver().resolveCron(row.site_id, row.name, row.next_run_at ?? now);
+    if (this.time.closed) return;
     if (fire === null) {
       sql.exec("DELETE FROM cron_state WHERE name = ?", row.name);
       return;
@@ -704,7 +708,8 @@ export class SiteDO extends DurableObject {
       if (queued === null) console.warn(`v3 site cron ${row.name} dropped: the hook queue is full`);
       return;
     }
-    const resolution = await this.resolver().resolveHook(row.site_id, fire.hook, false, change);
+    const resolution = await this.resolver().resolveHook(row.site_id, fire.hook, false);
+    if (this.time.closed) return;
     if (!resolution.ok) {
       console.warn(`v3 site cron ${row.name} not sent: ${resolution.code}`);
       return;
@@ -713,13 +718,44 @@ export class SiteDO extends DurableObject {
     if (!outcome.ok) console.warn(`v3 site cron ${row.name} got ${outcome.status ?? outcome.error}`);
   }
 
+  /** The Site of the first work that is due, or null. The object does not know its own Card. */
+  private dueSite(now: number): string | null {
+    const [due] = this.ctx.storage.sql
+      .exec<{ site_id: string }>(
+        `SELECT site_id FROM hook_deliveries WHERE ${PENDING} AND next_retry_at <= ?1
+         UNION ALL SELECT site_id FROM cron_state WHERE next_run_at <= ?1
+         UNION ALL SELECT json_extract(event, '$.siteId') FROM
+           (SELECT event, due FROM site_outbox ORDER BY position LIMIT 1) WHERE due <= ?1
+         LIMIT 1`,
+        now,
+      )
+      .toArray();
+    return due?.site_id ?? null;
+  }
+
+  private async mayAct(siteId: string): Promise<boolean> {
+    try {
+      return await this.time.mayAct((change) => this.resolver().siteMayAct(siteId, change));
+    } catch (error) {
+      console.error(`v3 site ${siteId} did not hear whether its work may start; it asks again`, error);
+      return false;
+    }
+  }
+
   /** Share one alarm between bounded batches of hook calls and submissions, and all due crons. */
   override async alarm(): Promise<void> {
     // A step of going back plans the next alarm when the app opens again.
     if (this.time.closed) return;
+    const siteId = this.dueSite(Date.now());
+    if (siteId === null) return this.schedule();
+    if (!(await this.mayAct(siteId))) {
+      // Nothing is written: this can be old data, and what it has due can have gone out long ago.
+      if ((await this.ctx.storage.getAlarm()) === null)
+        await this.ctx.storage.setAlarm(Date.now() + SAFETY_ALARM_MS);
+      return;
+    }
+    // Read only now: the data can have settled while the question was under way.
     const now = Date.now();
-    // Read once: an app can finish going back while this runs, and what this run holds is then old data.
-    const { change } = this.time;
     const due = this.ctx.storage.sql
       .exec<DeliveryRow>(
         `SELECT * FROM hook_deliveries WHERE ${PENDING} AND next_retry_at <= ? ORDER BY next_retry_at LIMIT ?`,
@@ -733,15 +769,16 @@ export class SiteDO extends DurableObject {
     const pending = nextSubmission(sql);
     const safety = pending !== null && pending <= now ? now + SAFETY_ALARM_MS : null;
     if (safety !== null) await this.ctx.storage.setAlarm(safety);
-    this.publishing = true;
+    this.publishing = this.firing = true;
     try {
       await Promise.all([
-        ...due.map((row) => this.attempt(row, change)),
-        this.runCrons(now, change),
+        ...due.map((row) => this.attempt(row)),
+        this.runCrons(now).finally(() => (this.firing = false)),
         drainSubmissions(
           sql,
-          (event) => this.resolver().publishSiteSubmission(event, change),
+          (event) => this.resolver().publishSiteSubmission(event),
           ATTEMPTS_PER_RUN,
+          () => this.time.closed,
         ).finally(() => (this.publishing = false)),
       ]);
     } finally {
@@ -786,18 +823,19 @@ export class SiteDO extends DurableObject {
    * One attempt of a waiting call: resolve where it goes now, send it, and write the result. A held problem (Pause, an
    * offline machine, a token not made yet) waits without spending an attempt. Never throws.
    */
-  private async attempt(row: DeliveryRow, change: number): Promise<void> {
+  private async attempt(row: DeliveryRow): Promise<void> {
     this.inflight.add(row.id);
     let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error" | "completed">;
     let target = { card: row.target_card, place: row.target_place };
     let hold: number | null = null;
     try {
-      const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false, change);
-      if (resolution.ok && this.time.closed) {
-        // The app closed while the answer was under way. The call still waits, so it must not go out now.
-        hold = holdMs(SITE_CLOSED);
-        outcome = { ok: false, retryable: true, status: null, error: CHANGES_TIME };
-      } else if (resolution.ok) {
+      const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false);
+      if (this.time.closed) {
+        // The app closed meanwhile. The call did not go out, so it counts as waiting.
+        this.inflight.delete(row.id);
+        return;
+      }
+      if (resolution.ok) {
         target = { card: resolution.targetCard, place: resolution.targetPlace };
         const dispatch = {
           ...resolution.dispatch,

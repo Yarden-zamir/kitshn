@@ -128,7 +128,7 @@ import {
   type UsageTag,
 } from "./usage.ts";
 import * as store from "../db/store.ts";
-import { SITE_CLOSED, type GoBackReply, type GoBackStep } from "../site/go-back.ts";
+import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
 import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
@@ -1000,15 +1000,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** SiteDO retains the event on a budget hold or an exception. No subscribers or a removed card need no delivery. */
-  publishSiteSubmission(event: SiteSubmission, change?: number): SubmissionReply {
+  publishSiteSubmission(event: SiteSubmission): SubmissionReply {
     return this.usage.run("site.submission", { card: event.siteId }, () =>
-      this.publishSiteSubmissionServed(event, change),
+      this.publishSiteSubmissionServed(event),
     );
   }
 
-  private publishSiteSubmissionServed(event: SiteSubmission, change?: number): SubmissionReply {
-    // The app keeps the event. Its settle step decides whether the event goes on.
-    if (this.goBacks.closed(event.siteId, change)) throw new Error(SITE_CLOSED);
+  private publishSiteSubmissionServed(event: SiteSubmission): SubmissionReply {
     if (!this.events().subscribed("site.submitted")) return "ack";
     const { siteId, id, time, collection, rowId, cause } = event;
     if (!unattendedGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
@@ -2667,6 +2665,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
       uploads: this.siteUploads,
+      changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
         await this.installSiteIndexes(cardId);
@@ -3319,24 +3318,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of `SiteDO`: what the cron `name` of a site sends now, read fresh from the map. `paused` while kitshn is paused
    * (the run is skipped, never queued), null when the cron or its hook went.
    */
-  resolveCron(
-    siteId: string,
-    name: string,
-    scheduledAt: number,
-    change?: number,
-  ): CronFire | "paused" | null {
+  resolveCron(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
     return this.usage.run("site.cron", { card: siteId }, () =>
-      this.resolveCronServed(siteId, name, scheduledAt, change),
+      this.resolveCronServed(siteId, name, scheduledAt),
     );
   }
 
-  private resolveCronServed(
-    siteId: string,
-    name: string,
-    scheduledAt: number,
-    change?: number,
-  ): CronFire | "paused" | null {
-    if (this.goBacks.closed(siteId, change)) return "paused";
+  private resolveCronServed(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
     const config = this.siteConfig(siteId);
     const crons = config?.crons;
     const hooks = config?.hooks;
@@ -3484,16 +3472,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker and of `SiteDO`: where a hook of an Active Site goes now (kernel/hooks.ts). `withTurnstile` also
-   * reads its Turnstile secret. Only a call that goes out by itself names the `change` of its data (`SiteGoBacks.closed`).
+   * reads its Turnstile secret.
    */
-  resolveHook(
-    siteId: string,
-    hook: string,
-    withTurnstile: boolean,
-    change?: number,
-  ): Promise<HookResolution> {
+  resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
     return this.usage.run("site.hook", { card: siteId }, () =>
-      this.resolveHookServed(siteId, hook, withTurnstile, change),
+      this.resolveHookServed(siteId, hook, withTurnstile),
     );
   }
 
@@ -3501,10 +3484,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     siteId: string,
     hook: string,
     withTurnstile: boolean,
-    change?: number,
   ): Promise<HookResolution> {
-    if (this.goBacks.closed(siteId, change))
-      return { ok: false, status: 503, code: SITE_CLOSED, message: CHANGES_TIME, permanent: false };
     const sql = this.ctx.storage.sql;
     const host = this.deployment()?.host ?? null;
     return resolveHook(
@@ -3570,6 +3550,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // An app must not stay closed for a line in History.
       console.error(`v3 site ${cardId}: History has no result of the change of the time`, error);
     }
+  }
+
+  /** RPC of `SiteDO`, once per start of its object: whether its data may send and run its schedules by itself. */
+  siteMayAct(siteId: string, change: number): boolean {
+    return this.usage.run("site.wake", { card: siteId }, () => !this.goBacks.closed(siteId, change));
   }
 
   /** What the `site` plugin asks and starts. */

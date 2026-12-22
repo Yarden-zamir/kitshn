@@ -681,7 +681,7 @@ After a wrong delete, take the data of an app back to any time of the last 30 da
 
 - Only the database of this one app changes: keys, rows, the shared document and the list of uploads. Access, address, release and settings stay as they are now.
 - What went out stays out. A hook call, a scheduled call or a new-row event goes on by itself only if it waited at that time and still waits now. At most 200 new-row events go on, oldest first. `site.deliveries` shows how each other hook call ended, or that it may have gone out before. `site.replay` sends one again.
-- Undo continues the queue as it stood when the app closed, without the calls that went out since. Calls that you made after the chosen time leave with the later data, and Undo brings them back too.
+- Undo continues the queue as it stood when the app closed, without the calls that went out since or were on their way at that moment. Calls that you made after the chosen time leave with the later data, and Undo brings them back too.
 - Uploaded files are not part of the history. If a file of that time is gone, the page names it.
 - Schedules follow the settings of now. Runs that were missed do not happen.
 - A second change replaces the Undo of the first. You can still go back to a time before it.

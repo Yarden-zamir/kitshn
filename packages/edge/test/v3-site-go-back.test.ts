@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { SiteRow } from "@kitshn/core/active-site";
+import { uploadsPrefix, type SiteRow } from "@kitshn/core/active-site";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SiteDO } from "../src/v3/site/do.ts";
@@ -67,6 +67,14 @@ async function restored(cardId: string, seq: number, bookmark: string) {
   return step(cardId, input);
 }
 
+/** The whole Undo of the change that left `plan`. */
+async function undone(cardId: string, seq: number, { undo, out }: ClosePlan) {
+  const back = await step(cardId, { step: "close", seq, to: { bookmark: undo, out } });
+  if (back.step !== "closed") throw new Error(JSON.stringify(back));
+  expect(await restored(cardId, seq, undo)).toEqual({ step: "restored" });
+  await step(cardId, settle(seq, back.plan, cardId));
+}
+
 describe("the steps of the site object", () => {
   it("brings the old data back, and the way back brings the later data", async () => {
     const id = "steps-plain";
@@ -76,14 +84,14 @@ describe("the steps of the site object", () => {
     const plan = await closed(id, 1, then);
     await expect(note(id)).rejects.toThrow("kitshn-site-closed");
     await expect(set(id, "lost")).rejects.toThrow("kitshn-site-closed");
+    const hooks = object(id) as unknown as Pick<SiteDO, "delivery" | "deliveries">;
+    await expect((async () => await hooks.delivery("call"))()).rejects.toThrow("kitshn-site-closed");
+    await expect((async () => await hooks.deliveries({ limit: 1 }))()).rejects.toThrow("kitshn-site-closed");
     expect(await restored(id, 1, plan.target)).toEqual({ step: "restored" });
     expect(await step(id, settle(1, plan, id))).toMatchObject({ step: "settled", left: 0 });
     expect(await note(id)).toBe("then");
 
-    const back = await step(id, { step: "close", seq: 2, to: { bookmark: plan.undo } });
-    if (back.step !== "closed") throw new Error(JSON.stringify(back));
-    expect(await restored(id, 2, plan.undo)).toEqual({ step: "restored" });
-    await step(id, settle(2, back.plan, id));
+    await undone(id, 2, plan);
     expect(await note(id)).toBe("now");
   });
 
@@ -193,8 +201,8 @@ describe("the steps of the site object", () => {
     await restored(id, 1, plan.target);
     await step(id, settle(1, plan, id));
     // An Undo knows its bookmark, whatever the history says about the order.
-    const back = await step(id, { step: "close", seq: 2, to: { bookmark: "9".repeat(40) } });
-    expect(back.step).toBe("closed");
+    const to = { bookmark: "9".repeat(40), out: plan.out };
+    expect((await step(id, { step: "close", seq: 2, to })).step).toBe("closed");
   });
 
   const later = Date.now() + 3_600_000;
@@ -282,10 +290,7 @@ describe("the steps of the site object", () => {
     await publish(id);
     await queue(id, "f-between");
     await rows(id, "r5");
-    const back = await step(id, { step: "close", seq: 2, to: { bookmark: plan.undo } });
-    if (back.step !== "closed") throw new Error(JSON.stringify(back));
-    await restored(id, 2, plan.undo);
-    await step(id, settle(2, back.plan, id));
+    await undone(id, 2, plan);
     expect(await log(id)).toEqual({
       "a-sent": "delivered",
       "c-waits": "delivered",
@@ -295,20 +300,149 @@ describe("the steps of the site object", () => {
     expect(await events(id)).toEqual(["r3", "r4"]);
   });
 
-  it("does not count a call as waiting that is still out", async () => {
+  it("sends nothing again that was on its way when the app closed, also after an Undo", async () => {
     const id = "steps-out";
-    await queue(id, "stays", "hangs");
+    await queue(id, "hangs", "stays");
+    await rows(id, "r1", "r2");
     const then = await remember(id);
     await runInDurableObject(object(id), (instance: SiteDO) => {
-      const inflight = new Set(["hangs"]);
-      Object.assign(instance, { inflight });
+      Object.assign(instance, { inflight: new Set(["hangs"]), publishing: true });
     });
     const plan = await closed(id, 1, then);
-    expect(plan.carry.waits.calls).toEqual(["stays"]);
+    // Both arrive now. The way back is from a moment before, so it still holds them as waiting.
+    await deliver(id, "hangs");
+    await publish(id);
     await restored(id, 1, plan.target);
     await step(id, settle(1, plan, id));
     expect(await log(id)).toEqual({ hangs: MAYBE, stays: "queued" });
+    expect(await events(id)).toEqual(["r2"]);
+    await undone(id, 2, plan);
+    expect(await log(id)).toEqual({ hangs: MAYBE, stays: "queued" });
+    expect(await events(id)).toEqual(["r2"]);
   }, 20_000);
+
+  it("leaves out of an Undo what was on its way, also when the data in between never opened", async () => {
+    const id = "steps-unsettled";
+    const then = await remember(id);
+    await queue(id, "hangs", "stays");
+    await rows(id, "r1", "r2");
+    const [first] = await sqlOf(id, (sql) =>
+      sql.exec<{ position: number; event: string }>("SELECT * FROM site_outbox ORDER BY position").toArray(),
+    );
+    const plan = await closed(id, 1, then);
+    await restored(id, 1, plan.target);
+    const { id: event } = JSON.parse(first!.event) as { id: string };
+    const out = { calls: ["hangs"], events: [{ position: first!.position, id: event }] };
+    await undone(id, 2, { ...plan, out });
+    expect(await log(id)).toEqual({ hangs: MAYBE, stays: "queued" });
+    expect(await events(id)).toEqual(["r2"]);
+  });
+
+  /** The answers of the kernel, each given when the test says so. */
+  async function asks(cardId: string, answers: Record<string, unknown>) {
+    const asked: string[] = [];
+    const open: Record<string, () => void> = {};
+    await runInDurableObject(object(cardId), (instance: SiteDO) => {
+      Object.assign(instance, {
+        resolver: () =>
+          Object.fromEntries(
+            Object.entries(answers).map(([name, answer]) => [
+              name,
+              async () => {
+                asked.push(name);
+                await new Promise<void>((resolve) => (open[name] = resolve));
+                return answer;
+              },
+            ]),
+          ),
+      });
+    });
+    return { asked, open };
+  }
+  const due = (cardId: string) =>
+    sqlOf(cardId, (sql) => {
+      sql.exec("UPDATE hook_deliveries SET next_retry_at = 1");
+      sql.exec("UPDATE site_outbox SET due = 1");
+      sql.exec("INSERT INTO cron_state VALUES ('daily', ?, '0 0 * * *', NULL, 1)", cardId);
+    });
+
+  it("starts nothing and waits for nothing more once it closes", async () => {
+    const id = "steps-closing";
+    const seen = upstream(() => new Response("ok"));
+    const then = await remember(id);
+    await queue(id, "call");
+    await rows(id, "r1", "r2");
+    await due(id);
+    const dispatch = { url: "https://hooks.example.org/in", headers: {} };
+    const { asked, open } = await asks(id, {
+      siteMayAct: true,
+      resolveHook: { ok: true, dispatch, targetCard: null, targetPlace: null, turnstileSecret: null },
+      resolveCron: { schedule: "0 0 * * *", hook: "mail", delivery: "sync", body: "{}", maxAttempts: 1 },
+      publishSiteSubmission: "ack",
+    });
+    const alarm = runInDurableObject(object(id), (instance: SiteDO) => instance.alarm());
+    await vi.waitFor(() => expect(asked).toEqual(["siteMayAct"]));
+    await runInDurableObject(object(id), () => open["siteMayAct"]!());
+    await vi.waitFor(() => expect(asked).toHaveLength(4));
+    const closing = closed(id, 1, then);
+    let over = false;
+    void closing.then(() => (over = true));
+    await runInDurableObject(object(id), () => {
+      open["resolveHook"]!();
+      open["publishSiteSubmission"]!();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // A schedule has no row that waits, so only closing itself can wait for its call.
+    expect(over).toBe(false);
+    await runInDurableObject(object(id), () => open["resolveCron"]!());
+    const plan = await closing;
+    await alarm;
+    expect([seen, asked.length]).toEqual([[], 4]);
+    expect(plan).toMatchObject({ out: { calls: [], events: [] }, carry: { waits: { calls: ["call"] } } });
+    // The first event arrived. The second one still waits.
+    expect(plan.carry.waits.events).toHaveLength(1);
+    expect(await log(id)).toEqual({ call: "queued" });
+  });
+
+  it("writes nothing for work that is due before kitshn knows the data", async () => {
+    const id = "steps-unknown";
+    await queue(id, "call");
+    await rows(id, "r1");
+    await due(id);
+    const all = () =>
+      sqlOf(id, (sql) =>
+        ["hook_deliveries", "site_outbox", "cron_state"].map((name) =>
+          sql.exec(`SELECT * FROM ${name}`).toArray(),
+        ),
+      );
+    const before = await all();
+    // The call is from 1970, so it is older than any wait that a hook may have.
+    const { asked, open } = await asks(id, { siteMayAct: false });
+    const alarm = runInDurableObject(object(id), async (instance: SiteDO, state) => {
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      return state.storage.getAlarm();
+    });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await runInDurableObject(object(id), () => open["siteMayAct"]!());
+    expect((await alarm)! - Date.now()).toBeGreaterThan(50_000);
+    expect(await all()).toEqual(before);
+    expect(asked).toEqual(["siteMayAct"]);
+  });
+
+  it("keeps a schedule that arrives while it is closed when it cannot go back", async () => {
+    const id = "steps-schedule";
+    await set(id, "then");
+    const then = await remember(id);
+    await closed(id, 1, then);
+    const crons = object(id) as unknown as Pick<SiteDO, "crons" | "syncCrons">;
+    await crons.syncCrons(id, [{ name: "daily", schedule: "0 0 * * *" }]);
+    await step(id, { step: "reopen", seq: 1, armed: false, settled: true });
+    expect(await crons.crons()).toMatchObject([{ name: "daily", nextRunAt: expect.any(Number) }]);
+    expect(await runInDurableObject(object(id), (_, state) => state.storage.getAlarm())).toEqual(
+      expect.any(Number),
+    );
+  });
 
   it("keeps data closed that did not settle, and takes no late step of an Undo that failed", async () => {
     const id = "steps-stay";
@@ -317,7 +451,7 @@ describe("the steps of the site object", () => {
     await set(id, "now");
     const plan = await closed(id, 1, then);
     await restored(id, 1, plan.target);
-    const undo = { step: "close", seq: 2, to: { bookmark: plan.undo } } as const;
+    const undo = { step: "close", seq: 2, to: { bookmark: plan.undo, out: plan.out } } as const;
     expect((await step(id, undo)).step).toBe("closed");
     const stay = { step: "reopen", seq: 2, armed: true, settled: false } as const;
     expect(await step(id, stay)).toEqual({ step: "reopened" });
@@ -508,8 +642,9 @@ describe("an app goes back in time", () => {
   });
 
   /**
-   * Cloudflare runs an interrupted alarm again, and the old database brings its own. Its questions leave before the app
-   * settles here, and the kernel gets them after the app opened: the worst order.
+   * Cloudflare runs an interrupted alarm again, and the old database brings its own. Its question leaves before the app
+   * settles here, and the kernel gets it after the app opened: the worst order. The call is from 1970, so it is also
+   * older than any wait that a hook may have.
    */
   it("sends nothing by itself that the old data had due", async () => {
     const seen = upstream(() => new Response("ok"));
@@ -524,7 +659,7 @@ describe("an app goes back in time", () => {
     await runInDurableObject(object(cardId), async (_: SiteDO, state) => {
       const { sql } = state.storage;
       const at = Date.now() - 1_000;
-      sql.exec("UPDATE hook_deliveries SET next_retry_at = ?", at);
+      sql.exec("UPDATE hook_deliveries SET next_retry_at = ?, created_at = 1", at);
       sql.exec("UPDATE cron_state SET next_run_at = ?", at);
       sql.exec(
         "INSERT INTO site_outbox (event, due) VALUES (?, ?)",
@@ -553,19 +688,18 @@ describe("an app goes back in time", () => {
     let open = () => {};
     const opened = new Promise<void>((resolve) => (open = resolve));
     const asked: string[] = [];
-    const answers: Record<string, unknown> = {};
+    let known: unknown;
     let alarm: Promise<void> | null = null;
     vi.spyOn(site, "resolver").mockImplementation(function (this: unknown) {
       const kernelOf = resolver.call(this as never);
       return Object.fromEntries(
-        ["resolveHook", "resolveCron", "publishSiteSubmission"].map((name) => [
+        ["siteMayAct", "resolveHook", "resolveCron", "publishSiteSubmission"].map((name) => [
           name,
           async (...args: unknown[]) => {
             asked.push(name);
             await opened;
-            const answer = await kernelOf[name]!(...args).catch((error: unknown) => String(error));
-            answers[name] = answer;
-            if (typeof answer === "string" && answer !== "paused") throw new Error(answer);
+            const answer = await kernelOf[name]!(...args);
+            if (name === "siteMayAct") known = answer;
             return answer;
           },
         ]),
@@ -574,7 +708,7 @@ describe("an app goes back in time", () => {
     onStep(async function (input) {
       if (input.step !== "settle") return;
       alarm ??= this.alarm();
-      await vi.waitFor(() => expect(asked).toHaveLength(3));
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
     });
     expect((await goBack(cardId, before)).ok).toBe(true);
     await ended(cardId, "open");
@@ -582,22 +716,70 @@ describe("an app goes back in time", () => {
       open();
       await alarm;
     });
-    expect(answers).toMatchObject({
-      resolveHook: { ok: false, code: "kitshn-site-closed" },
-      resolveCron: "paused",
-      publishSiteSubmission: expect.stringContaining("kitshn-site-closed"),
-    });
+    expect([known, asked]).toEqual([false, ["siteMayAct"]]);
     expect(seen).toHaveLength(0);
     expect((await op("site.deliveries", { cardId })).data).toMatchObject({
       deliveries: [{ status: "failed", lastError: expect.stringContaining("may have gone out before") }],
     });
     expect(await sqlOf(cardId, (sql) => sql.exec("SELECT * FROM site_outbox").toArray())).toEqual([]);
-    // From here on the app sends again.
-    await runInDurableObject(object(cardId), async (instance: SiteDO, state) => {
-      state.storage.sql.exec("UPDATE cron_state SET next_run_at = 1");
-      await instance.alarm();
-    });
+    // From here on the app sends again, also after a restart.
+    const run = () =>
+      runInDurableObject(object(cardId), async (instance: SiteDO, state) => {
+        state.storage.sql.exec("UPDATE cron_state SET next_run_at = 1");
+        await instance.alarm();
+      });
+    await run();
     expect(seen).toHaveLength(1);
+    await restartSite(cardId);
+    await run();
+    expect(seen).toHaveLength(2);
+    expect(asked.filter((name) => name === "siteMayAct")).toHaveLength(2);
+  });
+
+  it("takes no settings of a release while the app is closed", async () => {
+    const { host, cardId } = await app("back-release", { kv: true });
+    const before = await remember(cardId);
+    const manifest = {
+      key: "app",
+      move: false,
+      hostnames: [host],
+      active: { kv: true, collections: { tasks: { shape: { fields: { title: { type: "string" } } } } } },
+      files: [
+        {
+          path: "index.html",
+          contentType: "text/html",
+          sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        },
+      ],
+    };
+    const staged = await op("release.deploy", { cardId, requestId: "r", manifest });
+    expect(staged, JSON.stringify(staged)).toMatchObject({ ok: true });
+    const ref = { cardId, revision: staged.data!["revision"] };
+    const upload = await dev("/op/release.upload", {
+      method: "POST",
+      headers: {
+        "x-kitshn-input": JSON.stringify({ ...ref, path: "index.html" }),
+        "content-type": "application/octet-stream",
+      },
+      body: "hello",
+    });
+    expect(upload.status, await upload.clone().text()).toBe(200);
+    let open = () => {};
+    const waits = new Promise<void>((resolve) => (open = resolve));
+    onStep(async (input) => void (input.step === "close" && (await waits)));
+    const activate = () => op("release.activate", { ...ref, manifest });
+    // The way back starts while the release still checks the rows of the app.
+    const check = SiteDO.prototype.checkShapes;
+    vi.spyOn(SiteDO.prototype, "checkShapes").mockImplementationOnce(async function (this: SiteDO, change) {
+      const problem = await check.call(this, change);
+      expect((await goBack(cardId, before)).ok).toBe(true);
+      return problem;
+    });
+    expect(await activate()).toMatchObject({ ok: false, error: { code: "offline" } });
+    expect(await activate()).toMatchObject({ ok: false, error: { code: "offline" } });
+    open();
+    await ended(cardId, "open");
+    expect(await activate()).toMatchObject({ ok: true });
   });
 
   it("does not give back an access that was taken away in between", async () => {
@@ -734,10 +916,9 @@ describe("an app goes back in time", () => {
       };
     };
     const put = await slow("kv/note", "PUT", '"lost"');
-    const file = await slow("uploads", "POST", "abc", {
-      "content-length": "3",
-      "x-kitshn-filename": "slow.txt",
-    });
+    const send = (name: string) =>
+      slow("uploads", "POST", "abc", { "content-length": "3", "x-kitshn-filename": name });
+    const [early, file] = [await send("early.txt"), await send("slow.txt")];
     let settle = () => {};
     const waits = new Promise<void>((resolve) => (settle = resolve));
     let checking = false;
@@ -764,6 +945,9 @@ describe("an app goes back in time", () => {
     expect(leaked).toEqual([]);
     expect((await anonymous()).status).toBe(503);
     expect(await put()).toBe(503);
+    expect(await early()).toBe(503);
+    // Nothing names its file any more, so it must not stay.
+    expect((await v3Env.BUCKET!.list({ prefix: uploadsPrefix(cardId) })).objects).toEqual([]);
     settle();
     await ended(cardId, "open");
     expect(await (await visit(host, "kv/note", email)).json()).toMatchObject({ value: "then" });

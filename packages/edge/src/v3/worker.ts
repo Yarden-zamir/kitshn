@@ -64,7 +64,8 @@ import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/file
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
-import { SITE_CLOSED, type GoBackReply, type GoBackStep } from "./site/go-back.ts";
+import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
+import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
@@ -1271,7 +1272,7 @@ export async function serveHost(
       });
       return await answered.catch((error: unknown) => {
         // The app closed after the kernel answered who calls it.
-        if (error instanceof Error && error.message.includes(SITE_CLOSED)) return siteClosed();
+        if (isSiteClosed(error)) return siteClosed();
         throw error;
       });
     }

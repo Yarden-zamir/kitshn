@@ -14,7 +14,8 @@ import {
 } from "./site-go-back.ts";
 
 const NOW = 2_000_000_000_000;
-const way = { bookmark: "b-before", at: 1, until: NOW + 1 };
+const out = { calls: ["call-out"], events: [{ position: 1, id: "event-out" }] };
+const way = { bookmark: "b-before", out, at: 1, until: NOW + 1 };
 const record = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackRecord => ({
   seq: 2,
   kind: "back",
@@ -37,7 +38,7 @@ const record = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackR
   ...change,
 });
 const carry = { waits: { calls: [], events: [] }, ended: {}, taken: null };
-const plan = { undo: "b-undo", target: "b-then", carry };
+const plan = { undo: "b-undo", out, target: "b-then", carry };
 const REPLIES: Record<string, GoBackReply | null> = {
   silence: null,
   closed: { step: "closed", plan },
@@ -90,7 +91,7 @@ describe("after", () => {
   it("keeps the way back of now, and the one before counts again after a failure", () => {
     const closed = after(record("closing", { startedAt: NOW - 9_000 }), REPLIES["closed"]!, NOW);
     // Cloudflare keeps the bookmark for 30 days, so the count starts no later than it.
-    expect(closed.undo).toEqual({ bookmark: "b-undo", at: NOW, until: NOW - 9_000 + HISTORY_MS });
+    expect(closed.undo).toEqual({ bookmark: "b-undo", out, at: NOW, until: NOW - 9_000 + HISTORY_MS });
     expect(wayBack(closed, NOW)).toBeNull();
     const checking = after(closed, REPLIES["restored"]!, NOW);
     const open = after(checking, REPLIES["settled"]!, NOW);
@@ -210,7 +211,9 @@ describe("a change that starts during a wait", () => {
 
   it("keeps an Undo that starts while an app does not open", async () => {
     let first = 0;
+    const closes: unknown[] = [];
     const { goBacks, start, changed } = kernel((step) => {
+      if (step.step === "close") closes.push(step.to);
       if (step.step === "settle" && step.seq === first) throw new Error("The data does not open.");
       return answer(step);
     });
@@ -224,6 +227,8 @@ describe("a change that starts during a wait", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await driving;
     expect(goBacks.read(app)).toMatchObject({ seq: undo, kind: "undo", state: "undone" });
+    // Data that did not open cannot say what was on its way when the app left the data of the Undo.
+    expect(closes).toEqual([{ time: NOW - 60_000 }, { bookmark: "b-undo", out }]);
   });
 
   it("keeps an Undo that starts between two looks for files", async () => {
@@ -264,7 +269,7 @@ describe("a change that starts during a wait", () => {
     expect(goBacks.read(app)).toMatchObject({ seq: undo, state: "undone" });
   });
 
-  it("refuses the calls of data that did not go through the last change", async () => {
+  it("knows data that did not go through the last change", async () => {
     const { goBacks, start } = kernel(answer);
     expect(goBacks.closed(app, 0)).toBe(false);
     const change = start({ to: NOW - 60_000 });

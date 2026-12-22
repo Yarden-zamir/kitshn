@@ -11,7 +11,7 @@ import type { CardId, MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { CHANGES_TIME, type SiteLastChange, type TimeChange } from "../plugins/site-time.ts";
-import type { Carry, GoBackReply, GoBackStep, MissingFiles } from "../site/go-back.ts";
+import type { Carry, GoBackReply, GoBackStep, MissingFiles, Waits } from "../site/go-back.ts";
 
 const KIND = "site-go-back";
 /** Cloudflare keeps the history of a database this long. */
@@ -48,6 +48,8 @@ export type GoBackState = (typeof GO_BACK_STATES)[number];
 /** The way back to the data that a change of the time replaced. */
 interface WayBack {
   readonly bookmark: string;
+  /** What was on its way when the app left that data (`ClosePlan.out`). */
+  readonly out: Waits;
   /** When the app closed: the data of that moment comes back. */
   readonly at: number;
   readonly until: number;
@@ -67,12 +69,12 @@ export interface GoBackRecord {
   readonly by: string;
   readonly startedAt: number;
   readonly endedAt: number | null;
-  /** Where the data comes from: known at the start only for an Undo. */
+  /** Where the data comes from. The app finds it when it closes. */
   readonly target: string | null;
   /** What the settle step needs to know of the data before. */
   readonly carry: Carry | null;
   readonly undo: WayBack | null;
-  /** The way back of the change before. It counts again when this one fails. */
+  /** The way back of the change before. An Undo takes it, and it counts again when this change fails. */
   readonly before: WayBack | null;
   /** The change whose data does not open and that this Undo replaces. It goes on when the Undo fails. */
   readonly stuck: GoBackRecord | null;
@@ -211,9 +213,9 @@ export class SiteGoBacks {
   }
 
   /**
-   * The app is closed for a change of the time. Memory only. A call that goes out by itself names the last `change` that
-   * its data went through. Right after a restore that is an earlier one, and such a call stays closed also when this
-   * question arrives after the app opened: the settle step decided about it meanwhile.
+   * The app is closed for a change of the time. Memory only. Data that wants to act by itself names the last `change`
+   * that it went through. Right after a restore that is an earlier one than this record knows, also when the question
+   * arrives after the app opened.
    */
   closed(cardId: string, change?: number): boolean {
     const record = this.#unfinished().get(cardId);
@@ -271,7 +273,7 @@ export class SiteGoBacks {
       by,
       startedAt: now,
       endedAt: null,
-      target: "undo" in change ? way!.bookmark : null,
+      target: null,
       carry: null,
       undo: null,
       before: way,
@@ -372,7 +374,10 @@ function stepOf(cardId: CardId, record: GoBackRecord, site: SiteNow): GoBackStep
       return {
         step: "close",
         seq,
-        to: record.target === null ? { time: record.to } : { bookmark: record.target },
+        to:
+          record.kind === "undo"
+            ? { bookmark: record.before!.bookmark, out: record.before!.out }
+            : { time: record.to },
       };
     case "restoring":
       return { step: "restore", seq, bookmark: record.target! };
@@ -415,12 +420,12 @@ export function after(
   switch (record.state) {
     case "closing":
       if (reply?.step === "closed") {
-        const { undo, target, carry } = reply.plan;
+        const { undo, out, target, carry } = reply.plan;
         return move("restoring", {
           target,
           carry,
           // Counted from the start, because the point of the bookmark is never earlier than that.
-          undo: { bookmark: undo, at: now, until: record.startedAt + HISTORY_MS },
+          undo: { bookmark: undo, out, at: now, until: record.startedAt + HISTORY_MS },
           retryAt: Math.max(now, record.startedAt + admissionMs),
         });
       }

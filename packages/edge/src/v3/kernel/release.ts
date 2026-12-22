@@ -62,6 +62,7 @@ import {
 } from "../plugins/cf-app.ts";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
+import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
 import { setCapability } from "./capability-hooks.ts";
@@ -156,6 +157,8 @@ interface ReleaseConfig extends DeployPluginConfig {
   /** How many files arrive now for each revision, so the clean-up leaves it alone. */
   readonly uploads: Map<string, number>;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
+  /** The app goes back to an earlier time now, with the settings that it has. */
+  readonly changesTime: (id: CardId) => boolean;
   readonly checkShapes: (
     id: CardId,
     place: CardId,
@@ -911,6 +914,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames);
+      if (manifest.active && config.changesTime(card.id)) throw new PluginError("offline", CHANGES_TIME);
       return {
         card: fresh.card,
         active: manifest.active && grants(card.id, manifest.active, caller.memberId, fresh.graph),

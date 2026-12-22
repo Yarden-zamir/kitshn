@@ -56,8 +56,8 @@ export interface Carry {
   readonly waits: Waits;
   readonly ended: Readonly<Record<string, Ended>>;
   /**
-   * For an Undo: the part of the queue that the data of now took over when it settled. Null when the app goes back to a
-   * time.
+   * For an Undo: what the data of the way back must not send by itself. The data of now took it over when it settled, or
+   * it was on its way when the app left that data. Null when the app goes back to a time.
    */
   readonly taken: Waits | null;
 }
@@ -65,6 +65,8 @@ export interface Carry {
 export interface ClosePlan {
   /** The point just before the app closed: the way back. */
   readonly undo: string;
+  /** What was on its way at that point. It can arrive, so nothing sends it again. */
+  readonly out: Waits;
   readonly target: string;
   readonly carry: Carry;
 }
@@ -73,8 +75,8 @@ export type GoBackStep =
   | {
       readonly step: "close";
       readonly seq: number;
-      /** The chosen time, or the bookmark of an Undo. */
-      readonly to: { readonly time: number } | { readonly bookmark: string };
+      /** The chosen time, or the way back that an Undo takes. */
+      readonly to: { readonly time: number } | { readonly bookmark: string; readonly out: Waits };
     }
   | { readonly step: "restore"; readonly seq: number; readonly bookmark: string }
   | {
@@ -109,9 +111,6 @@ export type GoBackReply =
   | { readonly step: "files"; readonly missing: MissingFiles }
   /** A definite no: this step did not happen, and nothing waits for the next restart. */
   | { readonly step: "problem"; readonly problem: string };
-
-/** Every call of a closed app fails with this text, so the Worker can answer it as closed and not as broken. */
-export const SITE_CLOSED = "kitshn-site-closed";
 
 const MARKER = "go-back";
 /** An attempt of a hook ends after 10 seconds, so closing waits a little longer for the calls that are out. */
@@ -151,8 +150,8 @@ export interface GoBackHost {
   readonly storage: DurableObjectStorage;
   readonly data: SiteData;
   history(): PointInTime;
-  /** What is out right now: the IDs of calls, and whether the first event is on its way to the kernel. */
-  out(): { readonly calls: ReadonlySet<string>; readonly event: boolean };
+  /** What is on its way right now: the IDs of calls, the first event, and the calls of schedules, which have no ID. */
+  out(): { readonly calls: ReadonlySet<string>; readonly event: boolean; readonly crons: boolean };
   /** Plans the one alarm again from what the database holds. */
   wake(): Promise<void>;
   /** Where the uploads live, or null without a bucket. */
@@ -164,6 +163,8 @@ export class GoBack {
   #marker: Marker;
   /** Closing began, and the marker is not written yet. */
   #closing = false;
+  /** The kernel knows this data as the data of now. A restart can bring other data, so each start asks again. */
+  #confirmed = false;
   /** One step at a time: a step that a restarted kernel sends again waits for the first one. */
   #last: Promise<unknown> = Promise.resolve();
 
@@ -176,15 +177,20 @@ export class GoBack {
     return this.#closing || this.#marker.closed;
   }
 
-  /** The last change that this data went through. Right after a restore it is an earlier one than the kernel knows. */
-  get change(): number {
-    return this.#marker.seq;
+  /**
+   * Whether the data may send its calls and events and run its schedules by itself. Data that was just restored cannot
+   * tell that it is old, so the kernel says it: `ask` gets the last change of the time that the data went through.
+   */
+  async mayAct(ask: (change: number) => Promise<boolean>): Promise<boolean> {
+    if (!this.closed && !this.#confirmed && (await ask(this.#marker.seq))) this.#confirmed = true;
+    return this.#confirmed && !this.closed;
   }
 
   /** The storage was deleted: a new life of the object starts with no marker. */
   reset(): void {
     this.#marker = { seq: 0, closed: false };
     this.#closing = false;
+    this.#confirmed = false;
   }
 
   run(step: GoBackStep): Promise<GoBackReply> {
@@ -224,9 +230,15 @@ export class GoBack {
     this.#closing = true;
     try {
       data.closeAll(1012, "the app goes back in time");
-      const busy = () => this.#host.out().event || this.#host.out().calls.size > 0;
+      const busy = () => {
+        const { calls, event, crons } = this.#host.out();
+        return event || crons || calls.size > 0;
+      };
       for (const end = Date.now() + IDLE_MS; busy() && Date.now() < end;)
         await new Promise((resolve) => setTimeout(resolve, 50));
+      // Read before the way back, which holds these as waiting even if they arrive a moment later.
+      const { calls, event } = this.#host.out();
+      const out = { calls: [...calls], events: event ? this.#events(1) : [] };
       // The way back holds every write that a visitor saw as saved. It comes before the marker, so it opens an app
       // that is not closed.
       await storage.sync();
@@ -237,10 +249,12 @@ export class GoBack {
         await this.#host.wake();
         return { step: "problem", problem: target.problem };
       }
-      // An Undo of a change that did not settle finds no name here: that data took nothing over.
-      const own = "bookmark" in to && marker.taken?.undo === to.bookmark ? marker.taken : NOTHING;
-      const taken = "bookmark" in to ? { calls: own.calls, events: own.events } : null;
-      const plan = { undo, target: target.bookmark, carry: { ...this.#queues(), taken } };
+      const plan = {
+        undo,
+        out,
+        target: target.bookmark,
+        carry: { ...this.#queues(out), taken: "bookmark" in to ? this.#taken(to) : null },
+      };
       this.#mark({ seq, closed: true, plan });
       await storage.sync();
       return { step: "closed", plan };
@@ -265,10 +279,16 @@ export class GoBack {
     }
   }
 
-  /** The queues of now. What is still out after the wait can arrive, so it does not count as waiting. */
-  #queues(): Pick<Carry, "waits" | "ended"> {
+  /** A change that did not settle left no name here: its data took nothing over. */
+  #taken({ bookmark, out }: { readonly bookmark: string; readonly out: Waits }): Waits {
+    const { taken } = this.#marker;
+    const own = taken?.undo === bookmark ? taken : NOTHING;
+    return { calls: [...own.calls, ...out.calls], events: [...own.events, ...out.events] };
+  }
+
+  /** The queues of now, without what is on its way. */
+  #queues(out: Waits): Pick<Carry, "waits" | "ended"> {
     const { sql } = this.#host.storage;
-    const out = this.#host.out();
     const ended: Record<string, Ended> = {};
     for (const { id, ...end } of sql.exec<Ended & { id: string }>(
       `SELECT id, status, confirmed, attempts, last_status, substr(last_error, 1, 300) AS last_error, updated_at
@@ -279,17 +299,20 @@ export class GoBack {
     return {
       ended,
       waits: {
-        calls: this.#queued().filter((id) => !out.calls.has(id)),
-        events: sql
-          .exec<{ position: number; event: string }>(
-            "SELECT position, event FROM site_outbox ORDER BY position LIMIT ?",
-            MAX_CARRIED,
-          )
-          .toArray()
-          .slice(out.event ? 1 : 0)
-          .map(({ position, event }) => ({ position, id: idOf(event) })),
+        calls: this.#queued().filter((id) => !out.calls.includes(id)),
+        events: this.#events(MAX_CARRIED).filter(({ id }) => !out.events.some((event) => event.id === id)),
       },
     };
+  }
+
+  #events(limit: number): Waits["events"] {
+    return this.#host.storage.sql
+      .exec<{ position: number; event: string }>(
+        "SELECT position, event FROM site_outbox ORDER BY position LIMIT ?",
+        limit,
+      )
+      .toArray()
+      .map(({ position, event }) => ({ position, id: idOf(event) }));
   }
 
   #queued(): string[] {
@@ -367,6 +390,7 @@ export class GoBack {
       this.#marker = marker;
     }
     data.syncIndexes(step.indexes);
+    this.#confirmed = true;
     // The alarm of the old data, or of the time in between, says nothing about now.
     await storage.deleteAlarm();
     await this.#host.wake();
@@ -376,7 +400,7 @@ export class GoBack {
 
   /**
    * What went out stays out. Back at a time, a call or an event goes on only if it also waits in the data of now. In an
-   * Undo the whole queue goes on, without what the data of now took over and finished. Returns what both have waiting.
+   * Undo the whole queue goes on, without `taken` that waits no more. Returns what both have waiting.
    *
    * The cost does not grow with the queue of events: dropping a table writes no row.
    */
@@ -433,6 +457,7 @@ export class GoBack {
       return { step: "problem", problem: STALE };
     // Written also when nothing closed the app, so a late `close` or `restore` of this change is refused.
     this.#mark({ seq, closed: !settled, problem: armed ? NOT_RESTORED : NOT_CLOSED });
+    this.#confirmed = settled;
     if (settled) await this.#host.wake();
     await this.#host.storage.sync();
     return { step: "reopened" };
