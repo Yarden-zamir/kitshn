@@ -22,7 +22,9 @@ import {
   type AccessReview,
 } from "./access.ts";
 import { askLink, type OpClient } from "./client.ts";
+import { shareAccess } from "./access-share.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
+import { repeatHint } from "./until.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
 
@@ -198,12 +200,14 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
 }
 
 type PersonalClient = ReturnType<typeof identityClient>;
-type AccessOptions = AccessFlags & { json?: boolean; intent?: string };
+type AccessOptions = AccessFlags & { json?: boolean; intent?: string; "wait-for-approval"?: string };
+/** Waits until the exact call of an Ask is approved. Any other end throws. */
+export type WaitForApproval = (name: string, askId: string, ms: number) => Promise<void>;
 
 async function personalAccess(
   identity: PersonalClient,
   person: NonNullable<Awaited<ReturnType<PersonalClient["person"]>>>,
-  command: Exclude<AccessCommand, { kind: "lookup" }>,
+  command: Exclude<AccessCommand, { kind: "lookup" | "share" }>,
   flags: AccessOptions,
   state: Awaited<ReturnType<typeof passiveState>>,
   selected: readonly Record<string, unknown>[],
@@ -340,6 +344,7 @@ export async function access(
   io: CliIo,
   args: readonly string[],
   flags: AccessOptions,
+  waitForApproval: WaitForApproval,
   identity?: PersonalClient,
 ) {
   const command = parseAccess(args, flags);
@@ -376,6 +381,8 @@ export async function access(
       return fail("Access to this card is unavailable.");
     return view;
   }
+  // The same call for each kind of login: it adds people and Wires, and edits none (docs/internals/access.md).
+  if (command.kind === "share") return shareAccess(client, io, command, state, flags, waitForApproval);
   if (person && identity && command.kind !== "lookup") {
     return personalAccess(identity, person, command, flags, state, selected, io, line, lookup);
   }
@@ -426,7 +433,18 @@ export async function access(
     );
     return finish(EXIT.failed);
   }
-  const { answer, mutation } = result;
+  const { mutation } = result;
+  let { answer } = result;
+  const approvalMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
+  if (!answer.ok && "askId" in answer && !answer.identityRequest && approvalMs > 0) {
+    io.err(`Waiting for approval: ${askLink(client.server, answer.askId)}`);
+    await waitForApproval(mutation.op, answer.askId, approvalMs);
+    const before = mutation.before;
+    answer = await client.call(mutation.op, {
+      reviewedWire: { viewerId: state.viewerId, expectedWire: before },
+      input: mutation.input,
+    });
+  }
   if (!answer.ok) {
     if ("askId" in answer) {
       const { continuation: _, ...pending } = answer;
@@ -434,6 +452,8 @@ export async function access(
         answer: pending,
         link: askLink(client.server, answer.askId) + (answer.identityRequest ? "?request=1" : ""),
       });
+      const hint = repeatHint(flags.until, mutation.op === "wire.set" ? mutation.input.endsAt : null);
+      if (hint !== null) io.err(hint);
     } else finish(EXIT.failed);
     dataOf(client, mutation.op, answer);
     return EXIT.failed;

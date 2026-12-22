@@ -22,7 +22,7 @@ import {
   parseCardIcon,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
-import { endText, isAddress, isTimeZone } from "./guest.ts";
+import { endText, isAddress, isTimeZone, SHARE_MAX } from "./guest.ts";
 
 export { OP_PATTERN } from "./card.ts";
 
@@ -126,8 +126,6 @@ export const RecipientSchema = Schema.Union([
 ]);
 export type Recipient = typeof RecipientSchema.Type;
 
-/** How many people one change shares with. */
-export const SHARE_MAX = 20;
 const { who: _, ...sharedFields } = wireFields;
 const shareFields = {
   ...sharedFields,

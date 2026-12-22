@@ -18,6 +18,9 @@ export const mayHoldDuty = (member: Member | undefined) =>
 export const GUEST_MESSAGE =
   "is a guest, who holds only what somebody shared with them. Make them a full Member first";
 
+/** How many people one change shares with. */
+export const SHARE_MAX = 20;
+
 /** An address that somebody can be created with. Control and invisible characters could make it read as another one. */
 export const isAddress = (text: string) => EMAIL_PATTERN.test(text) && !/[\p{C}\p{Z}]/u.test(text);
 
@@ -107,6 +110,12 @@ export function isTimeZone(name: string): boolean {
     return false;
   }
 }
+
+/** The time zone of this device, or undefined when it names none that kitshn takes. */
+export const localTimeZone = (): string | undefined => {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return isTimeZone(timeZone) ? timeZone : undefined;
+};
 
 /**
  * When access ends, as the caller, the approver and the answer all show it: the date, the time and the zone of the
