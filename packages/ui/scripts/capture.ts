@@ -39,7 +39,8 @@ interface View {
  * `capabilities`: the Capabilities section of riffle. `add-capability`: the `+ Add capability` menu of secrets open. `lan-card`:
  * the wiki on the LAN machine attic, with its `LAN · Everyone` badge. `lan-machine`: attic with its ingress control.
  * `edge-card`: the card panel of place-edge. `events`: the Events section of the repo card example/riffle, its
- * subscriptions and deliveries. `who-auto`: the Who panel with its Auto sets group open on Docker.
+ * subscriptions and deliveries. `events-uploads`: the same for the files that visitors uploaded to trek-site.
+ * `who-auto`: the Who panel with its Auto sets group open on Docker.
  * `keys`: the Secrets & values section of the vault secrets, with its key stickers, Test now and Rotate. `key-details`:
  * the details of GITHUB_TOKEN open, with its one-click test.
  * `drop-over`: a file dragged from the desktop over Games, with its drop frame and pill. `drop-dialog`: the drop dialog
@@ -72,6 +73,7 @@ type Shot =
   | "who"
   | "who-auto"
   | "events"
+  | "events-uploads"
   | "who-lens"
   | "who-group"
   | "wizard"
@@ -134,6 +136,7 @@ const UI_SHOTS = [
   "lan-machine",
   "edge-card",
   "events",
+  "events-uploads",
   "endpoint",
   "hoist",
   "flight",
@@ -519,8 +522,8 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
       .evaluate((group) => group.scrollIntoView({ block: "nearest" }));
   } else if (shot === "edge-card") {
     await openCard(page, "Cloudflare edge");
-  } else if (shot === "events") {
-    const panel = await openCard(page, "example/riffle");
+  } else if (shot === "events" || shot === "events-uploads") {
+    const panel = await openCard(page, shot === "events" ? "example/riffle" : "trek-site");
     const events = panel.getByRole("region", { name: "Events" });
     await events.getByRole("list", { name: "Deliveries" }).waitFor();
     await events.scrollIntoViewIfNeeded();

@@ -101,6 +101,23 @@ describe("the events of a card", () => {
     expect(rows[4]!.textContent).toContain("Failed after 4 attempts.");
   });
 
+  it("shows each uploaded file with the state of its run, and why one waits", async () => {
+    setup("trek-site");
+    const rows = await deliveryRows();
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "site.uploaded pending",
+      "site.uploaded running",
+      "site.uploaded succeeded",
+      "site.uploaded dropped",
+    ]);
+    expect(rows[0]!.textContent).toContain("Summit at dawn.jpg · 4.8 MB");
+    expect(rows[0]!.textContent).toContain("Update kitshn there.");
+    expect(rows[1]!.textContent).toContain("Route day 3.pdf");
+    expect(rows[3]!.textContent).toContain("The upload was deleted before the handler started.");
+    // The name is text of a visitor. Its direction marks must not reach the rest of the row.
+    expect(within(rows[1]!).getByText("Route day 3.pdf").tagName).toBe("BDI");
+  });
+
   it("replays a delivery that ended for its subscriber only, and cancels an open one", async () => {
     const source = setup("riffle-gh");
     const rows = await deliveryRows();

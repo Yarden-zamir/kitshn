@@ -236,6 +236,7 @@ describe("delivery worker", () => {
     });
     const again = new DeliveryWorker({
       ops: down.ops,
+      files: noFiles,
       handlers: { command: untilKilled, recipe: noRecipe },
       log: () => {},
     });

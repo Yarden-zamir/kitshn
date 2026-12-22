@@ -113,6 +113,7 @@ const download = async (box: Machine, lease: Pick<Claimed, "deliveryId" | "attem
 };
 const complete = (box: Machine, { deliveryId, attempt }: Claimed, outcome: object) =>
   box.op("deliveries.complete", { deliveryId, attempt, outcome });
+const byName = (one: unknown, two: unknown) => String(one).localeCompare(String(two));
 const deliveries = async (subscriptionId: string, email: string | null = null) =>
   (await op("deliveries.list", { subscriptionId }, email)).data?.["deliveries"] as {
     readonly id: string;
@@ -220,7 +221,10 @@ describe("the file of a run", () => {
     await publish();
     const one = (await claim(box))!;
     const two = (await claim(box))!;
-    expect([one, two].map(({ event }) => event.data["filename"]).toSorted()).toEqual(["a.pdf", "b.pdf"]);
+    expect([one, two].map(({ event }) => event.data["filename"]).toSorted(byName)).toEqual([
+      "a.pdf",
+      "b.pdf",
+    ]);
     const text = (lease: Claimed) => (lease.event.data["filename"] === "a.pdf" ? "first" : "other");
     const got = await download(box, one);
     expect(got).toMatchObject({ status: 200, text: text(one) });
@@ -480,7 +484,7 @@ describe("who hears of an upload", () => {
     await open.publish();
     await closed.publish();
     const names = async (id: string, email: string | null) =>
-      (await deliveries(id, email)).map(({ event }) => event.data["filename"]).toSorted();
+      (await deliveries(id, email)).map(({ event }) => event.data["filename"]).toSorted(byName);
     expect(await names(sub, bob)).toEqual(["open.pdf"]);
     expect(await names(mine, null)).toEqual(["closed.pdf", "open.pdf"]);
 
