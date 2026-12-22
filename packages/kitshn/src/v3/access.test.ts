@@ -24,6 +24,12 @@ const wire: Wire = {
   asks: "alex" as Wire["who"],
   endsAt: Date.parse(until),
 };
+/** A command for one Wire. `access-share.test.ts` covers the others. */
+const parseWire = (args: string[], options: AccessFlags) => {
+  const command = parseAccess(args, options);
+  if (command.kind === "share") throw new Error("a share is no single Wire");
+  return command;
+};
 const card = (id: string) => ({ id, name: "Journal", roomId: "work", placeId: null, capabilities: {} });
 function fixture(status: AccessReview<string>["status"] = "direct") {
   const state = {
@@ -48,7 +54,7 @@ function fixture(status: AccessReview<string>["status"] = "direct") {
   });
   const adapter = { client, state, lookup, review };
   const run = (args: string[], options: AccessFlags = {}, id = "request") =>
-    executeAccess(parseAccess(args, options), adapter, id);
+    executeAccess(parseWire(args, options), adapter, id);
   return { state, fetch, lookup, review, run, adapter };
 }
 
@@ -242,7 +248,7 @@ describe("one card per invocation", () => {
         },
         fetch,
       );
-      await expect(executeAccess(parseAccess(grant, flags), { ...adapter, client })).rejects.toBe(error);
+      await expect(executeAccess(parseWire(grant, flags), { ...adapter, client })).rejects.toBe(error);
       expect(fetch).not.toHaveBeenCalled();
     },
   );

@@ -79,10 +79,6 @@
   white-space: normal;
   min-height: 40px;
 }
-.client-panel .seg button[aria-pressed="true"]:hover {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
 @media (min-width: 560px) {
   .client-panel .seg button {
     flex-basis: 5rem;

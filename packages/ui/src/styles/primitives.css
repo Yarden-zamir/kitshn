@@ -88,7 +88,7 @@
     color 120ms,
     box-shadow 140ms var(--spring);
 }
-.seg button:hover:not(:disabled) {
+.seg button:hover:not(:disabled, [aria-pressed="true"]) {
   color: var(--ink);
   background: color-mix(in srgb, var(--surface) 75%, transparent);
 }
@@ -231,4 +231,24 @@ body:has(.reload-prompt) :is(.toasts, .ask-toasts) {
 }
 body:has(.reload-prompt > span) :is(.toasts, .ask-toasts) {
   margin-bottom: 104px;
+}
+
+/* An email address is read letter by letter: it wraps where the line ends, so each hyphen in it is its own. */
+.email-address {
+  font-family: var(--mono);
+  font-size: 0.95em;
+  font-weight: 400;
+  word-break: break-all;
+}
+.email-address strong {
+  display: inline-block;
+  max-width: 100%;
+  font-weight: 800;
+}
+.address-check {
+  display: grid;
+  gap: 1px;
+}
+.address-check small:not(:first-child) {
+  margin-top: 5px;
 }

@@ -39,7 +39,7 @@ const room = (name: string) => screen.findByRole("region", { name: `Room ${name}
 const tile = (name: RegExp) => screen.getByRole("button", { name });
 const dialog = (name: string | RegExp) => screen.findByRole("dialog", { name });
 /** Picks one item of the topbar `+` menu. */
-async function openCreate(item: "New Room" | "New Card" | "Add machine") {
+async function openCreate(item: "New Room" | "Something else" | "Add a machine") {
   await userEvent.click(screen.getByRole("button", { name: "New" }));
   await userEvent.click(
     within(screen.getByRole("menu", { name: "New" })).getByRole("menuitem", { name: item }),
@@ -632,7 +632,7 @@ describe("card menu", () => {
 });
 
 describe("topbar + menu", () => {
-  it("lists creation options and opens New Member from the + menu", async () => {
+  it("lists what a person wants to do, and opens New Member for an invite", async () => {
     renderApp();
     await room("Games");
     await userEvent.click(screen.getByRole("button", { name: "New" }));
@@ -640,15 +640,22 @@ describe("topbar + menu", () => {
       within(screen.getByRole("menu", { name: "New" }))
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["New Room", "New Card", "New Member", "Add machine"]);
-    await userEvent.click(screen.getByRole("menuitem", { name: "New Member" }));
+    ).toEqual([
+      "Put a page online",
+      "Run an app",
+      "Add a machine",
+      "Invite someone",
+      "New Room",
+      "Something else",
+    ]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Invite someone" }));
     expect(await dialog("New Member")).toBeTruthy();
   });
 
   it("defaults Add machine to Private for a passkey-gated owner, omits roomId for Private, and passes chosen roomId", async () => {
     const { call } = renderApp();
     await room("Games");
-    await openCreate("Add machine");
+    await openCreate("Add a machine");
     const form = await dialog("Add a machine");
     // Even though the demo owner's kitshn Wire needs a passkey, Private stays selected by default.
     expect(
@@ -663,7 +670,7 @@ describe("topbar + menu", () => {
     expect(within(form).getByText(/lands in Private/)).toBeTruthy();
     await userEvent.click(within(form).getByRole("button", { name: "Close" }));
 
-    await openCreate("Add machine");
+    await openCreate("Add a machine");
     const again = await dialog("Add a machine");
     await userEvent.click(within(again).getByRole("button", { name: "Private" }));
     await userEvent.click(
@@ -679,7 +686,7 @@ describe("topbar + menu", () => {
     try {
       renderApp();
       await room("Games");
-      await openCreate("Add machine");
+      await openCreate("Add a machine");
       const form = await dialog("Add a machine");
       await userEvent.type(within(form).getByLabelText("Name (optional)"), "garage{Enter}");
       await within(form).findByLabelText("Join command");
@@ -699,7 +706,7 @@ describe("topbar + menu", () => {
     const { call } = renderApp();
     await room("Games");
     call.mockResolvedValueOnce({ ok: false, error: { code: "paused", message: "kitshn is paused." } });
-    await openCreate("Add machine");
+    await openCreate("Add a machine");
     const form = await dialog("Add a machine");
     await userEvent.click(within(form).getByRole("button", { name: "Make join command" }));
     expect(await within(form).findByText("kitshn is paused.")).toBeTruthy();
@@ -712,7 +719,7 @@ describe("topbar + menu", () => {
   it("defaults New Card to Private for a passkey-gated owner, creates in a chosen Room, and opens its panel", async () => {
     const { call } = renderApp();
     await room("Games");
-    await openCreate("New Card");
+    await openCreate("Something else");
     const form = await dialog("New Card");
     expect(
       within(within(form).getByRole("group", { name: "Room" })).getByRole("button", {
@@ -742,7 +749,7 @@ describe("topbar + menu", () => {
   it("creates an API proxy card with its name, and its panel offers the proxy config", async () => {
     const { call } = renderApp();
     await room("Games");
-    await openCreate("New Card");
+    await openCreate("Something else");
     const form = await dialog("New Card");
     await userEvent.click(
       within(within(form).getByRole("group", { name: "Preset" })).getByRole("button", { name: "API proxy" }),
@@ -767,7 +774,7 @@ describe("topbar + menu", () => {
   it("checks File paths before it sends", async () => {
     const { call } = renderApp();
     await room("Games");
-    await openCreate("New Card");
+    await openCreate("Something else");
     const form = await dialog("New Card");
     const nameField = within(form).getByLabelText("Name");
     const submit = within(form).getByRole("button", { name: "Create card" }) as HTMLButtonElement;

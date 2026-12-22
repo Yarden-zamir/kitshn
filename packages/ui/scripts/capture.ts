@@ -27,7 +27,7 @@ interface View {
  * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
  * `who`: the Who panel on sam. `who-lens`: sam focused on the map. `who-group`: family with `you` staged in, and the
  * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
- * `create`: the topbar `+` menu. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
+ * `create`: the topbar `+` menu. `new-page`: Put a page online. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
  * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
  * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `pending`: changes
  * that wait for the Worker at once (wiki and handbook grouped into a new Folder, config deleted, the Folder Media
@@ -50,9 +50,9 @@ interface View {
  * peer links, popover shut, with the machine pi under the pointer (its Room arrow to Home lab). `lens-access`: the
  * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
- * `activity`: the Activity view with the failed backfill of riffle in the inspector, its recovery and who can fix it.
- * `activity-recovery`: its Needs attention lane. `releases`: the Releases view with riffle open, its drift and release
- * history. `health`: the Health view of the demo map. `usage`: its Free plan usage area with the top cards and
+ * `activity`: the Activity view. `activity-recovery`: its Problems with the failed backfill of riffle open.
+ * `deploys`: its Deploys lane with "Live now". `site-release`: the same with trek-site open, and the command that
+ * finishes its release. `health`: the Health view of the demo map. `take-over`: its review before a Worker loses an address. `usage`: its Free plan usage area with the top cards and
  * operations open.
  */
 type Shot =
@@ -60,6 +60,7 @@ type Shot =
   | "full"
   | "overview"
   | "settings"
+  | "installation"
   | "ask"
   | "why"
   | "actions"
@@ -75,6 +76,7 @@ type Shot =
   | "who-group"
   | "wizard"
   | "create"
+  | "new-page"
   | "new-card"
   | "palette"
   | "machines"
@@ -113,13 +115,15 @@ type Shot =
   | "key-details"
   | "activity"
   | "activity-recovery"
-  | "releases"
+  | "deploys"
   | "inbox"
   | "site-release"
   | "health"
+  | "take-over"
   | "usage";
 const UI_SHOTS = [
   "create",
+  "new-page",
   "new-card",
   "palette",
   "machines",
@@ -163,9 +167,10 @@ const VIEW_SHOTS = [
   "inbox",
   "activity",
   "activity-recovery",
-  "releases",
+  "deploys",
   "site-release",
   "health",
+  "take-over",
   "usage",
 ] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
@@ -189,6 +194,7 @@ const VIEWS: readonly View[] = [
       "public-full",
       "public-overview",
       "settings",
+      "installation",
       ...EXEC_SHOTS,
       "history",
       "history-split",
@@ -210,6 +216,7 @@ const VIEWS: readonly View[] = [
     // `who-lens` on a phone: Focus on map closes the panel, and the highlight pill holds the Member.
     shots: [
       "fit",
+      "installation",
       ...EXEC_SHOTS,
       "history",
       "who",
@@ -414,12 +421,12 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     await dragFileOverGames(page, shot === "drop-dialog");
   } else if (shot === "join") {
     await page.getByRole("button", { name: "New" }).click();
-    await page.getByRole("menuitem", { name: "Add machine" }).click();
+    await page.getByRole("menuitem", { name: "Add a machine" }).click();
     await page.getByRole("dialog", { name: "Add a machine" }).getByLabel("Name (optional)").fill("garage");
   } else if (shot === "join-command" || shot === "join-live" || shot === "join-online") {
     // The demo join goes on by itself: the place card lands after 6 s, the daemon reports after 14 s (demo.ts).
     await page.getByRole("button", { name: "New" }).click();
-    await page.getByRole("menuitem", { name: "Add machine" }).click();
+    await page.getByRole("menuitem", { name: "Add a machine" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a machine" });
     await dialog.getByLabel("Name (optional)").fill("garage");
     await dialog.getByRole("button", { name: "Make join command" }).click();
@@ -451,10 +458,11 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   } else if (shot === "zone") {
     const panel = await openCard(page, "example.com");
     await panel.getByRole("note").first().scrollIntoViewIfNeeded();
-  } else if (shot === "create" || shot === "new-card") {
+  } else if (shot === "create" || shot === "new-page" || shot === "new-card") {
     await page.getByRole("button", { name: "New" }).click();
+    if (shot === "new-page") await page.getByRole("menuitem", { name: "Put a page online" }).click();
     if (shot === "new-card") {
-      await page.getByRole("menuitem", { name: "New Card" }).click();
+      await page.getByRole("menuitem", { name: "Something else" }).click();
       await page.getByRole("dialog", { name: "New Card" }).getByLabel("Name").fill("flags");
     }
   } else if (shot === "panels-menu") {
@@ -616,47 +624,43 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
       .waitFor();
     return;
   }
-  if (shot === "site-release") {
-    await nav.getByRole("button", { name: "Releases" }).click();
-    await page.getByRole("button", { name: "Releases of trek-site" }).click();
-    await page.getByRole("button", { name: "Copy recovery command" }).waitFor();
-    return;
-  }
   if (shot === "health") {
     await nav.getByRole("button", { name: /^Health/ }).click();
-    await page.getByRole("region", { name: "Machines", exact: true }).waitFor();
-    await page
-      .getByText(/critical|Nothing needs attention/)
-      .first()
-      .waitFor();
+    await page.getByRole("region", { name: "Fix now", exact: false }).waitFor();
+    await page.getByText("Checking…").first().waitFor({ state: "detached" });
+    return;
+  }
+  if (shot === "take-over") {
+    await nav.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("button", { name: "Take over…" }).click();
+    await page.getByRole("dialog").waitFor();
     return;
   }
   if (shot === "usage") {
     await nav.getByRole("button", { name: /^Health/ }).click();
-    const area = page.getByRole("region", { name: "Free plan usage", exact: true });
+    const area = page.getByRole("region", { name: "Cloudflare free plan", exact: true });
     await area.getByRole("button", { name: "Top cards & operations today" }).click();
     await area.getByRole("region", { name: "Top operations today" }).waitFor();
-    await area.locator(".usage-card").evaluate((element) => element.scrollIntoView({ block: "start" }));
-    return;
-  }
-  if (shot === "releases") {
-    await nav.getByRole("button", { name: "Releases" }).click();
-    await page.getByRole("button", { name: "Releases of riffle" }).click();
-    await page.getByRole("region", { name: "Release detail" }).getByText("Active release").waitFor();
+    await area.evaluate((element) => element.scrollIntoView({ block: "start" }));
     return;
   }
   await nav.getByRole("button", { name: "Activity" }).click();
-  const list = page.getByRole("list", { name: "Activity" });
+  const list = page.getByRole("region", { name: "Activity", exact: true }).last();
   await list.getByRole("listitem").first().waitFor();
+  if (shot === "activity") return;
   if (shot === "activity-recovery") {
-    await page.getByRole("button", { name: /^Needs attention/ }).click();
-    await page.locator('.view-list[aria-busy="false"]').waitFor();
-    await list.getByRole("listitem").first().waitFor();
+    await page.getByRole("button", { name: /^Problems/ }).click();
+    await page.locator('.view-page[aria-busy="false"]').waitFor();
+    await list.getByRole("button", { name: /manage\.py backfill/ }).click();
+    await page.getByLabel("Entry detail").waitFor();
     return;
   }
-  const failed = list.locator(".view-row.failed").first();
-  await failed.getByRole("button", { name: /^Inspect/ }).click();
-  await page.getByRole("region", { name: "Recovery" }).waitFor();
+  await page.getByRole("button", { name: "Deploys", exact: true }).click();
+  const live = page.getByRole("region", { name: "Live now" });
+  await live.getByRole("listitem").first().waitFor();
+  if (shot === "deploys") return;
+  await live.getByRole("button", { name: /^trek-site/ }).click();
+  await page.getByRole("button", { name: "Copy the command" }).waitFor();
 }
 
 async function shoot(page: Page, shot: Shot) {
@@ -702,10 +706,15 @@ async function shoot(page: Page, shot: Shot) {
     const box = await games.boundingBox();
     if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
   }
-  if (shot === "settings") {
+  if (shot === "settings" || shot === "installation") {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();
+    if (shot === "installation") {
+      const section = page.getByRole("region", { name: "This installation" });
+      await section.getByRole("list").first().waitFor();
+      await section.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    }
   }
   // Pan and zoom ease in; let the last frame settle.
   await page.waitForTimeout(400);

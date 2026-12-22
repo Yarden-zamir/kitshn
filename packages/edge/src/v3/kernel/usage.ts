@@ -12,6 +12,7 @@ import {
   topCulprit,
   utcDay,
   type AnalyticsStatus,
+  type StorageParts,
   type UsageAnomaly,
   type UsageCaller,
   type UsageCulprit,
@@ -27,6 +28,7 @@ import { sqlScope, type SqlScope } from "../db/cost.ts";
 export { USAGE_META_KEY } from "../db/store.ts";
 /** The counters reach the row, and the analytics are polled, at most this often. */
 export const USAGE_TICK_MS = 15 * 60 * 1000;
+export const IDLE_USAGE_MS = 4 * USAGE_TICK_MS;
 /** A token without the analytics read permission is tried again only after this, so it never loops. */
 export const ANALYTICS_DENIED_BACKOFF_MS = 6 * 60 * 60 * 1000;
 export const STORED_CARDS = 50;
@@ -80,6 +82,7 @@ const ROUTE_OPS: readonly (readonly [string, string])[] = [
   ["/api/plugins", "plugins"],
   ["/api/diagnostics", "diagnostics"],
   ["/api/usage", "usage.read"],
+  ["/api/installation", "installation.read"],
   ["/api/stores/", "stores.checks"],
   ["/api/cards/", "cards.meta"],
   ["/device/machines", "device.machines"],
@@ -123,6 +126,7 @@ export class UsageMeter {
   private causes = new Map<string, Tally>();
   /** Something was counted since the last `take`. */
   dirty = false;
+  interval = IDLE_USAGE_MS;
 
   /**
    * Runs `fn` as one request of `op` (`weight` of a request: a WebSocket message counts 1/20, as Cloudflare bills it).
@@ -142,6 +146,13 @@ export class UsageMeter {
           : "visitor";
     const tag: UsageTag = { op, caller, card: target?.card ?? null, host: normalHost(target?.host) };
     if (sqlScope.getStore() !== undefined) return fn(tag);
+    // The first mutation can plan the alarm before it settles. Only socket traffic
+    // needs the final row count to distinguish a quiet lease from other work.
+    if (!op.startsWith("alarm") && op !== "ws.message") {
+      this.roll(Date.now());
+      this.dirty = true;
+      this.interval = USAGE_TICK_MS;
+    }
     const scope: SqlScope = { cursors: [] };
     let result: T;
     try {
@@ -166,7 +177,11 @@ export class UsageMeter {
     if (tag.card !== null) bump(this.cards, tag.card, tally);
     else if (tag.host !== null) bump(this.hosts, tag.host, tally);
     // The alarm counts too, but alone it needs no tick: else a quiet object would wake every tick to count its wakes.
-    if (!tag.op.startsWith("alarm")) this.dirty = true;
+    if (!tag.op.startsWith("alarm")) {
+      this.dirty = true;
+      // A routine lease renewal reads only the policy fences. Keep the hourly cadence.
+      if (tag.op !== "ws.message" || rowsWritten || rowsRead > 4) this.interval = USAGE_TICK_MS;
+    }
   }
 
   private settle(tag: UsageTag, scope: SqlScope, weight: number): void {
@@ -212,6 +227,7 @@ export class UsageMeter {
     this.ops = new Map();
     this.causes = new Map();
     this.dirty = false;
+    this.interval = IDLE_USAGE_MS;
   }
 }
 
@@ -462,7 +478,7 @@ export function mergePending(
  * analytics arrive minutes late. R2 falls back to the size that the daily backup run measured.
  *
  * The local count is a lower bound for a second reason: it lives in memory until a tick, so an eviction or hibernation of
- * the object drops what it counted since the last tick (at most `USAGE_TICK_MS`). With analytics configured, the
+ * the object drops what it counted since the last tick. With analytics configured, the
  * Cloudflare totals are the authority and the local count only fills in while they lag.
  */
 export function totalsOf(
@@ -531,6 +547,7 @@ export function usageSummary(
   now: number,
   r2Bytes: number | null,
   analyticsConfigured: boolean,
+  storage: StorageParts | null = null,
 ): UsageSummary {
   const state = rollDay(stored, now, r2Bytes);
   const merged = pending === null ? state : mergePending(state, pending, hostCards);
@@ -557,6 +574,7 @@ export function usageSummary(
   return {
     day: merged.day,
     now,
+    ...(storage === null ? {} : { storage }),
     flushedAt: stored.flushedAt === 0 ? null : stored.flushedAt,
     analytics: {
       status: analytics.status,
@@ -937,9 +955,11 @@ export function alertMessage(
       id: `${tag}:${alert.tier}`,
       tag,
       title:
-        alert.tier === 100
-          ? `${label}: free plan limit reached`
-          : `${label} at ${alert.tier}% of the free plan`,
+        alert.tier === 100 && !daily
+          ? `${label} passed the free ${amount(alert.metric, alert.limit)}`
+          : alert.tier === 100
+            ? `${label}: free plan limit reached`
+            : `${label} at ${alert.tier}% of the free plan`,
       body: `${amount(alert.metric, alert.used)} of ${amount(alert.metric, alert.limit)}${daily ? " today (UTC)" : ""}, ${percent}%.${culprit === null ? "" : ` Top: ${culprit}.`}`,
       path: "/#health",
     };
@@ -956,9 +976,9 @@ export function alertMessage(
   };
 }
 
-/** 90% and 100% go with high urgency; 80% and anomalies with normal urgency. */
+/** A daily quota at 90% or more goes with high urgency: at 100% kitshn stops. More storage only costs money. */
 export const alertUrgency = (alert: UsageAlert): "normal" | "high" =>
-  alert.kind === "quota" && alert.tier >= 90 ? "high" : "normal";
+  alert.kind === "quota" && alert.tier >= 90 && quotaOf(alert.metric).daily ? "high" : "normal";
 
 /** The counters without the cards that the map does not hold: a card id of an op input is the caller's word. */
 export function onlyCards(pending: PendingUsage, holds: (cardId: string) => boolean): PendingUsage {

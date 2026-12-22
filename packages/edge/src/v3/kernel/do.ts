@@ -1,4 +1,4 @@
-import { PLAN_LIMIT_CLOSE, type OperationSource } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
@@ -186,8 +186,10 @@ import {
 import {
   BACKUP_PLUGIN,
   BUCKET_BYTES_KEY,
+  BUCKET_PARTS_KEY,
   backupAccess,
   backups,
+  measureBucket,
   hasDailyBackupCards,
   type BackupAccess,
   type Backups,
@@ -250,6 +252,7 @@ import {
   type Json,
   type SecretRef,
   type SiteOpAnswer,
+  nextCronTime,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
@@ -283,6 +286,7 @@ import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
   actionKindOf,
+  BACKUP_SCHEDULE,
   hasScheduleRow,
   nextScheduleAt,
   recordHealth,
@@ -416,6 +420,7 @@ import {
   DEPLOY_OP_PREFIX,
   DEVICE_MACHINES_PATH,
   DIAGNOSTICS_PATH,
+  INSTALLATION_PATH,
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
@@ -434,7 +439,10 @@ import {
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
+import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
+import { lastBackups, newestVersion } from "./installation.ts";
+import type { InstallationRead } from "../shared/reads.ts";
 import {
   cachedMeta,
   cardAddress,
@@ -768,6 +776,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Each statement counts for the request that runs it (usage.ts); in memory only.
     meterStorageSql(ctx.storage);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
+    const before = store.totalChanges(ctx.storage.sql);
     // Startup work uses rows, but adds no billable request and must not schedule its own usage tick.
     this.usage.run(
       "alarm.start",
@@ -788,7 +797,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await Promise.resolve();
       this.tellTabs();
       try {
-        await this.usage.run("alarm.start", null, () => this.scheduleAlarm(null), 0);
+        await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
       } catch (alarmError) {
         console.error("v3 alarm not armed on start", alarmError);
       }
@@ -887,11 +896,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (deliveries > 0) {
         this.deliveriesDue();
         // A debounce, a retry or a startTimeout of a new row comes due later: the alarm must know it.
-        this.ctx.waitUntil(
-          this.scheduleAlarm(null).catch((alarmError: unknown) => {
-            console.error("v3 alarm not armed for new deliveries", alarmError);
-          }),
-        );
+        this.planInBackground(null);
       }
       return deliveries;
     } catch (publishError) {
@@ -1730,7 +1735,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
+  /** K-1818: the R2 bucket that kitshn measures once a day. null: nothing to measure. */
   protected backupBucket(): BucketLister | null {
     return null;
   }
@@ -1758,6 +1763,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       sql,
       (memberId) => nameOf(loadGraph(sql), memberId),
       (placeId) => void this.bridge()?.wakeDrops(placeId),
+      () => this.planInBackground(null),
     );
   }
 
@@ -2309,9 +2315,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error(`v3 offline episode of ${placeId} not recorded`, noteError);
       return;
     }
-    void this.scheduleAlarm(null).catch((scheduleError: unknown) => {
-      console.error(`v3 alarm for the offline push of ${placeId} not scheduled`, scheduleError);
-    });
+    this.planInBackground(null);
   }
 
   /**
@@ -2347,7 +2351,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return fetch;
   }
 
-  /** The size of the R2 bucket that the daily backup run measured (K-1818), or null. */
+  /** How Settings asks GitHub for the newest version; the kernel tests fake it. */
+  protected releaseFetch(): typeof fetch {
+    return fetch;
+  }
+  private readonly newestVersion = newestVersion(() => this.releaseFetch());
+
+  /** The size of the R2 bucket that the last daily measure found (K-1818), or null. */
   private measuredR2Bytes(sql: SqlStorage): number | null {
     const raw = store.getMeta(sql, BUCKET_BYTES_KEY);
     const bytes = raw === null ? NaN : Number(raw);
@@ -2375,14 +2385,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now,
       this.measuredR2Bytes(sql),
       this.usageAnalytics() !== null,
+      JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "null") as StorageParts | null,
     );
     return { ...summary, operationUsage: this.operationUsage.report(sql, now) };
   }
 
   /**
    * The usage tick: folds the counters into the one `meta` row, polls the analytics when they are due, and pushes the
-   * owners each quota tier once a UTC day and each anomaly once in its cooldown. At most every `USAGE_TICK_MS` unless
-   * `force`; it writes the row once. A push leaves its tier or cooldown before it is sent, so it never repeats.
+   * owners each quota tier once a UTC day and each anomaly once in its cooldown. A cold object still honors an active tick after `USAGE_TICK_MS`.
+   * The tick writes the row once. A push leaves its tier or cooldown before it is sent, so it never repeats.
    */
   async usageTickNow(now: number, force = false): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -2452,7 +2463,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0,
       this.startedAt,
     );
-    return this.usageTickAt + USAGE_TICK_MS;
+    return this.usageTickAt + this.usage.interval;
   }
 
   /**
@@ -2566,7 +2577,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     if (this.cloudflare() !== null) {
       this.reconcileAgain = true;
-      void this.scheduleAlarm(Date.now());
+      this.planInBackground(Date.now());
     }
   }
 
@@ -2795,7 +2806,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** K-1817: the daily run; its row of `action_schedules` starts it. Tests call it with a chosen time. */
   async dailyBackups(now: number): Promise<readonly CardId[] | null> {
-    return (await this.backups()?.daily(this.backupBucket(), now)) ?? null;
+    await this.measureStorage(now);
+    return (await this.backups()?.daily(now)) ?? null;
+  }
+
+  /** K-1818: the first 03:00 UTC after the last measure of the bucket, or 0 before the first one. null: no bucket. */
+  private measureDue(sql: SqlStorage): number | null {
+    if (this.backupBucket() === null) return null;
+    const last = store.getMeta(sql, store.BUCKET_MEASURED_KEY);
+    return last === null ? 0 : nextCronTime(BACKUP_SCHEDULE.schedule, Number(last));
+  }
+
+  /** K-1818: once a day, also without backups, so a notice about storage ends with its cause. */
+  private async measureStorage(now: number): Promise<void> {
+    const { sql } = this.ctx.storage;
+    const bucket = this.backupBucket();
+    const due = this.measureDue(sql);
+    if (bucket === null || due === null || due > now) return;
+    // Before the calls: a bucket that does not answer waits for the next day and never spins the alarm.
+    store.putMeta(sql, store.BUCKET_MEASURED_KEY, String(now));
+    try {
+      const { bytes, ...parts } = await measureBucket(bucket);
+      store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
+      store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
+    } catch (error) {
+      // The last measure stays, so the guard of the backups still has a size.
+      console.error("v3 the size of the bucket (K-1818) was not measured", error);
+    }
   }
 
   private cachedZones: ReturnType<typeof runtimeZones> | undefined;
@@ -3004,7 +3041,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private contentServed(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
-      resolveContent(sql, request, { login, now: Date.now(), proofs: this.bridge()?.machineAccess }),
+      resolveContent(sql, request, {
+        login,
+        now: Date.now(),
+        proofs: login?.passkey ? this.bridge()?.machineAccess : undefined,
+      }),
     );
   }
 
@@ -3051,7 +3092,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     login: ContentLogin | null,
     service: string | null = null,
   ): ActiveSiteAnswer {
-    const proofs = this.bridge()?.machineAccess;
+    const proofs = login?.passkey ? this.bridge()?.machineAccess : undefined;
     return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now(), proofs }, service);
   }
 
@@ -3713,9 +3754,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 Action schedules not synced", syncError);
       return;
     }
-    void this.scheduleAlarm(null).catch((scheduleError: unknown) => {
-      console.error("v3 alarm for Action schedules not scheduled", scheduleError);
-    });
+    this.planInBackground(null);
   }
 
   /** What `resolveProxy` and `proxyTarget` read of the kernel for one call. */
@@ -4196,6 +4235,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
   }
 
+  // Old maps repeatedly ask for the same card. Only reuse successful, value-free checks by the
+  // same verified person, on the same connection, before any write or timed Wire boundary.
+  private readonly checked = new Map<string, { changes: number; until: number; result: string }>();
+
   /** One request to the object: counted for its operation and card in memory (usage.ts), then served. */
   override fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -4251,6 +4294,51 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.scheduleAlarm(null);
       }
     }
+    const checkBody =
+      url.pathname === "/op/stores.check" &&
+      request.method === "POST" &&
+      forwarded.value.verifier === "person" &&
+      !forwarded.value.passkey &&
+      !forwarded.value.preview &&
+      !hasLoginCookie(request.headers) &&
+      ![
+        ATTEST_HEADER,
+        PLUGIN_HEADER,
+        CARD_CALL_HEADER,
+        "Kitshn-Identity",
+        "Kitshn-Login",
+        "x-kitshn-request-parent",
+        INTENT_HEADER,
+        ASK_DURATION_HEADER,
+      ].some((h) => request.headers.has(h))
+        ? await request.text().catch(() => "")
+        : undefined;
+    const check = checkBody === undefined ? undefined : parseJson(checkBody);
+    let remember: { key: string; changes: number; until: number } | undefined;
+    if (
+      check &&
+      Option.isSome(check) &&
+      isJsonObject(check.value) &&
+      Object.keys(check.value).every((k) => k === "cardId" || k === "env")
+    ) {
+      tag.op = "stores.check";
+      tag.card = cardOfInput(check.value);
+      const key = digest(
+        JSON.stringify([
+          forwarded.value,
+          request.headers.get(ACCESS_JWT_HEADER),
+          request.headers.get(NO_ASK_HEADER),
+          checkBody,
+        ]),
+      );
+      const changes = store.totalChanges(sql);
+      const hit = this.checked.get(key);
+      if (hit && hit.changes === changes && Date.now() < hit.until)
+        return new Response(hit.result, { headers: { "content-type": "application/json" } });
+      // Identity has its own session checks, even if the client omitted a login handle.
+      if (!store.identityEnabled(sql))
+        remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
+    }
     // A login handle is optional on legacy operations. A signed-out Access
     // assertion stays signed out even when the client omits the handle.
     const jwt = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
@@ -4273,7 +4361,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
+    const takeover = takeoverHost(path);
+    const opCall =
+      path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4281,7 +4371,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ? Option.none()
       : bytes
         ? parseJson(request.headers.get(INPUT_HEADER))
-        : await readJson(request);
+        : (check ?? (await readJson(request)));
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
@@ -4635,6 +4725,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           invalidate(this.ctx, this.identityRuntime());
         })
       );
+    if (takeover !== null) {
+      if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
+      const refused = topRoomRefusal(
+        graph,
+        memberId,
+        "address.take_over" satisfies RouteOpName,
+        caller.passkey,
+        now,
+      );
+      if (refused !== null) return refused;
+      const sent = Option.flatMap(await readJson(request), Schema.decodeUnknownOption(TakeoverInput));
+      if (Option.isNone(sent)) return error(400, "invalid", "Send { worker } as JSON.");
+      const failure = approveTakeover(this.ctx.storage, takeover, sent.value.worker, memberId, now);
+      if (failure !== null) return failure;
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.reconcileAgain = true;
+      await this.scheduleAlarm(Date.now());
+      return Response.json({ ok: true, data: {} }, { status: 202 });
+    }
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -4691,6 +4800,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         bytes ? request.body : null,
         request.headers.get(REQUEST_HEADER) ?? undefined,
       );
+      // A one-use approval, enrollment or concurrent edit writes and disqualifies this result.
+      if (remember && outcome.result.ok && remember.changes === store.totalChanges(sql)) {
+        const result = JSON.stringify(outcome.result);
+        if (result.length <= 16_384) {
+          if (this.checked.size >= 256) this.checked.clear();
+          this.checked.set(remember.key, { changes: remember.changes, until: remember.until, result });
+        }
+      }
       return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
     }
     if (path === "/mcp") {
@@ -4781,16 +4898,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
       );
     }
-    if (path === USAGE_PATH) {
-      if (request.method !== "GET") return error(405, "invalid", "Read the usage with GET.");
-      // The free-plan usage of the Health view, under the rule of `/api/diagnostics`: a plain owner login reads it.
+    if (path === USAGE_PATH || path === INSTALLATION_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read it with GET.");
+      // For Health and Settings, under the rule of `/api/diagnostics`: a plain owner login reads it.
       if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
-      const response = Response.json(this.usageRead(Date.now()));
+      const read =
+        path === USAGE_PATH
+          ? this.usageRead(now)
+          : ({
+              version: this.deployment()?.version ?? null,
+              backups: lastBackups(sql),
+              newest: await this.newestVersion(now),
+            } satisfies InstallationRead);
+      const response = Response.json(read);
       response.headers.set("cache-control", "no-store");
       return response;
     }
@@ -5007,9 +5132,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // The leaf joins `all:repos` (schema 12), so the Access plan runs again as for any change of a set.
       if (this.cloudflare() !== null) {
         this.reconcileAgain = true;
-        void this.scheduleAlarm(Date.now()).catch((alarmError: unknown) => {
-          console.error("v3 alarm for a new repo leaf not scheduled", alarmError);
-        });
+        this.planInBackground(Date.now());
       }
     }
     return created.memberId;
@@ -5408,14 +5531,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * K-706: a failed push is logged; the next graph change or reconnect sends the table again. `waitUntil` keeps the
    * object awake until the push ends, so a request that ends first never cuts it off.
    */
-  private pushGrants(snapshot?: Graph): void {
+  private pushGrants(snapshot?: Graph, reconciled = false): void {
     const bridge = this.bridge();
     if (bridge === null) return;
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      bridge.pushGrants(snapshot ?? externalFacts(sql), Date.now()).catch((pushError: unknown) => {
-        console.error("v3 grant push failed", pushError);
-      }),
+      bridge
+        .pushGrants(snapshot ?? externalFacts(sql), Date.now(), reconciled)
+        .catch((pushError: unknown) => {
+          console.error("v3 grant push failed", pushError);
+        }),
     );
   }
 
@@ -5519,22 +5644,104 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
+  private planInBackground(due: number | null) {
+    this.ctx.waitUntil(
+      this.scheduleAlarm(due).catch((error: unknown) => {
+        console.error("v3 alarm not scheduled", error);
+      }),
+    );
+  }
+
+  private alarmSettings = "";
+  private alarmBy = Infinity;
+
+  // Keep the earliest promised time through a sweep, even when a concurrent request
+  // arms a later alarm. Only the completed sweep can retire the old deadline.
+  private promiseAlarm(by: number, completed = false) {
+    if (by === this.alarmBy || (!completed && by > this.alarmBy)) return;
+    store.putMeta(this.ctx.storage.sql, store.ALARM_SETTINGS_KEY, this.alarmSettings + ":" + by);
+    this.alarmBy = by;
+  }
+
+  private async repairAlarm(before: number) {
+    const { sql } = this.ctx.storage;
+    const config = this.createCloudflare();
+    const account = this.accountApi() !== null;
+    // Same-release configuration changes can enable work. Record capabilities, never credentials.
+    this.alarmSettings = digest(
+      JSON.stringify([
+        this.deployment()?.version,
+        Object.keys(this.env ?? {}).sort(),
+        this.backupKey() !== null,
+        account,
+        this.dropBucket() !== null,
+        this.releaseBucket() !== null,
+        this.usageAnalytics() !== null,
+        this.identityBindings() !== null,
+        config !== null,
+        this.zones(),
+      ]),
+    );
+    const [settings, time] = (store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "").split(":");
+    const by = Number(time);
+    if (settings === this.alarmSettings && Number.isFinite(by)) {
+      this.alarmBy = by;
+      const armed = await this.ctx.storage.getAlarm();
+      if (armed !== null && before === store.totalChanges(sql)) {
+        const expiry = store.nextWireExpiry(sql);
+        if (armed <= by && (expiry === null || expiry >= armed)) return;
+        // Keep a short scheduled retry for an expired Wire, but never skip a future deadline.
+        const now = Date.now();
+        if (expiry !== null && expiry <= now && armed <= now + ALARM_RETRY_MS && (by <= now || by >= armed))
+          return;
+      }
+    }
+    // Only repair needs to rediscover provider waits. A full run supplies its
+    // retries directly, and a normal wake already has their promised deadline.
+    let repairBy = Number.isFinite(by) ? by : Infinity;
+    if (config) {
+      const retry = sql
+        .exec<{ retry_at: number }>(
+          "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
+        )
+        .toArray()[0];
+      if (retry) repairBy = Math.min(repairBy, retry.retry_at);
+      if (account && (config.zoneId || config.extraZones?.length || this.addedZones().length))
+        for (const wait of Object.values(this.tokenWaits())) repairBy = Math.min(repairBy, wait.retryAt);
+    }
+    await this.scheduleAlarm(null, { repairBy });
+  }
+
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), now while a reconciler run is
-   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next scheduled Action, the next due
+   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next measure of the bucket, the next scheduled Action, the next due
    * delivery (`EventEngine.nextDue`), or the end of the grace time of an offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
    * moving it later cancels that dispatch. Inside `alarm()`, `getAlarm` reads null unless something set it during
    * the run, so the run still sets its next time. A Wire expiry that is already past waits for `due`, so an expiry
    * that keeps failing cannot spin the alarm. The daily run counts only with backups on and a card to back up, so
    * an object without backups never wakes for it.
    */
-  private async scheduleAlarm(requested: number | null): Promise<void> {
+  private async scheduleAlarm(
+    requested: number | null,
+    { completed = false, repairBy = Infinity } = {},
+  ): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
     if (due !== null && this.alarmOwed !== "unknown")
       this.alarmOwed = this.alarmOwed === null ? due : Math.min(this.alarmOwed, due);
-    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
-    if (next === null) return;
+    let planned;
+    try {
+      planned = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
+    } catch (error) {
+      this.promiseAlarm(now);
+      throw error;
+    }
+    // A stored deadline bounds the new plan without suppressing overdue Wire expiry like a retry.
+    const next = Math.min(planned ?? Infinity, repairBy);
+    if (!Number.isFinite(next)) return;
+    // Save before yielding. If either storage call fails or the object stops,
+    // the next wake can compare the actual alarm with the promised deadline.
+    this.promiseAlarm(next, completed);
     const current = await this.ctx.storage.getAlarm();
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
@@ -5561,6 +5768,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
+    const measure = this.measureDue(sql);
     // The next key that crosses a stage of its expiry, or now for a row to bring up to date (expiry.ts).
     let keys: number | null = null;
     try {
@@ -5588,6 +5796,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
+      measure === null || measure > now ? measure : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       prune === null || prune > now ? prune : now + ALARM_RETRY_MS,
@@ -5633,6 +5842,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         pending,
         onSiteConfirmed: () =>
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+        onTakeoverSettled: () =>
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
         sql,
         graph,
         registry: this.registry(),
@@ -5655,7 +5866,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (result.settled) settleCapabilitySync(sql, ready);
     else failCapabilitySync(sql, ready, "Cloudflare objects wait for a retry.", result.nextRetryAt);
     // The reconciler may have made Access apps, so daemons get their new `access` push.
-    this.pushGrants();
+    this.pushGrants(undefined, true);
     return result.nextRetryAt;
   }
 
@@ -5678,6 +5889,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const wire of expired)
         sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
+      store.dropGuestsWithoutShare(
+        sql,
+        expired.map((wire) => wire.who),
+      );
     });
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return retryAt;
@@ -5709,7 +5924,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 usage tick failed", tickError);
     }
     try {
-      await this.scheduleAlarm(this.alarmOwed === "unknown" ? null : this.alarmOwed);
+      await this.scheduleAlarm(this.alarmOwed === "unknown" ? null : this.alarmOwed, { completed: true });
     } catch (scheduleError) {
       console.error("v3 alarm after the usage tick not scheduled", scheduleError);
     }
@@ -5720,6 +5935,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.alarmOwed = null;
     try {
       const now = Date.now();
+      this.promiseAlarm(now);
       try {
         sampleSql(this.ctx.storage.sql, "alarm.expiry", (sql) => {
           sweepReceipts(sql, now);
@@ -5831,6 +6047,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 stuck edge action Jobs not swept", sweepError);
       }
       try {
+        // Before the backups: their guard reads this size.
+        await this.measureStorage(now);
+      } catch (measureError) {
+        console.error("v3 storage not measured", measureError);
+      }
+      try {
         await this.runActionSchedules(now);
       } catch (scheduleError) {
         console.error("v3 scheduled Actions not run", scheduleError);
@@ -5868,6 +6090,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // A missing token is no part of `due`, which says whether Cloudflare holds the current access.
       await this.scheduleAlarm(
         this.tokenRetryAt === null ? due : Math.min(due ?? this.tokenRetryAt, this.tokenRetryAt),
+        { completed: true },
       );
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);

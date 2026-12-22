@@ -225,7 +225,12 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
     wireViews: list(state["cards"]).flatMap((card) =>
       list(card["wires"]).filter((wire) => wire["targetKind"] === "card" && wire["targetId"] === card["id"]),
     ),
-    members: list(state["members"]).map((member) => ({ id: text(member["id"]), name: text(member["name"]) })),
+    members: list(state["members"]).map((member) => ({
+      id: text(member["id"]),
+      name: text(member["name"]),
+      /** The email address of a person. */
+      address: member["verifier"] === "person" ? text(member["externalId"]) : null,
+    })),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
       name: text(place["name"]),

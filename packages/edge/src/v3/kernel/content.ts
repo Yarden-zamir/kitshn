@@ -36,6 +36,7 @@ import {
 } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { hasLibrary, isLibraryId, objectKey, singleFileKey } from "./library.ts";
+import { ACCESS_HOST, HAS_AUDIENCE } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
@@ -422,21 +423,6 @@ export function resolveContent(
 }
 
 /**
- * The host of the domain of an Access app row of `cf_objects`, from its key: `<cardId>:<domain>` of the reconciler
- * (`appKey`), or `app:<cardId>:<domain>` of a v2 app that the importer adopted. A domain is a hostname with an optional
- * path. Null for a row of no card, such as `:sessions`. A card id holds no `:`.
- */
-function appHost(kind: string, key: string): string | null {
-  const rest = kind === ACCESS_KIND ? (key.startsWith("app:") ? key.slice("app:".length) : null) : key;
-  if (rest === null) return null;
-  const colon = rest.indexOf(":");
-  if (colon <= 0) return null;
-  const domain = rest.slice(colon + 1);
-  const slash = domain.indexOf("/");
-  return (slash < 0 ? domain : domain.slice(0, slash)).toLowerCase();
-}
-
-/**
  * H1: the AUD tags of the Access apps whose tokens prove a visitor of a card host: only the apps whose domain is on
  * this very host, so a token of another host's app (or of the admin app) never replays here. `readable` then decides by
  * the proven email, and a passkey Wire counts only for a token of a `passkey` app. That is the passkey login app of this
@@ -448,12 +434,10 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
   const rows = sql
     .exec<{ kind: string; key: string; aud: string }>(
       `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
-       WHERE kind IN ('access_app', ?) AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''
-       ORDER BY aud`,
-      ACCESS_KIND,
+       WHERE ${HAS_AUDIENCE} AND (${ACCESS_HOST})=? ORDER BY aud`,
+      host,
     )
-    .toArray()
-    .filter((row) => appHost(row.kind, row.key) === host);
+    .toArray();
   if (!rows.length) return { login: [], passkey: [] };
   const card = cardOfHost(sql, hostname);
   const site =

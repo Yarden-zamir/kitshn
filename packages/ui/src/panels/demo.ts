@@ -47,6 +47,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A real start waits about two minutes for the machines. */
 const DEMO_IDENTITY_START_MS = 8000;
+const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
 
 export interface DemoPanelsOptions {
@@ -239,12 +240,18 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
 
 export const demoRouteProblem = (now: number) =>
   ({
-    kind: "worker-route",
-    key: "docs:docs.example.com",
+    kind: "dns",
+    key: "docs.example.com",
     state: "error",
-    error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+    error: "Worker docs-old holds docs.example.com.",
     attempts: 3,
-    retryAt: now + 10 * 60_000,
+    retryAt: now + 40 * 60_000,
+    cardId: "docs",
+    effect: "stale",
+    since: now - 3 * 60 * 60_000,
+    quietUntil: null,
+    holder: "docs-old",
+    takeover: "offer",
   }) as const;
 
 export function demoPanelsSource({
@@ -283,6 +290,7 @@ export function demoPanelsSource({
     },
   ];
   let rekeys = 0;
+  let tookOver = false;
   const cards = () => graph().cards;
 
   const placeOf = (cardId: string | null) =>
@@ -309,7 +317,10 @@ export function demoPanelsSource({
     const runs = await cardJobs();
     const jobItems = [
       ...jobs.map(historyJob),
-      ...runs.map((view): HistoryJob => ({ ...view, progress: null })),
+      ...runs.map((view): HistoryJob => ({
+        ...view,
+        progress: view.kind === "action" ? { action: "migrate" } : null,
+      })),
     ].map((job): HistoryItem => ({
       kind: "job",
       key: `job:${job.jobId}`,
@@ -360,8 +371,9 @@ export function demoPanelsSource({
     },
     async diagnostics() {
       return {
-        plugins: await source.plugins(),
-        problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
+        plugins: await readPlugins(),
+        moreProblems: 0,
+        problems: !tookOver && cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
       };
     },
     async changes(cardId) {
@@ -440,6 +452,10 @@ export function demoPanelsSource({
           };
         });
     },
+    async takeOver() {
+      await wait();
+      tookOver = true;
+    },
     async resetKey(placeId) {
       await wait();
       if (!cards().some((card) => card.id === placeId && isMachineCard(card)))
@@ -459,7 +475,7 @@ export function demoPanelsSource({
             name: cardFace(card).title,
             connected,
             protocol: connected ? "v3" : "offline",
-            version: connected ? "3.0.0" : null,
+            version: connected ? "3.0.0" : "2.9.4",
             os: connected ? "linux x64" : null,
             plugins: connected ? daemonPlugins(card.id === "studio") : [],
           };
@@ -555,7 +571,7 @@ export function demoPanelsSource({
         ],
         machines,
         runtime: {
-          version: "3.0.0-demo",
+          version: DEMO_VERSION,
           host: "kitshn.example.com",
           zone: "example.com",
           reconcileEnabled: true,
@@ -567,6 +583,19 @@ export function demoPanelsSource({
           connectedMachines: machines.filter((machine) => machine.connected).length,
           totalMachines: machines.length,
         },
+      };
+    },
+    async installation() {
+      await wait();
+      const backups = jobs.filter((job) => job.kind === "backup");
+      const good = backups.filter((job) => job.state === "succeeded");
+      return {
+        version: DEMO_VERSION,
+        newest: DEMO_VERSION,
+        backups: [...new Set(backups.flatMap((job) => job.cardId ?? []))].map((cardId) => ({
+          cardId,
+          at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
+        })),
       };
     },
     async library() {
@@ -709,5 +738,7 @@ export function demoPanelsSource({
       },
     },
   };
+  // `/api/plugins` and `/api/diagnostics` are two reads of the Worker.
+  const readPlugins = source.plugins;
   return source;
 }

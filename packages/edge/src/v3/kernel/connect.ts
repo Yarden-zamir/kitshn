@@ -97,7 +97,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
-import { sampleSql } from "../db/cost.ts";
+import { sampleSql, storageKey } from "../db/cost.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import {
   SESSION_HOST_PREFIX,
@@ -438,6 +438,11 @@ export function fitAttachment(plugins: readonly PluginReport[]): readonly Plugin
   return stripPluginExtras(withoutAccepts);
 }
 
+const LastReport = Schema.Struct({ at: Schema.Number, version: Schema.NullOr(Schema.String) });
+const decodeLastReports = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, LastReport)),
+);
+
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
@@ -761,14 +766,23 @@ export class ConnectBridge {
     return this.socketOf(placeId)?.attachment.user ?? null;
   }
 
-  // The last verified report is useful after disconnect. Hibernation may discard it. Never infer a timestamp.
-  private readonly seen = new Map<CardId, number>();
+  /** The last verified report of each machine that left: one stored row, since hibernation empties the memory. */
+  private seen: Readonly<Record<string, typeof LastReport.Type>> | null = null;
+  private readReports = () =>
+    Option.getOrElse(
+      decodeLastReports(store.getMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY)),
+      () => ({}),
+    );
+  private lastReport(placeId: CardId): typeof LastReport.Type | null {
+    this.seen ??= this.readReports();
+    return Object.hasOwn(this.seen, placeId) ? this.seen[placeId]! : null;
+  }
   connection(placeId: CardId): MachineConnection {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const a = attachmentOf(socket);
       if (socket.readyState === WebSocket.OPEN && a && a.phase !== "challenged") return evidence(a);
     }
-    return disconnected(this.seen.get(placeId) ?? null);
+    return disconnected(this.lastReport(placeId)?.at ?? null);
   }
   /** A keyless daemon can appear connected without any report (K-1708). */
   report(placeId: CardId): MachineReport {
@@ -792,7 +806,8 @@ export class ConnectBridge {
             plugins: [],
           };
     }
-    return { ...OFFLINE, connection: disconnected(this.seen.get(placeId) ?? null) };
+    const last = this.lastReport(placeId);
+    return { ...OFFLINE, version: last?.version ?? null, connection: disconnected(last?.at ?? null) };
   }
 
   /** The plugins that every connected v3 daemon reports, for the rules of external capabilities. */
@@ -989,9 +1004,17 @@ export class ConnectBridge {
 
   private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     if (
-      !["status", "ping", "jobResult", "jobProgress", "result", "job-report", "policy-refresh"].includes(
-        message.type,
-      ) &&
+      // session-health checks the same projection in socketOf below.
+      ![
+        "status",
+        "ping",
+        "jobResult",
+        "jobProgress",
+        "result",
+        "job-report",
+        "policy-refresh",
+        "session-health",
+      ].includes(message.type) &&
       this.withheld(attachment)
     )
       return;
@@ -1498,7 +1521,15 @@ export class ConnectBridge {
     if (others.length > 0) return;
     // A socket that never passed the challenge was never online, so its close starts no offline episode.
     if (attachment.phase !== "challenged") {
-      if (attachment.lastSeen) this.seen.set(attachment.placeId, attachment.lastSeen);
+      // Never infer a timestamp: a daemon that sent no report leaves the last one in place.
+      if (attachment.lastSeen && store.getCard(this.ctx.storage.sql, attachment.placeId) !== null) {
+        // Read again: a deleted machine took its entry out of the row.
+        this.seen = {
+          ...this.readReports(),
+          [attachment.placeId]: { at: attachment.lastSeen, version: attachment.version },
+        };
+        store.putMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY, JSON.stringify(this.seen));
+      }
       this.wentOffline(attachment.placeId);
       this.publish([
         {
@@ -1520,11 +1551,32 @@ export class ConnectBridge {
    * K-706: pushes the grant table, the Access settings and the reach list of each v3 daemon whose copy changed. Then
    * the Sessions that lost their Wire close (plan section 9), and every Session in a lockdown.
    */
-  async pushGrants(graph: Graph, now: number): Promise<void> {
+  async pushGrants(graph: Graph, now: number, reconciled = false): Promise<void> {
     this.closeSessions(graph, now);
+    // Reconciliation often observes no change. Never extend a deadline here: the
+    // machine still has to request its lease and prove which revision it applied.
+    const epoch = reconciled ? policyEpoch(this.ctx.storage.sql) : null;
     await Promise.all(
       this.ctx.getWebSockets(DAEMON_TAG).map(async (socket) => {
         try {
+          const a = epoch && attachmentOf(socket);
+          if (
+            a &&
+            a.phase === "v3" &&
+            a.policyEpoch === epoch &&
+            a.revision !== undefined &&
+            a.applied === a.revision &&
+            !this.pending.has(socket) &&
+            (a.expiresAt ?? 0) > now &&
+            a.nextTransitionAt === null &&
+            a.policyConfig === this.policyConfig() &&
+            !a.accessEvidence
+          ) {
+            // A plain audience can acquire new path rules even without a database change.
+            // Refresh as on a lease renewal. A changed observation publishes a full policy.
+            if (a.observeAccess) this.machineAccess?.refresh(now);
+            return;
+          }
           await this.pushTo(socket, graph, now);
         } catch (pushError) {
           // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.
@@ -2735,16 +2787,9 @@ const textField = (body: unknown, key: string) => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 
-/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
-export function cardAccess(
-  sql: SqlStorage,
-  graph: Graph,
-  placeId: CardId,
-  now: number,
-  proofs?: MachineAccess,
-  projection = currentProjection(sql),
-): CardAccess[] {
-  const rows = sql
+// A cold refresh and a push to several machines can each need these rows more than once.
+function readAccessRows(sql: SqlStorage) {
+  return sql
     .exec<{
       kind: string;
       key: string;
@@ -2766,6 +2811,32 @@ export function cardAccess(
       ACCESS_KIND,
     )
     .toArray();
+}
+
+const accessByStorage = new WeakMap<SqlStorage, { epoch: string; rows: ReturnType<typeof readAccessRows> }>();
+
+// Only reuse the local rows. Re-evaluate the graph, provider evidence and deadlines on every build.
+// All cf_objects writes, including a change to an unrelated app with a duplicate AUD, rotate policy_epoch.
+function accessRows(sql: SqlStorage) {
+  const key = storageKey(sql);
+  const epoch = store.getMeta(sql, "policy_epoch");
+  const cached = accessByStorage.get(key);
+  if (cached && epoch === cached.epoch) return cached.rows;
+  const rows = readAccessRows(sql);
+  if (epoch !== null) accessByStorage.set(key, { epoch, rows });
+  return rows;
+}
+
+/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
+export function cardAccess(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  now: number,
+  proofs?: MachineAccess,
+  projection = currentProjection(sql),
+): CardAccess[] {
+  const rows = accessRows(sql);
   const cards: CardAccess[] = [];
   let cutoff: number | undefined;
   for (const card of graph.cards.values()) {

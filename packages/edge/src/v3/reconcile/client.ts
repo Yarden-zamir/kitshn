@@ -29,10 +29,15 @@ export const tokenApi =
   };
 
 // Provider errors include the request path, which can expose account and object IDs to card viewers.
-function dnsFailure(error: unknown, message: string, soon = false): never {
+function dnsFailure(
+  error: unknown,
+  message: string,
+  soon = false,
+  holder?: ConstructorParameters<typeof CfApiError>[3],
+): never {
   if (!(error instanceof CfApiError)) throw error;
   const reason = error.message.replace(/^(?:GET|DELETE|PUT|POST) \/\S+?(?: failed \(\d+\))?: /, "");
-  throw new CfApiError(error.status, message + " " + reason, soon ? "soon" : "normal");
+  throw new CfApiError(error.status, message + " " + reason, soon ? "soon" : "normal", holder);
 }
 
 const CATCH_ALL = { service: "http_status:404" } as const;
@@ -88,7 +93,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               error.status === 400 &&
               /\b81062:/.test(error.message)
             ) {
-              const { reservedHosts, served, unclaimed, paused } = recovery;
+              const { reservedHosts, served, unclaimed, paused, takeovers } = recovery;
               const domains = `${account}/workers/domains`;
               const hostname = record.name;
               const matches = await call(
@@ -112,17 +117,24 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                 dnsFailure(error, `Could not identify the Worker for ${hostname}.`);
               const { service } = domain;
               const holder = `Worker ${service} holds ${hostname}.`;
-              if (
-                !service.startsWith("kitshn-folder-") ||
-                reservedHosts.has(hostname.toLowerCase()) ||
-                !unclaimed(service) ||
-                !served()
-              )
-                throw new CfApiError(409, holder);
-              if (paused()) throw new CfApiError(409, holder, "resume");
+              const free = !reservedHosts.has(hostname.toLowerCase()) && unclaimed(service);
+              const takeover = free && service.startsWith("kitshn-folder-");
+              const ready = free && served();
+              const held = {
+                worker: service,
+                takeover,
+                ...(ready && !takeover ? { offer: true as const } : {}),
+              };
+              if (!ready || !(takeover || takeovers.approved(hostname, service)))
+                throw new CfApiError(409, holder, "normal", held);
+              if (paused()) throw new CfApiError(409, holder, "resume", held);
               // Reserve the replacement before detaching. A lost DELETE response can mean DNS is already gone.
               try {
-                await call(() => api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`), false, 2);
+                const detach = () => {
+                  takeovers.spend(hostname);
+                  return api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`);
+                };
+                await call(detach, false, 2);
               } catch (failure) {
                 const unknown =
                   failure instanceof CfApiError &&
@@ -131,6 +143,8 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                   failure,
                   `Could not confirm removal of ${hostname} from Worker ${service}.`,
                   unknown,
+                  // Cloudflare refused, so the Worker still has the address.
+                  unknown ? undefined : held,
                 );
               }
               return call(() => upsert(path, null, record)).catch((failure) =>

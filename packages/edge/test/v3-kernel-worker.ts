@@ -313,6 +313,11 @@ export class TestKitshnV3 extends KitshnV3 {
   protected override usageFetch(): typeof fetch {
     return this.analyticsFetch;
   }
+  /** GitHub's answer on the newest version: none, unless a test sets one. */
+  releases: typeof fetch = () => Promise.reject(new Error("No releases in this test."));
+  protected override releaseFetch(): typeof fetch {
+    return this.releases;
+  }
   /** Off, so the tests that pin alarm times see only their own due times; analytics still wake the alarm. */
   meterWakes = false;
   protected override usageWakes(): boolean {

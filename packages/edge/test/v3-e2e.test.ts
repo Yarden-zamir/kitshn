@@ -2,7 +2,7 @@ import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testki
 import { cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { GITHUB_ISSUER } from "../src/v3/plugins/github.ts";
@@ -68,15 +68,16 @@ import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
 import type { VerifiedIdentity } from "../src/v3/plugins/contract.ts";
 import worker, { ProductionKitshnV3, type V3Env, relaySession, v3Verifier } from "../src/v3/worker.ts";
-import { getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
+import { BUCKET_MEASURED_KEY, LAST_REPORTS_KEY, getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
+import { BACKUP_ACCESS_MS, BUCKET_BYTES_KEY, backupAccess } from "../src/v3/kernel/backup.ts";
 import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import { runAlarm } from "./alarm.ts";
 import { received, watchBackground } from "./background.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -1777,6 +1778,8 @@ describe("backup.run and backup.restore", () => {
       );
     const tick = (now: number) => runInDurableObject(object, (instance) => instance.runActionSchedules(now));
     await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
+    await v3Env.BUCKET!.put("site-releases/docs/r1/index.html", new Uint8Array(900));
+    await v3Env.BUCKET!.put("backups/docs/data/1", new Uint8Array(100));
     let r2Bytes = 0;
     for (const object of (await v3Env.BUCKET!.list()).objects) r2Bytes += object.size;
 
@@ -1796,6 +1799,10 @@ describe("backup.run and backup.restore", () => {
         bucketBytes: r2Bytes,
         prune: true,
       });
+      const usage = await runInDurableObject(object, (instance) => instance.usageRead(sunday + 3 * HOUR));
+      expect(usage.storage?.cards).toContainEqual({ id: "docs", bytes: 1000 });
+      expect(usage.storage?.kinds.sites).toBeGreaterThanOrEqual(900);
+      expect(Object.values(usage.storage!.kinds).reduce((a, b) => a + b, 0)).toBe(r2Bytes);
       expect(await jobOf(String(job["id"]))).toMatchObject({ caller: "kitshn", state: "running" });
       daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "daily" } });
       // The row moved to the next day, so the alarm runs it once a day.
@@ -1827,6 +1834,66 @@ describe("backup.run and backup.restore", () => {
       await v3Env.BUCKET!.delete("test/daily-size.bin");
       daemon.socket.close();
     }
+  });
+});
+
+describe("storage without backups (K-1818)", () => {
+  /** An installation whose backups are off, with a bucket that a test chooses. */
+  const without = async (list: () => Promise<unknown>) => {
+    const object = v3Env.KITSHN.getByName(crypto.randomUUID());
+    const alarm = () =>
+      runInDurableObject(object, async (instance, durable) => {
+        Object.assign(instance, { backupKey: () => null, backupBucket: () => ({ list }) });
+        await instance.alarm();
+        return {
+          bytes: getMeta(durable.storage.sql, BUCKET_BYTES_KEY),
+          next: await durable.storage.getAlarm(),
+        };
+      });
+    const measuredAt = (at: number) =>
+      runInDurableObject(object, (_, durable) =>
+        putMeta(durable.storage.sql, BUCKET_MEASURED_KEY, String(at)),
+      );
+    return { alarm, measuredAt };
+  };
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("measures the bucket once a day, so a cleaned bucket ends its notice", async () => {
+    let size = 9_800_000_000;
+    const list = vi.fn(async () => ({ objects: [{ key: "site-releases/a/1", size }], truncated: false }));
+    const { alarm, measuredAt } = await without(list);
+    expect(await alarm()).toMatchObject({ bytes: "9800000000" });
+    size = 1000;
+    // The same day keeps its measure.
+    const { bytes, next } = await alarm();
+    expect(bytes).toBe("9800000000");
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(next).toBeLessThanOrEqual(Date.now() + DAY);
+    await measuredAt(Date.now() - DAY);
+    expect(await alarm()).toMatchObject({ bytes: "1000" });
+  });
+
+  it("waits for the next day when the bucket does not answer, and keeps the last size", async () => {
+    const list = vi.fn(async () => ({ objects: [{ key: "files/a/1", size: 5 }], truncated: false }));
+    const { alarm, measuredAt } = await without(list);
+    await alarm();
+    await measuredAt(Date.now() - DAY);
+    list.mockRejectedValue(new Error("R2 is down"));
+    expect(await alarm()).toMatchObject({ bytes: "5" });
+    await alarm();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("forgets the last report of a deleted machine, and exports none", async () => {
+  const object = v3Env.KITSHN.getByName(crypto.randomUUID());
+  await runInDurableObject(object, (_, durable) => {
+    const { sql } = durable.storage;
+    const nas = { at: 1, version: "4.8.0" };
+    putMeta(sql, LAST_REPORTS_KEY, JSON.stringify({ nas, "old-pi": { at: 2, version: null } }));
+    deleteCard(sql, "old-pi");
+    expect(JSON.parse(getMeta(sql, LAST_REPORTS_KEY)!)).toEqual({ nas });
+    expect(JSON.stringify(stateRows(sql))).not.toContain(LAST_REPORTS_KEY);
   });
 });
 
@@ -4063,7 +4130,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           httpHostHeader: "localhost",
         },
       ]);
-      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      await runAlarm(v3Env.KITSHN.getByName("kitshn"));
       const ingress = fake.calls.find((each) => each.op === "put" && each.kind === "tunnel_ingress");
       expect(ingress?.op === "put" ? ingress.body : null).toMatchObject({
         tunnelId: "tun-1",
@@ -4116,7 +4183,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         (instance as unknown as { reconcileAgain: boolean }).reconcileAgain = true;
       });
       fake.take();
-      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      await runAlarm(v3Env.KITSHN.getByName("kitshn"));
       // The kept rule of groceries stays, and the rules, records and Access apps of the card go.
       expect(fake.take()).toEqual(
         expect.arrayContaining(["put tunnel_ingress", "remove dns", "remove access_app"]),
@@ -6165,7 +6232,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         ),
       );
       expect((await jobRow(revoked.jobId))?.state).toBe("queued");
-      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      await runAlarm(v3Env.KITSHN.getByName("kitshn"));
       expect(await jobRow(revoked.jobId)).toMatchObject({ state: "canceled", endedAt: expect.any(Number) });
       expect((await jobRow(grant.jobId))?.state).toBe("queued");
       expect(

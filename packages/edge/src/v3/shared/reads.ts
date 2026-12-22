@@ -1,7 +1,14 @@
 // The answers of the read ops and routes that agents, the CLI and the UI read: `plugins.list` (`GET /api/plugins`),
 // `state.read`, `diagnostics.read` and `GET /api/cards/<cardId>/meta`. Pure, so the daemon CLI and the UI import the
 // types without the Worker.
-import { CARD_TAGS, LEVELS, LINK_RELATIONS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
+import {
+  CARD_TAGS,
+  LEVELS,
+  LINK_RELATIONS,
+  PAUSE_MODES,
+  PROBLEM_EFFECTS,
+  VERIFIERS,
+} from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
 import { TunnelSample, DropAccept, IntegrationPresentation } from "../../../../daemon/src/v3/protocol.ts";
@@ -71,6 +78,15 @@ const Runtime = Schema.Struct({
   connectedMachines: Schema.Number,
   totalMachines: Schema.Number,
 });
+/** `GET /api/installation`: what Settings says about this installation beyond its flags. */
+export interface InstallationRead {
+  /** The version that runs; null on a Worker that does not know it. */
+  readonly version: string | null;
+  /** The newest published version; null when GitHub did not answer. */
+  readonly newest: string | null;
+  /** Each app of the daily backup with its last good one. `at` null: it has none. Empty: nothing to back up. */
+  readonly backups: readonly { readonly cardId: string; readonly at: number | null }[];
+}
 export const PluginsList = Schema.Struct({
   edgePlugins: Schema.Array(EdgePlugin),
   machines: Schema.Array(MachineInfo),
@@ -190,6 +206,8 @@ const MemberView = Schema.Struct({
   memberIds: Schema.Array(Schema.String),
   /** Who keeps the members of an automated set (`all:people`, `place:docker`); null for every other Member. */
   managedBy: Schema.NullOr(Schema.Struct({ plugin: Schema.String, key: Schema.String })),
+  /** Set on a person whom sharing created, who leaves with their last share. */
+  guest: Schema.optionalKey(Schema.Literal(true)),
 });
 export const AskSummary = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -231,6 +249,19 @@ export const CfObjectView = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   attempts: Schema.Number,
   retryAt: Schema.NullOr(Schema.Number),
+  // Optional, because an older Worker sends none of these.
+  /** The card of the object; null for one of kitshn itself. */
+  cardId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** What the failure does to people, as the reconciler saw it at the end of its last run. null: no failure. */
+  effect: Schema.optionalKey(Schema.NullOr(Schema.Literals(PROBLEM_EFFECTS))),
+  /** When the failure began; null when an older kitshn recorded it. */
+  since: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** Until then kitshn may still repair the failure by itself, so nobody needs to hear of it. */
+  quietUntil: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** The Worker that holds the address in place of kitshn. */
+  holder: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** `offer`: an owner may let kitshn take the address over from the holder. `approved`: one did, and it waits. */
+  takeover: Schema.optionalKey(Schema.NullOr(Schema.Literals(["offer", "approved"]))),
 });
 const ChangeView = Schema.Struct({
   id: Schema.String,
@@ -275,10 +306,13 @@ const SystemDiagnostics = Schema.Struct({
     wires: Schema.Number,
     pendingAsks: Schema.Number,
   }),
-  /** The count of `cf_objects` rows of each kind, and every row that failed or waits for a retry. */
+  /** The count of `cf_objects` rows of each kind, and the rows that failed or wait for a retry. */
   cloudflare: Schema.Struct({
     counts: Schema.Record(Schema.String, Schema.Number),
+    /** The worst first. */
     problems: Schema.Array(CfObjectView),
+    /** How many more there are than `problems` holds. */
+    moreProblems: Schema.optionalKey(Schema.Number),
   }),
   changes: Schema.Array(ChangeView),
   failedJobs: Schema.Array(JobView),

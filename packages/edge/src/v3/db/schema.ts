@@ -14,6 +14,7 @@ import {
 } from "@kitshn/core/client";
 
 export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
+import { ACCESS_KIND } from "../kernel/kinds.ts";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -573,34 +574,49 @@ const PLACE_EDGE_TRIGGERS = [
  * The leaves that each kernel set holds, as an SQL condition on the row `row`. A machine's leaf names its place card;
  * an attested sub-identity (`<placeId>/<plugin>:<subject>`) is a `place` leaf too, but no machine.
  */
-const KERNEL_SET_RULES = [
-  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
+const OTHER_KERNEL_SETS = [
   [
     KERNEL_SETS.machines.id,
     (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`,
   ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
 ] as const;
+const isGuestRow = (row: string) => `(json_extract(${row}.body, '$.guest') IS 1)`;
+/** `access/guest`: a guest gets nothing that nobody shared with them, so People leaves them out. */
+const KERNEL_SET_RULES = [
+  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person' AND NOT ${isGuestRow(row)}`],
+  ...OTHER_KERNEL_SETS,
+] as const;
+/** The rules of schema 12, from before guests. `GUEST_ADDITIONS` replaces their triggers. */
+const SHIPPED_SET_RULES = [
+  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
+  ...OTHER_KERNEL_SETS,
+] as const;
+type SetRules = readonly (readonly [string, (row: string) => string])[];
 // Approval previews and the membership triggers must select the same automatic sets.
 const membershipQuery = KERNEL_SET_RULES.map(
   ([id, holds]) => `SELECT '${id}' AS id FROM subject WHERE ${holds("subject")}`,
 ).join(" UNION ALL ");
-export const automaticMemberships = (sql: SqlStorage, verifier: string, externalId: string) =>
+export const automaticMemberships = (sql: SqlStorage, verifier: string, externalId: string, guest: boolean) =>
   sql
     .exec<{ id: string }>(
-      "WITH subject(verifier, external_id) AS (VALUES (?, ?)) " + membershipQuery,
+      "WITH subject(verifier, external_id, body) AS (VALUES (?, ?, ?)) " + membershipQuery,
       verifier,
       externalId,
+      JSON.stringify(guest ? { guest } : {}),
     )
     .toArray()
     .map((row) => row.id);
 
 const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));
-const addToKernelSets = KERNEL_SET_RULES.map(
-  ([id, holds]) =>
-    `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
+const addToKernelSets = (rules: SetRules) =>
+  rules
+    .map(
+      ([id, holds]) =>
+        `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
      WHERE ${holds("NEW")} AND EXISTS (SELECT 1 FROM members WHERE id = '${id}');`,
-).join("\n");
+    )
+    .join("\n");
 
 /**
  * Automated sets (`managed_by`): the kernel keeps the members of `all:*` with these triggers, so every path that makes
@@ -616,18 +632,44 @@ const AUTO_SET_TRIGGERS = [
   `CREATE TRIGGER members_deploy_set_delete BEFORE DELETE ON members WHEN OLD.id = '${DEPLOY_SET_ID}'
    BEGIN ${fail("the set Deploy machines stays")}; END`,
   `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
-   BEGIN ${addToKernelSets} END`,
+   BEGIN ${addToKernelSets(SHIPPED_SET_RULES)} END`,
   `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id ON members
    WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id)
    BEGIN
      DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
-     ${addToKernelSets}
+     ${addToKernelSets(SHIPPED_SET_RULES)}
    END`,
-  ...KERNEL_SET_RULES.map(
+  ...SHIPPED_SET_RULES.map(
     ([id, holds]) =>
       `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', m.id FROM members m
        WHERE m.kind = 'leaf' AND ${holds("m")}`,
   ),
+];
+
+/** `access/guest`: People follows the mark of a guest, and no path puts a guest in a set or an identity. */
+const GUEST_ADDITIONS = [
+  "DROP TRIGGER IF EXISTS members_kernel_sets_insert",
+  `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
+   BEGIN ${addToKernelSets(KERNEL_SET_RULES)} END`,
+  "DROP TRIGGER IF EXISTS members_kernel_sets_update",
+  `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id, body ON members
+   WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id
+     OR ${isGuestRow("NEW")} IS NOT ${isGuestRow("OLD")})
+   BEGIN
+     DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
+     ${addToKernelSets(KERNEL_SET_RULES)}
+   END`,
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_guest BEFORE INSERT ON member_edges
+   WHEN EXISTS (SELECT 1 FROM members m WHERE m.id = NEW.member_id AND ${isGuestRow("m")})
+   BEGIN ${fail("a guest joins no set or identity")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS members_guest_is_person BEFORE INSERT ON members
+   WHEN ${isGuestRow("NEW")} AND NEW.verifier IS NOT 'person'
+   BEGIN ${fail("only a person is a guest")}; END`,
+  // Only Undo of "make them a full Member" comes here, and it first refuses with the name of the set.
+  `CREATE TRIGGER IF NOT EXISTS members_guest_leaves_sets BEFORE UPDATE OF body ON members
+   WHEN ${isGuestRow("NEW")} AND NOT ${isGuestRow("OLD")}
+     AND EXISTS (SELECT 1 FROM member_edges e WHERE e.member_id = NEW.id AND e.set_id NOT IN (${kernelSetIds}))
+   BEGIN ${fail("a guest joins no set or identity")}; END`,
 ];
 
 /** A subscription goes with the card or Room that it is about, as a Wire does. */
@@ -920,7 +962,16 @@ export const RUNNING_SERVICE =
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
     AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL AND state IN ('running','queued','succeeded')`;
 
+// Both `card:domain/path` and adopted `app:card:domain/path` name an Access app.
+// Share the expression with the lookup: SQLite matches expression indexes syntactically.
+const app = `(CASE WHEN kind='access_app' THEN key WHEN kind='${ACCESS_KIND}' AND key GLOB 'app:*' THEN substr(key,5) END)`;
+const domain = `substr(${app},instr(${app},':')+1)`;
+export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${domain},1,instr(${domain}||'/','/')-1)) END`;
+export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
+
 const BUDGET_INDEXES = [
+  "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
+  `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
   `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
   "jobs_card_created ON jobs(card_id,created_at DESC)",
   "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
@@ -983,7 +1034,8 @@ export const ADDITIONS: readonly Addition[] = [
   TABLES.site_drops,
   TABLES.site_file_publications,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
-  "CREATE INDEX IF NOT EXISTS caller_releases ON site_releases(caller,revision DESC)",
+  // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
+  "DROP INDEX IF EXISTS caller_releases",
   ...Object.values(OAUTH_TABLES),
   ...OAUTH_INDEXES,
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
@@ -1000,6 +1052,7 @@ export const ADDITIONS: readonly Addition[] = [
     WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
+  ...GUEST_ADDITIONS,
   // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
   // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
   {
