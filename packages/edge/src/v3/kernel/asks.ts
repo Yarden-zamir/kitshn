@@ -157,6 +157,8 @@ const AskSpec = Schema.Struct({
   /** When the login behind `callerPasskey` was made. */
   callerPasskeyAt: Schema.optionalKey(Schema.Number),
   askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
+  /** The caller may run the call, and asks because an approver changed an earlier request (first-deploy.ts). */
+  again: Schema.optionalKey(Schema.Boolean),
   review: Schema.optionalKey(Schema.String),
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
@@ -253,6 +255,8 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      /** When an approval was given. Missing on one from before this field. */
+      at: Schema.optionalKey(Schema.Number),
       /** The login of a page's approver, since a day approval outlives the call. */
       login: Schema.optionalKey(Schema.String),
       passkey: Schema.optionalKey(Schema.Boolean),
@@ -1046,6 +1050,7 @@ export function reviewKey(
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,
+    ...(spec.again ? { again: true } : {}),
     ...(spec.requestedWire ? { requestedWire: spec.requestedWire } : {}),
     ...(spec.share ? { holders: shareHolders(graph, spec.share) } : {}),
     pending: spec.pending,

@@ -225,6 +225,7 @@ import {
   wireGrant,
 } from "./suggest.ts";
 import { enrollVerdict, isEnrollment, shareGrant, shareProblem, writeShare } from "./share.ts";
+import { approverAgain, changedAnswer, type FirstDeploy } from "./first-deploy.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -2086,21 +2087,20 @@ export function pickApprover(pending: readonly { readonly approvers: readonly Me
   return first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id))) ?? null;
 }
 
-/** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
+/** A granted Wire needs a passkey when every Wire that covers the caller does, so no grant lowers that bar. */
 function needsPasskey(
   graph: Graph,
   caller: Pick<Caller, "memberId" | "passkey">,
   requirement: Requirement,
   now: number,
 ) {
-  const asking = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
+  // For a pending requirement each of them asks, unless a first deploy asks again (`AskSpec.again`).
+  const covering = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
     (grant) =>
-      callerLeaves(graph, caller.memberId).has(grant.leafId) &&
-      grant.asks !== null &&
-      covers(grant, requirement, caller.passkey),
+      callerLeaves(graph, caller.memberId).has(grant.leafId) && covers(grant, requirement, caller.passkey),
   );
-  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no asks Wire of the caller.
-  return asking.length > 0 && asking.every((grant) => grant.needsPasskey);
+  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no Wire of the caller.
+  return covering.length > 0 && covering.every((grant) => grant.needsPasskey);
 }
 
 export function createAsk(
@@ -2121,12 +2121,15 @@ export function createAsk(
     run?: ApprovedRun;
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
+    again?: boolean;
     publish?: AskSpec["publish"];
     oneUse?: boolean;
     personPasskey?: boolean;
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
+    /** Why the request comes again. It leads, because the approval page folds a long list. */
+    why?: AskLine;
     headline?: string;
     /** The access that the caller of this function computed. null: it cannot tell. */
     gained?: Proposal["gained"] | null;
@@ -2154,10 +2157,13 @@ export function createAsk(
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
       ask.oneUse === true ||
+      // The caller holds the access already. A second, equal Wire would outlive the removal of the first.
+      ask.again === true ||
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
     ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
+    ...(ask.again ? { again: true } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
@@ -2183,7 +2189,7 @@ export function createAsk(
     answer: null,
   };
   const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
-  const lines = [...proposal.lines, ...(ask.lines ?? [])];
+  const lines = [...(ask.why ? [ask.why] : []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   if (
     op === "room.create" &&
@@ -2310,8 +2316,9 @@ function grantShape(
  * Shared One-Rule gate for `deploy.ensure_card`: evaluates `requirements`, reuses a matching approved Ask (returning
  * any approver-selected `choice` placeId), or throws `AskPendingSignal` to emit a pending Ask with optional live
  * `placeCriteria` and GitHub Actions `repoRun` auto-rerun metadata. An unused approval wins over a Run verdict, so the
- * machine that the approver chose stays the choice even when the caller also controls another machine. It reads the
- * graph after its only await, so the rule sees the current graph.
+ * machine that the approver chose stays the choice even when the caller also controls another machine. A changed answer
+ * that no longer counts makes a `first` deploy ask again, also for a caller that may run it. It reads the graph after
+ * its only await, so the rule sees the current graph.
  */
 export async function gateDeployEnsure(
   storage: Storage,
@@ -2332,6 +2339,8 @@ export async function gateDeployEnsure(
     readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
     readonly deploy?: AskSpec["deploy"];
+    /** The card of a first deploy. When an approver changed an earlier request for it, a Run asks again (#721). */
+    readonly first?: FirstDeploy;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -2379,6 +2388,10 @@ export async function gateDeployEnsure(
   );
   if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
+  const changed = options.first
+    ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
+    : null;
+  if (options.noAsk && changed) throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
     approval !== null &&
@@ -2396,8 +2409,25 @@ export async function gateDeployEnsure(
       ...(options.deferUse ? { approvalId: approval.id as AskId } : {}),
     };
   }
-  if (verdict.verdict === "run") return { chosenPlaceId: null, answer: null };
+  if (verdict.verdict === "run" && !changed) return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
+  let pending: AskVerdict["pending"];
+  if (verdict.verdict === "ask") pending = verdict.pending;
+  else {
+    const approver = approverAgain(
+      graph,
+      caller,
+      options.requirements,
+      { earlier: changed!.approver, machines: options.first?.machines },
+      options.now,
+    );
+    if (approver === null)
+      throw new OpFailure(
+        "refused",
+        "An approver changed an earlier request for this app, and nobody can answer a new one now. Ask an owner to deploy it or to name an approver.",
+      );
+    pending = options.requirements.map((requirement) => ({ requirement, approvers: [approver] }));
+  }
   const outcome = createAsk(
     storage,
     graph,
@@ -2407,9 +2437,11 @@ export async function gateDeployEnsure(
       text: options.text,
       hash,
       requirements: options.requirements,
-      pending: verdict.pending,
+      pending,
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
+      ...(changed ? { why: changed.line } : {}),
+      ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
       ...options.page,
@@ -2466,8 +2498,33 @@ export function askableVerdict(
   };
 }
 
+/** The caller of an `again` Ask may still make the call, itself or through the same approver. */
+function requesterAsksAgain(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt: number) {
+  const caller = { memberId: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
+  const graph = caller.passkey
+    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
+    : full;
+  const verdict = askableVerdict(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey },
+    spec.requirements,
+    spec.askable ?? [],
+    now,
+  );
+  if (
+    verdict.verdict === "refuse" ||
+    (verdict.verdict === "ask" &&
+      !verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)))
+  )
+    return false;
+  return spec.pending.every(
+    (entry) => entry.needsPasskey === needsPasskey(graph, caller, entry.requirement, now),
+  );
+}
+
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
+  if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = spec.callerPasskey
     ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
     : full;
@@ -2965,6 +3022,7 @@ async function answer(
         });
     const answer = {
       by: caller.memberId,
+      at: now,
       ...(spec.publish ? { login: loginOfMember(graph, caller.memberId) ?? caller.memberId } : {}),
       passkey: caller.passkey,
       ...(caller.passkey ? { passkeyAt: caller.passkeyAt ?? now } : {}),

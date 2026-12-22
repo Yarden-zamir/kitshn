@@ -239,8 +239,7 @@ function valueAccess(
    * The cards as a caller sees them: nothing of a card that it neither views nor reads a key of, so `env`, `bindings`
    * and `from` never probe which cards or keys exist. It opens a value only of a key that it may read.
    */
-  function view(runs: Runs): StoreView {
-    const exists = (storeId: string) => cards.get(storeId as CardId) !== null;
+  function view(runs: Runs, exists = (id: string) => cards.get(id as CardId) !== null): StoreView {
     // A key that the card lacks is readable when the caller could read it in either kind, so it shows as missing.
     const readable = (storeId: string, key: string) => {
       if (!exists(storeId)) return false;
@@ -760,14 +759,18 @@ export async function checkStoredEnvs(
 
 /** The env ops of app cards (K-808). */
 function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typeof valueAccess>): Plugin {
-  const viewFor = (context: OpContext): StoreView =>
-    access.view(
+  const viewFor = (context: OpContext): StoreView => {
+    // All keys and preview checks already use the same graph for permission checks.
+    const graph = config.graph();
+    return access.view(
       runsFor(
-        config.graph(),
+        graph,
         { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
         context.now,
       ),
+      (id) => graph.cards.has(id as CardId),
     );
+  };
 
   /** A visitor with no login checks no env: what a card gives is not for the public, even of a public app. */
   const refuseEveryone = (context: OpContext) => {
