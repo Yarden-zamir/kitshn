@@ -98,7 +98,7 @@ export const CARD_ICON_SYMBOLS = [
 export const CARD_ICON_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 export const CARD_ICON_COLORS = ["yellow", "green", "blue", "pink", "orange", "violet"] as const;
 
-export const CARD_ICON_MAX_BYTES = 100 * 1024;
+export const CARD_ICON_MAX_BYTES = 100_000;
 export const isCardEmoji = (value: string) => value.length <= 64 && /^\p{RGI_Emoji}$/v.test(value);
 
 /** Decode the stored choice once for the picker, map and op schema. The Worker checks image ownership. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ICON_LIMIT, iconType, pickSiteIcon } from "./icon.ts";
+import { CARD_ICON_MAX_BYTES } from "@kitshn/core/client";
+import { iconType, pickSiteIcon } from "./icon.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
 const ICO = new Uint8Array([0, 0, 1, 0, 1, 0]);
@@ -52,7 +53,7 @@ describe("site icon (K-1112, K-1113)", () => {
     const picked = await pickSiteIcon(
       site({
         "/index.html": text('<link rel="icon" href="/huge.png"><link rel="icon" href="/fake.png">'),
-        "/huge.png": new Uint8Array(ICON_LIMIT + 1).fill(0x89),
+        "/huge.png": new Uint8Array(CARD_ICON_MAX_BYTES + 1).fill(0x89),
         "/fake.png": text("<html>not an image</html>"),
         "/favicon.ico": ICO,
       }),

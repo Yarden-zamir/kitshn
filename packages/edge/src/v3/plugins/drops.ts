@@ -101,7 +101,7 @@ export function dropOfflineOp(
 ): PluginOp {
   return callOp({
     description:
-      "Queue one file, sent as the raw request body, for the inbox of a machine that may be offline (at most 100 MiB, kept 1h to 14d, default 7d). Its daemon takes it when it connects. Only over HTTP.",
+      "Queue one file, sent as the raw request body, for the inbox of a machine that may be offline (at most 100 MB, kept 1h to 14d, default 7d). Its daemon takes it when it connects. Only over HTTP.",
     input: Schema.Struct({
       cardId: CardIdSchema,
       filename: Schema.String,

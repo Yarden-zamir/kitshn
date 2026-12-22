@@ -196,9 +196,9 @@ describe("CardIconPicker", () => {
     expect(screen.getByRole("alert").textContent).toContain("PNG");
     await save();
     changeFile(new File([new Uint8Array(102401)], "large.jpg", { type: "image/jpeg" }));
-    expect(screen.getByRole("alert").textContent).toContain("100 KiB");
+    expect(screen.getByRole("alert").textContent).toContain("100 KB");
     await save();
-    const file = new File([new Uint8Array(102400)], "small.webp", { type: "image/webp" });
+    const file = new File([new Uint8Array(100_000)], "small.webp", { type: "image/webp" });
     changeFile(file);
     const preview = document.querySelector("img")?.getAttribute("src");
     expect(preview).toMatch(/^blob:/);

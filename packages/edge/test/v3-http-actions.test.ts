@@ -378,7 +378,7 @@ describe("scheduled http Actions", () => {
     upstream(status(200, `{"pad":"${"x".repeat(70 * 1024)}"}`));
     expect(await run()).toMatchObject({
       exitCode: 1,
-      stderr: "HTTP 200, but the answer is larger than 64 KiB.\n",
+      stderr: "HTTP 200, but the answer is larger than 64 KB.\n",
     });
     upstream(() =>
       Promise.resolve(new Response(null, { status: 302, headers: { location: "https://evil.dev/" } })),

@@ -39,7 +39,7 @@ kitshn op card.set_place '{"cardId":"docs-card","placeId":"<machine>"}'
 kitshn deploy --app docs
 ```
 
-- `kitshn deploy` sends the whole folder to the machine over a Session. The bundle goes directly to the machine. It can be up to 256 MiB compressed and 1 GiB extracted. The file manifest can be up to 1 MiB.
+- `kitshn deploy` sends the whole folder to the machine over a Session. The bundle goes directly to the machine. It can be up to 256 MB compressed and 1 GB extracted. The file manifest can be up to 1 MiB.
 - The machine checks the files against the approved hashes in a staging folder. Activation switches the current release in one step.
 - `spa: true` serves `index.html` for document navigations that miss a file or directory index. On both edge and machine Sites, `spa: { fallback: "__spa-fallback.html" }` selects a separate shell for mixed prerendered builds. Include that HTML file in the output. Missing scripts, asset paths and API calls keep their 404. `autoindex: true` lists a folder with no `index.html`. `headers` adds headers to each answer, but never `Set-Cookie` or transport headers.
 - The machine keeps the last 3 releases. Go back with `kitshn op site.rollback '{"cardId":"docs-card"}'`.
@@ -72,7 +72,7 @@ If routing or cleanup is pending, the CLI says that the release is active and pr
 
 ### Static rules on the edge
 
-For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` files at activation. Each file can use up to 16 KiB. Check the rules before a move. Only these forms work.
+For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` files at activation. Each file can use up to 16 KB. Check the rules before a move. Only these forms work.
 
 - Replace a catch-all `200` rewrite with `spa: true` or a named HTML fallback. The CLI rejects unsupported rewrites when it can inspect the build output.
 - Match a path with at most one `*`. Redirect to a local path or an HTTPS URL. Use `:splat` once in the destination path for the matched text. Supported codes are 301, 302 (default), 303, 307 and 308.

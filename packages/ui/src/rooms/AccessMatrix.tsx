@@ -682,7 +682,7 @@ function MatrixBody({
               {moved.length > 0 &&
                 `· ${moved.length === 1 ? `${moved[0]} moves` : `${moved.length} Wires move`} to the new Room `}
               {everyone && `· ${memberName(EVERYONE_MEMBER_ID)} stops viewing `}
-              {lost > 0 && "· ＋ take keeps one"}
+              {lost > 0 && "· + take keeps one"}
             </span>
           </>
         ) : widens ? (
@@ -976,7 +976,7 @@ function MatrixBody({
           onTake={shown.onTake && ((chip) => shown.onTake?.(chip.wire))}
           tierEnd={() => (
             <span className="tier-plus inert" aria-hidden="true">
-              ＋
+              <Icon name="plus" />
             </span>
           )}
         />
@@ -1156,7 +1156,7 @@ function MatrixBody({
                     setAdding(adding === level ? null : level);
                   }}
                 >
-                  ＋
+                  <Icon name="plus" />
                 </button>
               )}
             </div>

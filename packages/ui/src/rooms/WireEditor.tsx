@@ -335,7 +335,7 @@ export interface WireEditorProps {
   readonly target: Target;
   /** null: a new Wire. */
   readonly wire: Wire | null;
-  /** The level of a new Wire: the tier whose `＋` opened the editor. */
+  /** The level of a new Wire: the tier whose `+` opened the editor. */
   readonly level: Level;
   readonly now: number;
   readonly memberIcon: (id: MemberId) => IconName;
