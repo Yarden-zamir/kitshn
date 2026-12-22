@@ -1062,8 +1062,8 @@ describe("what R2 keeps of a Site", () => {
     });
     expect(keys.size).toBe(0);
     expect(calls).toBe(7);
-    // Measured: 24 read and 2 written, for a Site with three versions.
-    expect(rowsRead).toBeLessThanOrEqual(26);
+    // Measured: 15 read and 2 written, for a Site with three versions.
+    expect(rowsRead).toBeLessThanOrEqual(18);
     expect(rowsWritten).toBeLessThanOrEqual(3);
   });
 });
