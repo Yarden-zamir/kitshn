@@ -681,6 +681,27 @@ describe("over the Worker", () => {
     ]);
   });
 
+  it("Sign out everywhere asks for the passkey when the owner's Wire needs one, and signs out once", async () => {
+    const http = worker({
+      "GET /api/plugins": pluginsBody,
+      "GET /api/push": { vapidPublicKey: null, devices: [] },
+      "GET /api/notifications": { events: [], mutes: {} },
+      "POST /api/sessions/sign-out-all": {
+        ok: false,
+        error: { code: "passkey", message: "Your Wire needs a passkey login." },
+      },
+      "POST /op/passkey/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: [] } },
+    });
+    render(<SettingsPanel {...settingsProps} admin canSwitchIdentity={false} now={NOW} source={source} />);
+    await userEvent.click(screen.getByRole("button", { name: "Sign out everywhere…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
+    expect(await screen.findByText(/^Signed out of 1 sites/)).toBeTruthy();
+    expect(http.routes().filter((route) => route.includes("sign-out-all"))).toEqual([
+      "POST /api/sessions/sign-out-all",
+      "POST /op/passkey/sessions/sign-out-all",
+    ]);
+  });
+
   it("retries compose.stats and place.stats through /op/passkey/<op> when a Wire needs a passkey (K-1723)", async () => {
     const composeData = {
       cardId: "atuin",

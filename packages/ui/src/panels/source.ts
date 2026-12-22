@@ -11,9 +11,8 @@ import {
 import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
-import { fetchWithAuthRedirect, OpTransportError, type PluginOpResult } from "../lib/op.ts";
-import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export interface Change {
   readonly id: string;
@@ -225,32 +224,23 @@ export interface StatsSource {
   readonly compose: (
     cardId: CardId,
     window: StatsWindow,
-    opts?: StatsCallOptions,
+    call?: ReadCall,
   ) => Promise<StatsOpOutput<"compose.stats">>;
   readonly place: (
     cardId: CardId,
     window: StatsWindow,
-    opts?: StatsCallOptions,
+    call?: ReadCall,
   ) => Promise<StatsOpOutput<"place.stats">>;
 }
 
-/** `passkey` calls `/op/passkey/<op>` first (`callPluginOpWithPasskey`). */
-export type StatsCallOptions = { readonly passkey?: boolean };
-
 export const httpStats: StatsSource = {
-  compose: async (cardId, window, opts) =>
+  compose: async (cardId, window, call = BACKGROUND) =>
     pluginData(
-      await callPluginOpWithPasskey("compose.stats", { cardId, window }, null, {
-        ...opts,
-        interactive: opts?.passkey === true,
-      }),
+      await callPluginOp("compose.stats", { cardId, window }, null, call),
     ) as StatsOpOutput<"compose.stats">,
-  place: async (cardId, window, opts) =>
+  place: async (cardId, window, call = BACKGROUND) =>
     pluginData(
-      await callPluginOpWithPasskey("place.stats", { cardId, window }, null, {
-        ...opts,
-        interactive: opts?.passkey === true,
-      }),
+      await callPluginOp("place.stats", { cardId, window }, null, call),
     ) as StatsOpOutput<"place.stats">,
 };
 
@@ -467,15 +457,15 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
 }
 
 /**
- * Sends a machine owner route (`<placeId>/reset-key`; the map joins a machine with the op `machine.join`). When the Wire on the top Room needs a passkey, it
- * sends the same route again through the passkey Access app (K-1723).
+ * Sends an owner route that is no op: `machines/<placeId>/reset-key` or `sessions/sign-out-all`. When the Wire on the top
+ * Room needs a passkey, it sends the same route again through the passkey Access app (K-1723).
  */
-async function machineAct(route: string, body?: unknown): Promise<unknown> {
+async function ownerAct(route: string): Promise<unknown> {
   try {
-    return await act("POST", `/api/machines/${route}`, body);
+    return await act("POST", `/api/${route}`);
   } catch (error) {
     if (!(error instanceof ActRefused) || error.code !== "passkey") throw error;
-    return act("POST", `/op/passkey/machines/${route}`, body);
+    return act("POST", `/op/passkey/${route}`);
   }
 }
 
@@ -516,16 +506,15 @@ export const httpPanelsSource: PanelsSource = {
       sets: isStrings,
     }),
   async resetKey(placeId) {
-    const route = `${encodeURIComponent(placeId)}/reset-key`;
-    const path = `/api/machines/${route}`;
-    const data = await machineAct(route);
+    const route = `machines/${encodeURIComponent(placeId)}/reset-key`;
+    const data = await ownerAct(route);
     if (
       !isRecord(data) ||
       typeof data.code !== "string" ||
       typeof data.expiresAt !== "number" ||
       typeof data.command !== "string"
     )
-      throw new Error(`${path}: no rekey code`);
+      throw new Error(`/api/${route}: no rekey code`);
     return { code: data.code, expiresAt: data.expiresAt, command: data.command };
   },
   async diagnostics() {
@@ -570,7 +559,7 @@ export const httpPanelsSource: PanelsSource = {
       size: orNull(num),
     }),
   async deleteFiles(cardId) {
-    pluginData(await callPluginOpWithPasskey("files.delete", { cardId, path: null }));
+    pluginData(await callPluginOp("files.delete", { cardId, path: null }));
   },
   notifications: async () => decodeFeed(await getJson("/api/notifications")),
   async mute(kind, until) {
@@ -584,7 +573,7 @@ export const httpPanelsSource: PanelsSource = {
     await act("DELETE", `/api/push/${encodeURIComponent(id)}`);
   },
   async signOutAll() {
-    const data = await act("POST", "/api/sessions/sign-out-all");
+    const data = await ownerAct("sessions/sign-out-all");
     const names = (value: unknown) => Array.isArray(value) && value.every((each) => typeof each === "string");
     if (!isRecord(data) || !names(data.revoked) || !names(data.left))
       throw new Error("/api/sessions/sign-out-all: bad answer");
@@ -592,19 +581,11 @@ export const httpPanelsSource: PanelsSource = {
   },
   identity: {
     async status(read) {
-      let result: PluginOpResult;
-      try {
-        result =
-          read === "confirm"
-            ? await callPluginOpWithPasskey("identity.status", {}, null, { passkey: true })
-            : await callPluginOp("identity.status", {}, null, {
-                passkey: read === "confirmed",
-                silent: read === "confirmed",
-              });
-      } catch (error) {
-        if (read === "confirmed" && error instanceof OpTransportError && error.status === 401) return null;
-        throw error;
-      }
+      // Only `confirm` may open the passkey prompt.
+      const result = await callPluginOp("identity.status", {}, null, {
+        passkey: read !== "plain",
+        interactive: read === "confirm",
+      });
       if (read !== "confirm" && !result.ok && "error" in result && result.error.code === "passkey")
         return null;
       const data = pluginData(result);
@@ -624,7 +605,7 @@ export const httpPanelsSource: PanelsSource = {
     },
     async set(enabled, acceptOffline) {
       pluginData(
-        await callPluginOpWithPasskey(
+        await callPluginOp(
           "identity.set",
           enabled && acceptOffline.length > 0 ? { enabled, acceptOffline } : { enabled },
         ),
@@ -635,15 +616,15 @@ export const httpPanelsSource: PanelsSource = {
   // Revisit when the github plugin stores blocked runs.
   waitingRuns: async () => [],
   async allowRun(cardId, runId) {
-    pluginData(await callPluginOpWithPasskey("github.rerun_on_allow", { cardId, runId }));
+    pluginData(await callPluginOp("github.rerun_on_allow", { cardId, runId }));
   },
   stats: httpStats,
   backups: {
     async backup(cardId) {
-      pluginData(await callPluginOpWithPasskey("backup.run", { cardId }));
+      pluginData(await callPluginOp("backup.run", { cardId }));
     },
     async restore(cardId, { runId, paths }) {
-      pluginData(await callPluginOpWithPasskey("backup.restore", { cardId, runId, paths }));
+      pluginData(await callPluginOp("backup.restore", { cardId, runId, paths }));
     },
   },
 };

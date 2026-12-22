@@ -54,8 +54,8 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`join`](#join-daemon) | daemon | Registers this machine and saves its identity locally. | Check local status and the registered machine in the intended Room. | Registration alone installs no services. |
 | [`rekey`](#rekey-daemon) | daemon | Creates a replacement machine key. | Check key and connection status after the daemon reconnects. | An Online indicator alone cannot prove the new key. |
 | [`service`](#service-daemon) | daemon | Installs, removes or restarts services, or reads their logs. | Check the OS service manager, local status and relevant logs. | Uninstall keeps configuration and data. |
-| [`skill`](#skill-npm-and-daemon) | npm and daemon | Prints the bundled agent guide offline. | Check the printed guide against the installed release. | Showing the guide installs no files. |
-| [`skill`](#skill-daemon) | daemon | Installs or checks the agent guide. | Check the reported global and repository copies against the binary version. | Installing the guide does not update the binary. |
+| [`skill`](#skill-npm-and-daemon) | npm and daemon | Reads the installation guide or one task guide. | Check stderr for a fallback to an offline copy. | Showing the guide installs no files. |
+| [`skill`](#skill-daemon) | daemon | Installs or checks the agent guide. | Check the reported global and repository copies against the installation. | Installing the guide does not update the binary. |
 | [`servers`](#servers-daemon) | daemon | Lists local listening servers. | Match the local process and port to the expected service. | Discovery does not publish a port. |
 | [`ssh`](#ssh-daemon) | daemon | Configures the SSH server to trust the Kitshn user CA. | Check the server configuration and an authorized connection as the daemon user. | Requires administrator access. No card grant. |
 | [`run`](#run-daemon) | daemon | Starts the machine daemon in the foreground. | Check the startup log, local status and map connection. | Foreground startup installs no service. |
@@ -903,17 +903,18 @@ kitshn service restart --tunnel
 ### `skill` (npm and daemon)
 
 ~~~text
-kitshn skill show
+kitshn skill show [guide]
 ~~~
 
 **Flags**  `-h, --help`
 
-- `show` — print the skill offline
+- `show` — read the installation guide or an offline copy
 
 **Examples**
 
 ~~~text
 kitshn skill show
+kitshn skill show deploy-app
 ~~~
 
 ### `skill` (daemon)

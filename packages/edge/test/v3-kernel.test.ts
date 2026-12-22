@@ -16,7 +16,7 @@ import { mcpTools } from "../src/v3/kernel/mcp.ts";
 import { groceriesTarget } from "./structured-target.ts";
 import { Schema } from "effect";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
-import { resolveContent } from "../src/v3/kernel/content.ts";
+import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -3873,11 +3873,78 @@ describe("live WebSocket", () => {
     return { socket, events };
   }
 
-  it("refreshes only the Ask audience when one-use approval confirms an unchanged capability", async () => {
+  // Every graph row write changes graph_revision, including tags and member edges.
+  const activity = (object: string) =>
+    inDb(object, (sql) => ({
+      revision: getMeta(sql, "graph_revision"),
+      ...sql
+        .exec<{ count: number; latest: number }>("SELECT count(*) AS count, max(id) AS latest FROM changes")
+        .one(),
+    }));
+
+  it("keeps equal edits out of Activity and other tabs, so Undo reverts the last real edit", async () => {
     const object = await seed();
-    const input = { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } };
-    expect((await op(object, "ana", "card.set_capability", input)).body.ok).toBe(true);
-    const askId = (await op(object, "agent", "card.set_capability", input)).body.askId;
+    const data = { cardId: "app", name: "App", notes: "draft", icon: "builtin" };
+    const grant = { ...share("app"), who: "ci", level: "control", ops: ["card.set_tags", "card.set_data"] };
+    const member = { kind: "set", name: "Crew", memberIds: ["ci", "bob"] };
+    const edit = async (name: string, input: unknown) => {
+      const { body } = await op(object, "ana", name, input);
+      expect(body, name).toMatchObject({ ok: true });
+      return body.data!;
+    };
+    await edit("card.set_data", data);
+    await edit("card.set_tags", { cardId: "app", tags: ["archived", "disabled"] });
+    const { wireId } = await edit("wire.set", grant);
+    const { memberId } = await edit("member.set", { ...member, memberId: null });
+    const before = await activity(object);
+    const bob = await listen(object, "bob");
+    try {
+      const same = async (name: string, input: unknown) => {
+        expect(await edit(name, input), name).toMatchObject({ changeId: "0" });
+      };
+      await same("card.set_data", { cardId: "app", name: "App" });
+      await same("card.set_data", data);
+      await same("card.set_tags", { cardId: "app", tags: ["disabled", "archived"] });
+      await same("card.move", { cardId: "app", toRoomId: "team" });
+      await same("room.rename", { roomId: "team", name: "team" });
+      await same("wire.set", { ...grant, wireId, ops: grant.ops.toReversed() });
+      await same("member.set", { ...member, memberId, memberIds: member.memberIds.toReversed() });
+      expect((await op(object, "bob", "card.set_data", data)).status).toBe(403);
+      expect(await activity(object)).toEqual(before);
+      const next = { ...data, notes: "final" };
+      const { changeId } = await edit("card.set_data", next);
+      await same("card.set_data", next);
+      const after = await activity(object);
+      expect(after.count).toBe(before.count + 1);
+      expect(after.revision).not.toBe(before.revision);
+      expect(String(after.latest)).toBe(changeId);
+      const undo = await edit("change.undo", { changeId: String(after.latest) });
+      expect(await inDb(object, (sql) => getCard(sql, "app"))).toMatchObject({
+        name: "App",
+        icon: "builtin",
+        notes: "draft",
+      });
+      await until(() => bob.events.length >= 2);
+      expect(bob.events).toEqual([
+        { type: "graph.changed", changeId },
+        { type: "graph.changed", changeId: undo.changeId },
+      ]);
+    } finally {
+      bob.socket.close();
+    }
+  });
+
+  it.each([
+    [
+      "card.set_capability",
+      { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } },
+    ],
+    ["card.set_data", { cardId: "app", name: "App" }],
+    ["actions.configure", { cardId: "vault", actions: null }],
+  ] as const)("refreshes only the Ask audience when approving an equal edit with %s", async (name, input) => {
+    const object = await seed();
+    expect((await op(object, "ana", name, input)).body.ok).toBe(true);
+    const askId = (await op(object, "agent", name, input)).body.askId;
     expect(askId).toBeTruthy();
     expect(
       (
@@ -3890,13 +3957,15 @@ describe("live WebSocket", () => {
         })
       ).body.ok,
     ).toBe(true);
+    const before = await activity(object);
     const ana = await listen(object, "ana");
     const bob = await listen(object, "bob");
     try {
-      expect((await op(object, "agent", "card.set_capability", input)).body.data).toEqual({ changeId: "0" });
+      expect((await op(object, "agent", name, input)).body.data).toEqual({ changeId: "0" });
       await until(() => ana.events.length > 0);
       expect(ana.events).toEqual([{ type: "ask.used", askId }]);
       expect(bob.events).toEqual([]);
+      expect(await activity(object)).toEqual(before);
       expect(await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).usedAt)).toBeGreaterThan(0);
     } finally {
       ana.socket.close();
@@ -6178,6 +6247,25 @@ describe("parity routes", () => {
       data: { revoked: ["app:app.example.com", "app:old:old.example.com"], left: [] },
     });
     expect(await cfTake(object)).toEqual(["revoke", "revoke"]);
+  });
+
+  it("signs out everywhere only with the passkey that the owner's Wire asks", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
+    );
+    const signOut = async (who: Who, path: string, passkeyApp: boolean) => {
+      const response = await request(object, who, path, { method: "POST" }, passkeyApp);
+      return [response.status, ((await response.json()) as OpAnswer).error?.code];
+    };
+    const signedOutAt = () => inDb(object, (sql) => getMeta(sql, SIGNED_OUT_KEY));
+    const passkeyPath = "/op/passkey/sessions/sign-out-all";
+    expect(await signOut("ana", "/api/sessions/sign-out-all", false)).toEqual([403, "passkey"]);
+    expect(await signOut("ana", passkeyPath, false)).toEqual([403, "passkey"]);
+    expect(await signOut("bob", passkeyPath, true)).toEqual([403, "refused"]);
+    expect(await signedOutAt()).toBeNull();
+    expect(await signOut("ana", passkeyPath, true)).toEqual([200, undefined]);
+    expect(await signedOutAt()).not.toBeNull();
   });
 
   it("needs a passkey for a join code or a reset key when the admin Wire asks one", async () => {

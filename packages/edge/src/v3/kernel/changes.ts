@@ -2,6 +2,7 @@
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
 import { moveProblem } from "./workload-placement.ts";
 import {
+  canonicalJson,
   cardTarget,
   dropsWorkloadLan,
   childrenOf,
@@ -124,13 +125,30 @@ export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabili
 /** The patch id of one capability of a card. A card id holds no `/`. */
 export const capabilityRowId = (cardId: string, capability: string) => `${cardId}/${capability}`;
 
+// Compare only persisted fields. Sort set-like collections without changing the state saved for Undo.
+function same<T>(before: T | null, next: T | null, stored: (value: T) => unknown = (value) => value) {
+  if (before === null || next === null) return before === next;
+  return canonicalJson(stored(before)) === canonicalJson(stored(next));
+}
+
 const sameConfig = (a: Omit<CardCapability, "version">, b: Omit<CardCapability, "version">) =>
-  JSON.stringify(a.config) === JSON.stringify(b.config) && a.grantedBy === b.grantedBy;
+  same(a.config, b.config) && a.grantedBy === b.grantedBy;
 
 const rowState = (card: store.Card): store.CardRowState => {
   const { capabilities: _, ...row } = card;
   return row;
 };
+
+const storedCard = ({ id, placeId, roomId, name, icon, notes, links, tags }: store.CardRowState) => ({
+  id,
+  placeId,
+  roomId,
+  name,
+  icon,
+  notes,
+  links: links.map(canonicalJson).sort(),
+  tags: tags.toSorted(),
+});
 
 export const rowKey = (entry: Pick<RowPatch, "table" | "id">) => `${entry.table}:${entry.id}`;
 
@@ -160,7 +178,9 @@ export class Writer {
 
   room(id: string, next: store.Room | null) {
     if (next === null) this.#dropExtended("rooms", id);
-    this.#record({ table: "rooms", id, before: store.getRoom(this.#sql, id) });
+    const before = store.getRoom(this.#sql, id);
+    if (same(before, next)) return;
+    this.#record({ table: "rooms", id, before });
     if (next === null) store.deleteRoom(this.#sql, id);
     else store.putRoom(this.#sql, next);
   }
@@ -172,17 +192,20 @@ export class Writer {
   card(id: string, next: store.Card | null) {
     if (next === null) this.#dropExtended("cards", id);
     const before = store.getCard(this.#sql, id);
-    this.#record({ table: "cards", id, before: before === null ? null : rowState(before) });
+    const row = before === null ? null : rowState(before);
+    const changed = !same(row, next, storedCard);
+    if (changed) this.#record({ table: "cards", id, before: row });
     const keys = new Set([
       ...Object.keys(before?.capabilities ?? {}),
       ...Object.keys(next?.capabilities ?? {}),
     ]);
     if (next === null) {
+      if (!changed) return;
       for (const key of keys) this.#recordCapability(id, key as CapabilityKey, null);
       store.deleteCard(this.#sql, id);
       deleteCardSiteMeta(this.#sql, id);
     } else {
-      store.putCardRow(this.#sql, rowState(next));
+      if (changed) store.putCardRow(this.#sql, next);
       for (const key of keys) {
         const old = before?.capabilities[key as CapabilityKey] ?? null;
         const given = next.capabilities[key as CapabilityKey] ?? null;
@@ -193,13 +216,14 @@ export class Writer {
         store.putCapability(this.#sql, id, key as CapabilityKey, value);
       }
     }
-    trackSiteCard(this.#sql, id, before, next, Date.now());
+    if (before === null || next === null) trackSiteCard(this.#sql, id, before, next, Date.now());
   }
 
   /** Writes the card row, links and tags of an existing card; its capabilities stay. */
   cardRow(id: string, next: store.CardRowState) {
     const before = store.getCard(this.#sql, id);
     if (before === null) throw new Error(`No card ${id} to change.`);
+    if (same(before, next, storedCard)) return;
     this.#record({ table: "cards", id, before: rowState(before) });
     store.putCardRow(this.#sql, next);
   }
@@ -253,8 +277,9 @@ export class Writer {
   }
 
   wire(id: string, next: WireState | null) {
-    const before = store.recordedWire(this.#sql, id);
-    this.#record({ table: "wires", id, before: before as WireState | null });
+    const before = store.recordedWire(this.#sql, id) as WireState | null;
+    if (same(before, next, (wire) => ({ ...wire, ops: wire.ops?.toSorted() ?? null }))) return;
+    this.#record({ table: "wires", id, before });
     if (next?.requirements !== undefined)
       store.insertExtendedWire(this.#sql, next, parseWireRequirements(next.requirements));
     else if (next !== null) store.putWire(this.#sql, next);
@@ -267,7 +292,9 @@ export class Writer {
     const sql = this.#sql;
     const member = store.getMember(sql, id);
     const memberIds = store.membersOf(sql, id);
-    this.#record({ table: "members", id, before: member === null ? null : { member, memberIds } });
+    const before = member === null ? null : { member, memberIds };
+    if (same(before, next, (state) => ({ ...state, memberIds: state.memberIds.toSorted() }))) return;
+    this.#record({ table: "members", id, before });
     if (next === null) {
       store.deleteMember(sql, id);
       return;

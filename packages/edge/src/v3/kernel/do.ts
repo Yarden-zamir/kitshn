@@ -341,6 +341,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  NO_CHANGE,
   unchanged,
   commit,
   pauseModeOf,
@@ -389,6 +390,7 @@ import {
   noteMachineOffline,
   parityRoute,
   removePushDevice,
+  signOutAll,
   takeOfflineDue,
   type PushDeviceTarget,
 } from "./parity.ts";
@@ -423,6 +425,7 @@ import {
   USAGE_PATH,
   error,
   isParityPath,
+  isSignOutPath,
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
@@ -556,7 +559,7 @@ function topRoomRefusal(
     : error(
         403,
         "passkey",
-        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
+        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}.`,
       );
 }
 
@@ -1728,8 +1731,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From the identity storage version on, a Wire can ask for the bounds
-   * that `ordinaryConditions` takes as given: a login of the last ten minutes, by the policy that kitshn expects.
+   * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From
+   * the identity storage version on, a Wire can ask for the bounds that `ordinaryConditions` takes as given: a login of
+   * the last ten minutes, by the policy that kitshn expects.
    * Pause and turning identity off must work without that proof, or a broken Access app would lock its owner out.
    */
   private async passkeyRefusal(
@@ -3387,9 +3391,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         config: accounts as unknown as JsonObject,
         grantedBy: memberId,
       });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `accounts.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3416,9 +3421,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         links: vaultId === null ? others : [...others, { relation: "uses", toCardId: vaultId, config: {} }],
       });
       setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3447,6 +3453,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
       } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
         writer,
@@ -3456,7 +3463,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         null,
       );
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3480,11 +3487,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } else
         setCapability(sql, writer, cardId, "actions", { config: actions as JsonObject, grantedBy: null });
       const now = Date.now();
-      const id = commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
+      const id = !writer.patch.length
+        ? NO_CHANGE
+        : commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
       syncSchedules(sql, loadGraph(sql), now);
       return id;
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -4157,7 +4166,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
+    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4503,6 +4512,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (refused !== null) return refused;
       return this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
     }
+    if (isSignOutPath(path) && request.method === "POST")
+      return (
+        topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
+        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+          this.pushGrants();
+          invalidate(this.ctx, this.identityRuntime());
+        })
+      );
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -4663,17 +4680,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        signedOut: () => {
-          this.pushGrants();
-          invalidate(this.ctx, this.identityRuntime());
-        },
         checkSiteFiles: this.checkSiteFiles,
         sql,
         graph,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        cloudflare: this.cloudflare()?.client ?? null,
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
       });
     return error(404, "not-found", "No such kernel route.");

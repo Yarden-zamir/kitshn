@@ -1368,28 +1368,30 @@ describe("pull requests and fallbacks (events PR C)", () => {
     }));
 });
 
+/** erin, with `control` for these ops on the Room. */
+const withReader = (ops: readonly string[]) => (world: World) => {
+  store.putMember(world.sql, {
+    id: "erin",
+    kind: "leaf",
+    verifier: "person",
+    externalId: "erin@example.com",
+    body: {},
+  });
+  store.putWire(world.sql, {
+    id: "w-erin",
+    targetKind: "room",
+    targetId: "team",
+    who: "erin",
+    level: "control",
+    ops: [...ops],
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  });
+};
+
 describe("events that name a key (K-2119)", () => {
   /** erin may run handlers on mac and get `value.expiring` of app, and reads API_TOKEN there until a test takes it. */
-  const withReader = (ops: readonly string[]) => (world: World) => {
-    store.putMember(world.sql, {
-      id: "erin",
-      kind: "leaf",
-      verifier: "person",
-      externalId: "erin@example.com",
-      body: {},
-    });
-    store.putWire(world.sql, {
-      id: "w-erin",
-      targetKind: "room",
-      targetId: "team",
-      who: "erin",
-      level: "control",
-      ops: [...ops],
-      needsPasskey: false,
-      asks: null,
-      endsAt: null,
-    });
-  };
   const READS = ["event:value.expiring", "exec.run", "secrets.read.API_TOKEN"];
   const expiring = {
     type: "value.expiring" as EventType,
@@ -1435,6 +1437,58 @@ describe("subscription versions and executions", () => {
       return result.data;
     };
   }
+
+  it("asks an owner whose Wire needs a passkey for it, instead of hiding what others subscribed to", () =>
+    withWorld(async (world) => {
+      operations(world);
+      store.putWire(world.sql, { ...store.getWire(world.sql, "w-owner")!, needsPasskey: true });
+      store.putWire(world.sql, { ...store.getWire(world.sql, "w-ana")!, needsPasskey: true });
+      withReader(["event:job.ended", "exec.run"])(world);
+      world.subscribe({}, "erin-sub", "erin" as MemberId);
+      const run = async (name: EventOpName, input: unknown, passkey: boolean, who: MemberId = ANA) => {
+        const { result } = await runEventOp(
+          world.storage,
+          { ...subscriberCaller(who), passkey },
+          name,
+          input,
+          NOW,
+          { events: { engine: world.engine, isOnline: world.isOnline } },
+        );
+        if (!result.ok) throw Error("unexpected refusal");
+        return result.data;
+      };
+      expect(await run("subscriptions.list", {}, false)).toEqual({ subscriptions: [], locked: ["app"] });
+      const shown = await run("subscriptions.list", {}, true);
+      expect(shown).toMatchObject({ subscriptions: [{ id: "erin-sub" }] });
+      expect(shown).not.toHaveProperty("locked");
+
+      store.putMember(world.sql, {
+        id: "stranger",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "stranger@example.com",
+        body: {},
+      });
+      const input = { subscriptionId: "erin-sub" };
+      await expect(run("subscriptions.delete", input, false)).rejects.toMatchObject({ code: "passkey" });
+      await expect(run("subscriptions.delete", input, false, "stranger" as MemberId)).rejects.toMatchObject({
+        code: "not-found",
+      });
+      // Only the subscriber may update or replay, so a passkey would not help ana there.
+      const deliveryId = (world.publish({}), world.rows()[0]!["id"] as string);
+      await expect(run("deliveries.replay", { deliveryId }, false)).rejects.toMatchObject({
+        code: "not-found",
+      });
+      await expect(
+        run("subscriptions.update", { ...input, spec: world.engine.subscription("erin-sub")!.spec }, false),
+      ).rejects.toMatchObject({ code: "not-found" });
+      await expect(run("deliveries.cancel", { deliveryId }, false)).rejects.toMatchObject({
+        code: "passkey",
+      });
+      expect(world.engine.subscription("erin-sub")).not.toBeNull();
+      await run("subscriptions.delete", input, true);
+      expect(world.engine.subscription("erin-sub")).toBeNull();
+    }));
 
   it("offers bound code only to a daemon that understands revisions", () =>
     withWorld(async (world) => {
