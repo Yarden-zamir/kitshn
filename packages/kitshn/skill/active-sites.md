@@ -257,6 +257,20 @@ Two changes with recoverable actions protect visitors’ data and files. Sites w
 - `site.export` returns the keys, the rows and the list of uploads as JSON. `site.import` replaces the keys or rows that its input holds, all or nothing.
 - When you delete an edge Site, kitshn keeps its data and uploads for seven days. Use Undo before the purge starts. Once the purge starts, Undo cannot restore the Site, even if deletion stops partway through. The kernel retries unfinished deletion.
 
+## Go back to an earlier time
+
+After a wrong delete, take the data of an app back to any time of the last 30 days. Open the page of the app on the map, choose "Go back to…", pick a time and confirm with your passkey. The app closes for a moment and opens with its data of that time. "Undo" on the same page brings the later data back for 30 days.
+
+- Only the database of this one app changes: keys, rows, the shared document and the list of uploads. Access, address, release and settings stay as they are now.
+- Hook calls, scheduled calls and new-row events that waited at that time come back as a list on the page. None of them runs by itself. Choose "Run" or "Drop" for each one. The list says whether a call went out already, as far as kitshn knows. A call that runs keeps its delivery ID.
+- Uploaded files are not part of the history. If a file of that time is gone, the page names it.
+- Schedules follow the settings of now. Runs that were missed do not happen.
+- A second change replaces the Undo of the first. You can still go back to a time before it.
+- An agent with `control` can ask with `site.go_back` and `site.undo_go_back`. A person approves it with a passkey. `site.time` shows how it goes.
+- An app on a machine cannot do this, because `site.db` keeps no history. Use a [backup of the machine](places.md) there.
+
+While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Retry-After: 5`. Its page files still open. Afterwards, an action that a page submitted before the change reads as `unknown`. Read the data again before you send it once more.
+
 ## Limits
 
 | What | Limit |

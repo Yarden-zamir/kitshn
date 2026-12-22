@@ -137,6 +137,8 @@ import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
+import { SiteTime } from "../rooms/SiteTime.tsx";
+import { activeOf, isActive } from "../viewers/active-site.ts";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
 import { healthIssues } from "../views/health.ts";
@@ -2235,6 +2237,19 @@ function CardPanel({
             liveTick={liveTick}
           />
         )}
+        {site &&
+          card.placeId === PLACE_EDGE_ID &&
+          isActive(activeOf(card)) &&
+          cardOpGate(graph, snapshot.viewer, card, "control", "site.go_back", now, gateOpts).kind ===
+            "allow" && (
+            <SiteTime
+              cardId={card.id}
+              sites={source.sites}
+              viewer={snapshot.viewer}
+              liveTick={liveTick}
+              now={now}
+            />
+          )}
         {machine && (
           <PlaceDetail
             source={source.panels}

@@ -1456,6 +1456,8 @@ export function demoRoomsSource({
         const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
         record(next, { summary: `site.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
       },
+      record: (cardId, summary) =>
+        void record({ ...snapshot }, { summary, memberName: "you", cards: [cardId] }, null),
     }),
     async linkRepo(cardId, repo) {
       await wait();

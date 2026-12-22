@@ -86,6 +86,7 @@ const ASKS = [
   "ask-member",
   "ask-delete-secret",
   "ask-move-many",
+  "ask-go-back",
 ];
 const REQUESTS = ["request-share", "request-verify"];
 
@@ -98,6 +99,25 @@ async function openCard(page: Page, title: string) {
   const panel = page.getByRole("dialog", { name: title, exact: true });
   await panel.waitFor();
   return panel;
+}
+
+async function goBack(page: Page, stop: "choose" | "closed" | "open" | "undo" | "undone") {
+  const time = (await openCard(page, "trek-site")).getByRole("region", { name: "Earlier data" });
+  await time.getByRole("button", { name: "Go back to…" }).click();
+  if (stop === "choose") return;
+  await page.getByRole("button", { name: "Go back with passkey" }).click();
+  await time.getByText("Closed for a moment").waitFor();
+  if (stop === "closed") return;
+  await time.getByRole("list", { name: "Waiting work" }).waitFor();
+  await time.evaluate((region) => region.scrollIntoView({ block: "start" }));
+  // The demo makes a new request meanwhile, and its toast would cover the list.
+  const dismiss = page.locator(".toast").getByRole("button", { name: "Dismiss" });
+  if (await dismiss.isVisible()) await dismiss.click();
+  if (stop === "open") return;
+  await time.getByRole("button", { name: "Undo" }).click();
+  if (stop === "undo") return;
+  await page.getByRole("button", { name: "Undo with passkey" }).click();
+  await time.getByText("Undone", { exact: true }).waitFor();
 }
 
 async function openPanel(page: Page, name: string) {
@@ -504,6 +524,10 @@ const CHECKS: readonly Check[] = [
       await page.getByRole("button", { name: "Releases of " + card }).click();
       await page.getByRole("region", { name: "Release detail" }).waitFor();
     }),
+  ),
+  // An app goes back in time: choose, closed for a moment, open with the old data, Undo.
+  ...(["choose", "closed", "open", "undo", "undone"] as const).map((stop) =>
+    map(`go-back-${stop}`, (page) => goBack(page, stop)),
   ),
   map("pause", async (page) => {
     await page.getByRole("button", { name: "Menu", exact: true }).click();

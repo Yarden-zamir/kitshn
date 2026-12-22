@@ -1,0 +1,72 @@
+.site-time,
+.site-time-last,
+.site-time-waiting,
+.site-time-dialog .panel-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 9px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.site-time > *,
+.site-time-waiting > * {
+  width: 100%;
+}
+.site-time p,
+.site-time-dialog p {
+  margin: 0;
+}
+.site-time summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.site-time details ul {
+  max-height: 9rem;
+  overflow: auto;
+  padding-left: 20px;
+}
+.site-time [role="alert"],
+.site-time-dialog p[role="alert"] {
+  background: var(--tint);
+  padding: 8px;
+  border-left: 3px solid var(--ink);
+}
+.site-time-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.site-time-last,
+.site-time-waiting li {
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  padding: 12px;
+}
+.site-time-waiting ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.site-time-waiting li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.site-time-waiting li > :first-child {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.site-time-dialog ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
