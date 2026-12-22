@@ -64,6 +64,14 @@ describe("UsageSection", () => {
     expect(within(quotaItem("R2 storage")).getByText("0.00 GB / 10.00 GB")).toBeTruthy();
   });
 
+  it("marks each amount that only kitshn counted, and explains the mark once", () => {
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    expect(within(quotaItem("SQL rows read today")).getByText(/^≥ /)).toBeTruthy();
+    expect(within(quotaItem("SQL rows written today")).getByText(/^≥ /)).toBeTruthy();
+    expect(within(quotaItem("Worker requests today")).queryByText(/≥/)).toBeNull();
+    expect(screen.getAllByText(/Counted by kitshn itself/)).toHaveLength(1);
+  });
+
   it("names the culprit of each anomaly, and opens its card", () => {
     const onOpenCard = vi.fn();
     render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{ onOpenCard }} />);
