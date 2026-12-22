@@ -7,6 +7,7 @@ import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
 import { RELAY_TOKEN_NAME, type AccountApi, type CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
 import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
+import { PUBLIC_ROOT } from "../src/v3/public-page.ts";
 import type { Deployment } from "../src/v3/kernel/introspect.ts";
 import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
@@ -61,6 +62,35 @@ const verify: Verify = async (request) => {
       : {}),
   };
 };
+
+/**
+ * The release bucket with public pages of its own for each object, as each installation has. Else a page writer that
+ * is still running for one test takes the owner list or a host from the next test, which then waits for a retry.
+ */
+export function ownPages(bucket: R2Bucket, id: DurableObjectId): R2Bucket {
+  const scope = (key: string) => (key.startsWith(PUBLIC_ROOT) ? `test-pages/${id}/${key}` : key);
+  return new Proxy(bucket, {
+    get(target, name) {
+      if (name === "get" || name === "put")
+        return (key: string, ...rest: unknown[]) =>
+          (target[name] as (...args: unknown[]) => unknown).call(target, scope(key), ...rest);
+      if (name === "list")
+        return async (options: R2ListOptions = {}) => {
+          const prefix = options.prefix ?? "";
+          const added = scope(prefix).length - prefix.length;
+          const result = await target.list({ ...options, prefix: scope(prefix) });
+          if (added === 0) return result;
+          const objects = result.objects.map(({ key, customMetadata }) => ({
+            key: key.slice(added),
+            customMetadata,
+          }));
+          return { ...result, objects };
+        };
+      const value: unknown = Reflect.get(target, name, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 /** An R2 bucket in memory. */
 export class MemoryBucket implements Bucket {
@@ -233,7 +263,8 @@ export class TestKitshnV3 extends KitshnV3 {
   }
 
   protected override releaseBucket() {
-    return (this.env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    const { RELEASE_BUCKET } = this.env as unknown as { RELEASE_BUCKET: R2Bucket };
+    return ownPages(RELEASE_BUCKET, this.ctx.id);
   }
   protected override masterKey(): string {
     return TEST_MASTER_KEY;

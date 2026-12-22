@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { putMeta, type Wire } from "../src/v3/db/store.ts";
-import type { TestEnv } from "./v3-kernel-worker.ts";
+import { ownPages, type TestEnv } from "./v3-kernel-worker.ts";
 
 /** The Durable Object of the kernel tests: each test names its own object. */
 
@@ -13,12 +13,12 @@ export const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 /** Finish the initial publication after a fixture wrote the graph directly, before measuring an idle alarm. */
-export const publishSeed = (storage: DurableObjectStorage) => {
-  // The fixture starts clean. Other test objects share this physical bucket.
+export const publishSeed = ({ id, storage }: Pick<DurableObjectState, "id" | "storage">) => {
+  // The fixture starts clean, so there is nothing to recover.
   putMeta(storage.sql, "pages_known", "1");
   return new PageWriter().sync(
     storage,
-    (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+    ownPages((env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, id),
     () => {},
   );
 };
