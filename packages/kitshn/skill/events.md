@@ -140,6 +140,7 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - The visitor chose the name and the content. Keep the quotes around `$KITSHN_FILE` (`"%KITSHN_FILE%"` on Windows), and check a file before you open or run it.
 - The event carries `uploadId`, `filename`, `contentType` and `sizeBytes`. `"match":{"contentType":"application/pdf"}` in `where` takes only files that the browser of the visitor calls PDF.
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
+- If every machine of `runOn` is offline when a file comes, **no run starts for it**. With `catchUp: true` the newest file waits for a machine. The upload stays on the page either way.
 - An op handler gets no copy. Its input can name `{event.uploadId}`.
 - The page must run on the edge and take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
 - The machine needs a kitshn version that can take files. Until then the delivery waits, and the Events section says so.
