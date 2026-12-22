@@ -38,7 +38,7 @@ import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { stopRoute, stoppedPage } from "./stop.ts";
 import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
-import { hostObjects, siteLevel, type ContentAnswer } from "./kernel/content.ts";
+import { hostObjects, siteLevel, type ActiveSiteAnswer, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
 import {
   createV3Verifier,
@@ -65,6 +65,8 @@ import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/file
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
+import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
+import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
@@ -74,6 +76,7 @@ import {
   LOGIN_PASSKEY_PATH,
   LOGOUT_PATH,
   uploadsPrefix,
+  type ActiveSiteBackend,
   type CronSchedule,
   type ShapeChange,
   type SiteIndex,
@@ -507,6 +510,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   Date.now(),
                 ),
               graph: () => loadGraph(sql),
+              time: this.siteTime(),
               configure: (cardId, active, memberId, authorize) =>
                 this.configureSite(cardId, active, memberId, authorize),
             }))(env.SITE_DO),
@@ -693,6 +697,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(cardId).syncCrons(cardId, crons);
+  }
+
+  protected override async siteStep(cardId: CardId, step: GoBackStep): Promise<GoBackReply> {
+    const sites = this.env.SITE_DO;
+    if (sites === undefined) return super.siteStep(cardId, step);
+    return sites.getByName(cardId).goBack(step);
   }
 
   protected override async flushSiteHooks(siteId: CardId, placeId: CardId): Promise<void> {
@@ -889,9 +899,9 @@ export function createSiteCache(now = () => Date.now(), openAssets = () => cache
       ),
     ),
     active: sinceRestart(
-      hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
+      hostLookup<{ readonly at: number; readonly site: ActiveSiteAnswer }>(
         now,
-        (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+        ({ site }) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
       ),
     ),
     // Only static reads can recheck both the selected app and the sign-out cutoff in content().
@@ -1106,6 +1116,25 @@ const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
   delete: (key) => bucket.delete(key),
 });
 
+/** Every call to the app waits for the check, and opens the app anew: a restart breaks what was opened before it. */
+const checkedFirst = (open: () => ActiveSiteBackend, check: () => Promise<void>): ActiveSiteBackend =>
+  new Proxy({} as ActiveSiteBackend, {
+    get:
+      (_, name) =>
+      async (...args: unknown[]) => {
+        await check();
+        const backend = open();
+        return Reflect.apply(Reflect.get(backend, name) as () => unknown, backend, args);
+      },
+  });
+
+/** Pages try again after a 503, and so does whoever sends a webhook. */
+const siteClosed = () =>
+  Response.json(
+    { error: { code: "closed", message: "The app goes back to an earlier time. Try again in a moment." } },
+    { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
+  );
+
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
  * offline page while that origin is down.
@@ -1194,22 +1223,39 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
-
-    const site = anonymousRead
-      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
-      : await stub.activeSite(url.hostname, viewer, service);
+    const ask = async () => ({
+      at: cache.now(),
+      site: (await (anonymousRead
+        ? stub.activeSite(url.hostname, null, null)
+        : stub.activeSite(url.hostname, viewer, service))) as ActiveSiteAnswer,
+    });
+    const admission = anonymousRead ? await cache.active(url.hostname, ask, ctx) : await ask();
+    const { site } = admission;
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
     }
+    if (site.kind === "closed") return siteClosed();
     if (site.kind === "site") {
       if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
       if (cache.restarts() !== restarts) return serveHost(request, env, stub, ctx, cache);
       const sites = env.SITE_DO;
-      return routeActiveSite(request, site, {
+      let { at } = admission;
+      // A slow upload or a kept answer can outlast the moment that it was true. The app cannot tell by itself that its
+      // data was just restored, so the kernel counts on it that no older answer lets a call in (`ADMISSION_MS`).
+      const stillOpen = async () => {
+        if (cache.now() - at <= HOST_TTL_MS) return;
+        const again = await ask();
+        if (again.site.kind === "closed") throw new Error(SITE_CLOSED);
+        at = again.at;
+      };
+      const answered = routeActiveSite(request, site, {
         login: viewer,
         ...(ctx ? { waitUntil: (work: Promise<unknown>) => ctx.waitUntil(work) } : {}),
-        backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
+        backend: () =>
+          sites === undefined
+            ? null
+            : checkedFirst(() => cloudflareSiteBackend(sites, site.cardId), stillOpen),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
         bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
@@ -1226,6 +1272,11 @@ export async function serveHost(
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
         notify: (message) => stub.siteNotify(site.cardId, message),
+      });
+      return await answered.catch((error: unknown) => {
+        // The app closed after the kernel answered who calls it.
+        if (isSiteClosed(error)) return siteClosed();
+        throw error;
       });
     }
   }

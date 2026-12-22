@@ -350,7 +350,7 @@ kitshn jobs stop box job-123
 | Check the Session route without executing a command | `kitshn connection box --json` |
 | Build a local folder remotely and copy back the result | `kitshn run box --sync --out dist -- make build` |
 | Open an SSH session with a short-lived certificate | `kitshn ssh box` |
-| Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |
+| Forward a loopback port or connect to a TCP card, both at the local port that the command prints | `kitshn forward box 8080` or `kitshn connect game` |
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
 | Publish a file or folder | `kitshn publish report.pdf` |

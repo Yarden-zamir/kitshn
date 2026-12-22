@@ -10,6 +10,7 @@ import type {
   KvEntry,
   Json,
   QueryResult,
+  SiteChange,
   SiteRow,
   SitesSource,
 } from "../viewers/active-site.ts";
@@ -109,9 +110,23 @@ export interface DemoSitesOptions {
   readonly paused: () => boolean;
   /** Writes `active` into the card body as a recorded change, as the Worker does. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => void;
+  /** Puts a change of the time into History. */
+  readonly record: (cardId: CardId, summary: string) => void;
+  /** Tells open tabs that something moved, as the Worker does after each step. */
+  readonly changed: () => void;
 }
 
-export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions): SitesSource {
+const DAY = 24 * 60 * MINUTE;
+/** How long the demo app stays in each step while its time changes. */
+const STEP_MS = 1_600;
+export function demoSites({
+  wait,
+  graph,
+  paused,
+  configure,
+  record,
+  changed,
+}: DemoSitesOptions): SitesSource {
   const state = new Map<string, KvEntry>([
     [
       "trek-site",
@@ -144,11 +159,65 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
     delivery("d-101", "failed", 10, null, "riffle is offline", 26 * 60 * MINUTE),
   ];
 
+  /** The change of the time, and the rows that its Undo brings back. */
+  let change: { last: SiteChange; before: SiteRow[] } | null = null;
+  const closed = () => change !== null && ["closing", "restoring", "checking"].includes(change.last.state);
+  /** The steps of the Worker, on a timer. */
+  const changeTime = async (cardId: CardId, kind: "back" | "undo", to: number, then: SiteRow[]) => {
+    const now = Date.now();
+    record(
+      cardId,
+      `site.${kind === "back" ? "go_back" : "undo_go_back"} ${cardId} ${new Date(to).toISOString()}`,
+    );
+    const base: SiteChange = {
+      change: (change?.last.change ?? 0) + 1,
+      kind,
+      state: "closing",
+      to,
+      by: "you",
+      startedAt: now,
+      endedAt: null,
+      undo: null,
+      problem: null,
+      shapeProblem: null,
+      left: 0,
+      missing: null,
+    };
+    const before = rows;
+    change = { last: base, before };
+    for (const state of ["restoring", "checking"] as const) {
+      await new Promise((resolve) => setTimeout(resolve, STEP_MS));
+      change = { last: { ...base, state }, before };
+      changed();
+    }
+    await new Promise((resolve) => setTimeout(resolve, STEP_MS));
+    rows = then;
+    change = {
+      last: {
+        ...base,
+        state: kind === "back" ? "open" : "undone",
+        endedAt: Date.now(),
+        undo: kind === "back" ? { at: now, until: now + 30 * DAY } : null,
+        left: kind === "back" ? 2 : 0,
+        missing: kind === "back" ? { names: ["hut-booking.pdf"], count: 1 } : { names: [], count: 0 },
+      },
+      before,
+    };
+    record(
+      cardId,
+      kind === "back"
+        ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
+        : `site.undid_go_back ${cardId}`,
+    );
+    changed();
+  };
+
   /** A site card of the demo map, as the plugin reads it: a missing card or a pause refuses. */
   const site = (cardId: CardId) => {
     if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change a site.");
     const found = graph().cards.find((each) => each.id === cardId);
     if (maybeLook(found) !== "site") throw new PluginOpRefused(`No site card ${cardId}.`);
+    if (closed()) throw new PluginOpRefused("The app changes its time now. Try again when it is open.");
     return found;
   };
   const kv = (cardId: CardId): EntryView =>
@@ -230,6 +299,30 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
       };
       deliveries = [next, ...deliveries.filter((each) => each.id !== deliveryId)];
       return next;
+    },
+    async time() {
+      await wait();
+      return { unable: null, earliest: Date.now() - 30 * DAY, last: change?.last ?? null };
+    },
+    async goBack(cardId, to) {
+      await wait();
+      site(cardId);
+      // The row that someone deleted by mistake.
+      const lost = row(
+        "guestbook",
+        "r-03",
+        { name: "Lee", note: "I bring the map." },
+        null,
+        Date.now() - to + DAY,
+      );
+      void changeTime(cardId, "back", to, [...rows.filter((each) => each.createdAt <= to), lost]);
+    },
+    async undoGoBack(cardId, id) {
+      await wait();
+      site(cardId);
+      if (change?.last.change !== id || change.last.undo === null)
+        throw new PluginOpRefused("There is nothing to undo here any more.");
+      void changeTime(cardId, "undo", change.last.undo.at, change.before);
     },
     async exportData(cardId) {
       await wait();

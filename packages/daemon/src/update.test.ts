@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   type GateFiles,
   type InstallFiles,
@@ -9,10 +12,12 @@ import {
   installUpdate,
   oldBinaries,
   parseMarker,
+  readMarker,
   restorePrevious,
   runGate,
   runStep,
   swapBinary,
+  writeMarker,
 } from "./update.ts";
 
 /** Files by name; `busy` names files whose rename fails that many times. */
@@ -150,6 +155,38 @@ describe("the way back of an update (K-629)", () => {
     // Without a previous binary, the daemon starts; there is nothing to go back to.
     const bare = folder(["/p/kitshn"]);
     expect(await runGate({ ...gate, ...bare, exists: (path) => bare.files.has(path) }, input)).toBe("start");
+  });
+
+  it("says rolled back only once the previous daemon is back, so an interrupted rollback goes on", async () => {
+    const files = folder(["/p/kitshn", "/p/kitshn.old"]);
+    const failed = { ...marker, starts: 3 };
+    let saved: UpdateMarker = failed;
+    const states: Array<string> = [];
+    const gate: GateFiles = {
+      rename: (from, to) => {
+        states.push(saved.state);
+        files.rename(from, to);
+      },
+      read: () => saved,
+      write: (next) => void (saved = next),
+      exists: (path) => files.files.has(path),
+    };
+    const input = { binary: "/p/kitshn", version: marker.to, windows: false, now: 0, log: () => {} };
+    expect(await runGate(gate, input)).toBe("restart");
+    expect(states).toEqual(["pending"]);
+    expect(saved).toMatchObject({ state: "rolled-back", reason: expect.stringContaining("started 3 times") });
+    // Interrupted after the swap, the previous daemon finds the pending marker.
+    expect(gateStep(failed, marker.from, 0)).toEqual({ kind: "none" });
+    expect(runStep(failed, marker.from)).toMatchObject({ kind: "report" });
+  });
+
+  it("keeps the last marker when the next one cannot be written", () => {
+    const data = mkdtempSync(join(tmpdir(), "kitshn-marker-"));
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }));
+    writeMarker(data, marker);
+    mkdirSync(join(data, "update.json.tmp"));
+    expect(() => writeMarker(data, { ...marker, starts: 1 })).toThrow();
+    expect(readMarker(data, () => {})).toEqual(marker);
   });
 
   it("lets the previous daemon start, which reports why", () => {

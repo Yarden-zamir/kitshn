@@ -195,6 +195,33 @@ const xml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 /**
+ * K-601: the script that launchd starts on macOS, in the data folder. After a login, launchd pins the hash of an ad-hoc
+ * signed program that it starts and kills the first start of another one, so each update would cost a killed start. It
+ * pins no script, and this one stays the same across updates. Login Items shows its file name, so that is `kitshn`.
+ */
+export const macLauncher = (home: string) =>
+  join(home, "Library", "Application Support", "kitshn", "launch", "kitshn");
+
+/** `exec` keeps the process id, so launchd and the permissions of macOS see the daemon itself. */
+export const macLauncherText = (binary: string) =>
+  `#!/bin/sh\nexec '${binary.replaceAll("'", "'\\''")}' "$@"\n`;
+
+const macProgram = (program: string) =>
+  `<key>ProgramArguments</key><array><string>${xml(program)}</string><string>run</string></array>`;
+
+/**
+ * K-601: the daemon plist of an installed Mac with the launcher as its program, or null when it does not start `binary`
+ * itself. Everything else in the file stays.
+ */
+export function withMacLauncher(plist: string, binary: string, home: string): string | null {
+  const [before, after, ...more] = plist.split(macProgram(binary));
+  // launchd starts a `Program` in place of the first argument.
+  if (before === undefined || after === undefined || more.length > 0 || plist.includes("<key>Program</key>"))
+    return null;
+  return `${before}${macProgram(macLauncher(home))}${after}`;
+}
+
+/**
  * K-601: a user service. systemd restarts the daemon after a crash and after `restart` (exit 0); launchd
  * does the same with KeepAlive. A user service needs no root; on Linux it runs without a login only with
  * `loginctl enable-linger`.
@@ -212,7 +239,7 @@ export function serviceFile(
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.kitshn.daemon</string>
-  <key>ProgramArguments</key><array><string>${xml(binary)}</string><string>run</string></array>
+  ${macProgram(macLauncher(home))}
   <key>StandardOutPath</key><string>${xml(macLogFile(home, "daemon"))}</string>
   <key>StandardErrorPath</key><string>${xml(macLogFile(home, "daemon"))}</string>
   <key>RunAtLoad</key><true/>

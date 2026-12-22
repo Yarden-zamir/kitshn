@@ -69,6 +69,7 @@ const inputs: Record<string, object> = {
   "files.drop_offline": { cardId: "c1", filename: "a.txt", size: 1, sha256: "0".repeat(64) },
   "site.configure": { cardId: "c1", active: {} },
   "site.replay": { cardId: "c1", deliveryId: "d1" },
+  "site.go_back": { cardId: "c1", to: "2026-12-20T10:00:00Z" },
   "site.rows_mutate": { cardId: "c1", collection: "items", action: "insert", values: {} },
   "site.sql": { cardId: "c1", sql: "SELECT 1" },
   "site.kv_set": { cardId: "c1", key: "a", value: 1 },

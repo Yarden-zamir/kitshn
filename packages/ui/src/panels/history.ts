@@ -21,6 +21,8 @@ import { cardFace, cardTitle, memberName } from "../rooms/face.ts";
 import { tierDiff, wireText, type TierDiff } from "../rooms/impact.ts";
 import { exitText } from "../rooms/jobs.ts";
 
+export { fullTime } from "../lib/format.ts";
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -90,10 +92,6 @@ export function duration(ms: number): string {
     return `${Math.floor(ms / MINUTE)}m ${String(Math.floor((ms % MINUTE) / 1000)).padStart(2, "0")}s`;
   return `${Math.floor(ms / HOUR)}h ${String(Math.floor((ms % HOUR) / MINUTE)).padStart(2, "0")}m`;
 }
-
-/** The full local time, for the tooltip of a relative time. */
-export const fullTime = (at: number) =>
-  new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
 /** The tag of an entry: its state in words and color. None for a plain change. */
 export function statusTag(item: HistoryItem): { readonly text: string; readonly tone: TagTone } | null {

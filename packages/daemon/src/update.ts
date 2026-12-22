@@ -1,6 +1,6 @@
 // K-620: the swap of the daemon binary at an update. On Windows a running .exe cannot be replaced, only renamed, and a
 // virus scan can hold the new file open for a moment.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export interface SwapFiles {
@@ -100,9 +100,12 @@ export function readMarker(data: string, log: (text: string) => void): UpdateMar
   return null;
 }
 
+/** In one step: half a marker does not parse, and the way back would be lost. */
 export function writeMarker(data: string, marker: UpdateMarker) {
   mkdirSync(data, { recursive: true });
-  writeFileSync(markerPath(data), JSON.stringify(marker));
+  const file = markerPath(data);
+  writeFileSync(`${file}.tmp`, JSON.stringify(marker));
+  renameSync(`${file}.tmp`, file);
 }
 
 /**
@@ -325,28 +328,23 @@ export async function runGate(
     return "start";
   }
   input.log(`the update to edge-${marker.to} failed: ${reason} edge-${marker.from} comes back.`);
-  try {
-    files.write({ ...marker, state: "rolled-back", reason });
-  } catch (error) {
-    // The previous daemon then reports that it started on another release than the marker names.
-    input.log(`update.json was not written: ${String(error)}`);
-  }
+  let next: "start" | "restart" = "restart";
   try {
     await restorePrevious(files, input.binary, marker.previous, input.windows, input.now);
   } catch (error) {
-    input.log(`the previous daemon could not come back: ${String(error)}`);
-    try {
-      files.write({
-        ...marker,
-        state: "rolled-back",
-        reason: `${reason} The previous daemon could not come back: ${String(error)}`,
-      });
-    } catch {
-      // Logged above; this daemon keeps running.
-    }
-    return "start";
+    // This daemon keeps running.
+    next = "start";
+    reason += ` The previous daemon could not come back: ${String(error)}`;
+    input.log(reason);
   }
-  return "restart";
+  // The marker comes last. While it is still pending, an interrupted rollback starts again, and a previous daemon that
+  // is back already reports that it started on another release than the marker names.
+  try {
+    files.write({ ...marker, state: "rolled-back", reason });
+  } catch (error) {
+    input.log(`update.json was not written: ${String(error)}`);
+  }
+  return next;
 }
 
 /** K-629: one line about how a daemon ended, for `lastExit`: the code and the first line of the reason. */

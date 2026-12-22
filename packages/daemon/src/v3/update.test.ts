@@ -1,8 +1,18 @@
 import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { UPDATE_STABLE_MS, type UpdateMarker } from "../update.ts";
-import { type UpdateIo, type UpdateTarget, type WatchIo, UpdateWatch, selfUpdater } from "./update.ts";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { UPDATE_STABLE_MS, type UpdateMarker, writeMarker } from "../update.ts";
+import {
+  type UpdateIo,
+  type UpdateTarget,
+  type WatchIo,
+  UpdateWatch,
+  nodeUpdateIo,
+  selfUpdater,
+} from "./update.ts";
 
 const FROM = "aaaaaaaaaaaa";
 const TO = "bbbbbbbbbbbb";
@@ -164,7 +174,7 @@ describe("the watch of a new daemon (K-629)", () => {
   it("rolls back when kitshn never accepts the new daemon before the deadline", async () => {
     const { calls } = watchOf(pending);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(calls).toEqual(["write rolled-back 1", "restore", "restart"]);
+    expect(calls).toEqual(["restore", "write rolled-back 1", "restart"]);
   });
 
   it("counts a dropped connection as a failed start, and rolls back after the last one", async () => {
@@ -174,13 +184,26 @@ describe("the watch of a new daemon (K-629)", () => {
     watch.accepted();
     watch.dropped();
     await vi.runAllTimersAsync();
-    expect(calls).toEqual(["write pending 2", "write rolled-back 2", "restore", "restart"]);
+    expect(calls).toEqual(["write pending 2", "restore", "write rolled-back 2", "restart"]);
   });
 
   it("drops the marker of a rollback that brought this daemon back", () => {
     const { watch, calls } = watchOf({ ...pending, state: "rolled-back", reason: "it crashed" });
     expect(calls).toEqual(["remove"]);
     expect(watch.pending).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("starts also when that marker cannot be deleted", () => {
+    const data = mkdtempSync(join(tmpdir(), "kitshn-update-"));
+    onTestFinished(() => {
+      chmodSync(data, 0o700);
+      rmSync(data, { recursive: true, force: true });
+    });
+    writeMarker(data, { ...pending, state: "rolled-back", reason: "it crashed" });
+    chmodSync(data, 0o500);
+    const lines: Array<string> = [];
+    new UpdateWatch(nodeUpdateIo(data, "linux", (text) => lines.push(text)).watch, FROM).start();
+    expect(lines.at(-1)).toContain("update.json stays");
   });
 });
 

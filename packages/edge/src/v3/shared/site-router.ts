@@ -4,6 +4,7 @@
 // queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
 // daemon serves the same routes.
 import { dailyLimit } from "../plan-limit.ts";
+import { isSiteClosed } from "./site-closed.ts";
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
@@ -1103,6 +1104,10 @@ async function upload(
     recorded = await backend.recordUpload(record, maxTotalBytes, visitorOf(request, site));
   } catch (error) {
     if (dailyLimit(error)) throw error;
+    if (isSiteClosed(error)) {
+      await drop();
+      throw error;
+    }
     // A lost acknowledgement can mean the row committed. Never discard its object here.
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
     return fail(500, "internal", "kitshn could not record the file.");
@@ -1152,6 +1157,7 @@ async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {
     }
     if (removed.length) await backend.retireUploads(removed);
   } catch (error) {
+    if (isSiteClosed(error)) throw error;
     console.error("v3 site upload sweep failed", error);
   }
 }

@@ -128,6 +128,9 @@ import {
   type UsageTag,
 } from "./usage.ts";
 import * as store from "../db/store.ts";
+import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
+import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
+import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
@@ -231,6 +234,7 @@ import { projectionImpact } from "./projections.ts";
 import {
   DEFAULT_MAX_ATTEMPTS,
   activeConfigOf,
+  hasActiveFeatures,
   hasSiteSockets,
   cronPayload,
   grantReadsSecret,
@@ -639,6 +643,8 @@ export type WebhookAnswer = {
 
 const tellsIdentity = (path: string) =>
   path === STATE_PATH || path === STORE_CHECKS_PATH || identityPath(path);
+
+const UNDO_ON_PAGE = "Use Undo on the page of the app.";
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -2661,6 +2667,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
       uploads: this.siteUploads,
+      changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
         await this.installSiteIndexes(cardId);
@@ -3103,7 +3110,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     service: string | null = null,
   ): ActiveSiteAnswer {
     const proofs = login?.passkey ? this.bridge()?.machineAccess : undefined;
-    return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now(), proofs }, service);
+    const answer = resolveActiveSite(
+      this.ctx.storage.sql,
+      hostname,
+      { login, now: Date.now(), proofs },
+      service,
+    );
+    return answer.kind === "site" && this.goBacks.closed(answer.cardId) ? { kind: "closed" } : answer;
   }
 
   /** The `active` config of a site card now, or null. */
@@ -3354,6 +3367,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async checkSiteShapes(cardId: CardId, place: CardId, member: MemberId, active: ActiveConfig) {
+    if (this.goBacks.closed(cardId)) throw new PluginError("offline", CHANGES_TIME);
     const before = this.currentRowShapes(cardId);
     const after = rowShapes(active);
     if (canonicalJson(before) === canonicalJson(after)) return Infinity;
@@ -3429,6 +3443,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const card = store.getCard(sql, cardId);
         if (predecessor !== undefined && JSON.stringify(card) !== predecessor)
           throw new PluginError("refused", "The Site changed during validation. Review it again.");
+        if (this.goBacks.closed(cardId)) throw new PluginError("offline", CHANGES_TIME);
         if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
         const before = activeConfigOf(card);
         hadIndexes = siteIndexes(before ?? {}).length > 0;
@@ -3489,6 +3504,99 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook,
       withTurnstile,
     );
+  }
+
+  // ── Going back in time (#674) ───────────────────────────────────────────────
+
+  private goBacksMade: SiteGoBacks | null = null;
+  private get goBacks(): SiteGoBacks {
+    return (this.goBacksMade ??= new SiteGoBacks({
+      sql: this.ctx.storage.sql,
+      transaction: (body) => this.ctx.storage.transactionSync(body),
+      now: () => Date.now(),
+      send: (cardId, step) => this.siteStep(cardId, step),
+      site: (cardId) => {
+        const card = store.getCard(this.ctx.storage.sql, cardId);
+        const active = this.siteConfig(cardId);
+        if (card?.placeId !== PLACE_EDGE_ID || active === null) return null;
+        const crons = Object.entries(active.crons ?? {});
+        return {
+          shapes: rowShapes(active),
+          indexes: siteIndexes(active),
+          crons: crons.map(([name, cron]) => ({ name, schedule: cron.schedule })),
+        };
+      },
+      ended: (cardId, record) => this.siteTimeEnded(cardId, record),
+      // Open tabs read each step, so none of them has to ask again and again.
+      changed: () => this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+      wake: (at) => this.scheduleAlarm(at),
+    }));
+  }
+
+  /** Subclasses with a `SITE_DO` binding send the step to the app. */
+  protected siteStep(_cardId: CardId, _step: GoBackStep): Promise<GoBackReply> {
+    return Promise.reject(new Error("Site storage is unavailable."));
+  }
+
+  /** History says who asked when it starts, and what came of it only now. */
+  private siteTimeEnded(cardId: CardId, record: GoBackRecord): void {
+    const { state, to } = record;
+    const summary =
+      state === "open"
+        ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
+        : `site.${state === "undone" ? "undid_go_back" : "go_back_failed"} ${cardId}`;
+    const sql = this.ctx.storage.sql;
+    try {
+      commit(sql, new Writer(sql), record.by as MemberId, summary, Date.now(), null, UNDO_ON_PAGE);
+    } catch (error) {
+      // An app must not stay closed for a line in History.
+      console.error(`v3 site ${cardId}: History has no result of the change of the time`, error);
+    }
+  }
+
+  /** RPC of `SiteDO`, once per start of its object: whether its data may send and run its schedules by itself. */
+  siteMayAct(siteId: string, change: number): boolean {
+    return this.usage.run("site.wake", { card: siteId }, () => !this.goBacks.closed(siteId, change));
+  }
+
+  /** What the `site` plugin asks and starts. */
+  protected siteTime(): SiteTime {
+    return {
+      unable: (cardId) => {
+        const card = store.getCard(this.ctx.storage.sql, cardId);
+        if (card === null || workloadDriver(card) !== "site") return "Only a Site can go back in time.";
+        if (card.placeId !== PLACE_EDGE_ID)
+          return "This app keeps its data on a machine. kitshn has no earlier times of it.";
+        return hasActiveFeatures(activeConfigOf(card)) ? null : "This Site keeps no data.";
+      },
+      closed: (cardId) => this.goBacks.closed(cardId),
+      problem: (cardId, change, now) => this.goBacks.problem(cardId, change, now),
+      last: (cardId, now) => {
+        const graph = loadGraph(this.ctx.storage.sql);
+        return lastChange(this.goBacks.read(cardId), now, (id) => nameOf(graph, id));
+      },
+      start: (cardId, change, memberId) => {
+        const sql = this.ctx.storage.sql;
+        const { seq, changeId } = this.goBacks.start(cardId, change, memberId, (record) => {
+          const op = record.kind === "undo" ? "site.undo_go_back" : "site.go_back";
+          return {
+            seq: record.seq,
+            changeId: commit(
+              sql,
+              new Writer(sql),
+              memberId,
+              `${op} ${cardId} ${new Date(record.to).toISOString()}`,
+              record.startedAt,
+              null,
+              UNDO_ON_PAGE,
+            ),
+          };
+        });
+        this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+        this.ctx.waitUntil(this.goBacks.drive(cardId));
+        return seq;
+      },
+    };
   }
 
   /** The DNS zones that kitshn manages: its primary zone and any extra zones (K-1111). */
@@ -5618,6 +5726,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       forgetDeletedSite(sql, cardId);
+      this.goBacks.forget(cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_file_publications WHERE card_id=?", cardId);
@@ -5891,6 +6000,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const pages = this.releaseBucket() ? nextPage(sql) : null;
     const prune = this.releaseBucket() === null ? null : nextPrune(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
+    const goBack = this.goBacks.nextDue();
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
     syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
@@ -5926,6 +6036,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       measure === null || measure > now ? measure : late,
       drop === null || drop > now ? drop : late,
       purge === null || purge > now ? purge : late,
+      goBack === null || goBack > now ? goBack : late,
       pages === null || pages > now ? pages : late,
       prune === null || prune > now ? prune : late,
       due,
@@ -6170,6 +6281,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (purgeError) {
         console.error("v3 deleted sites not purged", purgeError);
       }
+      // It never throws. A step that waits long goes on by itself, so the other work of the alarm does not wait for it.
+      this.ctx.waitUntil(this.goBacks.tick());
       try {
         await this.sweepDrops(now);
       } catch (dropError) {

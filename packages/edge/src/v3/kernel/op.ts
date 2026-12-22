@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { askPerson, isPerson } from "./person-gate.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
@@ -1424,10 +1425,6 @@ export function operationVerdict(
   return verdict;
 }
 
-const isPerson = (graph: Graph, id: string) => {
-  const member = graph.members.get(id as MemberId);
-  return member?.kind === "leaf" && member.verifier === "person";
-};
 const personNeeded = (op: string) =>
   new OpFailure(
     "passkey",
@@ -1459,7 +1456,7 @@ export function gate(
     beforeAsk?: () => void;
     oneUse?: boolean;
     /** The op's `personPasskey` for this call. */
-    personPasskey?: boolean;
+    personPasskey?: boolean | "asks";
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
     headline?: string;
@@ -1529,12 +1526,12 @@ export function gate(
       }
     }
   }
-  const verdict = operationVerdict(graph, caller, call, now);
-  if (verdict.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
-  if (verdict.verdict === "refuse") {
+  const rule = operationVerdict(graph, caller, call, now);
+  if (rule.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
-    throw refusal(storage.sql, graph, caller.memberId, verdict, call.op, now, call.share);
+    if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.();
+    throw refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1552,7 +1549,10 @@ export function gate(
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
   const lines = call.oneTimeReview?.();
-  const needsPerson = call.personPasskey === true && !(caller.passkey && isPerson(graph, caller.memberId));
+  const needsPerson = !!call.personPasskey && !(caller.passkey && isPerson(graph, caller.memberId));
+  const personAsks =
+    call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
+  const verdict = personAsks ? askPerson(graph, call.requirements, now) : rule;
   if (verdict.verdict === "run") {
     if (needsPerson) throw personNeeded(call.op);
     command?.requireExactAsk(undefined);
@@ -1662,6 +1662,7 @@ export function gate(
           : {}),
         ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
         personPasskey: needsPerson,
+        personAsks,
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
       },
@@ -1851,7 +1852,7 @@ async function runPlugin(
           requirements: call.requirements,
           after,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
-          ...(call.op.personPasskey?.(call.input) ? { personPasskey: true } : {}),
+          ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
           ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
           ...(verifiedFile ? { verifiedFile, oneUse: true, lines: uploadLines! } : {}),
@@ -2225,6 +2226,7 @@ export function createAsk(
     publish?: AskSpec["publish"];
     oneUse?: boolean;
     personPasskey?: boolean;
+    personAsks?: boolean;
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
@@ -2262,6 +2264,7 @@ export function createAsk(
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
     ...(ask.personPasskey ? { personPasskey: true } : {}),
+    ...(ask.personAsks ? { personAsks: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
@@ -2629,7 +2632,7 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
   const graph = spec.callerPasskey
     ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
     : full;
-  const verdict = askableVerdict(
+  const rule = askableVerdict(
     graph,
     { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
     spec.requirements,
@@ -2637,6 +2640,7 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
     now,
     spec.share,
   );
+  const verdict = spec.personAsks && rule.verdict === "run" ? askPerson(graph, spec.requirements, now) : rule;
   return (
     verdict.verdict === "ask" &&
     verdict.pending.every((p) => p.approvers.includes(ask.approver as MemberId)) &&

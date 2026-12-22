@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { restartSoon, windowsRestartArgs } from "./restart.ts";
+import type { Platform } from "./service.ts";
 
 describe("the restart of the Windows task (K-622)", () => {
   it("starts the task from a waiter outside the task's run, after that run is over", () => {
@@ -14,7 +15,8 @@ describe("the restart of the Windows task (K-622)", () => {
 });
 
 describe("restartSoon", () => {
-  it("runs beforeExit right before exiting after the grace delay", async () => {
+  /** Runs one restart with a fake exec and a fake exit, and returns the steps in order. */
+  async function restart(platform: Platform, exec: (order: Array<string>) => void = () => {}) {
     vi.useFakeTimers();
     const order: Array<string> = [];
     const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
@@ -23,19 +25,46 @@ describe("restartSoon", () => {
     }) as typeof process.exit);
     try {
       restartSoon(
-        "darwin",
-        () => {},
+        platform,
+        (text) => order.push(`log:${text}`),
         async () => {
           await Promise.resolve();
           order.push("stop");
         },
+        (file, args) => {
+          order.push(
+            `exec:${file === process.execPath}:${args.join(" ") === process.argv.slice(2).join(" ")}`,
+          );
+          exec(order);
+        },
       );
       expect(order).toEqual([]);
       await vi.advanceTimersByTimeAsync(500);
-      expect(order).toEqual(["stop", "exit:0"]);
+      return order;
     } finally {
       exit.mockRestore();
       vi.useRealTimers();
     }
+  }
+
+  it("exits after the daemon stopped, so systemd starts it", async () => {
+    expect(await restart("linux")).toEqual(["stop", "exit:0"]);
+  });
+
+  it("runs the file at its own path in the same process on macOS, after the daemon stopped (K-629)", async () => {
+    // The real exec never returns; the fake one does, so the exit follows here.
+    expect(await restart("darwin")).toEqual(["stop", "exec:true:true", "exit:0"]);
+  });
+
+  it("exits on macOS when the file cannot run, so launchd still starts the daemon", async () => {
+    const order = await restart("darwin", () => {
+      throw new Error("ENOENT");
+    });
+    expect(order).toEqual([
+      "stop",
+      "exec:true:true",
+      "log:the daemon could not start in place (Error: ENOENT); launchd starts it",
+      "exit:0",
+    ]);
   });
 });

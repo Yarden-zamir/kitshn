@@ -545,7 +545,11 @@ function observedViewer(sql: SqlStorage, card: Card, hostname: string, viewer: C
 
 export type ActiveSiteAnswer =
   /** No `site` card owns the host, or it turns on no Active Site feature: the host serves as before. */
-  { readonly kind: "none" } | { readonly kind: "broken"; readonly reason: string } | ActiveSiteVisit;
+  | { readonly kind: "none" }
+  | { readonly kind: "broken"; readonly reason: string }
+  /** The app goes back to an earlier time, so its data answers nobody for a moment. */
+  | { readonly kind: "closed" }
+  | ActiveSiteVisit;
 
 /**
  * The highest full level (no op list, no Ask) that the leaf, or `everyone`, holds on the card. A passkey Wire counts

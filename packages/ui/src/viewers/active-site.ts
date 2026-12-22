@@ -13,6 +13,7 @@ import {
   type Level,
   type MemberId,
   capabilityConfig,
+  type BuiltinOutput,
 } from "@kitshn/core/client";
 import type {
   ActiveConfig,
@@ -39,6 +40,9 @@ export type {
   SiteRow,
   SiteSnapshot,
 };
+/** `site.time`: whether the app can go back in time, and its last change. */
+export type SiteTimeView = BuiltinOutput<"site.time">;
+export type SiteChange = NonNullable<SiteTimeView["last"]>;
 export type HookConfig = NonNullable<ActiveConfig["hooks"]>[string];
 export type CollectionConfig = NonNullable<ActiveConfig["collections"]>[string];
 export type QueryConfig = NonNullable<ActiveConfig["queries"]>[string];
@@ -102,6 +106,10 @@ export interface SitesSource {
   readonly uploadStats: (cardId: CardId, call?: ReadCall) => Promise<UploadStats>;
   readonly deliveries: (cardId: CardId, call?: ReadCall) => Promise<readonly HookDelivery[]>;
   readonly replay: (cardId: CardId, deliveryId: string) => Promise<HookDelivery>;
+  readonly time: (cardId: CardId, call?: ReadCall) => Promise<SiteTimeView>;
+  /** `site.go_back`: starts and answers at once. `time` shows how it goes. `to` is a time in milliseconds. */
+  readonly goBack: (cardId: CardId, to: number) => Promise<void>;
+  readonly undoGoBack: (cardId: CardId, change: number) => Promise<void>;
   readonly exportData: (cardId: CardId) => Promise<SiteSnapshot>;
   readonly importData: (cardId: CardId, snapshot: SiteImport) => Promise<{ kv: number; rows: number }>;
 }
@@ -196,6 +204,17 @@ export const httpSites: SitesSource = {
     const data = await call("site.replay", { cardId, deliveryId });
     if (!isDelivery(data)) return fail("site.replay");
     return data;
+  },
+  async time(cardId, opts) {
+    const data = await call("site.time", { cardId }, opts);
+    if (!isRecord(data) || typeof data.earliest !== "number") return fail("site.time");
+    return data as unknown as SiteTimeView;
+  },
+  async goBack(cardId, to) {
+    await call("site.go_back", { cardId, to: new Date(to).toISOString() }, { passkey: true });
+  },
+  async undoGoBack(cardId, change) {
+    await call("site.undo_go_back", { cardId, change }, { passkey: true });
   },
   exportData: async (cardId) => decodeSnapshot(await call("site.export", { cardId })),
   async importData(cardId, snapshot) {

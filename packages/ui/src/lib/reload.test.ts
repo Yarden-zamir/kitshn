@@ -326,6 +326,7 @@ const NO_HOLD = {
     "rooms/NewCardDialog.tsx",
     "rooms/NewMemberWizard.tsx",
     "rooms/NewRoomDialog.tsx",
+    "rooms/SiteTime.tsx",
     "rooms/StartDialog.tsx",
     "rooms/drop/DropDialog.tsx",
     "viewers/AccountsLoginModal.tsx",

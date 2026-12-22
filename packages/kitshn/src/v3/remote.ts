@@ -908,7 +908,7 @@ const portOf = (value: string, what: string) => {
   return validPort(port) ? port : usage(`${what} takes a port from 1 to 65535, not ${value}.`);
 };
 
-/** `kitshn forward <machine> <port>[:<local>]`: `exec.forward`, served on localhost. */
+/** `kitshn forward <machine> <port>[:<local>]`: `exec.forward`, served on localhost. Without `<local>`, any port will do. */
 export async function forward(remote: Remote, target: string, ports: string) {
   const [remotePort = "", localPort] = ports.split(":");
   const port = portOf(remotePort, "forward");
@@ -918,7 +918,7 @@ export async function forward(remote: Remote, target: string, ports: string) {
   const key = await sessionKey();
   const data = await callData(remote.client, "exec.forward", { cardId, port, key: key.thumbprint });
   const session = await openSession(remote, grantOf("exec.forward", data), key, route);
-  return serveDials(remote.io, session, port, local, false);
+  return serveDials(remote.io, session, port, local, localPort === undefined);
 }
 
 /** `kitshn connect <port card> [--port <local>]`: one Session of `ports.connect`, each local connection a stream. */
