@@ -105,6 +105,25 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
   },
 );
 
+it("counts the approvals of a shared request, also after your own one", () => {
+  const rows = [
+    { ...approval, answered: true },
+    { ...approval, id: "2" },
+  ];
+  const props = { onRespond: vi.fn(), onClose: vi.fn() };
+  const { rerender } = render(<RequestPrompt request={{ ...request, rows }} {...props} />);
+  const bar = () => screen.getByRole("group", { name: "Your decision" }).textContent;
+  expect(bar()).toContain("Approval countsonce1 of 2 approved");
+  // Yours is in, and the other person has to answer.
+  const waiting = { ...approval, id: "2", actions: [], nonce: null };
+  rerender(<RequestPrompt request={{ ...request, rows: [rows[0]!, waiting] }} {...props} />);
+  expect(approve()).toBeNull();
+  expect(bar()).toBe("1 of 2 approved");
+  // One approval needs no count.
+  rerender(<RequestPrompt request={request} {...props} />);
+  expect(bar()).not.toContain("of 1 approved");
+});
+
 it("skips answered, ineligible and incomplete rows", () => {
   render(
     <RequestPrompt

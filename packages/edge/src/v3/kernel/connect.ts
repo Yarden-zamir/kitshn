@@ -74,6 +74,7 @@ import {
   isRelease,
   speaksDrops,
   speaksEvents,
+  speaksIdentityProjection,
   speaksPolicy,
   speaksContainment,
   speaksServiceActions,
@@ -743,6 +744,16 @@ export class ConnectBridge {
   /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
   connected(placeId: CardId): boolean {
     return this.socketOf(placeId) !== null;
+  }
+
+  /** Whether the connected daemon takes the rules of combined requirements; null without one that has a key. `report` hides this, since it shows a withheld daemon as legacy. */
+  speaksIdentity(placeId: CardId): boolean | null {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const a = attachmentOf(socket);
+      if (socket.readyState === WebSocket.OPEN && a && (a.phase === "v3" || a.phase === "legacy"))
+        return a.phase === "v3" && speaksIdentityProjection(a.protocol ?? "");
+    }
+    return null;
   }
 
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */

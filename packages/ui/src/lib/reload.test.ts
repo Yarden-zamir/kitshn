@@ -17,6 +17,7 @@ import {
   reloadView,
   resetReload,
   RETURN_MS,
+  rulesChanged,
   SETTLE_MS,
   watchPage,
 } from "./reload.ts";
@@ -268,6 +269,45 @@ describe("an expired login", () => {
     expect(reload).toHaveBeenCalledTimes(2);
     loginWorks();
     expect(reloadView().reason).toBeNull();
+  });
+});
+
+describe("a change of combined approvals", () => {
+  const leaveAlone = async () => {
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    await show("hidden");
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    await show("visible");
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+  };
+
+  it.each([
+    ["alone", async () => {}],
+    ["with a newer version before it", () => checkVersion()],
+    ["with an expired login before it", async () => loginExpired(false)],
+  ])("never reloads by itself, %s, and reloads once for the button", async (_, before) => {
+    await before();
+    rulesChanged();
+    // A version, a login that expires and one that works again must not take the reason over.
+    await checkVersion();
+    loginExpired(false);
+    loginWorks();
+    holdPage()();
+    await leaveAlone();
+    expect(reload).not.toHaveBeenCalled();
+    expect(reloadView()).toEqual({ reason: "rules", held: false, asked: false });
+    askReload();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("waits for unfinished work after the button", async () => {
+    const draft = holdPage();
+    rulesChanged();
+    askReload();
+    await leaveAlone();
+    expect(reload).not.toHaveBeenCalled();
+    draft();
+    expect(reload).toHaveBeenCalledOnce();
   });
 });
 

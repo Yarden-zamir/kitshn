@@ -23,7 +23,7 @@ export function projectionImpact(sql: SqlStorage, changeId: string | null) {
       }
       case "wires": {
         cloudflare = true;
-        for (const wire of [entry.before, store.getWire(sql, entry.id)]) {
+        for (const wire of [entry.before, store.recordedWire(sql, entry.id)]) {
           if (!wire) continue;
           if (wire.targetKind === "room") return null;
           sites.add(wire.targetId as CardId);

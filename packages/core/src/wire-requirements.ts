@@ -155,6 +155,24 @@ export function supportsVerification(row: VerificationRow, method: VerificationM
   return method.assurance === "verified-time" && (window > 0 || method.actionBound);
 }
 
+/**
+ * The conditions that the ordinary kernel can enforce in full: one approver and a login of the passkey app. Null means
+ * that it cannot (a second approver, a signed check, another method or a shorter window), so the Wire must grant it
+ * nothing. The result is never weaker than the Wire.
+ */
+export function ordinaryConditions(wire: WireConditions, defaultAgeMs: number) {
+  const access = { id: "access-passkey", assurance: "access-session", boundsConfirmed: true } as const;
+  let asks: MemberId | null = null;
+  let needsPasskey = false;
+  for (const row of normalizeWireRequirements(wire)) {
+    if (row.kind === "approval" && asks === null) asks = row.memberId;
+    else if (row.kind === "verification" && supportsVerification(row, access, defaultAgeMs))
+      needsPasskey = true;
+    else return null;
+  }
+  return { asks, needsPasskey };
+}
+
 /** The adapter verifies trust, scope, subject, session, revocation and token validity first.
  * validUntil is the earliest absolute expiry across those checks. No JWT issuance-time fallback. */
 export function verificationExpiry(
