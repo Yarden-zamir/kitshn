@@ -128,8 +128,8 @@ kitshn asks wait ask-123 --timeout 300
 
 - Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
 - For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. Each new upload needs its own one-time approval.
-- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. Read `ask.read.nextAction` or use `asks wait --json`. A decision can start a detached Job. Use the card and Job IDs in `followJob` with `kitshn jobs <card> <job>`. Only `retryExact` directs the original client to repeat the unchanged call. If guidance is missing or says `verify`, check the target without resubmitting. A wait timeout only ends the poll.
-- To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. After approval, follow `nextAction`. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
+- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. Then [read the next action](#read-the-next-action).
+- To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Replacing an existing Wire still requires you to hold the access yourself.
 - For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
 - For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. If the outcome is `ask`, use `kitshn asks wait <askId>` to check the decision before acting. For eligible Asks, the first eight distinct request IDs can recover the link. Save the link for file uploads, interactive sessions, machine joins and deployment onboarding. If `requestRecovery` is `unavailable`, keep the returned Ask link. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
 - For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, use the map. On older installations, you can also use `kitshn login --passkey` and `kitshn op ... --passkey`.
@@ -158,7 +158,7 @@ kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
 | --- | --- |
 | `{"state":"pending","nextAction":{"kind":"wait","onApproval":"startJob"}}` | Share the Ask link. Approval can start the Job. After a wait timeout, leave it pending. |
 | `{"state":"denied","nextAction":{"kind":"stop","reason":"denied"}}` | Stop. Do not retry the same request. |
-| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs box job-123`. |
+| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs logs box job-123 --follow`. |
 | `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
 | `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}` | Inspect the target without resubmitting. Do the same if guidance is missing. |
 | `{"state":"approved","nextAction":{"kind":"retryExact"}}` | Only the original client may repeat the unchanged call with the same artifact. |
@@ -236,7 +236,7 @@ Run only the line for your system. These commands replace `API_TOKEN` in `person
 - X11 — `xclip -selection clipboard -out | kitshn vault set personal API_TOKEN`
 - Windows PowerShell — `Get-Clipboard -Raw | kitshn vault set personal API_TOKEN`
 
-Run `kitshn access personal` to see direct and inherited access. Anyone with effective `control` covering `secrets.read.API_TOKEN` can read it, subject to the Wire’s conditions. A partial view can hide readers. Check the key name with `kitshn vault list personal` without printing the secret.
+Run `kitshn access personal` to see direct and inherited access. Anyone with effective `control` covering `secrets.read.API_TOKEN` can read it, subject to the Wire’s conditions. A partial view can hide readers.
 
 ### Read a vault while kitshn is unreachable
 
@@ -334,7 +334,7 @@ Find the machine with `kitshn ls --kind machine`. Use its name or Card ID. The c
 ```sh
 kitshn run box --timeout 60 -- uptime
 kitshn run box --json --timeout 30 -- uname -s
-kitshn run box --cwd /srv/app --detach --notify -- make build
+kitshn run box --cwd /srv/app --detach -- make build
 kitshn jobs box
 kitshn jobs logs box job-123 --follow
 kitshn jobs attach box job-123
@@ -343,7 +343,11 @@ kitshn jobs stop box job-123
 
 `run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 
-`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. Add `--notify` for a push to your registered devices when the Job ends, unless you muted Job notifications. Check the Job after a disconnect, timeout or stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
+`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends, says how it ended and exits as `run` does: with the code of the command, 255 if kitshn failed or cannot tell, or 3 for an approval link. Check the Job after a disconnect or timeout.
+
+A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost` means that the machine restarted and found the process gone. The command may have finished, so check before you repeat it.
+
+`--notify` pushes to your devices when the Job ends, unless you muted Jobs. For an agent or a machine, it pushes to the person who joined that machine. The command says when it reaches no device.
 
 | Task | Example |
 | --- | --- |
@@ -382,6 +386,18 @@ Publish the same path again to update its page. Another folder with the same nam
 | Output for a script | `--json` |
 
 A folder with `index.html` becomes a site. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
+
+`--json` answers for a live page:
+
+```json
+{"state":"live","change":"new","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":1,"viewers":{"everyone":false,"people":2},"leftOut":[".env"]}
+```
+
+`state` is `starting` until the address answers. `change` is `new`, `updated` or `none`. For a page that waits for an approval:
+
+```json
+{"state":"waiting","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":null,"viewers":null,"leftOut":[".env"],"askId":"ask-123","askUrl":"https://kitshn.example.com/ask/ask-123"}
+```
 
 ### When a page needs an approval
 
