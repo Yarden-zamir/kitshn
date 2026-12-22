@@ -1109,10 +1109,10 @@ export async function serveHost(
       cache.openAssets,
       ctx,
     );
-    if (host.recheck !== undefined && cache.now() >= host.recheck) {
+    if (cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)) {
       const fresh = await lookup();
       if (fresh.kind !== "public-site" && fresh.kind !== "public-file")
-        return text("This address is private.", 403);
+        return serveHost(request, env, stub, ctx, cache);
       if (
         JSON.stringify({ ...host, recheck: undefined }) !== JSON.stringify({ ...fresh, recheck: undefined })
       )
