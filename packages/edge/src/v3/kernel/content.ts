@@ -83,7 +83,7 @@ export type ContentAnswer =
    */
   | { readonly kind: "private"; readonly passkeyLogin?: boolean; readonly unprovenLogin?: boolean }
   /** A card owns the address, and no file arrived yet. `how`: for a viewer who may publish to it. */
-  | { readonly kind: "empty"; readonly how: string | null }
+  | { readonly kind: "empty"; readonly public: boolean; readonly how: string | null }
   /** No card owns the address. */
   | { readonly kind: "none" }
   /** The cards of the address are broken (two claim it, or a body does not decode); the reason goes to the log. */
@@ -266,8 +266,9 @@ function currentAudience(sql: SqlStorage, card: Card, hostname: string, login: C
 
 /** Who may publish reads how. Anybody else only learns that no file is there. */
 function howFor(sql: SqlStorage, card: Card, hostname: string, { login, now }: ContentViewer) {
+  if (!login || login.issuedAt * 1000 < signedOutAt(sql) || login.expiresAt * 1000 <= now) return null;
   const graph = loadGraph(sql);
-  const member = login && findLeaf(graph, "person", login.email.toLowerCase());
+  const member = findLeaf(graph, "person", login.email.toLowerCase());
   return member && mayPublish(graph, member, card.id, now)
     ? howToPublish(hostname, capabilityConfig(card, "workload"))
     : null;
@@ -313,7 +314,8 @@ function hostContent(
           .toArray()[0]
       : undefined;
   const revision = head?.revision ?? null;
-  if (isEmptySite(sql, card.id)) return { kind: "empty", how: howFor(sql, card, hostname, viewer) };
+  if (isEmptySite(sql, card.id))
+    return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
   const source = head?.only
     ? { key: prefix + head.only, fileName: head.only }

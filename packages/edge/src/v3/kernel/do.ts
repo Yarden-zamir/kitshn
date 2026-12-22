@@ -751,6 +751,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private tokenRetryAt: number | null = null;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
+  /** Counts the files that arrived, so that a look into R2 knows when it is out of date. */
+  private arrivals = 0;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
@@ -5279,8 +5281,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     // A single-file site serves one R2 object at every path of its address (`hostContent`).
     const fileName = siteFile(card) ?? undefined;
+    const known = refresh ? null : cachedMeta(sql, card.id, address.url.href, now);
     const meta =
-      (refresh ? null : cachedMeta(sql, card.id, address.url.href, now)) ??
+      known ??
       (await refreshMeta(
         {
           sql,
@@ -5295,40 +5298,53 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         card.id,
         address,
       ));
-    if (!meta.frameable) await this.noteEmptySite(card);
+    if (known === null && !meta.frameable)
+      await this.noteEmptySite(card.id).catch((cause: unknown) =>
+        console.error(`v3 look for a file of the Site ${card.id} failed`, cause),
+      );
     if (route.what === "meta")
       return Response.json(meta, { headers: { "cache-control": "private, no-store" } });
     const blob = meta.faviconUrl === null ? null : store.getBlob(sql, faviconBlobId(card.id));
     return blob === null ? error(404, "not-found", `Card ${card.id} has no favicon.`) : faviconResponse(blob);
   }
 
+  /** A file of an edge Site is in R2 now. */
+  protected fileArrived(cardId: CardId): void {
+    this.arrivals++;
+    if (fillSite(this.ctx.storage.sql, cardId))
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  }
+
   /**
-   * A card from before kitshn kept this state: its address shows nothing, so R2 tells whether a file ever arrived. An
-   * upload can end in between, so R2 has the last word.
+   * A card from before kitshn kept this state: its address shows nothing, so R2 tells whether a file ever arrived. If
+   * the card changed or a file arrived during that look, the next one decides.
    */
-  private async noteEmptySite(card: Card): Promise<void> {
+  private async noteEmptySite(cardId: CardId): Promise<void> {
     const sql = this.ctx.storage.sql;
     const bucket = this.releaseBucket();
-    if (
-      bucket === null ||
-      workloadDriver(card) !== "site" ||
-      card.placeId !== PLACE_EDGE_ID ||
-      activeSiteRevision(sql, card.id) !== null ||
-      isLibraryCard(sql, card.id) ||
-      // A release that waits for its files compares the head with the one it started from.
-      sql.exec("SELECT 1 FROM site_releases WHERE card_id=? LIMIT 1", card.id).toArray().length
-    )
-      return;
-    const file = siteFile(card);
-    const missing = async () => {
+    /** Where the files of the card would be, or null for a card that has another state or is no such Site. */
+    const place = () => {
+      const card = store.getCard(sql, cardId);
+      const workload = card?.capabilities["workload"]?.config;
+      if (
+        card?.placeId !== PLACE_EDGE_ID ||
+        workload?.["driver"] !== "site" ||
+        activeSiteRevision(sql, cardId) !== null ||
+        isLibraryCard(sql, cardId) ||
+        // A release that waits for its files compares the head with the one it started from.
+        sql.exec("SELECT 1 FROM site_releases WHERE card_id=? LIMIT 1", cardId).toArray().length
+      )
+        return null;
       // A verified first upload moves the file to a key of its own.
-      const prefix = file === null ? cardPrefix(card.id) : singleFileKey(sql, card.id, file);
-      return (await bucket.list({ prefix, limit: 1 })).objects.length === 0;
+      const file = workload["file"];
+      return typeof file === "string" ? singleFileKey(sql, cardId, file) : cardPrefix(cardId);
     };
-    if (!(await missing()) || store.getCard(sql, card.id) === null) return;
-    if (activeSiteRevision(sql, card.id) !== null) return;
-    reserveSite(sql, card.id);
-    if (!(await missing())) fillSite(sql, card.id);
+    const prefix = place();
+    if (bucket === null || prefix === null) return;
+    const { arrivals } = this;
+    const { objects } = await bucket.list({ prefix, limit: 1 });
+    if (objects.length > 0 || this.arrivals !== arrivals || place() !== prefix) return;
+    reserveSite(sql, cardId);
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 

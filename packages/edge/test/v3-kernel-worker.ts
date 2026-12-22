@@ -1,6 +1,6 @@
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { siteFileWrites } from "../src/v3/kernel/site-file.ts";
-import { fillSite, uploadRevision } from "../src/v3/kernel/release-store.ts";
+import { uploadRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
@@ -353,7 +353,7 @@ export class TestKitshnV3 extends KitshnV3 {
         bucket: this.bucket,
         cards,
         revision: (id) => uploadRevision(sql, id),
-        arrived: (id) => fillSite(sql, id),
+        arrived: (id) => this.fileArrived(id),
       }),
       cfAppPlugin({
         accountId: "acct",

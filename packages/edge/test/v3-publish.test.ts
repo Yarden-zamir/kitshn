@@ -5,15 +5,25 @@ import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { describe, expect, it, vi } from "vitest";
-import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import {
+  deleteCard,
+  getCard,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { resolveContent } from "../src/v3/kernel/content.ts";
+import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
   PRUNE_KIND,
   fillSite,
+  isEmptySite,
   observeSiteRoutes,
   pendingSiteRoutes,
   pruneAt,
@@ -21,7 +31,6 @@ import {
 } from "../src/v3/kernel/release-store.ts";
 import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
 import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
-import { siteFileWrites } from "../src/v3/kernel/site-file.ts";
 import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
@@ -1191,13 +1200,15 @@ describe("a Card without a file", () => {
   const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
   const DAY = 24 * 60 * 60 * 1000;
   const HOWTO = "Publish one with: kitshn publish <file or folder> --to " + HOST;
-  const seen = (object: string, email: string | null) =>
-    inDb(object, (sql) =>
-      resolveContent(sql, { kind: "host", hostname: HOST, pathname: "/" } as never, {
-        login: email === null ? null : ({ email, passkey: false } as ContentLogin),
-        now: Date.now(),
-      }),
-    );
+  const seen = (object: string, email: string | null, ended: Partial<ContentLogin> = {}) =>
+    inDb(object, (sql) => {
+      const now = Date.now();
+      const login = { email, passkey: false, issuedAt: now / 1000, expiresAt: now / 1000 + 60, ...ended };
+      return resolveContent(sql, { kind: "host", hostname: HOST, pathname: "/" } as never, {
+        login: email === null ? null : (login as ContentLogin),
+        now,
+      });
+    });
   const emptyFor = async (object: string, who: Identity, cardId: string) =>
     (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId)
       ?.empty;
@@ -1232,27 +1243,26 @@ describe("a Card without a file", () => {
 
   it("says so, and tells how only to who may publish", async () => {
     const { object, cardId } = await made();
-    expect(await seen(object, null)).toEqual({ kind: "empty", how: null });
-    expect(await seen(object, "cleo@example.com")).toEqual({ kind: "empty", how: null });
-    expect(await seen(object, "ana@example.com")).toEqual({ kind: "empty", how: HOWTO });
+    const nobody = { kind: "empty", public: true, how: null };
+    expect(await seen(object, null)).toEqual(nobody);
+    expect(await seen(object, "cleo@example.com")).toEqual(nobody);
+    expect(await seen(object, "ana@example.com")).toEqual({ ...nobody, how: HOWTO });
     expect(await emptyFor(object, ana, cardId)).toBe("publish");
     // An approval is enough to publish.
     expect(await emptyFor(object, agent, cardId)).toBe("publish");
     expect(await emptyFor(object, cleo, cardId)).toBe("view");
+    // A login that ended counts as none.
+    expect(await seen(object, "ana@example.com", { expiresAt: 1 })).toEqual(nobody);
+    await inDb(object, (sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + DAY)));
+    expect(await seen(object, "ana@example.com")).toEqual(nobody);
   });
 
   it("names the project of an app, which takes no other files", async () => {
     const { object, cardId } = await made();
-    await inDb(object, (sql) => {
-      const { capabilities, ...rest } = getCard(sql, cardId)!;
-      const { version, config, grantedBy } = capabilities["workload"]!;
-      putCard(sql, {
-        ...rest,
-        capabilities: { workload: { version, grantedBy, config: { ...config, appKey: "notes/web" } } },
-      });
-    });
+    await inDb(object, (sql) => change(sql, cardId, { appKey: "notes/web" }));
     expect(await seen(object, "ana@example.com")).toEqual({
       kind: "empty",
+      public: true,
       how: "Deploy it from its project.",
     });
   });
@@ -1272,7 +1282,7 @@ describe("a Card without a file", () => {
   it("ends with the first release", async () => {
     const { object, cardId } = await made();
     const release = await next(object, ana, cardId, { "index.html": "one" });
-    expect(await seen(object, null)).toEqual({ kind: "empty", how: null });
+    expect(await seen(object, null)).toEqual({ kind: "empty", public: true, how: null });
     expect(await release.finish()).toMatchObject({ ok: true });
     expect((await seen(object, null)).kind).not.toBe("empty");
   });
@@ -1299,40 +1309,74 @@ describe("a Card without a file", () => {
     expect(await inDb(object, (sql) => getCard(sql, id) !== null)).toBe(true);
   });
 
-  it("leaves an older Card alone while a release or a first upload is on its way", async () => {
-    const older = async () => {
-      const card = await made({ file: "app.apk" });
-      await inDb(card.object, (sql) => fillSite(sql, card.cardId));
-      return card;
-    };
-    const deployed = await older();
-    const release = await next(deployed.object, ana, deployed.cardId, { "app.apk": "file" });
-    await lookOnMap(deployed.object, deployed.cardId);
-    expect(await release.finish()).toMatchObject({ ok: true });
+  /** A Card from before kitshn kept this state. */
+  const older = async () => {
+    const card = await made({ file: "app.apk" });
+    await inDb(card.object, (sql) => fillSite(sql, card.cardId));
+    return card;
+  };
+  type Look = {
+    releaseBucket(): unknown;
+    noteEmptySite(cardId: string): Promise<void>;
+    fileArrived(cardId: string): void;
+  };
+  const change = (sql: SqlStorage, cardId: string, fields: object) => {
+    const { capabilities, ...rest } = getCard(sql, cardId)!;
+    const { version, config, grantedBy } = capabilities["workload"]!;
+    const workload = { version, grantedBy, config: { ...config, ...fields } };
+    putCard(sql, { ...rest, capabilities: { workload } });
+  };
 
-    // A verified upload goes live under a key of its own between the two looks.
+  it("leaves an older Card alone while a release is on its way", async () => {
     const { object, cardId } = await older();
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const { sql } = state.storage;
-      const writes = siteFileWrites(sql, cardId);
-      const key = writes.prefix + "upload";
-      writes.stage(key, 0);
-      const list = vi.spyOn(bucket, "list").mockImplementationOnce(async () => {
-        await bucket.put(key, "file");
-        writes.activate(key, 0, `files/${cardId}/app.apk`);
-        fillSite(sql, cardId);
-        return { objects: [], delimitedPrefixes: [], truncated: false };
+    const release = await next(object, ana, cardId, { "app.apk": "file" });
+    await lookOnMap(object, cardId);
+    expect(await release.finish()).toMatchObject({ ok: true });
+  });
+
+  it.each<[string, (sql: SqlStorage, cardId: string, kernel: Look) => void]>([
+    ["nothing", () => {}],
+    ["its file", (_, cardId, kernel) => kernel.fileArrived(cardId)],
+    [
+      "a release",
+      (sql, cardId) =>
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan) VALUES('first',?,'ana','one','digest','staging','{}')",
+          cardId,
+        ),
+    ],
+    ["another file name", (sql, cardId) => change(sql, cardId, { file: "other.apk" })],
+    ["a move", (sql, cardId) => sql.exec("UPDATE cards SET place_id=NULL WHERE id=?", cardId)],
+    ["its end", (sql, cardId) => deleteCard(sql, cardId)],
+  ])("looks once for the file of an older Card, and %s comes meanwhile", async (what, come) => {
+    const { object, cardId } = await older();
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      const kernel = instance as unknown as Look;
+      const list = vi.fn(async () => {
+        come(sql, cardId, kernel);
+        return { objects: [] };
       });
-      const kernel = instance as unknown as {
-        releaseBucket(): R2Bucket;
-        noteEmptySite(card: unknown): Promise<void>;
-      };
-      vi.spyOn(kernel, "releaseBucket").mockReturnValue(bucket);
-      await kernel.noteEmptySite(getCard(sql, cardId)!);
-      expect(list).toHaveBeenCalledTimes(2);
+      vi.spyOn(kernel, "releaseBucket").mockReturnValue({ list });
+      await kernel.noteEmptySite(cardId);
       vi.restoreAllMocks();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(isEmptySite(sql, cardId)).toBe(what === "nothing");
     });
-    expect((await seen(object, null)).kind).toBe("objects");
+  });
+
+  it("shows the title of an older Card while R2 does not answer", async () => {
+    const { object, cardId } = await older();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await runInDurableObject(stub(object), (instance) => {
+      const down = () => Promise.reject(new Error("R2 is down"));
+      vi.spyOn(instance as unknown as Look, "releaseBucket").mockReturnValue({ list: down, get: down });
+    });
+    // The next look waits until the title is asked for again.
+    for (let i = 0; i < 2; i++) await lookOnMap(object, cardId);
+    const failed = `v3 look for a file of the Site ${cardId} failed`;
+    expect(log.mock.calls.filter(([line]) => line === failed)).toHaveLength(1);
+    vi.restoreAllMocks();
+    expect(await emptyFor(object, ana, cardId)).toBeUndefined();
   });
 
   /** An approved page whose publisher stopped before the files. */
@@ -1379,16 +1423,30 @@ describe("a Card without a file", () => {
     expect(await there()).toBe(false);
   });
 
-  it.each(["an older request of its publisher", "a recipe"])(
+  it.each(["an older request of its publisher", "a recipe", "a recipe that first needs an address"])(
     "stays while %s waits for an answer",
     async (what) => {
       const page = await stopped();
       const { object, cardId, look, there } = page;
-      if (what === "a recipe") {
+      if (what === "an older request of its publisher") await again(page);
+      else {
         const manifest = { key: "notes", move: false, files: await filesOf({ "index.html": "new" }) };
         const input = { cardId, requestId: crypto.randomUUID(), manifest };
-        expect((await op(object, second, "release.deploy", input)).askId).toBeTruthy();
-      } else await again(page);
+        if (what !== "a recipe") {
+          // This one may change the page, so the request names the domain and not the page as its target.
+          Object.assign(manifest, { hostnames: ["notes.example.com"] });
+          const domain = { targetKind: "card", targetId: "zone-example_com", asks: "ana" } as const;
+          await inDb(object, (sql) => {
+            putWire(sql, wire("ask-second", { targetId: "team", who: "second" }));
+            putWire(sql, wire("second-domain", { ...domain, who: "second", level: "use" }));
+          });
+        }
+        const { askId } = await op(object, second, "release.deploy", input);
+        const target = await inDb(object, (sql) =>
+          sql.exec("SELECT target FROM asks WHERE id=?", askId!).one(),
+        );
+        expect(target).toEqual({ target: what === "a recipe" ? `card:${cardId}` : "card:zone-example_com" });
+      }
       // The approval of the page is over, and its newest request is declined.
       await expire(object);
       await decline(object, (await next(object, agent, cardId, { "index.html": "three" })).reply.askId);
@@ -1435,6 +1493,11 @@ describe("a Card without a file", () => {
       await changed.look(Date.now() + 2 * DAY);
       expect(await changed.there()).toBe(true);
     }
+
+    const moved = await stopped();
+    await inDb(moved.object, (sql) => sql.exec("UPDATE cards SET place_id=NULL WHERE id=?", moved.cardId));
+    await moved.look(Date.now() + 2 * DAY);
+    expect(await moved.there()).toBe(true);
 
     // Nobody had to approve this one, so its publisher can go on at any time.
     const own = await seed();

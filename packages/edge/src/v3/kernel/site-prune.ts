@@ -2,12 +2,10 @@
 // The alarm removes the rest: files first, then the row, so a failure leaves too much and the next pass goes on.
 // It also deletes the Card of a page that never went live, once nothing can fill it any more.
 import {
+  PLACE_EDGE_ID,
   canonicalJson,
   capabilityKeys,
-  cardTarget,
-  targetKey,
   type AskId,
-  type CardId,
   type SiteReleaseState,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
@@ -120,6 +118,7 @@ function untouched(sql: SqlStorage, card: store.Card): boolean {
   const { config, version } = card.capabilities.workload!;
   return (
     drop?.room === card.roomId &&
+    card.placeId === PLACE_EDGE_ID &&
     version === 1 &&
     canonicalJson(config) === canonicalJson({ driver: "site", hostname: null, name: card.name }) &&
     capabilityKeys(card).length === 1 &&
@@ -134,9 +133,9 @@ function untouched(sql: SqlStorage, card: store.Card): boolean {
 }
 
 /**
- * When nothing can bring the first file of a page any more, or null for a Card that stays. Every request for the Card
- * and every approval counts, whoever asked. The approval of the page itself counts to its end, also after its publisher
- * dropped the files of that request, because the next ones follow.
+ * When nothing can bring the first file of a page any more, or null for a Card that stays. Every request that needs the
+ * Card and every approval counts, whoever asked. The approval of the page itself counts to its end, also after its
+ * publisher dropped the files of that request, because the next ones follow.
  */
 function pageEnds(
   sql: SqlStorage,
@@ -149,10 +148,9 @@ function pageEnds(
   const asks = sql
     .exec<{ id: AskId }>(
       `SELECT id FROM asks WHERE json_extract(spec,'$.publish.cardId')=?1
-       UNION SELECT id FROM asks WHERE state IN ('pending','approved') AND expires_at>?2 AND target=?3`,
+       UNION SELECT id FROM asks WHERE state IN ('pending','approved') AND expires_at>?2 AND instr(spec,?1)>0`,
       card.id,
       now,
-      targetKey(cardTarget(card.id as CardId)),
     )
     .toArray()
     .map(({ id }) => store.getAsk(sql, id)!);

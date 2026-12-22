@@ -59,7 +59,7 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { fillSite, uploadRevision } from "./kernel/release-store.ts";
+import { uploadRevision } from "./kernel/release-store.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
@@ -485,10 +485,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             bucket: r2Bucket(env.BUCKET),
             cards,
             revision: (id) => uploadRevision(sql, id),
-            arrived: (id) => {
-              if (fillSite(sql, id))
-                this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-            },
+            arrived: (id) => this.fileArrived(id),
             drops: this.dropQueue(sql),
           })
         : off("files", "The R2 binding BUCKET"),
@@ -1175,8 +1172,6 @@ export async function serveHost(
   }
 
   if (host?.kind === "none") return serveOrigin(request, url.hostname, env);
-  // Only a login can add how to publish.
-  if (host?.kind === "empty" && contentTokens(request).length === 0) return noFile(null);
 
   const tokens = contentTokens(request);
   // K-415: when choosing between different logins, a newly issued audience must win immediately.
@@ -1273,7 +1268,8 @@ export async function serveHost(
     // The reason names cards, so only the log gets it.
     return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
   }
-  if (answer.kind === "empty") return noFile(answer.how);
+  if (answer.kind === "empty")
+    return answer.public && (await cache.stopped(env.BUCKET, ctx)) ? stoppedPage() : noFile(answer.how);
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
   return serveOrigin(request, url.hostname, env);
 }
