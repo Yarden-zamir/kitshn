@@ -211,7 +211,7 @@ const deliveries = (object: string, type: string) =>
 
 /** The push titles of Actions since the last call; pushes run in waitUntil, after the alarm step. */
 async function takePushes(object: string): Promise<string[]> {
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await runInDurableObject(stub(object), (instance) => instance.backgroundDone());
   return runInDurableObject(stub(object), (instance) =>
     instance.pushes
       .splice(0)
