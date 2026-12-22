@@ -1009,8 +1009,9 @@ it("ends a Wire that expired just before a usage tick, also while a later run is
     await app.alarm();
     const endsAt = Date.now() + IDLE_USAGE_MS - 10;
     store.putWire(sql, wire("timed", { level: "view", targetKind: "card", targetId: "app", endsAt }));
-    await app.syncPages();
-    await app.scheduleAlarm(Date.now() + IDLE_USAGE_MS + 30_000);
+    const inner = app as unknown as { syncPages(): Promise<void>; scheduleAlarm(due: number): Promise<void> };
+    await inner.syncPages();
+    await inner.scheduleAlarm(Date.now() + IDLE_USAGE_MS + 30_000);
     advance(IDLE_USAGE_MS);
     await app.alarm();
     expect(store.nextWireExpiry(sql)).toBeNull();

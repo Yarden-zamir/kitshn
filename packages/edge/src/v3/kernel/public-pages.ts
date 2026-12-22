@@ -187,7 +187,9 @@ export class PageWriter {
     // Each step of this run is due again after its end. So a step that fails slowly never repeats without a pause.
     const end = Date.now() + RETRY;
     while (left > 0 && Date.now() < end && (nextPage(sql) ?? Infinity) <= Date.now()) {
-      const { work, changed } = storage.transactionSync(() => plan(sql, Date.now(), this.answered, this.started));
+      const { work, changed } = storage.transactionSync(() =>
+        plan(sql, Date.now(), this.answered, this.started),
+      );
       if (changed) notify();
       const entries = [...work].sort(([, a], [, b]) => Number(!!a.answer) - Number(!!b.answer));
       for (let i = 0; i < entries.length && left > 0 && !dirtyPages(sql); i += 6) {
