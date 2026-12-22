@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
-import type { AskView, PlaceChoice } from "./model.ts";
+import type { AskView, PlaceChoice, WaitingRun } from "./model.ts";
 import { screenOf } from "../test-setup.ts";
 
 const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice => ({
@@ -222,6 +222,39 @@ describe("ApprovalCard", () => {
     expect(screen.queryByRole("link", { name: "Open the newer request" })).toBeNull();
   });
 
+  it("says what happens with the run that waits, and links it when only a person can start it", () => {
+    const url = "https://github.com/example/shop/actions/runs/1";
+    const shown = (state: AskView["state"]) => {
+      cleanup();
+      renderCard(makeAsk({ state }));
+      return [
+        screen.getByRole("status").textContent,
+        screen.queryByRole("link", { name: "Open the run on GitHub" })?.getAttribute("href") ?? null,
+      ];
+    };
+    const approved = (state: WaitingRun["state"], why: string | null = null) =>
+      shown({
+        status: "approved",
+        by: "you",
+        byYou: true,
+        choice: { duration: "once", targetScope: "card", opScope: "op" },
+        wire: { kind: "none" },
+        run: { state, why, url },
+      });
+    expect(approved("started")).toEqual([
+      expect.stringContaining("kitshn started the run on GitHub again."),
+      null,
+    ]);
+    expect(approved("waits")).toEqual([expect.stringContaining("as soon as it has ended"), null]);
+    const why = "GitHub answered 403: No access.";
+    expect(approved("retries", why)).toEqual([expect.stringContaining(`${why} It keeps trying.`), url]);
+    expect(approved("failed", why)).toEqual([expect.stringContaining(`${why} Start it there.`), url]);
+    expect(approved("byHand")).toEqual([expect.stringContaining("Start the run on GitHub again."), url]);
+    const exists = shown({ status: "exists", run: { state: "byHand", why: null, url } });
+    expect(exists).toEqual([expect.stringContaining("This app exists already."), url]);
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+  });
+
   it("names the other approver on an Ask answered elsewhere and offers no revoke", () => {
     renderCard(makeAsk({ state: { status: "denied", by: "dana@example.com", byYou: false } }));
     expect(screen.getByRole("status").textContent).toContain("DENIED");
@@ -388,8 +421,12 @@ describe("ApprovalCard", () => {
       expect(note.closest("details")?.open).toBe(true);
       expect(note.textContent).toContain("Deploy machines");
       expect(note.textContent).toContain("Docker and arm64");
+      expect(note.textContent).not.toContain("LAN app");
       expect(screen.queryByRole("radiogroup")).toBeNull();
       expect(approveButton()).toHaveProperty("disabled", true);
+      cleanup();
+      renderCard(makeAsk({ placeRunsOn: "Docker", choices: [], lan: true }));
+      expect(screen.getByText(/No machine matches yet/).textContent).toContain("finished its join");
     });
 
     const lookAgain = async () => {

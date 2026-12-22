@@ -28,16 +28,17 @@ import {
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { decodeSpec, type AskSpec } from "./asks.ts";
-import { joinedMachine } from "./gateway-routes.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
 import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
 import {
-  appsOfRepo,
-  matchingPlaces,
+  addMachineText,
+  findCardByRepoKey,
+  fittingPlaces,
   runOnText,
   type PlaceCandidate,
   type PlaceRuntimeInfo,
 } from "./placement.ts";
+import { awaitsCall } from "./run-restarts.ts";
 import { defaultWires, suggestedWires } from "./suggest.ts";
 
 /** How each text of a first deploy starts. It names the card, so it finds every request for the same app. */
@@ -89,7 +90,7 @@ export function changedAnswer(
       deploy?.roomId,
       deploy?.missingRoom,
       sorted(suggestedWires(deploy?.wires ?? [])),
-      placeCriteria,
+      placeCriteria && { ...placeCriteria, lan: undefined },
     ]);
     if (decided.has(suggestion)) continue;
     const changes = changesOf(spec, first.placeId);
@@ -168,8 +169,17 @@ function loginsOf(graph: Graph, approverId: MemberId): MemberId[] {
 // ── A new app of a trusted repository (`deploys/new-app`) ───────────────────────────────
 
 /** A first deploy by a production run of a trusted repository, of an app that kitshn finds by repository and app key. */
+export const appOf = (repoId: string, key: string) => `${repoId}:${key}`;
+
+/** Whether the app of this request exists, so no answer changes anything any more. */
+export function appExists(graph: Graph, ask: store.Ask): boolean {
+  const { app, repoRun, exists } = decodeSpec(ask.spec);
+  if (exists || app === undefined || !repoRun || ask.state !== "pending") return exists === true;
+  return findCardByRepoKey(graph, repoRun.repoId, app.slice(app.indexOf(":") + 1)) !== null;
+}
+
 export interface RepoApp {
-  /** `<number of the repository>:<app key>`. A name can look right, so it is not in here. */
+  /** `appOf`: a name can look right, so it is not in here. */
   readonly key: string;
   readonly run: NonNullable<AskSpec["repoRun"]>;
   /** Somebody started the first attempt of the run by hand. */
@@ -180,28 +190,24 @@ export interface RepoApp {
   readonly creates: string;
   /** What the repository reads of its own request: nothing that it did not send. */
   readonly text: string;
-  /** Only a machine that finished its join runs a LAN app. */
-  readonly lan: boolean;
 }
 
 /** The machines that can run the app of a request, and what each of them needs. undefined: the app runs on the edge. */
 export function machinesFor(
   graph: Graph,
-  { placeCriteria, op, lan, full }: Pick<AskSpec, "placeCriteria" | "op"> & { lan: boolean; full: boolean },
+  { placeCriteria, op, full }: Pick<AskSpec, "placeCriteria" | "op"> & { full: boolean },
   statusOf: (placeId: CardId) => PlaceRuntimeInfo = () => ({ online: false, version: null, os: null }),
 ): Requirement[] | undefined {
   if (placeCriteria === undefined) return undefined;
   let places: readonly PlaceCandidate[];
   try {
-    places = matchingPlaces(graph, placeCriteria.runsOn, statusOf);
+    places = fittingPlaces(graph, placeCriteria, statusOf);
   } catch (error) {
     // A set or a machine that the recipe names is gone.
     if (!(error instanceof PluginError)) throw error;
     places = [];
   }
-  return places
-    .filter((place) => !lan || joinedMachine(graph, place.id))
-    .map((place) => ({ ...cardTarget(place.id), level: "control", op: full ? null : op }));
+  return places.map((place) => ({ ...cardTarget(place.id), level: "control", op: full ? null : op }));
 }
 
 /**
@@ -291,28 +297,16 @@ function namedApprovers(
 /** What a repository reads when nobody gets its question. It names no Member, Room or card. */
 export function newAppRefusal(
   reason: "no-machine" | "named" | "nobody",
-  { placeCriteria, lan }: Pick<AskSpec, "placeCriteria"> & { lan: boolean },
+  { placeCriteria }: Pick<AskSpec, "placeCriteria">,
 ): string {
   const why = {
-    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run this new app. Add one to those sets first.${lan ? " A LAN app needs a machine that finished its join." : ""}`,
+    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run this new app. ${addMachineText(placeCriteria?.lan)}`,
     named:
       "a Wire of this repository names an approver for this new app, and that approver cannot say yes to everything that it needs. An owner can give the approver what is missing, or remove that Wire.",
     nobody:
       "no person here can say yes to everything that this new app needs. An owner can check who controls the Room kitshn.",
   }[reason];
   return `Refused: ${why} Nobody was asked.`;
-}
-
-/** How well kitshn knows the repository, for the owner that answers. The number counts, because a name can look right. */
-export function knownRepo(graph: Graph, { repo, repoId }: RepoApp["run"]): AskLine {
-  const apps = appsOfRepo(graph, repoId);
-  const names = apps.slice(0, 3).map(showValue).join(", ");
-  const more = apps.length > 3 ? ` and ${apps.length - 3} more` : "";
-  return line.change(
-    apps.length === 0
-      ? `${showValue(repo)} has no app here yet. Check that the name is yours. Its GitHub number is ${repoId}.`
-      : `${showValue(repo)} already has ${names}${more} here, under the same GitHub number ${repoId}.`,
-  );
 }
 
 /** GitHub counts its runs up. The numbers can be longer than a JavaScript number holds. */
@@ -323,16 +317,49 @@ export const newerRun = (a: RepoApp["run"], b: RepoApp["run"]) =>
       ? a.runId > b.runId
       : a.runId.length > b.runId.length;
 
-/** The open requests for an app. The unary `+` keeps SQLite on the few open rows: an app keeps every old request. */
-export const openRequests = (sql: SqlStorage, app: string, now: number): store.Ask[] =>
+const requestsWhere = (sql: SqlStorage, where: string, ...values: SqlStorageValue[]): store.Ask[] =>
   sql
-    .exec<store.AskRow>(
-      "SELECT * FROM asks WHERE state = 'pending' AND expires_at > ? AND +json_extract(spec,'$.app') = ?",
-      now,
-      app,
-    )
+    .exec<store.AskRow>(`SELECT * FROM asks WHERE ${where}`, ...values)
     .toArray()
     .map(store.ask);
+
+/** The open requests for an app. The unary `+` keeps SQLite on the few open rows: an app keeps every old request. */
+export const openRequests = (sql: SqlStorage, app: string, now: number): store.Ask[] =>
+  requestsWhere(sql, "state = 'pending' AND expires_at > ? AND +json_extract(spec,'$.app') = ?", now, app);
+
+/** The approvals for an app that its run did not use yet. */
+const unusedApprovals = (sql: SqlStorage, app: string, now: number): store.Ask[] =>
+  requestsWhere(
+    sql,
+    "state = 'approved' AND expires_at > ? AND +json_extract(spec,'$.app') = ?",
+    now,
+    app,
+  ).filter((ask) => awaitsCall(ask, decodeSpec(ask.spec), now));
+
+/** One yes for each app: another one that nobody used yet counts no longer, and nothing starts its run. */
+export function replaceApprovals(
+  sql: SqlStorage,
+  app: string,
+  except: string | undefined,
+  now: number,
+): void {
+  for (const { id } of unusedApprovals(sql, app, now))
+    if (id !== except)
+      sql.exec(
+        "UPDATE asks SET spec=json_set(json_remove(spec,'$.restart.due'),'$.superseded',json('true')) WHERE id=?",
+        id,
+      );
+}
+
+/**
+ * The app exists now, so nothing asks for it any more. Runs in the transaction that creates its Card. `approvalId`: the
+ * approval that this creation spent.
+ */
+export function endRequests(sql: SqlStorage, app: string, approvalId: string | undefined, now: number): void {
+  for (const { id } of openRequests(sql, app, now))
+    sql.exec("UPDATE asks SET state='expired', spec=json_set(spec,'$.exists',json('true')) WHERE id=?", id);
+  replaceApprovals(sql, app, approvalId, now);
+}
 
 /** The newest request for the app of `ask`, or null when this is the newest one. */
 export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null {
@@ -348,33 +375,50 @@ export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null 
 }
 
 /**
- * Whether somebody started this attempt by hand. A run that kitshn itself started again after an approval does not
- * count: it would ask once more for an app that the owner refused in the same run.
+ * Which attempts of this run somebody started by hand since the app last asked in it: all that kitshn did not start
+ * itself after an approval, for this request or another one of the same run. `now`: the attempt that calls is one.
  */
-function byHand(sql: SqlStorage, { run, dispatched }: RepoApp): boolean {
+function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp) {
   const attempt = run.attempt ?? 1;
-  if (attempt === 1) return dispatched;
-  return (
+  const { asked } = sql
+    .exec<{ asked: number | null }>(
+      `SELECT max(coalesce(json_extract(spec,'$.repoRun.attempt'),1)) AS asked FROM asks
+         WHERE json_extract(spec,'$.app') = ? AND json_extract(spec,'$.repoRun.runId') = ?`,
+      key,
+      run.runId,
+    )
+    .one();
+  const own = new Set(
     sql
-      .exec(
-        `SELECT 1 FROM asks WHERE json_extract(spec,'$.repoRun.runId') = ?
-           AND json_extract(spec,'$.repoRun.restarted') IS NOT NULL AND json_extract(spec,'$.repoRun.attempt') = ? LIMIT 1`,
+      .exec<{ attempt: number }>(
+        `SELECT json_extract(spec,'$.restart.attempt') AS attempt FROM asks
+           WHERE json_extract(spec,'$.repoRun.runId') = ? AND json_extract(spec,'$.restart.attempt') IS NOT NULL`,
         run.runId,
-        attempt - 1,
       )
-      .toArray().length === 0
+      .toArray()
+      .map((row) => row.attempt),
   );
+  const hand = (each: number) => each > (asked ?? 0) && (each === 1 ? dispatched : !own.has(each));
+  return {
+    now: hand(attempt),
+    since: Array.from({ length: attempt }, (_, index) => index + 1).some(hand),
+  };
 }
 
 /**
- * Why this run may not ask now, or null. A later run that already asks keeps its request, so a slow old run cannot put
- * an older release in its place. And a no of the owner holds for the same request until somebody starts a run by hand.
+ * Why this run may not ask now, or null. A later run that already asks keeps its request, and so does its yes, so a slow
+ * old run cannot put an older release in its place. And a no of the owner holds for the same request until somebody starts a run by hand.
  */
 export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: number): string | null {
   const hand = byHand(sql, app);
   const open = openRequests(sql, app.key, now).map((ask) => decodeSpec(ask.spec));
-  if (!hand && open.some((spec) => spec.repoRun && newerRun(spec.repoRun, app.run)))
-    return "Refused: a newer run of this repository already asks for this app. A yes starts that run.";
+  const newer = (spec: AskSpec) => spec.repoRun !== undefined && newerRun(spec.repoRun, app.run);
+  if (!hand.now) {
+    if (open.some(newer))
+      return "Refused: a newer run of this repository already asks for this app. A yes starts that run.";
+    if (unusedApprovals(sql, app.key, now).some((ask) => newer(decodeSpec(ask.spec))))
+      return "Refused: a newer run of this repository already has the approval for this app.";
+  }
   if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
   const [last] = sql
     .exec<store.AskRow>(
@@ -386,10 +430,9 @@ export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: n
     )
     .toArray();
   if (last?.state !== "denied") return null;
-  const { newApp, repoRun } = decodeSpec(store.ask(last).spec);
-  const again = hand && (repoRun?.runId !== app.run.runId || newerRun(app.run, repoRun));
-  return !newApp?.owner || again ? null : `Refused: ${NO_HOLDS}`;
+  return !decodeSpec(store.ask(last).spec).newApp?.owner || hand.since ? null : `Refused: ${NO_HOLDS}`;
 }
 
+export const APP_EXISTS = "This app exists already, so there is nothing left to decide.";
 export const NO_HOLDS =
   "the owner said no to this app, so a new push does not ask again. Start the run again by hand, or change what the recipe asks for.";

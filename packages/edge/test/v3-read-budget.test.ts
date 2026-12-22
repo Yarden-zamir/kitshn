@@ -1802,7 +1802,9 @@ it("uses partial indexes for service recovery, placements, active History and As
       asks_app:
         "SELECT * FROM asks WHERE json_extract(spec,'$.app')='1:app' ORDER BY created_at DESC LIMIT 1",
       asks_restarted:
-        "SELECT 1 FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1' AND json_extract(spec,'$.repoRun.restarted') IS NOT NULL LIMIT 1",
+        "SELECT 1 FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1' AND json_extract(spec,'$.restart.attempt') IS NOT NULL",
+      asks_restart_due:
+        "SELECT id FROM asks WHERE json_extract(spec,'$.restart.due') IS NOT NULL ORDER BY json_extract(spec,'$.restart.due') LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
       jobs_placement:
         "SELECT id FROM jobs WHERE " +

@@ -1,0 +1,180 @@
+// An approval starts the workflow run again that asked for it (docs/internals/deploys.md `deploys/run-restart`). GitHub refuses
+// that while the run still goes on, so the restart stays with its Ask until GitHub takes it, until the approval is used,
+// or until its time is over. `$.restart.due` is there only while kitshn has something left to do.
+import type { AskId } from "@kitshn/core";
+import * as store from "../db/store.ts";
+import { GitHubError, NotInstalled, type WorkflowRun } from "../plugins/github-app.ts";
+import { decodeSpec, type AskSpec } from "./asks.ts";
+
+/** How long kitshn goes on after the approval. */
+export const RESTART_FOR_MS = 60 * 60_000;
+const FIRST_WAIT_MS = 30_000;
+const LONGEST_WAIT_MS = 5 * 60_000;
+
+type Restart = NonNullable<AskSpec["restart"]>;
+
+/** Runs in the transaction of the approval, so no approval commits without its restart. */
+export function oweRestart(sql: SqlStorage, askId: AskId, now: number): void {
+  const restart: Restart = { until: now + RESTART_FOR_MS, due: now };
+  sql.exec(
+    "UPDATE asks SET spec=json_set(spec,'$.restart',json(?)) WHERE id=?",
+    JSON.stringify(restart),
+    askId,
+  );
+}
+
+const NEXT = `SELECT id, json_extract(spec,'$.restart.due') AS due FROM asks
+  WHERE json_extract(spec,'$.restart.due') IS NOT NULL ORDER BY json_extract(spec,'$.restart.due') LIMIT 1`;
+const next = (sql: SqlStorage) => sql.exec<{ id: string; due: number }>(NEXT).toArray()[0] ?? null;
+
+export const nextRestart = (sql: SqlStorage): number | null => next(sql)?.due ?? null;
+
+/** The call may still come: nobody used, replaced or withdrew the approval. */
+export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
+  ask.state === "approved" &&
+  ask.expiresAt > now &&
+  spec.usedAt === null &&
+  spec.superseded !== true &&
+  spec.revoked !== true;
+
+/** A refusal is certain. After any other fault GitHub may have started the run all the same. */
+const isRefusal = (error: unknown) => error instanceof GitHubError && error.status < 500;
+
+function reasonOf(error: unknown): string {
+  if (error instanceof NotInstalled) return error.message;
+  if (!(error instanceof GitHubError)) return "GitHub did not answer.";
+  const said = error.said?.trim().slice(0, 200);
+  return `GitHub answered ${error.status}${said ? `: ${said}` : ""}`.replace(/\.?$/, ".");
+}
+
+/** Waits grow with the time since the approval: about 20 tries in the hour. */
+const waitAfter = (restart: Restart, now: number) =>
+  Math.min(
+    Math.max(Math.round((now - (restart.until - RESTART_FOR_MS)) / 4), FIRST_WAIT_MS),
+    LONGEST_WAIT_MS,
+    // The last try is at the end of the time.
+    Math.max(restart.until - now, FIRST_WAIT_MS),
+  );
+
+/**
+ * Serves each restart that is due, one after the other. The next due time is written before each try, so an object that
+ * stops in the middle tries again, and two callers never take the same try. false: none was due.
+ */
+export async function runRestarts(
+  sql: SqlStorage,
+  {
+    clock,
+    paused,
+    workflowRun,
+    changed,
+  }: {
+    readonly clock: () => number;
+    readonly paused: () => boolean;
+    readonly workflowRun: (run: NonNullable<AskSpec["repoRun"]>) => WorkflowRun | null;
+    /** What the page of the request says is no longer the same. */
+    readonly changed: (ask: store.Ask) => void;
+  },
+): Promise<boolean> {
+  let served = false;
+  for (let row = next(sql); row !== null && row.due <= clock(); row = next(sql)) {
+    served = true;
+    const ask = store.getAsk(sql, row.id)!;
+    const spec = decodeSpec(ask.spec);
+    const { repoRun, restart } = spec;
+    let current = restart!;
+    /** Only while this try still holds the restart: a use of the approval or a later try ends that. */
+    const put = (value: Restart) => {
+      const held = sql.exec(
+        "UPDATE asks SET spec=json_set(spec,'$.restart',json(?)) WHERE id=? AND json_extract(spec,'$.restart.due')=?",
+        JSON.stringify(value),
+        ask.id,
+        current.due!,
+      ).rowsWritten;
+      if (held > 0) current = value;
+      return held > 0;
+    };
+    const { due: _due, ...settled } = current;
+    const now = clock();
+    if (!repoRun || !awaitsCall(ask, spec, now)) {
+      put(settled);
+      continue;
+    }
+    const over = now >= current.until;
+    const isPausedNow = paused();
+    const run = isPausedNow ? null : workflowRun(repoRun);
+    let after: Restart;
+    if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
+    else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };
+    else {
+      if (!put({ ...current, due: now + waitAfter(current, now) })) continue;
+      after = await tryRestart(run, current, put, spec.answer?.duration !== "once");
+    }
+    if (after.due !== undefined) {
+      const ended = clock();
+      after = over ? withoutDue(after) : { ...after, due: ended + waitAfter(current, ended) };
+    }
+    if (put(after) && said(after) !== said(restart!)) changed(ask);
+  }
+  return served;
+}
+
+const withoutDue = ({ due: _due, ...rest }: Restart): Restart => rest;
+const said = ({ due, started, runs, why }: Restart) =>
+  JSON.stringify([due === undefined, started, runs, why]);
+
+async function tryRestart(
+  run: WorkflowRun,
+  lease: Restart,
+  put: (value: Restart) => boolean,
+  /** The approval gave Wires, so no use of it ends the restart. */
+  lasting: boolean,
+): Promise<Restart> {
+  const { why: _why, ...clean } = withoutRuns(lease);
+  let current: Restart = clean;
+  let starting = false;
+  try {
+    const { attempt, ended, succeeded } = await run.read();
+    // The answer to an earlier try was lost, and GitHub had started the run.
+    if (current.attempt !== undefined && attempt >= current.attempt)
+      return { ...withoutDue(current), started: true };
+    if (!ended) return { ...withoutAttempt(current), runs: true };
+    if (lasting && succeeded) return { ...withoutDue(current), succeeded: true };
+    current = { ...current, attempt: attempt + 1 };
+    // Before GitHub starts it: the new attempt may call first, and it is no start by hand (`askRefusal`).
+    if (!put(current)) return current;
+    starting = true;
+    if (await run.start()) return { ...withoutDue(current), started: true };
+    return { ...withoutAttempt(current), runs: true };
+  } catch (error) {
+    console.error("v3 workflow run not started again", reasonOf(error));
+    // A refused read says nothing about an earlier start whose answer was lost.
+    return { ...(starting && isRefusal(error) ? withoutAttempt(current) : current), why: reasonOf(error) };
+  }
+}
+
+const withoutRuns = ({ runs: _runs, ...rest }: Restart): Restart => rest;
+const withoutAttempt = ({ attempt: _attempt, ...rest }: Restart): Restart => rest;
+
+/** What the page of an approval says about the run that waits for it. null: nothing waits. */
+export function runView(ask: store.Ask, spec: AskSpec, now: number) {
+  const { repoRun, restart } = spec;
+  if (!repoRun || (!spec.exists && (restart?.succeeded || !awaitsCall(ask, spec, now)))) return null;
+  const url = `https://github.com/${repoRun.repo}/actions/runs/${encodeURIComponent(repoRun.runId)}`;
+  // The app came from another request, so nothing starts the run of this one.
+  const state = !restart
+    ? "byHand"
+    : restart.started
+      ? "started"
+      : restart.due === undefined
+        ? "failed"
+        : restart.runs
+          ? "waits"
+          : restart.why
+            ? "retries"
+            : "starts";
+  return {
+    state,
+    why: restart?.why ?? (state === "failed" ? "The run went on for more than an hour." : null),
+    url,
+  } as const;
+}

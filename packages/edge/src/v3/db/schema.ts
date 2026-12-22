@@ -992,7 +992,8 @@ const BUDGET_INDEXES = [
   "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
   // The requests for one new app of a repository, and the runs that kitshn started again (kernel/first-deploy.ts).
   "asks_app ON asks(json_extract(spec,'$.app'),created_at) WHERE json_extract(spec,'$.app') IS NOT NULL",
-  "asks_restarted ON asks(json_extract(spec,'$.repoRun.runId')) WHERE json_extract(spec,'$.repoRun.restarted') IS NOT NULL",
+  "asks_restarted ON asks(json_extract(spec,'$.repoRun.runId')) WHERE json_extract(spec,'$.restart.attempt') IS NOT NULL",
+  "asks_restart_due ON asks(json_extract(spec,'$.restart.due')) WHERE json_extract(spec,'$.restart.due') IS NOT NULL",
 ].map((index) => "CREATE INDEX IF NOT EXISTS " + index);
 
 // A random epoch, like graph_revision, cannot be reused after a rollback. Watch both sides of

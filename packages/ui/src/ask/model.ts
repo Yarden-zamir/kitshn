@@ -45,6 +45,31 @@ export type WireState =
 /** Who answered: the name shows in a race, `byYou` decides who may revoke from this screen. */
 type Answerer = { readonly by: string; readonly byYou: boolean };
 
+/** The workflow run that waits for an approval (`runView` of packages/edge/src/v3/kernel/run-restarts.ts). */
+export interface WaitingRun {
+  readonly state: "starts" | "started" | "waits" | "retries" | "failed" | "byHand";
+  /** Why kitshn could not start it again. */
+  readonly why: string | null;
+  readonly url: string;
+}
+
+export function runText({ state, why }: WaitingRun): string {
+  switch (state) {
+    case "starts":
+      return "kitshn starts the run on GitHub again now.";
+    case "started":
+      return "kitshn started the run on GitHub again.";
+    case "waits":
+      return "The run on GitHub still goes on. kitshn starts it again as soon as it has ended.";
+    case "retries":
+      return `kitshn could not start the run on GitHub again yet. ${why ?? ""} It keeps trying.`;
+    case "failed":
+      return `kitshn could not start the run on GitHub again. ${why ?? ""} Start it there.`;
+    case "byHand":
+      return "Start the run on GitHub again. It then uses this approval.";
+  }
+}
+
 /** Where the Ask stands. */
 export type AskState =
   | { readonly status: "pending" }
@@ -54,6 +79,7 @@ export type AskState =
       readonly choice: Choice;
       readonly wire: WireState;
       readonly job?: string;
+      readonly run?: WaitingRun;
     })
   | (Answerer & { readonly status: "denied" })
   | { readonly status: "canceled" }
@@ -61,7 +87,9 @@ export type AskState =
   | { readonly status: "gone" }
   | { readonly status: "expired" }
   /** A newer request for the same app took its place. `newer`: its id, when the viewer may read it. */
-  | { readonly status: "replaced"; readonly newer: AskId | null };
+  | { readonly status: "replaced"; readonly newer: AskId | null }
+  /** The app came to exist while the request was open. `run`: the one that asked, whose build nobody deployed. */
+  | { readonly status: "exists"; readonly run?: WaitingRun };
 
 export type AskStatus = AskState["status"];
 
@@ -231,6 +259,8 @@ export interface AskView {
   readonly state: AskState;
   /** The `runsOn` of the deploy as text, such as `Docker`; null: the Ask does not pick a machine. */
   readonly placeRunsOn: string | null;
+  /** Only a machine that finished its join can take the app. */
+  readonly lan?: boolean;
   /** The matching machines; null: the Ask does not pick a machine. An empty list: no machine matches yet. */
   readonly choices: readonly PlaceChoice[] | null;
   /** The machine that the approver picked. */

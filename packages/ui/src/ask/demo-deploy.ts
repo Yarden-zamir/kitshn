@@ -1,7 +1,7 @@
 // The first-deploy Asks of `?demo=1` (`deploy.ensure_card`): one whose suggested Room does not exist yet, with Wires
 // that need new Members and one that kitshn skips, and one into an existing Room that opens the app to everyone.
 import { line, type AskId, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
-import type { AskView, DeployPart, SuggestedWire } from "./model.ts";
+import type { AskView, DeployPart, SuggestedWire, WaitingRun } from "./model.ts";
 
 const MINUTE = 60_000;
 
@@ -210,6 +210,35 @@ export function demoDeployAsks(now: number): AskView[] {
         rooms: [],
         members: [],
       },
+    },
+  ];
+}
+
+/** Answered requests of a new app, each only on its own page: what happens with the run that waits (`runText`). */
+export function demoAnsweredAsks(now: number): AskView[] {
+  const asked = demoDeployAsks(now)[0]!;
+  const url = "https://github.com/example/pantry/actions/runs/1234567890";
+  const approved = (id: string, state: WaitingRun["state"], why: string | null = null): AskView => ({
+    ...asked,
+    id: id as AskId,
+    state: {
+      status: "approved",
+      by: "you",
+      byYou: true,
+      choice: { duration: "once", targetScope: "card", opScope: "op", selectedPlaceId: "studio" as CardId },
+      wire: { kind: "none" },
+      run: { state, why, url },
+    },
+  });
+  return [
+    approved("ask-run-starts", "started"),
+    approved("ask-run-waits", "waits"),
+    approved("ask-run-failed", "failed", "GitHub answered 403: Resource not accessible by integration."),
+    approved("ask-run-by-hand", "byHand"),
+    {
+      ...asked,
+      id: "ask-app-exists" as AskId,
+      state: { status: "exists", run: { state: "byHand", why: null, url } },
     },
   ];
 }

@@ -1,6 +1,9 @@
 // Where deploys and event handlers run (`RunOnTarget`), and deterministic app card ID derivation for v3 deploys.
 import {
   DEPLOY_SET_ID,
+  line,
+  showValue,
+  type AskLine,
   type Card,
   type CardId,
   type Graph,
@@ -14,6 +17,7 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
+import { joinedMachine } from "./gateway-routes.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
 
 /** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
@@ -177,6 +181,21 @@ export function matchingPlaces(
   return resolved.places.map((id) => describePlace(graph, graph.cards.get(id)!, statusOf(id)));
 }
 
+/**
+ * The machines that can run a new app. A LAN app needs one that finished its join. The deploy, its request, the page
+ * and the answer all ask here, so nobody can pick a machine that the deploy then refuses.
+ */
+export const fittingPlaces = (
+  graph: Graph,
+  { runsOn, lan }: { readonly runsOn?: RunOnTarget; readonly lan?: boolean },
+  statusOf: (placeId: CardId) => PlaceRuntimeInfo,
+): PlaceCandidate[] =>
+  matchingPlaces(graph, runsOn, statusOf).filter((place) => !lan || joinedMachine(graph, place.id));
+
+/** What to do when no machine fits. */
+export const addMachineText = (lan: boolean | undefined) =>
+  `Add one to those sets first.${lan ? " A LAN app needs a machine that finished its join." : ""}`;
+
 // ── Deterministic app card IDs (matches all existing migrated v2 app cards) ──
 
 const cleanSlug = (text: string): string =>
@@ -211,6 +230,21 @@ export const appsOfRepo = (graph: Graph, repoId: string): string[] =>
     .filter((card) => previewOf(card) === null && runtimeConfig(card)?.["repoId"] === repoId)
     .map(cardTitle)
     .toSorted((a, b) => a.localeCompare(b));
+
+/** How well kitshn knows a repository, for the owner that answers. The number counts, because a name can look right. */
+export function knownRepo(
+  graph: Graph,
+  { repo, repoId }: { readonly repo: string; readonly repoId: string },
+): AskLine {
+  const apps = appsOfRepo(graph, repoId);
+  const names = apps.slice(0, 3).map(showValue).join(", ");
+  const more = apps.length > 3 ? ` and ${apps.length - 3} more` : "";
+  return line.change(
+    apps.length === 0
+      ? `${showValue(repo)} has no app here yet. Check that the name is yours. Its GitHub number is ${repoId}.`
+      : `${showValue(repo)} already has ${names}${more} here, under the same GitHub number ${repoId}.`,
+  );
+}
 
 /** A repo rename keeps the production card. Site previews also record the repo ID and app key on activation. */
 export function findCardByRepoKey(graph: Graph, repoId: string, key: string): CardId | null {

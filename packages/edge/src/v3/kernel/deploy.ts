@@ -125,13 +125,14 @@ import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
-import { firstDeployText, type RepoApp } from "./first-deploy.ts";
+import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
   deriveAppCardId,
   findCardByRepoKey,
-  matchingPlaces,
+  addMachineText,
+  fittingPlaces,
   runOnText,
   type PlaceCandidate,
   type PlaceRuntimeInfo,
@@ -900,6 +901,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = input.runsOn;
+          const criteria = { ...(runsOn === undefined ? {} : { runsOn }), ...(lan ? { lan } : {}) };
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
@@ -940,13 +942,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             repoRun === undefined || input.cardId != null || caller.preview || caller.cause !== undefined
               ? undefined
               : {
-                  key: `${repoRun.repoId}:${input.key}`,
+                  key: appOf(repoRun.repoId, input.key),
                   run: repoRun,
                   dispatched: caller.oidcEvent === "workflow_dispatch",
                   asked: await askBinding(await config.askKey(), `${ENSURE_OP} asked`, recipe),
                   creates: `Create ${what} "${input.key}"${hostnames.length === 0 ? "" : ` at ${hostnames.join(", ")}`}.`,
                   text: `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}", hostnames: ${hostnames.toSorted().join(", ") || "none"}`,
-                  lan,
                 };
           const hint = app
             ? ""
@@ -976,8 +977,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             approvalId = gated.approvalId;
             placeId = PLACE_EDGE_ID;
           } else {
-            const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
-            const fitting = candidates.filter((place) => !lan || joinedMachine(graph, place.id));
+            const candidates = fittingPlaces(graph, criteria, config.machineStatus);
             const placeNeed = (id: CardId): Requirement =>
               hostAccess.length > 0
                 ? { ...cardTarget(id), level: "control", op: null }
@@ -991,11 +991,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
             let askedPlace: PlaceCandidate | null = null;
             if (roomRuns && direct === null) {
-              askedPlace = candidates.find((place) => verdictOn(place) === "ask") ?? fitting[0] ?? null;
+              askedPlace = candidates.find((place) => verdictOn(place) === "ask") ?? candidates[0] ?? null;
               if (askedPlace === null)
                 throw new PluginError(
                   "invalid",
-                  `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. Add one to those sets first.`,
+                  `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(lan)}`,
                 );
               requirements.push(placeNeed(askedPlace.id));
             }
@@ -1007,13 +1007,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               requirements,
               after: FIRST_DEPLOY,
               askable: zoneNeeds,
-              placeCriteria: runsOn === undefined ? {} : { runsOn },
+              placeCriteria: criteria,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: {
                 cardId,
                 placeId: direct?.id ?? null,
-                machines: fitting.map((place) => placeNeed(place.id)),
+                machines: candidates.map((place) => placeNeed(place.id)),
               },
               ...(app ? { app } : {}),
               bind,
@@ -1045,11 +1045,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const writeTime = Date.now();
           if (
             !onEdge &&
-            !matchingPlaces(current, runsOn, config.machineStatus).some((place) => place.id === placeId)
+            !fittingPlaces(current, criteria, config.machineStatus).some((place) => place.id === placeId)
           )
             throw new PluginError(
               "refused",
-              `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn.`,
+              `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn${lan ? ", or left its join" : ""}.`,
             );
           // spendApproval checks the approver's exact Room, machine and grants in the transaction.
           if (!approvalId) {
@@ -1141,11 +1141,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const chosen = placeId === null ? undefined : current.cards.get(placeId);
           if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-          if (lan && (placeId === null || !joinedMachine(current, placeId)))
-            throw new PluginError(
-              "refused",
-              `A LAN workload needs a joined machine, and ${placeId ?? "no machine"} has not finished joining.`,
-            );
           config.validateHostnames?.(cardId, hostnames, undefined, lan);
           const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
           if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
@@ -1167,6 +1162,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);
+            if (caller.oidcRepoId)
+              endRequests(sql, appOf(caller.oidcRepoId, input.key), approvalId, writeTime);
             const writer = new Writer(sql);
             const placed = writeRoom(writer, current, room, roomId);
             writer.card(cardId, {

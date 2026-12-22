@@ -1,7 +1,7 @@
 // A new app of a trusted repository asks once (`deploys/new-app`, #769): who gets the question, what a yes and a no do,
 // and what the repository learns. `v3-new-app-callers.test.ts` checks who may ask, with signed tokens.
 import { runInDurableObject } from "cloudflare:test";
-import { DEPLOY_SET_ID, PRIVATE_ROOM_ID, type CardId } from "@kitshn/core";
+import { PRIVATE_ROOM_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -10,157 +10,37 @@ import {
   putCard,
   putMember,
   putMeta,
-  putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
-import { card, legacyCard } from "../src/v3/db/testkit.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
-import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import { inDb, stub, testEnv, wire } from "./kernel.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
-
-const ana = { verifier: "person", externalId: "ana@example.com" };
-const bob = { verifier: "person", externalId: "bob@example.com" };
-const robot = { verifier: "token", externalId: "robot" };
-const SHOP = "repo:acme/shop";
-const CARD = "app-shop-777-prod" as CardId;
-/** A run of acme/shop. A push is attempt 1. */
-const run = (id: number, attempt = 1, event = "push") => ({
-  verifier: "repo",
-  externalId: "acme/shop",
-  oidcRepoId: "777",
-  oidcRunId: String(id),
-  oidcRunAttempt: String(attempt),
-  oidcEvent: event,
-  oidcRef: "refs/heads/main",
-  oidcActor: "ana",
-  oidcOwner: "acme",
-});
-const release = (letter: string) => ({ releaseDigest: letter.repeat(64) });
-
-interface Answer {
-  ok: boolean;
-  askId?: string;
-  data?: Record<string, unknown>;
-  error?: { code: string; message: string };
-}
-const send = (object: string, who: object, path: string, init: RequestInit = {}) =>
-  worker.fetch(
-    new Request(`https://kit.example.com${path}`, {
-      ...init,
-      headers: {
-        [TEST_OBJECT_HEADER]: object,
-        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
-      },
-    }),
-    testEnv,
-  );
-const op = async (object: string, who: object, name: string, body: unknown) =>
-  (await (
-    await send(object, who, `/op/${name}`, { method: "POST", body: JSON.stringify(body) })
-  ).json()) as Answer;
-const deploy = (object: string, who: object = run(1), extra = {}) =>
-  op(object, who, "deploy.ensure_card", { key: "app", driver: "cf-worker", hostnames: [], ...extra });
-/** The request that a deploy makes. */
-async function asked(object: string, who: object = run(1), extra = {}) {
-  const answer = await deploy(object, who, extra);
-  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
-  return answer.askId!;
-}
-const respond = (object: string, askId: string, extra = {}, who: object = ana) =>
-  op(object, who, "ask.answer", {
-    askId,
-    answer: "approve",
-    duration: "once",
-    targetScope: "card",
-    opScope: "op",
-    ...extra,
-  });
-const deny = async (object: string, askId: string) =>
-  expect(await op(object, ana, "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
-interface View {
-  state: string;
-  text: string;
-  effects: string[];
-  approver: string;
-  oneUse: boolean;
-  replaced: boolean;
-  newer: string | null;
-}
-const view = async (object: string, askId: string, who: object = ana) => {
-  const response = await send(object, who, `/api/asks/${askId}`);
-  return response.ok ? ((await response.json()) as View) : null;
-};
-const refused = (part: string) => ({
-  ok: false,
-  error: { code: "refused", message: expect.stringContaining(part) },
-});
-const count = (object: string) =>
-  inDb(object, (sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks").one().n);
-const pending = (object: string) =>
-  inDb(object, (sql) =>
-    sql
-      .exec<{ id: string }>("SELECT id FROM asks WHERE state = 'pending'")
-      .toArray()
-      .map((row) => row.id),
-  );
-/** Every Wire of the repository, as `target level ops`. */
-const wiresOfRepo = (object: string) =>
-  inDb(object, (sql) =>
-    [...loadGraph(sql).wires.values()]
-      .filter((each) => each.who === SHOP)
-      .map((each) => `${each.targetKind}:${each.targetId} ${each.level} ${each.ops?.join() ?? "all"}`)
-      .sort(),
-  );
-
-/** ana controls the map. kitshn has never seen acme/shop. */
-async function seed() {
-  const object = crypto.randomUUID();
-  await runInDurableObject(stub(object), (instance, state) => {
-    const sql = state.storage.sql;
-    putRoom(sql, { id: "deployments", parentRoomId: null, name: "Deployments" });
-    putRoom(sql, { id: "team", parentRoomId: null, name: "Secret Team" });
-    for (const [id, who] of [
-      ["ana", ana],
-      ["bob", bob],
-      ["robot", robot],
-    ] as const)
-      putMember(sql, { id, kind: "leaf", ...who, body: { name: `The ${id}` } });
-    putWire(sql, wire("w-owner", {}));
-    instance.zoneNames = ["example.com"];
-    syncZoneCards(sql, ["example.com"]);
-  });
-  return object;
-}
-/** The repository gets this Wire, as if it had called before. */
-const wireRepo = (object: string, id: string, fields: object) =>
-  inDb(object, (sql) => {
-    putMember(sql, {
-      id: SHOP,
-      kind: "leaf",
-      verifier: "repo",
-      externalId: "acme/shop",
-      body: { name: "acme/shop", repoId: "777" },
-    });
-    putWire(sql, wire(id, { who: SHOP, ...fields }));
-  });
-const addMachine = (object: string, id: string, joined = true) =>
-  inDb(object, (sql) => {
-    putCard(
-      sql,
-      legacyCard({
-        id,
-        kind: "place",
-        placeId: null,
-        roomId: "team",
-        body: { name: id, machine: joined ? { clientId: `${id}.access` } : {} },
-      }),
-    );
-    putMember(sql, { id: `leaf-${id}`, kind: "leaf", verifier: "place", externalId: id, body: {} });
-    addMemberEdge(sql, DEPLOY_SET_ID, `leaf-${id}`);
-  });
+import { inDb, stub, wire } from "./kernel.ts";
+import {
+  CARD,
+  addMachine,
+  ana,
+  asked,
+  bob,
+  count,
+  deny,
+  deploy,
+  onGitHub,
+  op,
+  pending,
+  refused,
+  release,
+  reruns,
+  respond,
+  robot,
+  run,
+  seed,
+  send,
+  settled,
+  view,
+  wireRepo,
+  wiresOfRepo,
+} from "./new-app.ts";
 
 describe("who gets the question", () => {
   it("asks the owner once for a repository that kitshn has never seen, and the app is then live", async () => {
@@ -195,6 +75,28 @@ describe("who gets the question", () => {
       'Create Worker app "admin".',
       "acme/shop already has shop here, under the same GitHub number 777.",
     ]);
+  });
+
+  it("says what is true of the repository when the owner reads and answers", async () => {
+    const object = await seed();
+    const shop = await asked(object);
+    const admin = await asked(object, run(1), { key: "admin" });
+    const read = async (askId: string) => (await view(object, askId))!;
+    const old = await read(admin);
+    expect(old.effects[1]).toContain("has no app here yet");
+    expect(await respond(object, shop)).toMatchObject({ ok: true });
+    expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true });
+    const now = await read(admin);
+    expect(now.effects[1]).toBe("acme/shop already has shop here, under the same GitHub number 777.");
+    // An answer to the page as it was does not count.
+    expect(await respond(object, admin, { review: old.review })).toMatchObject(
+      refused("The effects changed"),
+    );
+    expect(await respond(object, admin, { review: now.review })).toMatchObject({ ok: true });
+    // Each answered request keeps what its owner read.
+    expect(await deploy(object, run(1, 3), { key: "admin" })).toMatchObject({ ok: true });
+    expect((await read(admin)).effects[1]).toBe(now.effects[1]);
+    expect((await read(shop)).effects[1]).toContain("has no app here yet");
   });
 
   it("counts the number of the repository, not its name", async () => {
@@ -232,6 +134,22 @@ describe("who gets the question", () => {
     await asked(object, run(1, 2), { hostnames: ["shop.example.com"] });
     expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true, data: { roomId: "team" } });
     expect(await wiresOfRepo(object)).toEqual([`card:${CARD} control all`]);
+  });
+
+  it("asks nobody when the repository holds what the guide names", async () => {
+    const object = await seed();
+    await addMachine(object, "m-a");
+    const app = { driver: "compose", hostnames: ["shop.example.com"] };
+    const ops = ["deploy.ensure_card"];
+    await wireRepo(object, "w-room", { targetId: "deployments", ops });
+    // The Room alone is not enough for an address or a machine.
+    await asked(object, run(1), app);
+    await asked(object, run(1), { hostnames: app.hostnames, key: "edge" });
+    const card = { targetKind: "card", ops };
+    await wireRepo(object, "w-zone", { ...card, targetId: "zone-example_com", level: "use" });
+    await wireRepo(object, "w-machine", { ...card, targetId: "m-a" });
+    expect(await deploy(object, run(2), app)).toMatchObject({ ok: true, data: { created: true } });
+    expect(await pending(object)).toHaveLength(1);
   });
 
   it("goes to the approver that a Wire names, under the rules of today", async () => {
@@ -362,6 +280,52 @@ describe("a new app on a machine", () => {
     expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
   });
 
+  it("offers, takes and uses only a machine that finished its join for a LAN app", async () => {
+    const object = await seed();
+    await addMachine(object, "m-a", false);
+    await addMachine(object, "m-b");
+    const lan = { ...compose, ingress: "lan" };
+    const askId = await asked(object, run(1), lan);
+    expect((await view(object, askId))!.choices!.map(({ id }) => id)).toEqual(["m-b"]);
+    expect(await respond(object, askId, { choice: "m-a" })).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("m-a is not one of") },
+    });
+    // One machine fits, so the answer needs no choice.
+    expect(await respond(object, askId)).toMatchObject({ ok: true });
+    expect(await deploy(object, run(1, 2), lan)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
+  });
+
+  it("takes no machine that left its join after the request", async () => {
+    const object = await seed();
+    await addMachine(object, "m-a");
+    const lan = { ...compose, ingress: "lan" };
+    const askId = await asked(object, run(1), lan);
+    await inDb(object, (sql) => {
+      const machine = getCard(sql, "m-a")!;
+      putCard(sql, {
+        ...machine,
+        capabilities: { place: { ...machine.capabilities.place!, config: { machine: {} } } },
+      });
+    });
+    expect((await view(object, askId))!.choices).toEqual([]);
+    expect(await respond(object, askId)).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("finished its join") },
+    });
+  });
+
+  it("runs a LAN app of a repository that holds every machine on the one that finished its join", async () => {
+    const object = await seed();
+    await addMachine(object, "m-a", false);
+    await addMachine(object, "m-b");
+    await wireRepo(object, "w-shop", {});
+    expect(await deploy(object, run(1), { ...compose, ingress: "lan" })).toMatchObject({
+      ok: true,
+      data: { placeId: "m-b" },
+    });
+  });
+
   it("asks nobody when the named approver holds no fitting machine", async () => {
     const object = await seed();
     await addMachine(object, "m-a");
@@ -404,11 +368,53 @@ describe("a no of the owner", () => {
     const shop = await asked(object, run(1));
     await deny(object, await asked(object, run(1), { key: "admin" }));
     expect(await respond(object, shop)).toMatchObject({ ok: true });
-    expect(await runInDurableObject(stub(object), (instance) => instance.reruns)).toEqual(["777 1"]);
+    expect(await reruns(object)).toEqual(["777 1"]);
     expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true, data: { created: true } });
     expect(await deploy(object, run(1, 2), { key: "admin" })).toMatchObject(refused("the owner said no"));
     // The third attempt is by hand.
     await asked(object, run(1, 3), { key: "admin" });
+  });
+
+  it("holds when kitshn starts the run again for two other apps", async () => {
+    const object = await seed();
+    const [shop, admin, front] = [
+      await asked(object),
+      await asked(object, run(1), { key: "admin" }),
+      await asked(object, run(1), { key: "front" }),
+    ];
+    await deny(object, front);
+    for (const [index, [askId, key]] of [[shop, "app"] as const, [admin, "admin"] as const].entries()) {
+      expect(await respond(object, askId)).toMatchObject({ ok: true });
+      await settled(object);
+      expect(await reruns(object)).toHaveLength(index + 1);
+      expect(await deploy(object, run(1, index + 2), { key })).toMatchObject({ ok: true });
+      expect(await deploy(object, run(1, index + 2), { key: "front" })).toMatchObject(
+        refused("the owner said no"),
+      );
+    }
+    // Attempts 2 and 3 are the ones of kitshn. Attempt 4 is not.
+    await asked(object, run(1, 4), { key: "front" });
+  });
+
+  it("ends for a start by hand before the next one of kitshn", async () => {
+    const object = await seed();
+    const shop = await asked(object);
+    await deny(object, await asked(object, run(1), { key: "admin" }));
+    // Attempt 2 is by hand and never comes to admin. Attempt 3 is the one of kitshn.
+    await onGitHub(object, (github) => github.attempts.set("1", 2));
+    expect(await respond(object, shop)).toMatchObject({ ok: true });
+    await settled(object);
+    await asked(object, run(1, 3), { key: "admin" });
+  });
+
+  it("counts no attempt that GitHub refused to start", async () => {
+    const object = await seed();
+    const shop = await asked(object);
+    await deny(object, await asked(object, run(1), { key: "admin" }));
+    await onGitHub(object, (github) => github.failures.push("running"));
+    expect(await respond(object, shop)).toMatchObject({ ok: true });
+    await settled(object);
+    await asked(object, run(1, 2), { key: "admin" });
   });
 
   it("does not outlive a later yes", async () => {
@@ -438,7 +444,7 @@ describe("one open request for each app", () => {
     });
     expect(await respond(object, first)).toMatchObject({ ok: false, error: { code: "invalid" } });
     expect(await respond(object, third)).toMatchObject({ ok: true });
-    expect(await runInDurableObject(stub(object), (instance) => instance.reruns)).toEqual(["777 3"]);
+    expect(await reruns(object)).toEqual(["777 3"]);
   });
 
   it("shows one notification for each app on a phone, and it says what somebody wants", async () => {
@@ -474,7 +480,7 @@ describe("one open request for each app", () => {
     const first = await asked(object, run(1), release("a"));
     expect(await asked(object, run(2), release("a"))).toBe(first);
     expect(await respond(object, first)).toMatchObject({ ok: true });
-    expect(await runInDurableObject(stub(object), (instance) => instance.reruns)).toEqual(["777 2"]);
+    expect(await reruns(object)).toEqual(["777 2"]);
   });
 
   it("lets no late old run take the place of a newer one", async () => {
@@ -486,6 +492,105 @@ describe("one open request for each app", () => {
     expect(await pending(object)).toEqual([newer]);
     // Somebody starts the old run again on purpose.
     expect(await pending(object)).not.toContain(await asked(object, run(9, 2), release("a")));
+  });
+
+  it("counts an unused yes like an open request", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("20"));
+    const newer = await asked(object, run(20), release("b"));
+    expect(await respond(object, newer)).toMatchObject({ ok: true });
+    expect(await deploy(object, run(9), release("a"))).toMatchObject(
+      refused("a newer run of this repository already has the approval"),
+    );
+    expect(await pending(object)).toEqual([]);
+    expect(await deploy(object, run(20, 2), release("b"))).toMatchObject({
+      ok: true,
+      data: { created: true },
+    });
+  });
+
+  it("lets no restart of an old run take the place of a newer request", async () => {
+    const object = await seed();
+    const shop = await asked(object, run(9));
+    // Somebody starts run 9 again, it does not come to admin, and a newer push asks for admin.
+    await onGitHub(object, (github) => github.attempts.set("9", 2));
+    const newer = await asked(object, run(20), { key: "admin", ...release("b") });
+    expect(await respond(object, shop)).toMatchObject({ ok: true });
+    await settled(object);
+    expect(await deploy(object, run(9, 3), { key: "admin", ...release("a") })).toMatchObject(
+      refused("a newer run of this repository"),
+    );
+    expect(await pending(object)).toEqual([newer]);
+  });
+
+  it("ends every other request and unused yes when the app comes", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1").add("2"));
+    const first = await asked(object, run(1), release("a"));
+    expect(await respond(object, first)).toMatchObject({ ok: true });
+    const admin = await asked(object, run(2), { key: "admin" });
+    const second = await asked(object, run(2), release("b"));
+    expect(await deploy(object, run(1, 2), release("a"))).toMatchObject({
+      ok: true,
+      data: { created: true },
+    });
+    // The request for the other app stays.
+    expect(await pending(object)).toEqual([admin]);
+    expect(await view(object, second)).toMatchObject({
+      state: "expired",
+      exists: true,
+      replaced: false,
+      run: { state: "byHand", url: "https://github.com/acme/shop/actions/runs/2" },
+    });
+    const late = {
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("This app exists already") },
+    };
+    expect(await respond(object, second)).toMatchObject(late);
+    expect(await op(object, ana, "ask.answer", { askId: second, answer: "deny" })).toMatchObject(late);
+    // Who may not answer it learns nothing about the app.
+    expect((await respond(object, second, {}, bob)).error!.message).not.toContain("exists");
+    expect(await op(object, ana, "ask.read", { askId: second })).toMatchObject({
+      data: { next: expect.stringContaining("The app exists now") },
+    });
+    // The newer build deploys with no question.
+    expect(await deploy(object, run(2, 2), release("b"))).toMatchObject({
+      ok: true,
+      data: { created: false },
+    });
+  });
+
+  it("drops an older yes when the owner says yes to a newer push", async () => {
+    const object = await seed();
+    expect(await respond(object, await asked(object, run(1), release("a")))).toMatchObject({ ok: true });
+    await settled(object);
+    expect(await respond(object, await asked(object, run(2), release("b")))).toMatchObject({ ok: true });
+    // The attempt that the first yes started comes late.
+    expect(await deploy(object, run(1, 2), release("a"))).toMatchObject(
+      refused("a newer run of this repository already has the approval"),
+    );
+    expect(await deploy(object, run(2, 2), release("b"))).toMatchObject({
+      ok: true,
+      data: { created: true },
+    });
+  });
+
+  it("takes no answer for an app that came in another way", async () => {
+    const object = await seed();
+    const askId = await asked(object);
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("by-hand", {
+          roomId: "team",
+          capabilities: { workload: { driver: "cf-worker", repoId: "777", appKey: "app" } },
+        }),
+      ),
+    );
+    expect(await respond(object, askId)).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("This app exists already") },
+    });
   });
 
   it("holds more than ten pushes, also for an approver that a Wire names", async () => {

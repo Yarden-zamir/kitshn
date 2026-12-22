@@ -168,6 +168,7 @@ import {
   ownRequest,
   encodeSpec,
   markUsed,
+  keepRepoLine,
   recordAnswer,
   requirementsText,
   repoRunOf,
@@ -193,7 +194,8 @@ import {
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
-import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
+import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
+import { oweRestart } from "./run-restarts.ts";
 import {
   cardTitle,
   findLeaf,
@@ -241,16 +243,18 @@ import {
   type Share,
 } from "./share.ts";
 import {
+  APP_EXISTS,
+  appExists,
   approverAgain,
   askRefusal,
   changedAnswer,
-  knownRepo,
   machinesFor,
   newAppRefusal,
   newAppVerdict,
   newerRun,
   NO_HOLDS,
   openRequests,
+  replaceApprovals,
   type FirstDeploy,
   type RepoApp,
 } from "./first-deploy.ts";
@@ -537,8 +541,10 @@ export interface PluginRun {
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
   /** Called when a Job that an op recorded ended, so the Durable Object can keep the release state of an app. */
   readonly onJobDone?: (job: store.Job) => Promise<void>;
-  /** Called after an Ask is approved so the Durable Object can auto-rerun a waiting GitHub Actions run. */
-  readonly onApprovedAsk?: (askId: AskId, spec: AskSpec) => void;
+  /** Whether an approval can start the GitHub Actions run again that asked for it. */
+  readonly restartsRun?: (run: NonNullable<AskSpec["repoRun"]>) => boolean;
+  /** Called after an approval that owes such a restart. */
+  readonly onRestart?: () => void;
   /** The admin host of this kitshn, for the absolute `/ask/<askId>` link of `ask.read`. */
   readonly host?: string | null;
   /** The daemons, stores and SSH CA of the exec ops (exec.ts). Without it, those ops are unknown. */
@@ -2553,10 +2559,9 @@ export async function gateDeployEnsure(
   let newApp: AskSpec["newApp"];
   if (app && verdict.verdict === "refuse" && verdict.reason === "missing") {
     const asked = newAppVerdict(graph, memberId, options.requirements, options.first?.machines, options.now);
-    if ("refused" in asked)
-      throw new OpFailure("refused", newAppRefusal(asked.refused, { ...options, lan: app.lan }));
+    if ("refused" in asked) throw new OpFailure("refused", newAppRefusal(asked.refused, options));
     verdict = { verdict: "ask", pending: asked.pending };
-    newApp = { owner: asked.owner, lan: app.lan, asked: app.asked, text: app.text };
+    newApp = { owner: asked.owner, asked: app.asked, text: app.text };
   }
   if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
@@ -2614,10 +2619,7 @@ export async function gateDeployEnsure(
       pending,
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
-      lead: [
-        ...(app && newApp?.owner ? [line.change(app.creates), knownRepo(graph, app.run)] : []),
-        ...(changed ? [changed.line] : []),
-      ],
+      lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
       ...(newApp ? { newApp, oneUse: true } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
@@ -2707,11 +2709,11 @@ function askNewApp(
   graph: Graph,
   caller: MemberId,
   spec: AskSpec,
-  { lan, owner }: NonNullable<AskSpec["newApp"]>,
+  { owner }: NonNullable<AskSpec["newApp"]>,
   now: number,
 ): AskVerdict | Refuse {
   const full = (spec.deploy?.hostAccess?.length ?? 0) > 0;
-  const machines = machinesFor(graph, { ...spec, lan, full });
+  const machines = machinesFor(graph, { ...spec, full });
   const asked = newAppVerdict(graph, caller, spec.requirements, machines, now);
   return "refused" in asked || asked.owner !== owner
     ? { verdict: "refuse", reason: "not-approver" }
@@ -2966,6 +2968,9 @@ async function answer(
       if (outcome.result.ok) plugins.command?.confirm(outcome.result.data);
       return outcome;
     });
+  const asked = store.getAsk(sql, input.askId);
+  if (asked && appExists(graph, asked) && answersAsk(graph, asked, caller.memberId, now))
+    throw new OpFailure("invalid", APP_EXISTS);
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
   const askCaller = ask.caller as MemberId;
@@ -2985,6 +2990,7 @@ async function answer(
         throw new OpFailure("invalid", "The Ask is no longer pending.");
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      keepRepoLine(sql, graph, ask);
       plugins.command?.confirm({});
     });
     return { result: { ok: true, data: {} }, events: [notify("denied")] };
@@ -3008,7 +3014,7 @@ async function answer(
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
     const statusOf = plugins.machineStatus ?? (() => ({ online: false, version: null, os: null }));
-    const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    const matches = fittingPlaces(graph, spec.placeCriteria, statusOf);
     const among = `the machines of ${DEPLOY_SET_NAME} for ${runOnText(spec.placeCriteria.runsOn)}`;
     if (input.choice !== undefined) {
       if (!matches.some((place) => place.id === input.choice))
@@ -3017,7 +3023,10 @@ async function answer(
     } else if (matches.length === 1) {
       chosenPlaceId = matches[0]!.id;
     } else if (matches.length === 0) {
-      throw new OpFailure("invalid", `No machine is one of ${among}. Add one to those sets first.`);
+      throw new OpFailure(
+        "invalid",
+        `No machine is one of ${among}. ${addMachineText(spec.placeCriteria.lan)}`,
+      );
     } else {
       throw new OpFailure(
         "invalid",
@@ -3212,6 +3221,7 @@ async function answer(
         ? "The call is no longer the one that the Ask showed. Submit it for a fresh review."
         : "The effects changed. Submit the call again for a fresh review.",
     );
+  const restarts = spec.repoRun !== undefined && plugins.restartsRun?.(spec.repoRun) === true;
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
   const { recorded, data } = storage.transactionSync(() => {
@@ -3251,6 +3261,9 @@ async function answer(
       ...(approvedWires === undefined ? {} : { wires: [...approvedWires] }),
     };
     recordAnswer(sql, askId, { ...answer, review: reviewKey(graph, ask, spec, now, answer) });
+    keepRepoLine(sql, graph, ask);
+    if (spec.app !== undefined) replaceApprovals(sql, spec.app, askId, now);
+    if (restarts) oweRestart(sql, askId, now);
     if (origins.length)
       commit(
         sql,
@@ -3267,7 +3280,7 @@ async function answer(
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
     return { recorded: answer, data };
   });
-  plugins.onApprovedAsk?.(askId, spec);
+  if (restarts) plugins.onRestart?.();
   const events: Broadcast[] = [notify("approved")];
   if (data.grants) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
   if (run !== undefined) {
@@ -3396,6 +3409,11 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
             reason: "denied",
           });
     case "expired":
+      if (spec.exists)
+        return step("The app exists now, so nothing asks for it any more. Run the deploy again.", {
+          kind: "stop",
+          reason: "superseded",
+        });
       if (spec.replaced)
         return step("A newer request for the same app took the place of this one.", {
           kind: "stop",
