@@ -42,6 +42,19 @@ export type ReleaseRow = {
 
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
+export const PRUNE_KIND = "site-prune";
+/** A Worker remembers the version of an address for five seconds. Its files stay well past that. */
+export const VIEW_MS = 60 * 1000;
+/** Asks for a pass over the older versions of a Site (site-prune.ts), unless an earlier one is due. */
+export const pruneAt = (sql: SqlStorage, cardId: string, at: number) =>
+  sql.exec(
+    `INSERT INTO plugin_kv(plugin_kind,scope_key,blob) VALUES(?,?,CAST(? AS BLOB)) ON CONFLICT DO UPDATE
+     SET blob=excluded.blob WHERE CAST(CAST(blob AS TEXT) AS INTEGER)>CAST(CAST(excluded.blob AS TEXT) AS INTEGER)`,
+    PRUNE_KIND,
+    cardId,
+    String(at),
+  );
+
 export const activeSiteRevision = (sql: SqlStorage, cardId: string) =>
   sql.exec<{ revision: string }>("SELECT revision FROM site_heads WHERE card_id=?", cardId).toArray()[0]
     ?.revision ?? null;
@@ -159,8 +172,10 @@ export function observeSiteRoutes(
           evidence,
           now,
         ).rowsWritten
-      )
+      ) {
         confirmed = true;
+        pruneAt(sql, row.card_id, now + VIEW_MS);
+      }
       continue;
     }
     sql.exec(
