@@ -1293,7 +1293,7 @@ async function limitSignedIn(
   path: string,
   backend: () => ActiveSiteBackend | null,
 ): Promise<Response | null> {
-  if (site.caller.kind !== "visitor" || !MUTATING.has(request.method)) return null;
+  if (!MUTATING.has(request.method)) return null;
   // A query reads, and a webhook takes no such caller or knows them by its secret only.
   if (path.startsWith("query/") || path.startsWith(INBOUND_ROUTE)) return null;
   if (site.paused || !sameSiteWrite(request, url)) return null;
@@ -1619,8 +1619,11 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       ? me(site, url, !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
-  const refused = await limitSignedIn(request, url, site, path, backend);
-  if (refused !== null) return refused;
+  // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.
+  if (site.caller.kind === "visitor") {
+    const refused = await limitSignedIn(request, url, site, path, backend);
+    if (refused !== null) return refused;
+  }
   if (path === "recovery/init" || path === "recovery/status")
     return recovery(request, url, site, runtime, path === "recovery/init", true);
   if (path === "recovery/prepare" || path === "recovery/check")
