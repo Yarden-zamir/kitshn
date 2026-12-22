@@ -37,10 +37,9 @@ import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
 import { useDraftHold } from "../lib/reload.ts";
+import { plural } from "../lib/format.ts";
 
 const MAX_NAME = 80;
-const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
-
 /** A Wire as a chip: Member, level, and its ops, end and Asks when it has them. */
 function WireChip({
   graph,

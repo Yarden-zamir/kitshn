@@ -26,6 +26,7 @@ import {
   cardLook,
   machinePlace,
   isMachineCard,
+  isRecord,
 } from "@kitshn/core/client";
 import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
 import { bindingsOf, isVault } from "../viewers/stores.ts";
@@ -117,9 +118,6 @@ export const escapeLens = (lens: BaseLens): BaseLens => (lensFilterSet(lens) ? b
 
 /** The `sessionStorage` key of the base lens: per tab, never in `ui_layout`. */
 export const LENS_STORAGE_KEY = "kitshn.ui.lens.v1";
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Decodes a stored lens field by field: an unknown lens reads as Clean, a bad filter as its default. */
 export function decodeLens(raw: string | null): BaseLens {

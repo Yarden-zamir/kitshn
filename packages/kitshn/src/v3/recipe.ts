@@ -187,7 +187,6 @@ export type ActionTrigger = (typeof ACTION_TRIGGERS)[number];
 
 /** What a run that is not a caller's does while the last such run of the Action still runs. Default `forbid`. */
 export const ACTION_CONCURRENCY = ["forbid", "replace"] as const;
-export type ActionConcurrency = (typeof ACTION_CONCURRENCY)[number];
 
 /** The longest `timeoutMs` of an Action: one day. */
 export const ACTION_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
@@ -196,7 +195,6 @@ export const ACTION_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
 export const ACTION_KINDS = ["command", "http"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 export const HTTP_ACTION_METHODS = ["GET", "POST", "HEAD"] as const;
-export type HttpActionMethod = (typeof HTTP_ACTION_METHODS)[number];
 /** The bounds of an `http` Action: its run time (default and range), its URL, its headers and its request body. */
 export const HTTP_ACTION_TIMEOUT_MS = 15_000;
 export const HTTP_ACTION_TIMEOUT_MIN_MS = 1000;

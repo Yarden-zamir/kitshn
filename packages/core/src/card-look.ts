@@ -18,6 +18,7 @@ import {
   type HasCapabilities,
   type JsonObject,
   type WorkloadDriver,
+  isRecord,
 } from "./card.ts";
 
 /**
@@ -50,9 +51,6 @@ export function cardLook(card: HasCapabilities): CardLook {
   return external === undefined ? "plain" : (external as ExternalCapability);
 }
 
-/** The text form of a look, for a badge: the plugin name of an external capability. */
-export const lookLabel = (look: CardLook): string => externalPluginOf(look) ?? look;
-
 /** The configs that may name the hostnames and address of a card: its workload, then its external capabilities. */
 export const addressCapabilities = (card: HasCapabilities) =>
   (["workload", ...externalPluginsOf(card).map(externalCapability)] as const).flatMap((key) => {
@@ -62,9 +60,6 @@ export const addressCapabilities = (card: HasCapabilities) =>
 
 export const addressConfigs = (card: HasCapabilities): JsonObject[] =>
   addressCapabilities(card).map(({ config }) => config);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const texts = (value: unknown): string[] =>
   typeof value === "string"

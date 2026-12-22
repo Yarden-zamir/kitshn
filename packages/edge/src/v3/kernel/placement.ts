@@ -10,6 +10,7 @@ import {
   isMachineCard,
   previewOf,
   runtimeConfig,
+  isRecord,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
@@ -36,9 +37,6 @@ export interface PlaceCandidate {
   /** Whether the connected daemon enforces the Compose containment guard (`K-818`, protocol 4.6). */
   readonly composeGuard?: boolean;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Reads the display/placement priority order of a place card (lower comes first). */
 export function placeOrder(body: unknown): number {

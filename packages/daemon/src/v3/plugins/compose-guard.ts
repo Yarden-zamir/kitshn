@@ -296,6 +296,12 @@ export function fileSources(config: unknown): Array<string> {
   );
 }
 
+/**
+ * K-818: bind and file sources under a writable bind source of the same app (or of a currently running release of the
+ * app in `extraWritable`), after symlinks. Docker follows symlinks at each container start, so through the outer bind
+ * the app can turn the inner source into a link to any host path, and a restart or next release mounts that path. The
+ * same path twice is fine: no container can replace the root of its own mount.
+ */
 function nestedSourcesUnescaped(
   config: unknown,
   real: (path: string) => string,
@@ -316,20 +322,6 @@ function nestedSourcesUnescaped(
     const resolved = real(path);
     return writable.some((outer) => resolved.startsWith(`${outer}/`));
   });
-}
-
-/**
- * K-818: bind and file sources under a writable bind source of the same app (or of a currently running release of the
- * app in `extraWritable`), after symlinks. Docker follows symlinks at each container start, so through the outer bind
- * the app can turn the inner source into a link to any host path, and a restart or next release mounts that path. The
- * same path twice is fine: no container can replace the root of its own mount.
- */
-export function nestedSources(
-  rawConfig: unknown,
-  real: (path: string) => string,
-  extraWritable: readonly string[] = [],
-): Array<string> {
-  return nestedSourcesUnescaped(unescapeComposeConfig(rawConfig), real, extraWritable);
 }
 
 function sourceRisksUnescaped(

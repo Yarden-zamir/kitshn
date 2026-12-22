@@ -6,8 +6,10 @@
 export type JsonValue = string | number | boolean | null | readonly JsonValue[] | JsonObject;
 export type JsonObject = { readonly [key: string]: JsonValue };
 
-export const isJsonObject = (value: unknown): value is JsonObject =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+/** `isRecord` for a value that came out of JSON. */
+export const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
 /** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
 export const BUILT_IN_CAPABILITIES = [
@@ -174,7 +176,6 @@ export const isPlaceCard = (card: HasCapabilities) => hasCapability(card, "place
 
 /** What a place is: a machine with a daemon, or the built-in edge (`PLACE_EDGE_ID`). */
 export const PLACE_KINDS = ["machine", "edge"] as const;
-export type PlaceKind = (typeof PLACE_KINDS)[number];
 
 /**
  * How traffic reaches the cards of a place. `tunnel` (the default): Cloudflare DNS, Tunnel and Access. `lan`: no
@@ -263,7 +264,6 @@ export const isValueReadOp = (op: string | null | undefined) =>
 /** One account slot id of an `accounts` card. Fits `OP_PATTERN` third segment with no regex change. */
 export const ACCOUNT_SLOT_ID = /^[a-z][a-z0-9_]{0,39}$/;
 export const accountUseOp = (slotId: string) => `accounts.use.${slotId}`;
-export const ACCOUNT_USE_ALL = "accounts.use.*";
 export const isAccountUseOp = (op: string | null | undefined) =>
   typeof op === "string" && op.startsWith("accounts.use.");
 
@@ -272,5 +272,4 @@ export const COMPOSE_HOST_ACCESS_MAX = 64;
 
 /** Off-mesh proxy grant token prefix and lifetime caps (`/join/proxy/<proxyCardId>/*`). */
 export const PROXY_TOKEN_PREFIX = "kitshn_proxy_grant_";
-export const PROXY_TOKEN_DEFAULT_TTL_MS = 30 * 24 * 60 * 60_000;
 export const PROXY_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60_000;
