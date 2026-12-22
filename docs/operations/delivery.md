@@ -39,23 +39,13 @@ The [consumer fixtures](../../scripts/app-recipes/) exercise the public declarat
 
 The separate [live check](../../.github/workflows/recipe-compat.yml) runs daily and on manual dispatch. It evaluates code from public repositories. Use a disposable runner without credentials for `node scripts/check-app-recipes.ts --live <owner>`. If discovery fails or finds no recipes, the job fails. Investigate consumer drift separately from the candidate.
 
-## Request a merge
+## Merge
 
-After review and authorization, pass the full head SHA from the review to the [queue helper](../../scripts/queue-pr.sh).
+After review and authorization, merge exactly the reviewed head. GitHub refuses if the branch has changed since the review.
 
 ```sh
-scripts/queue-pr.sh "$number" "$reviewed_head"
+gh pr merge "$number" --squash --match-head-commit "$reviewed_head"
 ```
-
-| Observed state at that head | Action |
-| --- | --- |
-| Merged, queued or auto-merge enabled | Report the confirmed state. |
-| Open with checks pending or expected | Request squash auto-merge at the reviewed head. If auto-merge is unavailable, wait for passing checks and rerun the helper. |
-| Open with checks passed and no queue | Squash immediately at the reviewed head. This works with auto-merge disabled. |
-| Open with checks passed and a queue | Request a queue entry at the reviewed head. The queue controls the merge method. |
-| Draft, closed, failed checks, unmergeable queue entry, changed head or unknown state | Stop. Inspect the pull request and checks. |
-
-After each request, the helper reads GitHub again. A failed read gives no confirmation. Retry with the same reviewed head. If the head changed, review the new candidate first. Watch for the actual merge after queue or auto-merge acceptance.
 
 ## Decide what to release
 
