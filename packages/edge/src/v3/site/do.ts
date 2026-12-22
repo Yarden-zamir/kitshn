@@ -544,7 +544,10 @@ export class SiteDO extends DurableObject {
     return deliveryOf(row);
   }
 
-  /** RPC: the newest queued calls first. */
+  /**
+   * RPC: the newest calls first. `rowid` grows with each call, also within one millisecond, and it comes back with the
+   * data of an earlier time. A replay keeps the place of its call.
+   */
   async deliveries(filter: {
     readonly hook?: string;
     readonly status?: DeliveryStatus;
@@ -564,7 +567,7 @@ export class SiteDO extends DurableObject {
     const clause = where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`;
     return this.ctx.storage.sql
       .exec<Omit<DeliveryRow, "payload_json">>(
-        `SELECT ${DELIVERY_COLUMNS} FROM hook_deliveries ${clause} ORDER BY created_at DESC, id LIMIT ?`,
+        `SELECT ${DELIVERY_COLUMNS} FROM hook_deliveries ${clause} ORDER BY rowid DESC LIMIT ?`,
         ...bindings,
         filter.limit,
       )

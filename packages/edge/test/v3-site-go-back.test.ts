@@ -259,6 +259,27 @@ describe("the steps of the site object", () => {
     );
   const MAYBE = "failed: The app went back to an earlier time. This call may have gone out before.";
 
+  it("lists calls of one moment in the order they were made, also after going back and after Undo", async () => {
+    const id = "steps-log-order";
+    // A stub from before a restart stays broken, so each look takes a new one.
+    const listed = async () =>
+      (await (object(id) as unknown as Pick<SiteDO, "deliveries">).deliveries({ limit: 10 })).map(
+        (call) => call.id,
+      );
+    await queue(id, "z-first", "m-second");
+    const then = await remember(id);
+    await queue(id, "a-third");
+    expect(await listed()).toEqual(["a-third", "m-second", "z-first"]);
+    const plan = await closed(id, 1, then);
+    await restored(id, 1, plan.target);
+    await step(id, settle(1, plan, id));
+    await queue(id, "b-between");
+    expect(await listed()).toEqual(["b-between", "m-second", "z-first"]);
+    await undone(id, 2, plan);
+    await queue(id, "c-fourth");
+    expect(await listed()).toEqual(["c-fourth", "a-third", "m-second", "z-first"]);
+  });
+
   it("lets go on what waited then and still waits, and Undo continues the queue without what went out since", async () => {
     const id = "steps-queue";
     await queue(id, "a-sent", "b-pruned", "c-waits", "d-waits");
