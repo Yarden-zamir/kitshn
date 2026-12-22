@@ -24,10 +24,15 @@ export function compileDaemon(
   target: Bun.Build.CompileTarget | null,
   outfile: string,
   define: Record<string, string>,
-  options: { readonly env?: NodeJS.ProcessEnv; readonly stdio?: "inherit" | "pipe" } = {},
+  options: {
+    readonly bundleOnly?: boolean;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly stdio?: "inherit" | "pipe";
+  } = {},
 ): void {
   const job: CompileJob = {
     entry: "src/v3/main.ts",
+    bundleOnly: options.bundleOnly ?? false,
     outfile,
     define,
     target: target === nativeTarget() ? null : target,

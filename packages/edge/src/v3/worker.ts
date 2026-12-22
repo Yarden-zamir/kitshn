@@ -95,6 +95,11 @@ import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH, probeSession } from "@kitshn/core";
 
+import { isRelease } from "../../../daemon/src/v3/protocol.ts";
+import { DAEMON_STAMP } from "./daemon-version.ts";
+
+const daemonVersion = (env: V3Env) => (isRelease(DAEMON_STAMP) ? DAEMON_STAMP : env.KITSHN_VERSION);
+
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
   readonly KITSHN: DurableObjectNamespace<ProductionKitshnV3>;
@@ -107,7 +112,7 @@ export interface V3Env {
   readonly KITSHN_ZONE: string;
   /** K-1111, K-817: further Cloudflare zones as JSON `{"example.org":"zone-id"}`. */
   readonly KITSHN_ZONES?: string;
-  /** K-617: the release of this Worker. A daemon of another protocol updates to it (K-627). */
+  /** K-617: the release of this Worker. */
   readonly KITSHN_VERSION: string;
   readonly ACCESS_TEAM_DOMAIN: string;
   readonly ACCESS_ADMIN_AUD: string;
@@ -563,7 +568,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override createConnect(): ConnectConfig {
     return {
       hosts: adminHosts(this.env),
-      release: this.env.KITSHN_VERSION,
+      release: daemonVersion(this.env),
+      workerVersion: this.env.KITSHN_VERSION,
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
       zone: this.env.KITSHN_ZONE,
@@ -1459,7 +1465,8 @@ export default {
       (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
       request.method === "GET"
     ) {
-      return new Response(`${env.KITSHN_VERSION}\n`, {
+      const version = url.pathname === "/join/version" ? daemonVersion(env) : env.KITSHN_VERSION;
+      return new Response(`${version}\n`, {
         headers: {
           "content-type": "text/plain",
           "cache-control": "no-store",

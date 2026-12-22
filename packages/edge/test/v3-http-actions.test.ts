@@ -30,7 +30,7 @@ const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
 const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
-const MINUTE = 60_000;
+const HOUR = 3_600_000;
 const SECRET = "tok-s3cret-value-123";
 const UPSTREAM = "https://api.upstream.dev/v1/verify";
 
@@ -149,6 +149,9 @@ async function seed() {
   return object;
 }
 
+/** Hourly, half an hour from now: the real alarm never fires it during a test, and each simulated hour runs it once. */
+const hourly = `${(new Date().getUTCMinutes() + 30) % 60} * * * *`;
+
 const verify = {
   kind: "http",
   title: "Test token",
@@ -158,7 +161,7 @@ const verify = {
   method: "POST",
   headers: { Authorization: "Bearer {secret:API_TOKEN}" },
   body: '{"account":"{value:ACCOUNT}"}',
-  schedule: "* * * * *",
+  schedule: hourly,
 } as const;
 
 const configure = (object: string, actions: unknown, who: Who = "ana") =>
@@ -189,7 +192,7 @@ afterEach(() => vi.restoreAllMocks());
 let at = Date.now();
 /** One alarm step of the scheduled Actions, a little later each time. */
 const tick = (object: string) =>
-  runInDurableObject(stub(object), (instance) => instance.runActionSchedules((at += 2 * MINUTE)));
+  runInDurableObject(stub(object), (instance) => instance.runActionSchedules((at += 2 * HOUR)));
 
 const health = async (object: string, action = "verify") => {
   const answer = await op(object, "ana", "actions.schedules", { cardId: "vault" });
@@ -223,7 +226,7 @@ describe("actions.configure with http Actions", () => {
     const object = await seed();
     expect((await configure(object, { verify })).ok).toBe(true);
     expect(await health(object)).toMatchObject({
-      schedule: "* * * * *",
+      schedule: hourly,
       lastStatus: null,
       consecutiveFailures: 0,
     });
