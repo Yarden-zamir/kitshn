@@ -30,7 +30,6 @@ import {
   holdsGrant,
   leavesOf,
   roomTarget,
-  targetKey,
   type CardId,
   type Graph,
   type MemberId,
@@ -507,6 +506,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   const gateCaller = (caller: PluginCaller) => ({
     memberId: caller.memberId,
     passkey: caller.passkey ?? false,
+    ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
   });
   const runs = (graph: Graph, caller: PluginCaller, requirement: Requirement, now: number) =>
     evaluateRule(
@@ -1444,10 +1444,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           if (hasPendingRetirement(sql, previewId))
             throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
-          // Delete every Wire targeting the preview card before deleting the card so loadGraph never sees a dangling Wire.
-          const graph = loadGraph(sql);
-          for (const wire of graph.wiresOn.get(targetKey(cardTarget(previewId))) ?? [])
-            store.deleteWire(sql, wire.id);
           store.deleteCard(sql, previewId);
           deleteCardSiteMeta(sql, previewId);
           trackSiteCard(sql, previewId, existing, null, Date.now());

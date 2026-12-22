@@ -1533,6 +1533,7 @@ export function App({
                 demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}
+                canSwitchIdentity={snapshot.canSwitchIdentity === true}
                 now={now}
                 theme={theme}
                 onTheme={changeTheme}

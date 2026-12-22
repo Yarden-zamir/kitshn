@@ -43,7 +43,7 @@ import {
   type ReviewedWire,
   type RoomsSource,
 } from "./source.ts";
-import { holdPage, holdWhile, loginExpired, loginWorks } from "../lib/reload.ts";
+import { holdPage, holdWhile, loginExpired, loginWorks, reloadView } from "../lib/reload.ts";
 import { onTabVisible, whenVisible, type VisibleWork } from "../lib/visible.ts";
 import { REQUEST_CLOSED, waitingChanges } from "../lib/waiting.ts";
 
@@ -398,14 +398,16 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       if (error instanceof PlanLimitError) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
+      // The reload prompt already says why, and another try cannot work.
+      const told = reloadView().reason === "rules";
       if (!initial) {
         if (error instanceof KernelReadError && error.status === 401) return "login" as const;
-        setNotice("Could not refresh the agent status. Try again when the map reconnects.");
+        if (!told) setNotice("Could not refresh the agent status. Try again when the map reconnects.");
         return;
       }
       if (auth && mounted.current) loginExpired(blank);
       setLoad({ status: "failed", message: auth ? MAP_SESSION_EXPIRED : message(error), auth });
-      if (!blank && !auth) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
+      if (!blank && !auth && !told) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
       return;
     }
     loginWorks();
