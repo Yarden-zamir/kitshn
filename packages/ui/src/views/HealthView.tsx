@@ -457,7 +457,7 @@ function TakeOver(props: {
       }
     >
       <p>
-        <strong>The Worker {worker} loses this address.</strong> The Worker itself stays.
+        <strong>The Worker {worker} loses this address.</strong> So do its previews. The Worker itself stays.
       </p>
       {card && (
         <div className="row-buttons">

@@ -1,6 +1,6 @@
 // "Take over the address": an owner lets kitshn detach one address from one Worker that kitshn did not make. The
-// approval names both, because they are what the owner reviewed. It waits in `plugin_kv` for the next reconciler run,
-// and it is for one try: a run that Cloudflare answered ends it, whatever the answer was.
+// approval names both, because they are what the owner reviewed. It waits in `plugin_kv` for the next reconciler run
+// and is gone before that run asks Cloudflare to detach the address, so it never does so twice.
 import type { MemberId } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -55,12 +55,10 @@ export function approveTakeover(
   });
 }
 
-/**
- * The approvals that one reconciler run may use. It takes them before the run, so an approval that lands during the
- * run waits for the next one. The address tries at once: its hourly wait began before anybody approved it.
- */
+/** The approvals for one reconciler run. The address tries at once: its hourly wait began before anybody approved it. */
 export function takeoversFor(sql: SqlStorage, now: number) {
-  const taken = new Map<string, { readonly worker: string; readonly expiresAt: number }>();
+  /** When each approval that waited before this run expires, which tells it from one that lands during the run. */
+  const waited = new Map<string, number>();
   const rows = sql
     .exec<{ scope_key: string; blob: ArrayBuffer }>(
       "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
@@ -73,20 +71,24 @@ export function takeoversFor(sql: SqlStorage, now: number) {
       store.deletePluginKv(sql, KIND, host);
       continue;
     }
-    taken.set(host, approval);
+    waited.set(host, approval.expiresAt);
     const row = store.getCfObject(sql, "dns", host);
     if (row !== null && row.retryAt !== null && decodeError(row.error)?.refused)
       store.putCfObject(sql, { ...row, retryAt: null });
   }
+  let ended = false;
   return {
-    approved: (host: string, worker: string) => taken.get(host)?.worker === worker,
+    approved: (host: string, worker: string) => approvedWorker(sql, host, now) === worker,
+    spend(host: string) {
+      store.deletePluginKv(sql, KIND, host);
+      ended = true;
+    },
     /**
-     * Ends each approval that got its answer. One stays while kitshn is paused, had no calls left, or could not tell
-     * whether Cloudflare acted. Returns whether one ended.
+     * Ends each approval that the answer of Cloudflare made pointless, as when nobody holds the address any more. One
+     * stays while kitshn is paused, had no calls left or got no clear answer. Returns whether one ended in this run.
      */
     settle(): boolean {
-      let ended = false;
-      for (const [host, { expiresAt }] of taken) {
+      for (const [host, expiresAt] of waited) {
         const row = store.getCfObject(sql, "dns", host);
         const failure = decodeError(row?.error ?? null);
         if (failure !== null && (!failure.refused || row?.retryAt === null)) continue;

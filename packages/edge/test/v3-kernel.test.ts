@@ -6727,8 +6727,14 @@ describe("parity routes", () => {
       kernel.cf.put = async (body, id, login?: unknown, recovery?: Parameters<CfApiClient["put"]>[3]) => {
         if (body.kind !== "dns" || body.key !== host || world.holder === null) return put(body, id);
         const worker = world.holder;
-        const approved = recovery!.approved(host, worker);
+        const { takeovers } = recovery!;
+        const approved = takeovers.approved(host, worker);
         world.tries.push(`${worker} ${approved}`);
+        // As the client does it before it detaches the address. A 500 stands for a failed look at the Worker.
+        if (approved && world.status !== 500) {
+          takeovers.spend(host);
+          expect(takeovers.approved(host, worker)).toBe(false);
+        }
         if (approved && world.status === 409) {
           world.holder = null;
           return put(body, id);

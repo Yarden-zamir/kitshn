@@ -5,6 +5,7 @@ import { exposure, FakeCloudflare, MemoryStore, plan, T0, world, ZONE } from "./
 
 const domains = "/accounts/acct/workers/domains";
 const records = `/zones/${ZONE}/dns_records`;
+const routes = `/zones/${ZONE}/workers/routes`;
 const reservedHosts = new Set(["kit.example.com", "pages.example.com", "files.example.com"]);
 
 async function site({
@@ -16,6 +17,7 @@ async function site({
   owned = false,
   failure = "",
   status = 400,
+  refusesRoute = false,
 } = {}) {
   const desired = plan(world([], { publicSite: true }), [
     exposure(
@@ -39,6 +41,7 @@ async function site({
   let attached = true;
   const api: Api = async <T>(method: string, path: string) => {
     calls.push(method + " " + path);
+    if (refusesRoute && path === routes) throw new CfApiError(403, "10000: Authentication error");
     if (failure === (method === "POST" ? (attached ? "initial" : "replacement") : method))
       throw new CfApiError(status, method + " " + path + " failed (" + status + "): 1234: request failed");
     if (path === records && attached) throw new CfApiError(400, "81062: managed by Workers");
@@ -61,6 +64,9 @@ async function site({
   return {
     input,
     calls,
+    attach: () => {
+      attached = true;
+    },
     error: () => decodeError(store.get("dns", host)?.error ?? null),
   };
 }
@@ -118,8 +124,17 @@ it.each(["pause", "lockdown"] as const)(
   },
 );
 
-const approvedTakeover = (host: string, service: string) =>
-  host === "site.example.com" && service === "docs-old";
+/** One approval: the Worker `docs-old` may lose this address once. */
+const approval = () => {
+  let open = true;
+  return {
+    approved: (host: string, service: string) =>
+      open && host === "site.example.com" && service === "docs-old",
+    spend: () => {
+      open = false;
+    },
+  };
+};
 
 it.each([false, true])(
   "takes an address from the Worker that an owner approved (tunnel %s)",
@@ -130,7 +145,8 @@ it.each([false, true])(
     expect(calls).toHaveLength(2);
     calls.length = 0;
     const now = T0 + BACKOFF_MAX_MS;
-    expect(await reconcile({ ...input, now, approvedTakeover })).toMatchObject({ calls: 4, settled: true });
+    const run = await reconcile({ ...input, now, takeovers: approval() });
+    expect(run).toMatchObject({ calls: 4, settled: true });
     expect(calls).toEqual([
       `POST ${records}`,
       `GET ${domains}?hostname=site.example.com`,
@@ -145,28 +161,45 @@ it.each([
   ["another Worker", { service: "docs-new" }, true],
   ["another address", { service: "docs-old", host: "docs.example.com" }, true],
   ["a Worker that a card runs", { service: "docs-old", owned: true }, false],
-  ["an address that kitshn does not serve yet", { service: "docs-old", served: false }, false],
+  ["an address that kitshn cannot serve", { service: "docs-old", served: false, refusesRoute: true }, false],
   ["an address outside kitshn", { service: "docs-old", external: true }, false],
 ])("an approval never touches %s", async (_, options, offer) => {
   const { input, calls, error } = await site(options);
-  await reconcile({ ...input, approvedTakeover });
+  await reconcile({ ...input, takeovers: approval() });
   expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
   expect(error()?.holder?.offer ?? false).toBe(offer);
 });
 
 it.each([...reservedHosts])("no approval detaches %s", async (host) => {
   const { input, calls, error } = await site({ host, service: "docs-old" });
-  await reconcile({ ...input, approvedTakeover: () => true });
+  await reconcile({ ...input, takeovers: { approved: () => true, spend: () => {} } });
   expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
   expect(error()?.holder?.offer).toBeUndefined();
 });
 
 it("an approved takeover waits while kitshn is paused", async () => {
   const { input, calls } = await site({ service: "docs-old" });
-  const approved = { ...input, approvedTakeover };
+  const approved = { ...input, takeovers: approval() };
   expect(await reconcile({ ...approved, pauseMode: () => "pause" })).toMatchObject({ nextRetryAt: null });
   expect(calls).not.toContain(`DELETE ${domains}/old`);
   expect(await reconcile({ ...approved, now: T0 + 1 })).toMatchObject({ settled: true });
+});
+
+it.each([
+  ["Cloudflare refuses", "DELETE", 403],
+  ["the answer gets lost", "DELETE", 0],
+  ["the new record fails", "replacement", 503],
+] as const)("one approval detaches an address once, also when %s", async (_, failure, status) => {
+  const { input, calls, attach, error } = await site({ service: "docs-old", failure, status });
+  const detached = () => calls.filter((call) => call.startsWith("DELETE")).length;
+  const approved = { ...input, takeovers: approval() };
+  await reconcile(approved);
+  expect(detached()).toBe(1);
+  // The Worker has the address, or somebody gave it back.
+  attach();
+  await reconcile({ ...approved, now: T0 + BACKOFF_MAX_MS });
+  expect(detached()).toBe(1);
+  expect(error()?.holder).toMatchObject({ worker: "docs-old", offer: true });
 });
 
 it.each([
@@ -188,16 +221,30 @@ it.each([
     error: JSON.stringify({ message: "held", attempts: 1, refused: true, since: T0, holder }),
     retryAt: T0,
   });
-  await reconcile({ ...input, approvedTakeover });
+  await reconcile({ ...input, takeovers: approval() });
   expect(error()?.holder).toEqual(effect === "stale" ? holder : undefined);
   expect(error()?.effect).toBe(effect);
 });
 
-it("waits for the Worker route with normal backoff", async () => {
+it("makes the Worker route first, so the same run takes the address over or offers it", async () => {
   const { input, calls } = await site({ served: false });
+  expect(await reconcile(input)).toMatchObject({ settled: true });
+  expect(calls).toEqual([
+    `POST ${routes}`,
+    `POST ${records}`,
+    `GET ${domains}?hostname=site.example.com`,
+    `DELETE ${domains}/old`,
+    `POST ${records}`,
+  ]);
+  const other = await site({ served: false, service: "docs-old" });
+  await reconcile(other.input);
+  expect(other.error()?.holder).toEqual({ worker: "docs-old", takeover: false, offer: true });
+});
+
+it("leaves the address alone while Cloudflare refuses the Worker route", async () => {
+  const { input, calls } = await site({ served: false, refusesRoute: true });
   expect(await reconcile(input)).toMatchObject({ settled: false, nextRetryAt: T0 + BACKOFF_MAX_MS });
   expect(calls).not.toContain("DELETE " + domains + "/old");
-  expect(await reconcile({ ...input, now: T0 + BACKOFF_MAX_MS })).toMatchObject({ settled: true });
 });
 
 it("reserves only the replacement call before detaching", async () => {

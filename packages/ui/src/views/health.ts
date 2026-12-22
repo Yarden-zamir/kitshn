@@ -24,6 +24,7 @@ import {
   linksOf,
   opPatternCovers,
   parseIssueMuteKey,
+  roomTarget,
   secretReadOp,
   storageText,
   unknownEffect,
@@ -449,6 +450,8 @@ function cloudflareIssues(input: HealthInput): Issue[] {
       since: since.length === 0 ? null : Math.min(...since),
       facts: rows.map((row) => [`${row.kind} ${row.key}`, row.error ?? row.state]),
       cardId: card?.id ?? null,
+      // Control of the card is not enough to take an address from a Worker outside kitshn.
+      ...(offered ? { target: roomTarget(KITSHN_ROOM_ID) } : {}),
       fix:
         card === undefined
           ? { kind: "settings" }

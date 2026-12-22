@@ -762,7 +762,7 @@ export async function reconcileCloudflare(input: {
         const card = graph.cards.get(id);
         return card === undefined || workloadDriver(card) === "cf-worker";
       }),
-    approvedTakeover: takeovers.approved,
+    takeovers,
     pauseMode: () => pauseModeOf(sql),
     heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
     keptHostnames: [...plan.keptHostnames, ...blockedHosts],

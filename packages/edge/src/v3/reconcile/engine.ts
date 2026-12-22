@@ -60,6 +60,13 @@ export type CfRequest =
   | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody }
   | { readonly kind: "tunnel_ingress"; readonly key: string; readonly body: ResolvedIngressBody };
 
+/** The addresses that owners let kitshn detach from a Worker that it did not make (kernel/takeover.ts). */
+export interface ApprovedTakeovers {
+  approved(hostname: string, script: string): boolean;
+  /** Ends the approval, just before the call that detaches: a lost answer or a later run never detaches again. */
+  spend(hostname: string): void;
+}
+
 /** The Cloudflare API, injected so the engine runs without real calls. Count nested conflict recovery calls too (K-406). */
 export interface CfApiClient {
   /** Read account defaults or live settings through the run budget before an app write. */
@@ -74,8 +81,7 @@ export interface CfApiClient {
       served: () => boolean;
       unclaimed: (script: string) => boolean;
       paused: () => boolean;
-      /** An owner lets this Worker lose this address. */
-      approved: (hostname: string, script: string) => boolean;
+      takeovers: ApprovedTakeovers;
       reservedHosts: ReadonlySet<string>;
     },
   ): Promise<{ readonly id: string; readonly aud: string }>;
@@ -263,8 +269,7 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly scriptOwners?: (script: string) => readonly string[];
-  /** Whether an owner lets this Worker lose this address. */
-  readonly approvedTakeover?: (hostname: string, script: string) => boolean;
+  readonly takeovers?: ApprovedTakeovers;
   readonly pauseMode?: () => PauseMode;
   readonly reservedHosts?: ReadonlySet<string>;
   readonly maxCalls?: number;
@@ -306,7 +311,7 @@ export async function reconcile({
   now,
   reservedHosts = new Set<string>(),
   scriptOwners,
-  approvedTakeover = () => false,
+  takeovers = { approved: () => false, spend: () => {} },
   pauseMode,
   maxCalls = CALLS_PER_RUN,
   maxWithReads = maxCalls,
@@ -502,7 +507,7 @@ export async function reconcile({
           served: () => serves(request),
           unclaimed: (script) => scriptOwners?.(script).length === 0,
           paused: () => pauseMode?.() !== "off",
-          approved: approvedTakeover,
+          takeovers,
         });
       });
     };
@@ -594,7 +599,7 @@ export async function reconcile({
       return { kind: "tunnel_ingress", key: object.key, body: resolveIngress(object.body).body };
     return object;
   };
-  // Only an applied path to this target counts. A route planned later in this run must wait for the next try.
+  // Only an applied path to this target counts, never one that Cloudflare still has to accept.
   function serves(request: CfRequest) {
     if (request.kind !== "dns") return false;
     const { name, content, zoneId } = request.body;
@@ -673,7 +678,8 @@ export async function reconcile({
       };
     });
   }
-  for (const kind of ["tunnel_ingress", "dns", "worker_route"] as const) {
+  // The record comes last. Its path is there by then, so one run can also take the address over from another Worker.
+  for (const kind of ["tunnel_ingress", "worker_route", "dns"] as const) {
     const guarded = appliedDomains();
     for (const row of ofKind(kind)) {
       const object = row.desired;

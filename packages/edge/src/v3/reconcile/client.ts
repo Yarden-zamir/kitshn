@@ -93,7 +93,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               error.status === 400 &&
               /\b81062:/.test(error.message)
             ) {
-              const { reservedHosts, served, unclaimed, paused, approved } = recovery;
+              const { reservedHosts, served, unclaimed, paused, takeovers } = recovery;
               const domains = `${account}/workers/domains`;
               const hostname = record.name;
               const matches = await call(
@@ -125,12 +125,16 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                 takeover,
                 ...(ready && !takeover ? { offer: true as const } : {}),
               };
-              if (!ready || !(takeover || approved(hostname, service)))
+              if (!ready || !(takeover || takeovers.approved(hostname, service)))
                 throw new CfApiError(409, holder, "normal", held);
               if (paused()) throw new CfApiError(409, holder, "resume", held);
               // Reserve the replacement before detaching. A lost DELETE response can mean DNS is already gone.
               try {
-                await call(() => api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`), false, 2);
+                const detach = () => {
+                  takeovers.spend(hostname);
+                  return api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`);
+                };
+                await call(detach, false, 2);
               } catch (failure) {
                 const unknown =
                   failure instanceof CfApiError &&

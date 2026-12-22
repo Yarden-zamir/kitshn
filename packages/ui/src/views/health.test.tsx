@@ -421,11 +421,12 @@ describe("another viewer in the same tab", () => {
 });
 
 describe("HealthView", () => {
-  async function open(viewer?: string, wires: GraphInput["wires"] = []) {
+  /** `admin`: the viewer reads the whole map and the state of Cloudflare, which alone changes nothing. */
+  async function open(viewer?: string, wires: GraphInput["wires"] = [], admin = viewer === undefined) {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const demo = await source.load();
     const loaded = { ...demo, graph: { ...demo.graph, wires: [...demo.graph.wires, ...wires] } };
-    const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin: false };
+    const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin };
     const graph = buildGraph(snapshot.graph);
     const nav = { onOpenCard: vi.fn() };
     const calls = {
@@ -517,6 +518,25 @@ describe("HealthView", () => {
     await userEvent.click(within(row(/fails its health check/)).getByRole("button", { name: "Restart" }));
     expect(restart).toHaveBeenCalledExactlyOnceWith(C("riffle"), expect.anything());
     expect(await screen.findByText("Restarted riffle.")).toBeTruthy();
+  });
+
+  it("leaves the address of another Worker to an owner, also for somebody who controls the card", async () => {
+    const wire = demoGraph(NOW).wires.find((each) => each.targetKind === "card")!;
+    const control = {
+      ...wire,
+      id: "docs-control" as typeof wire.id,
+      who: M("sam"),
+      targetId: C("docs"),
+      level: "control",
+      ops: null,
+      asks: null,
+      needsPasskey: false,
+      endsAt: null,
+    } as typeof wire;
+    await open("sam", [control], true);
+    const held = within(row(/the Worker docs-old holds it/));
+    expect(held.queryByRole("button", { name: "Take over…" })).toBeNull();
+    expect(held.getByText(/^Ask /)).toBeTruthy();
   });
 
   it("reviews which Worker loses the address before kitshn takes it over", async () => {
