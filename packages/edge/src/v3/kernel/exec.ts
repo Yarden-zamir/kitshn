@@ -63,6 +63,8 @@ import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import { limitedShare } from "./limited-share.ts";
+import { notifyTargets } from "./parity.ts";
+import { unattendedGraph } from "./unattended.ts";
 import {
   OpFailure,
   PAUSED_MESSAGE,
@@ -386,7 +388,7 @@ export function startedJob(sql: SqlStorage, jobId: string): store.Job | null {
 interface Plan {
   /** The op that the rule checks and an Ask names: `exec.run`, `action.<name>`, `jobs.stop`... */
   readonly op: string;
-  /** Empty for the caller of a Job on `jobs.output` and `jobs.stop`: they need no Wire. */
+  /** Empty for the caller of a Job on `jobs.get`, `jobs.output` and `jobs.stop`: they need no Wire. */
   readonly requirements: readonly Requirement[];
   readonly text: string;
   /** The input that an approval binds (K-1714). */
@@ -665,13 +667,18 @@ function planOf(
       // As `actions.schedules`: the Jobs of a card are not for the public, even of a public card.
       if (caller.memberId === EVERYONE_MEMBER_ID)
         throw new OpFailure("refused", "Sign in to read the Jobs of a card.");
-      const card = targetCard(sql, graph, caller, input.cardId, "any", def.level, op, now);
-      const requirements = [need(card.id, def.level, op)];
       const jobId = "jobId" in input ? input.jobId : null;
+      const found = jobId === null ? null : store.getJob(sql, jobId);
+      // The caller of a Job may follow it with no Wire (`jobs.output`), so they also read how it ended.
+      const own = found !== null && found.cardId === input.cardId && found.caller === caller.memberId;
+      const card = own
+        ? existingCard(graph, input.cardId)
+        : targetCard(sql, graph, caller, input.cardId, "any", def.level, op, now);
+      const needed = [need(card.id, def.level, op)];
       return {
         op,
-        requirements,
-        text: requirementsText(op, requirements),
+        requirements: own ? [] : needed,
+        text: requirementsText(op, needed),
         bound: input,
         read: true,
         lowersAccess: false,
@@ -1149,7 +1156,7 @@ export async function startScheduledAction(input: {
 }
 
 /**
- * The row of a new Job, queued until its daemon reports it running. `always` pushes the caller at its end (`notify`);
+ * The row of a new Job, queued until its daemon reports it running. `always` pushes at its end (`notify`);
  * `on-fail` keeps the policy in `progress`, so a lost Job pushes too (a failed one pushes through `jobPushes`).
  */
 const newJob = (input: {
@@ -1181,6 +1188,12 @@ const newJob = (input: {
   createdAt: input.now,
   notify: input.notify === "always",
 });
+
+/** What the answer of a run with `notify` says: whether the push at its end reaches a device as things are now. */
+const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | undefined) =>
+  notify === "always"
+    ? { notifies: notifyTargets(sql, unattendedGraph(sql), caller, Date.now()).length > 0 }
+    : {};
 
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
 type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause" | "siteAction"> & {
@@ -1394,7 +1407,7 @@ function launchPlan(input: LaunchInput): Plan {
         if (wait === null) {
           const started = startedJob(sql, job.id);
           if (started !== null) input.publish([jobEvent(started)]);
-          return { kind: "started", jobId };
+          return { ...notifies(sql, caller.memberId, notify), kind: "started", jobId };
         }
         const result = data as WaitResult;
         const ended = endJob(sql, job.id, { code: result.code, signal: result.signal }, Date.now());
@@ -1417,7 +1430,8 @@ function launchPlan(input: LaunchInput): Plan {
               progress: { ...(isRecord(current.progress) ? current.progress : {}), unconfirmed: true },
             });
           }
-          if (wait === null && current && current.state !== "queued") return { kind: "started", jobId };
+          if (wait === null && current && current.state !== "queued")
+            return { ...notifies(sql, caller.memberId, notify), kind: "started", jobId };
           throw new UnconfirmedJobRequest(
             `The machine did not confirm Job ${jobId}. Check jobs.get before retrying.`,
           );
@@ -1527,7 +1541,11 @@ function sessionPlan(input: SessionInput): Plan {
     },
     finish: async () => {
       input.publish([...ended.map(jobEvent), ...(input.job === null ? [jobEvent(job)] : [])]);
-      return { ...grant, ...(await input.extra(job.id as JobId)) };
+      return {
+        ...grant,
+        ...(input.job === null ? notifies(sql, caller.memberId, input.notify) : {}),
+        ...(await input.extra(job.id as JobId)),
+      };
     },
   };
 }

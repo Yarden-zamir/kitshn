@@ -35,6 +35,7 @@ import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
+import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
@@ -631,21 +632,59 @@ export interface PushBatch {
   };
 }
 
+/** Whether the run asked for a push at its end: `always` (`notify`), or `on-fail`, which `progress` keeps. */
+const notifyOf = ({ notify, progress }: store.Job): "always" | "on-fail" | "never" =>
+  notify === true
+    ? "always"
+    : typeof progress === "object" &&
+        progress !== null &&
+        !Array.isArray(progress) &&
+        (progress as Readonly<Record<string, unknown>>)["notify"] === "on-fail"
+      ? "on-fail"
+      : "never";
+
+/**
+ * Who hears of a Job that `caller` started. An attested agent and a machine have no devices, so the person who joined
+ * their machine hears of it. null: nobody recorded joined it, or no person who is still a Member did.
+ */
+function notifiedMember(graph: Graph, caller: MemberId): MemberId | null {
+  const member = graph.members.get(caller);
+  if (member?.kind !== "leaf" || member.verifier !== "place") return caller;
+  // `<placeId>` of a machine, `<placeId>/<plugin>:<subject>` of an attested agent.
+  const placeId = member.externalId.split("/", 1)[0] as CardId;
+  const joinedBy = placeMachines(graph).get(placeId)?.joinedBy as MemberId | undefined;
+  return joinedBy !== undefined && canReadState(graph, joinedBy) ? joinedBy : null;
+}
+
+/** The devices that hear of a Job that `caller` starts with `notify`: none for a member who muted Jobs. */
+export function notifyTargets(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: MemberId,
+  now: number,
+): PushDeviceTarget[] {
+  const viewer = notifiedMember(graph, caller);
+  if (viewer === null || activeMutes(readMutes(sql, viewer), now).job !== undefined) return [];
+  return readDevices(sql, viewer).map((device) => ({ viewer, device }));
+}
+
 /**
  * The pushes of a failed job, to the people who see it in `GET /api/notifications`: they reach its card or its place,
- * or they started it. Only a person who reaches the card reads its name, so a person who reaches only the place gets
+ * or they started it. A run that asked for a push also reaches the person behind its agent (`notifiedMember`). Only a person who reaches the card reads its name, so a person who reaches only the place gets
  * a message without it. The message never holds the summary: it can hold daemon output, and a push shows on a lock
  * screen (K-1907). A tap opens the map, where the bell shows the reason.
  */
 export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch[] {
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
   const named = new Set<MemberId>();
+  const asked = notifyOf(job) === "never" ? null : notifiedMember(graph, job.caller as MemberId);
   const targets = reachPushTargets(sql, graph, "job", now, (reach, viewer) => {
     if (card !== undefined && reach.has(card.id)) named.add(viewer);
     return (
       (job.cardId !== null && reach.has(job.cardId)) ||
       (job.placeId !== null && reach.has(job.placeId)) ||
-      job.caller === viewer
+      job.caller === viewer ||
+      asked === viewer
     );
   });
   const id = `job:${job.id}`;
@@ -670,25 +709,23 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
 }
 
 /**
- * The push of a Job that ended, to the devices of its caller, when the run asked for it (`notify`, or the Action
- * policy `on-fail` in `progress` for a lost Job) and the caller did not mute Jobs. A failed Job pushes through
- * `jobPushes` already, so it gets none here. The message never holds the argv or the output, only the summary of the
- * row (the program or the Action) and how it ended.
+ * The push of a Job that ended, to `notifyTargets` of its caller, when the run asked for it (`notify`, or the Action
+ * policy `on-fail` for a lost Job). A failed Job pushes through `jobPushes` already, so it gets none here. The message
+ * never holds the argv or the output, only the summary of the row (the program or the Action) and how it ended. The
+ * person behind an agent reads the summary and the card only when they see that card.
  */
 export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch | null {
-  const progress = job.progress;
-  const onFail =
-    typeof progress === "object" &&
-    progress !== null &&
-    !Array.isArray(progress) &&
-    (progress as Readonly<Record<string, unknown>>)["notify"] === "on-fail";
-  if (job.state === "failed" || !(job.notify === true || (onFail && job.state === "lost"))) return null;
-  const caller = job.caller as MemberId;
-  if (activeMutes(readMutes(sql, caller), now).job !== undefined) return null;
-  const targets = readDevices(sql, caller).map((device) => ({ viewer: caller, device }));
-  if (targets.length === 0) return null;
+  const policy = notifyOf(job);
+  if (job.state === "failed" || !(policy === "always" || (policy === "on-fail" && job.state === "lost")))
+    return null;
+  const targets = notifyTargets(sql, graph, job.caller as MemberId, now);
+  const viewer = targets[0]?.viewer;
+  if (viewer === undefined) return null;
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
-  const what = `${job.summary ?? job.kind}${card === undefined ? "" : ` on ${cardTitle(card)}`}`;
+  const open = viewer === job.caller || (card !== undefined && seesCard(graph, viewer, card.id, now));
+  const what = open
+    ? `${job.summary ?? job.kind}${card === undefined ? "" : ` on ${cardTitle(card)}`}`
+    : job.kind;
   const how =
     job.state === "succeeded"
       ? "ended"

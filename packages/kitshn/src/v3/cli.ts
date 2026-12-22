@@ -1843,7 +1843,7 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set(
 export const COMMANDS: ReadonlySet<string> = new Set(
   COMMAND_SPECS.filter((spec) => spec.scope === "app").map((spec) => spec.name),
 );
-/** The commands that exit with the code of a remote command, so a failure of kitshn itself exits 255. */
+/** The commands that exit with the code of a remote command, as `jobs logs --follow` does: a failure of kitshn exits 255. */
 const REMOTE_EXIT: ReadonlySet<string> = new Set(["run", "ssh", "cp"]);
 
 /** `--env KEY=VALUE` flags as a record. */
@@ -2348,6 +2348,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     io.err(`kitshn: ${error.message}${hint}`);
     if (error instanceof UsageError) return EXIT.usage;
     if (error instanceof AskedError) return EXIT.asked;
-    return command !== undefined && REMOTE_EXIT.has(command) ? EXIT.remote : EXIT.failed;
+    const follows = command === "jobs" && own.includes("--follow");
+    return command !== undefined && (REMOTE_EXIT.has(command) || follows) ? EXIT.remote : EXIT.failed;
   }
 }

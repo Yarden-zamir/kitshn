@@ -1195,6 +1195,73 @@ describe("kitshn jobs and asks", () => {
     ]);
     expect(Buffer.concat(stdout).toString()).toBe("ab");
     expect(Buffer.concat(stderr).toString()).toBe("e");
+    // Without --follow, the exit code says only that the output was read.
+    expect(op("jobs.get")).toBeUndefined();
+  });
+
+  const nothing = { out: "", err: "", next: { out: 0, err: 0 } };
+  it.each([
+    [{ state: "succeeded", exitCode: 0 }, 0, "succeeded."],
+    [{ state: "failed", exitCode: 7 }, 7, "failed with exit code 7."],
+    // The command itself ended with the codes that kitshn also uses.
+    [{ state: "failed", exitCode: 3 }, 3, "failed with exit code 3."],
+    [{ state: "failed", signal: "KILL" }, 137, "failed: signal KILL ended it."],
+    [{ state: "failed", summary: "The disk is full." }, EXIT.remote, "failed: The disk is full."],
+    [{ state: "canceled", signal: "TERM" }, 143, "was canceled."],
+    [{ state: "canceled" }, EXIT.remote, "was canceled."],
+    [
+      { state: "lost" },
+      EXIT.remote,
+      "is lost: its machine no longer finds the process, so nobody knows how it ended.",
+    ],
+  ])("follows a Job to its end and exits as kitshn run does: %o", async (end, code, says) => {
+    // kitshn hears of the end a moment after the machine wrote the last output.
+    const states = [{ state: "running" }, end];
+    const answer = (call: Recorded) =>
+      call.path === "/op/jobs.get" ? run(states.shift()) : run({ ...nothing, out: "done\n", done: true });
+    expect(
+      await cli(["jobs", "logs", "box", "j1", "--follow"], answer, null, { sleep: async () => {} }),
+    ).toBe(code);
+    expect(Buffer.concat(stdout).toString()).toBe("done\n");
+    expect(lines).toEqual([`kitshn: Job j1 ${says}`]);
+  });
+
+  it("ends for a Job whose output never ends or that has none, and fails when kitshn cannot tell the end", async () => {
+    // The machine lost the process, so its spool never says that it is complete.
+    const lost = (call: Recorded) =>
+      call.path === "/op/jobs.get" ? run({ state: "lost" }) : run({ ...nothing, done: false });
+    expect(await cli(["jobs", "logs", "box", "j1", "--follow"], lost, null, { sleep: async () => {} })).toBe(
+      EXIT.remote,
+    );
+    expect(lines.join()).toContain("is lost");
+    lines = [];
+    const never = (call: Recorded) =>
+      call.path === "/op/jobs.get"
+        ? run({ state: "failed", exitCode: null, summary: "The machine is offline." })
+        : refuse("the Job j1 has no output on this machine");
+    expect(await cli(["jobs", "logs", "box", "j1", "--follow"], never, null, { sleep: async () => {} })).toBe(
+      EXIT.remote,
+    );
+    expect(lines).toEqual(["kitshn: Job j1 failed: The machine is offline."]);
+    lines = [];
+    const running = (call: Recorded) =>
+      call.path === "/op/jobs.get" ? run({ state: "running" }) : refuse("box is offline");
+    expect(
+      await cli(["jobs", "logs", "box", "j1", "--follow"], running, null, { sleep: async () => {} }),
+    ).toBe(EXIT.remote);
+    expect(lines.join()).toContain("box is offline");
+  });
+
+  it("says when --notify reaches nobody, and only then", async () => {
+    const start = (data: object) => () => run({ kind: "started", jobId: "j1", ...data });
+    const argv = ["run", "box", "--detach", "--notify", "--", "make"];
+    expect(await cli(argv, start({ notifies: false }), null)).toBe(EXIT.ok);
+    expect(lines).toContain("kitshn: --notify reaches no device now, so nobody gets a push when this ends.");
+    for (const data of [{ notifies: true }, {}]) {
+      lines = [];
+      expect(await cli(argv, start(data), null)).toBe(EXIT.ok);
+      expect(lines.join()).not.toContain("--notify");
+    }
   });
 
   it("waits for an Ask: 0 approved, 1 denied, 3 still waiting at the timeout", async () => {
