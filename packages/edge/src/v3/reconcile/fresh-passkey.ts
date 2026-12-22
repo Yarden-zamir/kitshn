@@ -18,7 +18,7 @@ export interface FreshPasskeyKnown {
 export const FRESH_PASSKEY_MISSING_MS = 10 * 60_000;
 
 /** The sorted emails of an include list, in lowercase as Access compares them. null: it holds another kind of rule. */
-function emailsOf(include: readonly unknown[] | null | undefined): string[] | null {
+export function emailsOf(include: readonly unknown[] | null | undefined): string[] | null {
   const emails: string[] = [];
   for (const rule of include ?? []) {
     const email = (rule as { email?: { email?: unknown } } | null)?.email?.email;

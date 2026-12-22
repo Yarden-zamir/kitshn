@@ -5,6 +5,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import "./infrastructure.css";
 import { useHold } from "../lib/reload.ts";
+import { plural } from "../lib/format.ts";
 
 const messages: Record<StorageState, string> = {
   permission: "Cloudflare denied access. Review the permissions below.",
@@ -30,8 +31,6 @@ const INLINE_HOSTS = 3;
 const FILTER_HOSTS = 8;
 /** More affected apps than this collapse behind a disclosure. */
 const INLINE_APPS = 6;
-const plural = (count: number, one: string, many = one + "s") => `${count} ${count === 1 ? one : many}`;
-
 export function Infrastructure({
   onReturn,
   onBack,

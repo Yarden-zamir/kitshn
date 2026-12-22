@@ -12,6 +12,7 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  isRecord,
 } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
@@ -79,8 +80,6 @@ export function lookName(look: string): string {
   return words === "" ? look : words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null);
 /** The first entry of a list, or the value itself, as trimmed text. */
 const firstText = (value: unknown): string | null => {

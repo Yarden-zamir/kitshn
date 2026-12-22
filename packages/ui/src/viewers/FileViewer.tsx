@@ -6,6 +6,7 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
 import { useHold } from "../lib/reload.ts";
+import { formatBytes } from "../lib/format.ts";
 
 /** Text files up to this size preview inline. */
 export const TEXT_PREVIEW_BYTES = 256 * 1024;
@@ -24,18 +25,6 @@ type Upload =
 const MEDIA = ["image", "video", "audio"] as const;
 const isText = (file: File) =>
   file.type.startsWith("text/") || ["application/json", "image/svg+xml"].includes(file.type);
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"] as const;
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
-}
 
 export interface FileViewerProps {
   readonly frontPage?: boolean;

@@ -63,6 +63,7 @@ import {
   type WhoKind,
 } from "../rooms/who-model.ts";
 import { useDraftHold, useHold } from "../lib/reload.ts";
+import { plural } from "../lib/format.ts";
 
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
@@ -123,8 +124,6 @@ export interface WhoInspectorProps {
   /** A press on the name and icon: a drag of them wires the Member onto the map (`RoomsMapHandle.startMemberDrag`). */
   readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
 }
-
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 export function WhoInspector(props: WhoInspectorProps) {
   const { graph, snapshot, now, member, store } = props;

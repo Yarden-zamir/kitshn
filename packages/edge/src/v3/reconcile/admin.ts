@@ -6,6 +6,7 @@
 import type { Graph } from "@kitshn/core/client";
 import { CfApiError, type CfApiClient, type ResolvedAppBody } from "./engine.ts";
 import { ACCESS_NAME_PREFIX, type AccessAppListing, type AccessPolicyBody } from "./plan.ts";
+import { emailsOf } from "./fresh-passkey.ts";
 
 export const ADMIN_PEOPLE_NAME = `${ACCESS_NAME_PREFIX}admin people` as const;
 /** The key of the admin application in the calls of this module. No card id starts with `:`. */
@@ -37,17 +38,6 @@ export interface AdminSync {
 
 const sameList = (a: readonly string[] | null, b: readonly string[]) =>
   a !== null && a.length === b.length && a.every((item, index) => item === b[index]);
-
-/** The sorted emails of an include list, lowercase. null: it holds another kind of rule. */
-function emailsOf(include: readonly unknown[] | null | undefined): string[] | null {
-  const emails: string[] = [];
-  for (const rule of include ?? []) {
-    const email = (rule as { email?: { email?: unknown } } | null)?.email?.email;
-    if (typeof email !== "string") return null;
-    emails.push(email.toLowerCase());
-  }
-  return [...new Set(emails)].sort();
-}
 
 const peoplePolicy = (people: readonly string[]): AccessPolicyBody => ({
   name: ADMIN_PEOPLE_NAME,

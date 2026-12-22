@@ -11,7 +11,6 @@ import {
   DAEMON_VERIFIERS,
   DEPLOY_SLOTS,
   DEPLOY_STRATEGIES,
-  HEALTHCHECK_LIMITS,
   IMAGE_DIGEST,
   ISSUE_KIND_PATTERN,
   ISSUE_SEVERITIES,
@@ -22,7 +21,6 @@ import {
   UID_CHECK_MODES,
   type DaemonGrants,
   type DeployMeta,
-  type HealthcheckSpec,
   type MeshProxyTarget,
   type PlaceMeshMode,
   type UidCheckMode,
@@ -32,6 +30,7 @@ import {
   CardHealthSchema,
   CardIssueSchema,
   EVENT_TYPES,
+  HealthcheckSchema,
   OfflineTriggerSchema,
   STATS_MAX_POINTS,
   STATS_MIN_POINTS,
@@ -412,29 +411,9 @@ export const previewDeployFields = {
   previewGroup: Schema.optionalKey(CardId),
   previewLimits: Schema.optionalKey(PreviewLimitsWire),
 };
-/** How a Compose app checks that a new slot serves (`HealthcheckSchema` of `@kitshn/core`). */
-export const Healthcheck = Schema.Struct({
-  path: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\/[\x21-\x7e]{0,511}$/))),
-  timeoutMs: Schema.optionalKey(
-    Schema.Int.check(
-      Schema.isBetween({
-        minimum: HEALTHCHECK_LIMITS.timeoutMs.min,
-        maximum: HEALTHCHECK_LIMITS.timeoutMs.max,
-      }),
-    ),
-  ),
-  intervalMs: Schema.optionalKey(
-    Schema.Int.check(
-      Schema.isBetween({
-        minimum: HEALTHCHECK_LIMITS.intervalMs.min,
-        maximum: HEALTHCHECK_LIMITS.intervalMs.max,
-      }),
-    ),
-  ),
-});
+/** How a Compose app checks that a new slot serves. */
+export const Healthcheck = HealthcheckSchema;
 export type Healthcheck = typeof Healthcheck.Type;
-const _healthcheckMatchesCore: HealthcheckSpec = {} as Healthcheck;
-void _healthcheckMatchesCore;
 export const DeployStrategy = Schema.Literals(DEPLOY_STRATEGIES);
 export const CommitSha = Schema.String.check(Schema.isPattern(COMMIT_SHA));
 const ReleaseTag = Schema.String.check(Schema.isPattern(RELEASE_TAG));

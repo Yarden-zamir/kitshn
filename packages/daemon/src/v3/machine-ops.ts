@@ -1,7 +1,7 @@
 // The event ops that only a machine calls (`machineOnly` of `@kitshn/core` event-ops.ts): `POST <server>/op/<name>`
 // with the machine's own Access service token, so kitshn sees the place leaf of this machine. The answer is decoded
 // with the output schema of the op, so a Worker of another shape fails here and never half-way in a handler.
-import { type EventOpInput, type EventOpName, type EventOpOutput, eventOps } from "@kitshn/core";
+import { type EventOpInput, type EventOpName, type EventOpOutput, eventOps, isRecord } from "@kitshn/core";
 import { Schema } from "effect";
 import type { MachineIdentity } from "./connect.ts";
 
@@ -31,9 +31,6 @@ export const isTransient = (error: unknown): boolean =>
 
 /** One call waits at most this long for kitshn. */
 const CALL_TIMEOUT_MS = 30_000;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function machineOps(
   identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">,

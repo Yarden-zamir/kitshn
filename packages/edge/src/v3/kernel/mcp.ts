@@ -18,6 +18,7 @@ import {
   type Graph,
   type MemberId,
   execOpNames,
+  isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
@@ -205,9 +206,6 @@ export interface McpRun {
   /** The Approval page of an Ask. */
   askUrl(askId: string): string;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The op input without the Ask arguments, and the hint they give; or what is wrong with them. */
 function splitArguments(args: unknown): { readonly input: unknown; readonly hint: McpAskHint } | string {

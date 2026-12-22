@@ -6,8 +6,10 @@
 export type JsonValue = string | number | boolean | null | readonly JsonValue[] | JsonObject;
 export type JsonObject = { readonly [key: string]: JsonValue };
 
-export const isJsonObject = (value: unknown): value is JsonObject =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+/** `isRecord` for a value that came out of JSON. */
+export const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
 /** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
 export const BUILT_IN_CAPABILITIES = [

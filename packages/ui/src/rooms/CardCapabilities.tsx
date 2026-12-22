@@ -48,6 +48,7 @@ import { cardOpGate } from "./impact.ts";
 import { cardFace, lookName } from "./face.ts";
 import type { RoomsStore } from "./store.ts";
 import "./capabilities.css";
+import { plural } from "../lib/format.ts";
 
 /** The words of each built-in capability. An external one reads as its plugin name. */
 const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], string>> = {
@@ -123,8 +124,6 @@ export function meshStatus(
         : "Local processes reach the peers of this machine on 127.0.0.1.",
   };
 }
-
-const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** One line about the config of a capability, or null when it says nothing beyond its name. */
 function summaryOf(card: Card, key: CapabilityKey): string | null {
