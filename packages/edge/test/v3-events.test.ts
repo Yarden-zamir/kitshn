@@ -1150,6 +1150,29 @@ describe("a run about one item waits for its machine", () => {
       expect(drain(world, later)).toEqual(ids);
     }));
 
+  it("runs each of many items that came in the same millisecond once", () =>
+    withWorld((world) => {
+      world.subscribe(items());
+      world.online.clear();
+      const ids = Array.from({ length: 70 }, (_, i) => `r${i}`);
+      for (const id of ids) world.publish(row(id));
+      world.online.add(MAC);
+      expect(drain(world, NOW + 1).toSorted()).toEqual(ids.toSorted());
+    }));
+
+  it("walks past a busy key to the next one, over runs of the same millisecond", () =>
+    withWorld((world) => {
+      world.subscribe(items({ concurrency: { mode: "queue", limit: 1, key: "collection" } }));
+      const of = (id: string, collection: string) => ({ ...row(id), data: { collection, rowId: id } });
+      world.publish(of("busy", "a"), NOW - 1);
+      expect(claim(world, MAC)?.row.event_id).toBe("busy");
+      for (let i = 0; i < 70; i++) world.publish(of(`a${i}`, "a"));
+      for (let i = 0; i < 5; i++) world.publish(of(`b${i}`, `b${i}`));
+      const ran = Array.from({ length: 5 }, () => claim(world, MAC)?.row.event_id);
+      expect(ran.toSorted()).toEqual(["b0", "b1", "b2", "b3", "b4"]);
+      expect(claim(world, MAC)).toBeNull();
+    }));
+
   it("merges the backlogs of two subscriptions by age", () =>
     withWorld((world) => {
       world.subscribe(items(), "b");
