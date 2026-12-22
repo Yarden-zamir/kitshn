@@ -157,8 +157,6 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 /** The message of an unknown command: the closest command, and where the list is. */
 export function unknownCommand(word: string, scope: Scope): string {
   switch (word) {
-    case "publish":
-      return "Did you mean kitshn share --help for a file or port, or kitshn deploy --help for an app?";
     case "history":
       return "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
     case "data":

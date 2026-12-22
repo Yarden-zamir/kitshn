@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import type { AskId, CardId, ReleaseProgress, RoomId } from "@kitshn/core/client";
 import { prepareSite, resumeSite, selectedPages, sendSite } from "./static-site.ts";
 import type { DropOps } from "./types.ts";
-import { markdownPage } from "./text.ts";
+import { markdownPage } from "@kitshn/core/publish";
 
 const cardId = "lunch" as CardId;
 const askId = "ask" as AskId;

@@ -274,8 +274,9 @@ function hostContent(
             headers: string | null;
             redirects: string | null;
             fallback: string | null;
+            only: string | null;
           }>(
-            `SELECT h.revision, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects
+            `SELECT h.revision, json_extract(r.plan,'$.only') AS only, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects
   FROM site_heads h LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id WHERE h.card_id=?`,
             card.id,
           )
@@ -284,8 +285,9 @@ function hostContent(
   const revision = head?.revision ?? null;
   if (revision === "") return NONE;
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
-  const source =
-    data.file === undefined
+  const source = head?.only
+    ? { key: prefix + head.only, fileName: head.only }
+    : data.file === undefined
       ? {
           prefix,
           ...(revision ? { revision } : {}),
@@ -364,6 +366,21 @@ function libraryContent(
     viewer = { ...viewer, login: { ...login, passkey: false } };
   const access = readable(sql, row.id, viewer);
   if (access === false) return { kind: "private" };
+  // An imported page keeps its address after its first version on the release path.
+  const [live] = sql
+    .exec<{ revision: string; only: string | null }>(
+      "SELECT revision, json_extract(plan,'$.only') AS only FROM site_releases WHERE card_id=? AND current=1",
+      row.id,
+    )
+    .toArray();
+  if (live?.only)
+    return {
+      kind: "objects",
+      keys: [revisionPrefix(row.id, live.revision) + live.only],
+      contentType: null,
+      fileName: kind === "file" ? row.file_name : null,
+      public: access === "public",
+    };
   const key = objectKey({ id: row.id, kind, fileName: row.file_name, slot: row.current_slot === 1 ? 1 : 0 });
   return {
     kind: "objects",

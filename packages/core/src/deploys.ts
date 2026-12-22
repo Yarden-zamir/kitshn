@@ -57,6 +57,19 @@ export interface SiteRelease {
   readonly placeId: string;
   readonly manifestDigest: string;
   readonly artifactDigest: string;
+  readonly page?: PublishedPage;
+}
+
+/** What a publisher reads of a page that is live. */
+export interface PublishedPage {
+  readonly name: string;
+  readonly room: string;
+  readonly address: string | null;
+  readonly version: number;
+  readonly viewers: {
+    readonly everyone: boolean;
+    readonly people: number;
+  };
 }
 
 export const SITE_DROP_LIMIT = 500;

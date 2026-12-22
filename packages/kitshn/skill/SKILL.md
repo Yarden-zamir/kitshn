@@ -32,18 +32,15 @@ For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find
 
 ## Publish a page or file
 
-Check for an existing Card, including one that already claims the hostname. Run `kitshn access <card>` to check the Card and Room Wires before uploading. Keep the Card ID even if a later step fails. Approval for `card.create` covers creation alone.
+Run `kitshn publish <path> --json` for a file or a folder and give the person the `address`. One request covers the page, its address, these files and who can open it.
 
-- **Web page or folder.** Put the page at `dist/index.html` with its assets. For a local deploy to an existing Site, use this `kitshn.recipe.ts` with the real Card ID. Run `kitshn check`, then `kitshn deploy`. For a new Site from a repository, follow `kitshn skill show deploy-app`. For an imported folder or a choice between edge and machine, use `kitshn skill show places`.
+- **Request (exit 3).** Give the person `askUrl`. Run the same command again after the approval, or add `--wait-for-approval 300`. Changed files need a new request.
+- **Lost reply.** Run the same command again. It continues with the same page.
+- **Existing page.** The same path updates its page. For a page from another path or machine add `--to <address>`.
+- **Audience.** `--public` only chooses a Room that everyone can open already. If there is none, tell the person instead of granting access.
+- **Left out.** Name the files in `leftOut` that the person may expect.
 
-```ts
-import { defineApp, site } from "kitshn";
-
-export default defineApp(site({ card: "docs-card", output: "dist" }));
-```
-
-- **Single download.** On a single-file Site use `kitshn share report.pdf --card report --wait-for-approval 300`. Share the printed review link while the command waits. Keep the file unchanged. For replacement limits use `kitshn skill show remote`.
-- **Audience.** Verify the uploaded content at the returned address. Only if public access was requested and is missing, preview `kitshn access grant <card> everyone --level view --until <expiry> --preview` with the intended expiry. Review inherited access and follow the confirmation instructions. Verify the expected page or bytes signed out. A login redirect fails this check.
+For the options use `kitshn skill show remote`. For a Site from a repository, with headers, visitor data or more than 500 files, follow `kitshn skill show deploy-app`. For a choice between edge and machine use `kitshn skill show places`.
 
 ## Deploy an app
 

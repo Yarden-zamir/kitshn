@@ -13,6 +13,7 @@ const kernelTests = [
   "test/v3-http-actions.test.ts",
   "test/v3-key-expiry.test.ts",
   "test/v3-driver-move.test.ts",
+  "test/v3-publish.test.ts",
   "test/v3-usage.test.ts",
 ];
 

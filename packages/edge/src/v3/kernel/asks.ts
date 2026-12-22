@@ -147,6 +147,19 @@ const AskSpec = Schema.Struct({
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
   requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
+  /**
+   * A page (page.ts): its publisher, its addresses and the logins that could open it. `cardId` is null until the page
+   * exists. A day approval (`answer.until`) covers new versions while all of this still holds.
+   */
+  publish: Schema.optionalKey(
+    Schema.Struct({
+      cardId: Schema.NullOr(Schema.String),
+      requestId: Schema.String,
+      publisher: Schema.String,
+      addresses: Schema.Array(Schema.String),
+      viewers: Schema.Array(Schema.String),
+    }),
+  ),
   publicWire: Schema.optionalKey(Schema.Boolean),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
@@ -217,6 +230,8 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      /** The login of a page's approver, since a day approval outlives the call. */
+      login: Schema.optionalKey(Schema.String),
       passkey: Schema.optionalKey(Schema.Boolean),
       requirements: Schema.optionalKey(Schema.Array(RequirementSchema)),
       review: Schema.optionalKey(Schema.String),
@@ -236,6 +251,8 @@ const AskSpec = Schema.Struct({
       ),
       existing: Schema.optionalKey(Schema.Array(Schema.String)),
       duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)),
+      /** When the approval of new versions of a page ends. */
+      until: Schema.optionalKey(Schema.Number),
       choice: Schema.optionalKey(Schema.NullOr(Schema.String)),
       /** A first deploy: the Room and the exact Wires that the approver picked. */
       room: Schema.optionalKey(ApprovedRoomSchema),
@@ -452,8 +469,13 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
         ? displayReview(graph, ask, spec, now)
         : null,
-    ...(spec.publicWire && decision.effects.length > 0 ? { publicWire: true } : {}),
-    oneUse: spec.oneUse === true,
+    ...((spec.publicWire || spec.publish?.viewers.some((login) => login.startsWith("everyone:"))) &&
+    decision.effects.length > 0
+      ? { publicWire: true }
+      : {}),
+    // The approver of a page can also allow new versions for a day, so once is not the only choice.
+    oneUse: spec.oneUse === true && spec.publish === undefined,
+    newVersions: spec.publish !== undefined,
     id: ask.id,
     caller: ask.caller,
     callerName: nameOf(graph, ask.caller),
@@ -955,6 +977,8 @@ export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">, p
 
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
 export function proposedEffects(graph: Graph, spec: AskSpec, now: number): string[] {
+  // The effects of a page (`pageAsk`) name what it adds and who can open it.
+  if (spec.publish) return [];
   const effects: string[] = [];
   const diff = (a: readonly Grant[], b: readonly Grant[], action: string, suffix = "") => {
     const same = new Set(b.map(canonicalJson));
@@ -1044,6 +1068,20 @@ export function grantOrigin(wire: store.Wire): Origin {
 }
 
 export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
+  const until = spec.answer?.until;
+  if (until !== undefined) {
+    const live = !spec.revoked && now < until;
+    const details = live ? ["New versions of this page, for the same people and address"] : [];
+    return {
+      wireIds: [],
+      active: [],
+      details,
+      changed: [],
+      remaining: [],
+      endsAt: until,
+      revoked: spec.revoked === true,
+    };
+  }
   const origins = spec.answer?.grants;
   if (!origins?.length) return null;
   const active: WireId[] = [];

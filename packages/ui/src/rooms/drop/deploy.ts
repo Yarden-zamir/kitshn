@@ -12,7 +12,8 @@ import {
 } from "@kitshn/core/client";
 import { prepareSite, sendSite, PendingSite, resumeSite, inspect } from "./static-site.ts";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
-import { isHiddenName, isRelativePath } from "@kitshn/core/paths";
+import { isRelativePath } from "@kitshn/core/paths";
+import { isPublished } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
 import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
 import { callPluginOp, pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
@@ -244,8 +245,15 @@ export const sitePages = (files: readonly DroppedFile[], root = ""): SitePage[] 
   files
     .filter((file) => file.path.startsWith(root))
     .map((file) => ({ file, path: file.path.slice(root.length) }))
-    .filter(({ path }) => !path.split("/").some(isHiddenName))
+    .filter(({ path }) => isPublished(path))
     .map(({ file, path }) => ({ path, data: file.file, type: typeOf(file) }));
+
+/** A single file as a page with one file. A path takes no `?`, `#`, `%` or `\`. */
+export const filePage = (file: DroppedFile): SitePage => ({
+  path: baseName(file.path).replace(/[?#%\\]/g, "-"),
+  data: file.file,
+  type: typeOf(file),
+});
 
 // ── stores ─────────────────────────────────────────────────────────────────
 
