@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -54,6 +54,8 @@ interface Call {
 const LOST = Symbol("lost");
 /** The status of a page that hangs until curl gives up. */
 const HANGS = 418;
+/** The status of a page whose visit leaves no line, as when no process can start. */
+const SILENT = 417;
 
 class Cloudflare {
   readonly calls: Call[] = [];
@@ -213,6 +215,7 @@ done
 out=$(${path("curl")} -q "$@")
 code=$?
 case "$out" in
+"${SILENT} "*) exit 0 ;;
 "${HANGS} "*)
   # It takes all the time that it has. The others of its group start in the meantime.
   /bin/sleep 1
@@ -230,8 +233,15 @@ interface Run {
   readonly needs?: string | null;
   /** Another `jq`, which gets the path of the real one. */
   readonly jq?: (real: string) => string;
+  /** Runs it in a terminal, which joins both outputs. */
+  readonly terminal?: boolean;
 }
-async function update(cloud: Cloudflare, { env = {}, needs = "19", jq }: Run = {}) {
+/** `script` gives a command a terminal. Its options differ between macOS and Linux. */
+const terminalOf = (command: string) =>
+  process.platform === "darwin"
+    ? ["script", "-q", "/dev/null", "sh", "-c", command]
+    : ["script", "-qec", command, "/dev/null"];
+async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal = false }: Run = {}) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-update-"));
   const clock = join(dir, "clock");
   let end: number | null = null;
@@ -263,7 +273,8 @@ async function update(cloud: Cloudflare, { env = {}, needs = "19", jq }: Run = {
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     if (needs !== null) writeFileSync(join(bundle, "needs-reader"), needs + "\n");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
-    const child = spawn("sh", [installer], {
+    const [command, ...args] = terminal ? terminalOf(`sh '${installer}'`) : ["sh", installer];
+    const child = spawn(command!, args, {
       env: {
         PATH: `${dir}:${process.env["PATH"] ?? ""}`,
         CLOCK: clock,
@@ -442,7 +453,7 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(waited).toBe(0);
   });
 
-  it("ends half a minute after its minute, also when 140 pages hang, and so does the check of the old version", async () => {
+  it("ends half a minute after its minute, also when 140 pages hang, and so does the check after the way back", async () => {
     const pages = Array.from({ length: 140 }, (_, index) => `page${index}.example.com`);
     const cloud = cloudflare({
       old: () => ({ pages }),
@@ -460,6 +471,20 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(cloud.now() - cloud.backAt!).toBeLessThanOrEqual(90);
   });
 
+  it("starts after a minute, also when 140 pages hang before it", async () => {
+    const pages = Array.from({ length: 140 }, (_, n) => `page-${n}.example.com`);
+    const cloud = cloudflare({ fresh: () => ({ pages }), page: () => HANGS });
+    let asked: number | undefined;
+    cloud.old = () => {
+      asked ??= cloud.now();
+      return { pages };
+    };
+    const { status, out } = await update(cloud);
+    expect(out).toContain("public pages that answer as before: 0");
+    expect(status).toBe(0);
+    expect(cloud.uploadedAt! - asked!).toBeLessThanOrEqual(61);
+  });
+
   it.each([
     ["fails", 'case "$*" in *"--slurpfile past"*) exit 2 ;; esac'],
     ["says nothing", 'case "$*" in *"--slurpfile past"*) exit 0 ;; esac'],
@@ -470,6 +495,15 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(err).toContain("the check of release-new failed: the check could not finish.");
     expect(status).toBe(3);
     expect(cloud.deployed).toEqual([OLD]);
+  });
+
+  it("does not pass when the visit of a page leaves no line", async () => {
+    const cloud = cloudflare({
+      page: (host, _version, after) => (host === PAGES[0] && after >= 0 ? SILENT : 200),
+    });
+    const { status, err } = await update(cloud);
+    expect(err).toContain("the check of release-new failed: the check could not finish.");
+    expect(status).toBe(3);
   });
 
   it("stays when the problem was there before, and says that it is still there", async () => {
@@ -539,7 +573,9 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     prepare(bad);
     const failed = await update(bad, run);
     expect(failed.err).toContain("the check of release-new failed: the map does not find its own files.");
-    expect(lastLine(failed.err)).toContain(STAYS);
+    expect(lastLine(failed.err)).toContain(
+      "kitshn: the new version stays, because this update cannot go back. Install a version with a fix.",
+    );
     expect(failed.status).toBe(4);
     expect(bad.backs()).toEqual([]);
   });
@@ -672,6 +708,26 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     }
   });
 
+  it("shows a new backup key only after it is there", async () => {
+    const run = { terminal: true, env: { KITSHN_BACKUP_KEY_NOW: "1", KITSHN_V3_BACKUP: "1" } };
+    const shown = /shows it only now:\r?\n +(\S{43}=)\r?\n/;
+    const anyKey = /^\s*\S{43}=\s*$/gm;
+    const cloud = cloudflare();
+    const good = await update(cloud, run);
+    expect(good.status, good.out).toBe(0);
+    expect(shown.exec(good.out)?.[1]).toBe(cloud.secrets()["KITSHN_BACKUP_KEY"]);
+    expect(good.out.search(shown)).toBeGreaterThan(good.out.indexOf("uploaded the Worker"));
+    expect(good.out.match(anyKey)).toHaveLength(1);
+
+    const back = await update(cloudflare({ fresh: () => ({ files: false }) }), run);
+    expect(back.out).toMatch(shown);
+    expect(back.out).toContain("The backup key above is void.");
+
+    const lost = await update(answers(LOST, true), run);
+    expect(lost.out).not.toMatch(anyKey);
+    expect(lost.out).toContain("if the new version runs, nobody saw its backup key.");
+  });
+
   it("that Cloudflare refuses ends at once", async () => {
     const refusal = {
       httpStatus: 400,
@@ -707,6 +763,14 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     expect(lastLine(err)).toMatch(
       /went back to release-old.* It does not pass the check either: the map does not load its data\. Look at the logs/,
     );
+    expect(status).toBe(3);
+  });
+
+  it("gives the old version a minute of its own", async () => {
+    const cloud = cloudflare(broken);
+    cloud.old = () => (cloud.backAt !== null && cloud.now() < cloud.backAt + 40 ? { map: false } : {});
+    const { status, err } = await update(cloud);
+    expect(lastLine(err)).toBe(`${BACK} It passes the same check.`);
     expect(status).toBe(3);
   });
 
@@ -754,6 +818,15 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     expect(status).toBe(3);
   });
 
+  it("believes the answer to its write, although nothing answers the check", async () => {
+    const cloud = cloudflare({ fresh: () => null, old: (after) => (after < 0 ? {} : null) });
+    const { status, err } = await update(cloud);
+    expect(lastLine(err)).toContain(
+      `${BACK} It does not pass the check either: it does not answer the check.`,
+    );
+    expect(status).toBe(3);
+  });
+
   it("believes the version that answers when the answer to its write is lost", async () => {
     const cloud = cloudflare({
       ...broken,
@@ -795,15 +868,16 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     expect(list).not.toMatch(/uploaded the Worker|Worker secret/);
   });
 
-  it("also takes a run that stops half way, and a second run repairs it", async () => {
-    for (const [method, path] of [
-      ["POST", SCRIPT + "/subdomain"],
-      ["GET", "/accounts/acc/workers/domains"],
-    ]) {
-      const stops = (m: string, p: string) =>
-        m === method && p.split("?")[0] === path
-          ? { success: false, errors: [{ code: 1, message: "down" }] }
-          : undefined;
+  describe.each([
+    ["POST", SCRIPT + "/subdomain"],
+    ["GET", "/accounts/acc/workers/domains"],
+  ])("after a run that stops at %s %s", (method, path) => {
+    const stops = (m: string, p: string) =>
+      m === method && p.split("?")[0] === path
+        ? { success: false, errors: [{ code: 1, message: "down" }] }
+        : undefined;
+
+    it("brings the old version, and a second run repairs it", async () => {
       const cloud = cloudflare({ intercept: stops });
       const { status, err } = await update(cloud);
       expect(err).toContain("kitshn: this run stopped before its end.");
@@ -814,19 +888,20 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
       cloud.uploadedAt = null;
       expect((await update(cloud)).status).toBe(0);
       expect(cloud.live()).toBe(uuid(2));
+    });
 
-      // Somebody else was faster.
-      const taken = cloudflare({
+    it("does not replace what somebody else deployed", async () => {
+      const cloud = cloudflare({
         intercept: (m, p, c) => {
           const answer = stops(m, p);
           if (answer) c.deployed = [OTHER];
           return answer;
         },
       });
-      const left = await update(taken);
-      expect(lastLine(left.err)).toContain(UNKNOWN);
-      expect(left.status).toBe(4);
-      expect(taken.backs()).toEqual([]);
-    }
+      const { status, err } = await update(cloud);
+      expect(lastLine(err)).toContain(UNKNOWN);
+      expect(status).toBe(4);
+      expect(cloud.backs()).toEqual([]);
+    });
   });
 });

@@ -1680,7 +1680,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   // Going back must stay possible on a day with little of the limit left, so the check adds little to the map.
   expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(costs.mapAfterStart!.rowsRead + 40);
   expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(baseline.firstCheck!.rowsRead);
-  expect(costs.firstCheck!.rowsWritten).toBeLessThanOrEqual(2);
+  expect(costs.firstCheck!.rowsWritten).toBe(0);
   expect(costs.nextCheck!.rowsWritten).toBe(0);
   for (const key of ["inspect", "inspectMissing"]) expect(costs[key]!.rowsRead, key).toBeLessThan(20);
   expect(costs.publicFile).toEqual(costs.content);

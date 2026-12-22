@@ -575,7 +575,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
   });
 
   it.each(["n", "y"])("reviews adding publishing without moving the map (answer %s)", (answer) => {
-    const { run, plain, bodies, secrets, calls } = bootstrap(
+    const { run, plain, bodies, secrets } = bootstrap(
       {
         ...freeRoutes,
         [scripts]: ok([worker]),

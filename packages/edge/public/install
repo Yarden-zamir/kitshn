@@ -21,7 +21,7 @@
 #
 # An update that breaks something that worked before goes back by itself. Exit status: 0 the update works, 3 the
 # previous version runs again, 4 the new version stays or nobody knows which one runs, 1 the run stopped for another
-# reason and left the previous version.
+# reason. Then the previous version runs, unless this script said that it cannot go back.
 set +x
 set -eu
 
@@ -513,13 +513,18 @@ end_unknown() {
   printf 'kitshn: it is not known which version of the Worker runs. This run changes nothing more. Look at %s/production/deployments before you run setup again.\n' "$WORKER_PAGE" >&2
 }
 end_new() {
-  printf 'kitshn: the new version stays. To choose another one, open %s/production/deployments.\n' "$WORKER_PAGE" >&2
+  if [ -n "$no_way" ]; then
+    # The previous version may not work with what this one changed.
+    printf 'kitshn: the new version stays, because this update cannot go back. Install a version with a fix. All versions are at %s/production/deployments.\n' "$WORKER_PAGE" >&2
+  else
+    printf 'kitshn: the new version stays. To choose another one, open %s/production/deployments.\n' "$WORKER_PAGE" >&2
+  fi
 }
 # go_back: puts BACK in place of NEW and says what runs then. It returns 1 when that is not known to be BACK.
 go_back() {
   now=$(running)
   # A list that lags can still name BACK. Any other version is not ours to replace.
-  if [ -z "$now" ] || { [ "$now" != "$NEW" ] && [ "$now" != "$BACK" ]; }; then
+  if [ "$now" != "$NEW" ] && [ "$now" != "$BACK" ]; then
     printf 'kitshn: Cloudflare does not name the version of this run as the one that runs, so it is not replaced.\n' >&2
     end_unknown
     return 1

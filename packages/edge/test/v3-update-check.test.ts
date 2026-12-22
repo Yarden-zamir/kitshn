@@ -1,12 +1,17 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
-import { IDENTITY_SCHEMA_VERSION, V3_VERSION_KEY } from "../src/v3/db/schema.ts";
-import { putCard, putMeta } from "../src/v3/db/store.ts";
+import {
+  IDENTITY_SCHEMA_VERSION,
+  NEEDS_READER,
+  V3_BASE_SCHEMA_VERSION,
+  V3_VERSION_KEY,
+} from "../src/v3/db/schema.ts";
+import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
-import { replaceControl } from "../src/v3/page-control.ts";
+import { control, replaceControl } from "../src/v3/page-control.ts";
 import worker, { CHECK_HEADER, CHECK_PATH, type V3Env } from "../src/v3/worker.ts";
 
 const settings = env as unknown as V3Env;
@@ -70,10 +75,8 @@ function kitshn() {
 /** The next calls come from another version of the kernel. */
 const update = (stub: DurableObjectStub<undefined>, id: string) =>
   runInDurableObject(stub, (instance) => {
-    Object.assign(instance, {
-      deployment: () => ({ version: "next", id, host: "kit.example.com", zone: "example.com" }),
-      startedAt: Date.now(),
-    });
+    const { env } = instance as unknown as { env: V3Env };
+    Object.assign(instance, { env: { ...env, CF_VERSION_METADATA: { id } }, connectOnce: undefined });
   });
 
 it("reports the map, the files, the alarm and the live public pages of the version that runs", async () => {
@@ -154,43 +157,58 @@ it("sees that due work has no alarm", async () => {
   expect(await check()).toMatchObject({ alarm: false });
 });
 
-it("counts a machine that connected to this version and left for its own update, but not one of an older version", async () => {
+it("counts a machine that this version heard and that left for its own update, also after a sleep", async () => {
   const { stub, check, seed } = kitshn();
   await seed();
-  const connect = () =>
-    runInDurableObject(stub, (_, state) => {
+  /** A machine that is past its challenge, reports its status and leaves. */
+  const visit = async () => {
+    const socket = await runInDurableObject(stub, (_, state) => {
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
       state.acceptWebSocket(server, [DAEMON_TAG, placeTag("m0" as never)]);
-      server.serializeAttachment({
-        placeId: "m0",
-        phase: "v3",
-        plugins: [],
-        version: "dev",
-        lastSeen: Date.now(),
-      });
+      server.serializeAttachment({ placeId: "m0", phase: "v3", plugins: [], version: "dev" });
       client.accept();
+      client.send(JSON.stringify({ type: "status", version: "dev", os: "linux x64", plugins: [] }));
       return client;
     });
-  const leave = async (socket: WebSocket) => {
+    await vi.waitFor(async () =>
+      expect(
+        await runInDurableObject(stub, (_, state) => state.getWebSockets()[0]?.deserializeAttachment()),
+      ).toHaveProperty("lastSeen"),
+    );
+    expect(await check()).toMatchObject({ connected: 1, reached: 1 });
     await runInDurableObject(stub, () => socket.close(1000));
     await vi.waitFor(async () => expect(await check()).toMatchObject({ connected: 0 }));
   };
-  const first = await connect();
-  expect(await check()).toMatchObject({ connected: 1, reached: 1 });
-  await leave(first);
-  expect(await check()).toMatchObject({ connected: 0, reached: 1 });
+  await visit();
+  await evictDurableObject(stub);
+  expect(await check()).toMatchObject({ kernel: version, connected: 0, reached: 1 });
 
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  // The next version has not heard it yet.
   await update(stub, "next");
   expect(await check()).toMatchObject({ kernel: "next", connected: 0, reached: 0 });
-  await leave(await connect());
-  expect(await check()).toMatchObject({ connected: 0, reached: 1 });
+  await visit();
+  expect(await check()).toMatchObject({ kernel: "next", connected: 0, reached: 1 });
+});
+
+it("raises NEEDS_READER with a start that writes a newer schema", async () => {
+  // An older Worker refuses a schema that it does not know. The installer reads NEEDS_READER to say so in advance.
+  const { stub, check } = kitshn();
+  const stored = () =>
+    runInDurableObject(stub, (_, { storage }) => Number(getMeta(storage.sql, V3_VERSION_KEY)));
+  await runInDurableObject(stub, (_, { storage }) => {
+    putMeta(storage.sql, V3_VERSION_KEY, String(V3_BASE_SCHEMA_VERSION));
+  });
+  await evictDurableObject(stub);
+  expect(await check()).toMatchObject({ map: true });
+  expect(await stored()).toBeLessThanOrEqual(NEEDS_READER);
 });
 
 it("names no page while an owner has stopped all pages", async () => {
   const { check, seed } = kitshn();
   await seed();
   const bucket = settings.BUCKET!;
-  await replaceControl(bucket, null, { owners: [], ownersId: "o", signedOutAt: 0, stopped: true });
+  // The kernel of another test can have written it already.
+  const stop = { owners: [], ownersId: "o", signedOutAt: 0, stopped: true };
+  expect(await replaceControl(bucket, await control(bucket), stop)).not.toBeNull();
   expect((await check()).pages).toEqual([]);
 });
