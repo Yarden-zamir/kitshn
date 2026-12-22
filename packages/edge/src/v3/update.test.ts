@@ -91,9 +91,8 @@ class Cloudflare {
   /** Seconds until the edge serves a new version, and what the list of deployments names. */
   lag = 0;
   listed = (): string[] => this.deployed;
-  /** The version that each of the two lists of secrets describes. */
+  /** The version that the settings describe. */
   settingsOf: "running" | "last" = "running";
-  secretsOf: "running" | "last" = "running";
   /** `undefined` lets the call through. */
   intercept: (method: string, path: string, cloud: Cloudflare) => unknown = () => undefined;
 
@@ -145,12 +144,8 @@ class Cloudflare {
       case `GET ${SCRIPT}/settings`:
         if (this.routes[`GET ${SCRIPT}/settings`] !== migratedRoutes[`GET ${SCRIPT}/settings`]) break;
         return ok({ bindings: this.described(this.settingsOf).map(hide) });
-      case `GET ${SCRIPT}/secrets`:
-        return ok(
-          this.described(this.secretsOf)
-            .filter(({ type }) => type === "secret_text")
-            .map(hide),
-        );
+      case `GET ${SCRIPT}/versions`:
+        return ok({ items: [...this.versions.keys()].reverse().map((id) => ({ id })) });
       case `GET ${SCRIPT}/deployments`: {
         const listed = this.listed();
         return ok({
@@ -171,6 +166,10 @@ class Cloudflare {
       case `PUT ${SCRIPT}/secrets`:
         // As Cloudflare does it after a way back, until the next upload.
         return { success: false, errors: [{ code: 10215, message: "the latest version is not deployed" }] };
+    }
+    if (method === "GET" && bare!.startsWith(SCRIPT + "/versions/")) {
+      const id = bare!.slice((SCRIPT + "/versions/").length);
+      return ok({ id, resources: { bindings: this.bindings(id).map(hide) } });
     }
     const route = this.routes[`${method} ${path}`] ?? this.routes[`${method} ${bare}`];
     if (route !== undefined) return route;
@@ -220,6 +219,7 @@ for arg do
   set -- "$@" "$arg"
 done
 echo "$limit $url" >>"$CLOCK.limits"
+echo "$*" >>"$CLOCK.args"
 [ -n "$visit" ] || exec ${path("curl")} -q "$@"
 out=$(${path("curl")} -q "$@")
 code=$?
@@ -244,13 +244,21 @@ interface Run {
   readonly jq?: (real: string) => string;
   /** Runs it in a terminal, which joins both outputs. */
   readonly terminal?: boolean;
+  /** Runs it with the shell functions of install.ps1, the entry for Windows. */
+  readonly windows?: boolean;
 }
+const windowsEntry = readFileSync(join(import.meta.dirname, "../../public/install.ps1"), "utf8");
+const windowsFunction = (name: string) =>
+  new RegExp(`^${name}\\(\\) \\{\\n[^]*?\\n\\}$`, "m").exec(windowsEntry)![0];
 /** `script` gives a command a terminal. Its options differ between macOS and Linux. */
 const terminalOf = (command: string) =>
   process.platform === "darwin"
     ? ["script", "-q", "/dev/null", "sh", "-c", command]
     : ["script", "-qec", command, "/dev/null"];
-async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal = false }: Run = {}) {
+async function update(
+  cloud: Cloudflare,
+  { env = {}, needs = "19", jq, terminal = false, windows = false }: Run = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-update-"));
   const clock = join(dir, "clock");
   let end: number | null = null;
@@ -271,7 +279,11 @@ async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal 
   try {
     writeFileSync(clock, "1000000");
     const program = (name: string, text: string) => writeFileSync(join(dir, name), text, { mode: 0o755 });
-    program("curl", CURL);
+    program(windows ? "curl.exe" : "curl", CURL);
+    if (windows) {
+      program("jq.exe", `#!/bin/sh\nexec ${path("jq")} "$@"\n`);
+      program("start.sh", `${windowsFunction("curl")}\n${windowsFunction("jq")}\n. "$INSTALLER"\n`);
+    }
     program("sleep", `#!/bin/sh\necho $(($(cat "$CLOCK") + $1)) >"$CLOCK.$$"\nmv "$CLOCK.$$" "$CLOCK"\n`);
     program("date", `#!/bin/sh\ncat "$CLOCK"\n`);
     if (jq) program("jq", `#!/bin/sh\n${jq(path("jq"))}\n`);
@@ -287,9 +299,15 @@ async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal 
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     if (needs !== null) writeFileSync(join(bundle, "needs-reader"), needs + "\n");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
-    const [command, ...args] = terminal ? terminalOf(`sh '${installer}'`) : ["sh", installer];
+    const [command, ...args] = windows
+      ? ["bash", "start.sh"]
+      : terminal
+        ? terminalOf(`sh '${installer}'`)
+        : ["sh", installer];
     const child = spawn(command!, args, {
+      cwd: dir,
       env: {
+        INSTALLER: installer,
         PATH: `${dir}:${process.env["PATH"] ?? ""}`,
         CLOCK: clock,
         PORT: String((server.address() as AddressInfo).port),
@@ -323,7 +341,8 @@ async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal 
       expect(Number(limit), url).toBeGreaterThan(0);
       expect(Number(limit), url).toBeLessThanOrEqual(300);
     }
-    return { status, out, err, limits, waited: cloud.now() - 1000000 };
+    const curls = readFileSync(clock + ".args", "utf8");
+    return { status, out, err, limits, curls, waited: cloud.now() - 1000000 };
   } finally {
     end = cloud.now();
     server.close();
@@ -634,16 +653,11 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
 });
 
 describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
-  // Which version the two lists describe after a way back is not documented.
-  it.each<[string, string, Partial<Cloudflare>]>([
-    ["running", "running", {}],
-    ["running", "last", { secretsOf: "last" }],
-    ["last", "running", { settingsOf: "last" }],
-    ["last", "last", { settingsOf: "last", secretsOf: "last" }],
-  ])(
-    "holds the changed secrets, and the next one after a way back brings them again (settings of the %s, secrets of the %s version)",
-    async (_, __, lists) => {
-      const cloud = cloudflare({ fresh: () => ({ files: false }), ...lists });
+  // Which version the settings describe after a way back is not documented.
+  it.each(["running", "last"] as const)(
+    "holds the changed secrets, and the next one after a way back brings them again (settings of the %s version)",
+    async (settingsOf) => {
+      const cloud = cloudflare({ fresh: () => ({ files: false }), settingsOf });
       const before = cloud.secrets();
       const { status, out } = await update(cloud, {
         env: { KITSHN_SET_TOKEN: "1", KITSHN_GITHUB_WEBHOOK_SECRET: "hook", KITSHN_V3_RECONCILE: "0" },
@@ -671,28 +685,24 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       const next = await update(cloud);
       expect(next.status, next.err).toBe(0);
       expect(cloud.secrets()).toEqual({ ...before, ...changed });
-      // One list that names it is enough.
-      const keeps = next.out.includes("ok:      Worker secret GITHUB_WEBHOOK_SECRET");
-      expect(keeps).toBe(Object.keys(lists).length > 0);
+      expect(next.out).toContain("ok:      Worker secret GITHUB_WEBHOOK_SECRET");
     },
   );
 
-  it.each(["settings", "secrets"])(
-    "does not happen when the %s miss a secret that the other list names, so no second master key",
-    async (list) => {
+  it.each(["the settings miss", "the latest version misses"])(
+    "does not happen when only %s the master key, so no second one",
+    async (who) => {
       const cloud = cloudflare();
-      const whole = cloud.bindings(OLD);
-      cloud.intercept = (method, path) => {
-        if (method !== "GET" || path !== `${SCRIPT}/${list}`) return;
-        const some = whole.filter(({ name }) => name !== "KITSHN_STORES_KEY");
-        return ok(
-          list === "settings" ? { bindings: some } : some.filter(({ type }) => type === "secret_text"),
-        );
-      };
+      const some = cloud.bindings(OLD).filter(({ name }) => name !== "KITSHN_STORES_KEY");
+      const route = who === "the settings miss" ? "/settings" : `/versions/${OLD}`;
+      cloud.intercept = (method, path) =>
+        method === "GET" && path === SCRIPT + route
+          ? ok({ bindings: some, resources: { bindings: some } })
+          : undefined;
       const { status, err } = await update(cloud);
       expect(status).toBe(1);
       expect(err).toContain(
-        "Only one of Cloudflare's two lists of the secrets of the Worker names KITSHN_STORES_KEY",
+        "Only the settings or only the latest version of the Worker names the secret KITSHN_STORES_KEY",
       );
       expect(cloud.calls.filter((call) => /^(PUT|PATCH|DELETE)$/.test(call.method))).toEqual([]);
     },
@@ -775,9 +785,18 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     expect(good.out.search(shown)).toBeGreaterThan(good.out.indexOf("uploaded the Worker"));
     expect(good.out.match(anyKey)).toHaveLength(1);
 
-    const back = await update(cloudflare({ fresh: () => ({ files: false }) }), run);
-    expect(back.out).toMatch(shown);
+    const bad = cloudflare({ fresh: () => ({ files: false }) });
+    const back = await update(bad, run);
+    const key = shown.exec(back.out)?.[1];
+    expect(key).toBeDefined();
     expect(back.out).toContain("Keep the backup key above, because the next update brings it again.");
+    // The same command again keeps that key and shows no other one.
+    bad.fresh = () => ({});
+    bad.uploadedAt = null;
+    const again = await update(bad, run);
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).not.toMatch(anyKey);
+    expect(bad.secrets()["KITSHN_BACKUP_KEY"]).toBe(key);
 
     const lost = await update(answers(LOST, true), run);
     expect(lost.out).not.toMatch(anyKey);
@@ -981,6 +1000,18 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     ["stays when the new version answers", STAYS, loses(false, broken)],
     ["is not known when nothing answers", UNKNOWN, loses(false, { fresh: () => null })],
     [
+      "is not known when another version takes over before the list names the old one",
+      UNKNOWN,
+      ((cloud) => {
+        const late = (seconds: number) => cloud.backAt !== null && cloud.now() >= cloud.backAt + seconds;
+        const live = () => (late(5) ? OTHER : cloud.deployed[0]!);
+        return Object.assign(cloud, {
+          live,
+          listed: () => (late(20) ? [OLD] : cloud.after() < 0 ? [OLD] : [uuid(1)]),
+        });
+      })(loses(true, broken)),
+    ],
+    [
       "is not known when only the edge still has the old version",
       UNKNOWN,
       ((cloud) => Object.assign(cloud, { listed: () => (cloud.after() < 0 ? [OLD] : [uuid(1)]) }))(
@@ -992,6 +1023,16 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     expect(err).toContain("Cloudflare did not confirm the way back.");
     expect(lastLine(err)).toContain(line);
     expect(status).toBe(4);
+  });
+
+  it("works on Windows too, where no secret may be in the arguments of a program", async () => {
+    const cloud = cloudflare({ ...broken });
+    const { status, err, curls } = await update(cloud, { windows: true });
+    expect(lastLine(err)).toBe(`${BACK} It passes the same check.`);
+    expect(status).toBe(3);
+    expect(cloud.backs()).toHaveLength(1);
+    expect(curls).toContain("/deployments?force=true");
+    for (const secret of [TOKEN, KEY]) expect(curls).not.toContain(secret);
   });
 
   it("lists what is not part of a version", async () => {

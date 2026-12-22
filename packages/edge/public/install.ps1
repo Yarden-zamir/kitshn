@@ -49,7 +49,8 @@ unset CLOUDFLARE_API_TOKEN
 umask 077
 
 # Supply headers and multipart fields on stdin. This also avoids the Windows
-# command length limit when Cloudflare asks for a large bucket of assets.
+# command length limit when Cloudflare asks for a large bucket of assets. A body
+# comes from a file. The last --max-time counts, as in install.
 curl() {
     local -a args=()
     local config='' option value
@@ -66,7 +67,7 @@ curl() {
         esac
         shift
     done
-    printf '%s' "$config" | curl.exe -q -K - "${args[@]}"
+    printf '%s' "$config" | curl.exe -q -K - --max-time 60 "${args[@]}"
 }
 
 # Native jq writes CRLF unless given -b. Keep secrets out of its process arguments.

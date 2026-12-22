@@ -110,8 +110,11 @@ $(
 )"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-# Every request has an end. The last --max-time counts, so a call that moves a file sets 300.
-curl() { command curl --max-time 60 "$@"; }
+# Every request has an end. The last --max-time counts, so a call that moves a file sets 300. The entry for Windows
+# (install.ps1) brings its own curl, which also keeps secrets out of the arguments.
+if [ "$(command -v curl)" != curl ]; then
+  curl() { command curl --max-time 60 "$@"; }
+fi
 # Read only from the controlling terminal. Standard input may still contain the rest of this script.
 if [ "${1:-}" = --interactive ]; then
   set +x
@@ -322,17 +325,20 @@ worker_settings() {
 worker=$(worker_revision)
 settings=$(worker_settings "$worker")
 WORKER_PAGE="https://dash.cloudflare.com/$ACCOUNT/workers/services/view/$SCRIPT"
-# The secrets that the Worker holds. After a way back the two lists can describe different versions, and the next upload
-# keeps what either names. Only the master key has to be in both or in neither: a second one could not read what the
-# first one wrote.
+# The secrets that the next upload keeps: those of the version that was uploaded last. After a way back that is not the
+# version that runs. A second master key could not read what the first one wrote, so a run stops when only the settings
+# name one.
 secrets='[]'
 if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ]; then
-  names='[.[] | select(.type == "secret_text") | .name]'
-  secrets=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets") || exit 1
-  secrets=$(printf '%s' "$secrets" | jq -ce "$names") || die "cannot read the list of secrets of the Worker."
-  secrets=$(printf '%s' "$settings" | jq -ce --argjson listed "$secrets" ".bindings | $names"' |
-    select(any(. == "KITSHN_STORES_KEY") == any($listed[]; . == "KITSHN_STORES_KEY")) | . + $listed') ||
-    die "Only one of Cloudflare's two lists of the secrets of the Worker names KITSHN_STORES_KEY, so this run changes nothing. Run setup again in a minute. If this stays, compare them at $WORKER_PAGE/production/settings."
+  versions=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/versions") || exit 1
+  last=$(printf '%s' "$versions" | jq -re '.items[0].id | strings') || die "cannot read which version of the Worker is the latest."
+  last=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/versions/$last") || exit 1
+  secrets=$(printf '%s' "$last" | jq -ce '[.resources.bindings[] | select(.type == "secret_text") | .name]') ||
+    die "cannot read the secrets of the latest version of the Worker."
+  printf '%s' "$settings" | jq -e --argjson secrets "$secrets" '
+    [$secrets[], (.bindings[] | select(.type == "secret_text") | .name)] | map(select(. == "KITSHN_STORES_KEY")) |
+    length != 1' >/dev/null ||
+    die "Only the settings or only the latest version of the Worker names the secret KITSHN_STORES_KEY, so this run changes nothing. Run setup again in a minute. If this stays, compare them at $WORKER_PAGE/production/settings."
 fi
 has_secret() {
   case "$(printf '%s' "$secrets" | jq -c --arg n "$1" 'any(.[]; . == $n)')" in
@@ -553,10 +559,10 @@ go_back() {
     return 1
   fi
   # force: a secret that changed since then would stop it. immediate: an object may keep its old code for 5 minutes.
-  http_status=$(jq -nc --arg id "$BACK" '{strategy: "percentage", versions: [{version_id: $id, percentage: 100}],
-    annotations: {"workers/message": "kitshn went back"}, code_update_strategy: {mode: "immediate"}}' |
-    curl -sS -o "$WORK/back" -w '%{http_code}' -X POST "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments?force=true" \
-      -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data-binary @- 2>/dev/null) || http_status=""
+  jq -nc --arg id "$BACK" '{strategy: "percentage", versions: [{version_id: $id, percentage: 100}],
+    annotations: {"workers/message": "kitshn went back"}, code_update_strategy: {mode: "immediate"}}' >"$WORK/body"
+  http_status=$(curl -sS -o "$WORK/back" -w '%{http_code}' -X POST "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments?force=true" \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data-binary "@$WORK/body" 2>/dev/null) || http_status=""
   answer=$(said "$http_status" "$WORK/back")
   if [ "$answer" = no ]; then
     printf 'kitshn: Cloudflare refused the way back: %s\n' \
@@ -570,11 +576,12 @@ go_back() {
     back="It does not pass the check either: $WHY. Look at the logs of the Worker at $WORKER_PAGE/production/observability and at https://www.cloudflarestatus.com."
   fi
   [ -z "$STILL" ] || back="$back As before this update, $STILL."
-  # Without a clear answer BACK has to answer, and the list, which can lag, has to name it.
+  # Without a clear answer BACK has to answer while the list, which can lag, names it.
   known=1
   until ours || known=""; [ "$answer$known" = yes1 ] || [ "$SEEN $LISTED" = "$BACK $BACK" ]; do
-    if [ "$answer$known$SEEN" = "unclear1$BACK" ] && [ "$(date +%s)" -lt "$end" ]; then
+    if [ "$answer$known" = unclear1 ] && [ "$(date +%s)" -lt "$end" ]; then
       sleep 5
+      SEEN=""
       continue
     fi
     [ "$answer" = yes ] || printf 'kitshn: Cloudflare did not confirm the way back.\n' >&2

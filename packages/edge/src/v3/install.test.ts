@@ -15,6 +15,7 @@ import {
   freshMfa,
   existingApp,
   freshRoutes,
+  latestVersion,
   MIGRATED_SECRETS,
   migratedRoutes,
 } from "./install.fixture.ts";
@@ -194,7 +195,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
         { name: "OWNER_EMAILS", text: owners },
       ],
     }),
-    "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([]),
+    ...latestVersion([]),
     [apps]: { ...ok([]), result_info: { total_count: 51, per_page: 0 } },
     [apps + second]: migratedRoutes[apps],
     [policies]: firstPage,
@@ -579,9 +580,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       {
         ...freeRoutes,
         [scripts]: ok([worker]),
-        "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([
-          { name: "CLOUDFLARE_API_TOKEN", type: "secret_text" },
-        ]),
+        ...latestVersion(["CLOUDFLARE_API_TOKEN"]),
         [settings]: ok({
           bindings: [
             { type: "durable_object_namespace", class_name: "Kitshn" },

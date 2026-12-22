@@ -22,6 +22,15 @@ export const ok = (result: unknown) => ({
   ...(Array.isArray(result) ? { result_info: pageInfo(result.length) } : {}),
 });
 
+/** The version of the Worker that was uploaded last, with these secrets. The next upload keeps them. */
+export const latestVersion = (secrets: readonly string[]) => ({
+  "GET /accounts/acc/workers/scripts/kitshn/versions": ok({ items: [{ id: "latest" }, { id: "earlier" }] }),
+  "GET /accounts/acc/workers/scripts/kitshn/versions/latest": ok({
+    id: "latest",
+    resources: { bindings: secrets.map((name) => ({ type: "secret_text", name })) },
+  }),
+});
+
 /** The routes that both accounts answer the same. */
 export const commonRoutes = {
   "GET /user/tokens/verify": ok({ status: "active" }),
@@ -69,7 +78,6 @@ export const freshRoutes = {
   "GET /accounts/acc/r2/buckets": ok({ buckets: [] }),
   "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [] }),
   "GET /accounts/acc/workers/scripts": ok([]),
-  "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([]),
   "GET /accounts/acc/workers/domains": ok([]),
 };
 
@@ -126,9 +134,7 @@ export const migratedRoutes = {
   "GET /accounts/acc/r2/buckets": ok({ buckets: [{ name: "kitshn" }] }),
   "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [{ id: "kitshn deploys" }] }),
   "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v1" }]),
-  "GET /accounts/acc/workers/scripts/kitshn/secrets": ok(
-    MIGRATED_SECRETS.map((name) => ({ name, type: "secret_text" })),
-  ),
+  ...latestVersion(MIGRATED_SECRETS),
   "GET /accounts/acc/workers/domains": ok(
     [HOST, "pages.example.com", "files.example.com"].map((hostname) => ({ hostname, service: "kitshn" })),
   ),
