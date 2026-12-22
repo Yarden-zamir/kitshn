@@ -455,6 +455,10 @@ const startsDeliveries = (name: string, data: unknown) =>
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
+/** The release of the Worker that a tab socket last heard of (`tellTabs`). */
+interface TabAttachment {
+  readonly release: string;
+}
 
 /** The name of the sealed SSH CA in the `secrets` table. */
 const SSH_CA_SECRET = "ssh-ca";
@@ -723,12 +727,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
     void ctx.blockConcurrencyWhile(async () => {
       await Promise.resolve();
+      this.tellTabs();
       try {
         await this.scheduleAlarm(null);
       } catch (alarmError) {
         console.error("v3 alarm not armed on start", alarmError);
       }
     });
+  }
+
+  /**
+   * map/open-tab-version: tells each tab once per release that the Worker changed. A tab socket that hibernated stays
+   * connected through a deploy, so nothing else reaches the tab. The attachment keeps the last release a tab knows,
+   * so a wake reads no rows for this.
+   */
+  private tellTabs(): void {
+    const release = this.deployment()?.version;
+    if (!release) return;
+    for (const socket of this.ctx.getWebSockets(TAB_TAG)) {
+      try {
+        const known = socket.deserializeAttachment() as TabAttachment | null;
+        if (known?.release === release) continue;
+        socket.send(JSON.stringify({ type: "release.changed" } satisfies LiveEvent));
+        socket.serializeAttachment({ release } satisfies TabAttachment);
+      } catch {
+        // A socket that closes now: its tab connects again and checks then.
+      }
+    }
   }
 
   /** The event engine of this object. */
@@ -4445,6 +4470,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
+      const release = this.deployment()?.version;
+      if (release) server.serializeAttachment({ release } satisfies TabAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
     if (path === STATE_PATH || path === LAYOUT_PATH || checkIds) {
