@@ -45,7 +45,7 @@ const DURATION_OPTIONS: readonly SegmentedOption<Duration>[] = DURATION_ORDER.ma
   ariaLabel: DURATIONS[value].spoken,
 }));
 const VERSION_OPTIONS: readonly SegmentedOption<Duration>[] = [
-  { value: "once", label: "Only this version" },
+  { value: "once", label: "This version" },
   { value: "24h", label: "New versions for a day" },
 ];
 const TARGET_OPTIONS: readonly SegmentedOption<TargetScope>[] = [

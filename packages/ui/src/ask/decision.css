@@ -57,13 +57,16 @@
 }
 /* The caller's words, two lines at most. Details hold all of them. */
 .decision-why {
-  display: -webkit-box;
   margin: 0;
-  overflow: hidden;
   font-size: 0.95rem;
   font-style: italic;
   line-height: 1.35;
   color: var(--muted);
+}
+/* The clip sits one box deeper: a clipped grid item shrinks to nothing when the body is short. */
+.decision-why > bdi {
+  display: -webkit-box;
+  overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -263,6 +266,7 @@
 }
 .decision-counts .seg button {
   min-height: 36px;
+  padding-inline: 4px;
   font-size: 0.85rem;
 }
 .decision-gone {

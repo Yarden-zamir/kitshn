@@ -120,7 +120,7 @@ describe("ApprovalCard", () => {
     const onAnswer = renderCard(page);
     const strip = screen.getByRole("group", { name: "Approval counts" });
     expect([...strip.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Only this version",
+      "This version",
       "New versions for a day",
     ]);
     press("New versions for a day");

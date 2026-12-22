@@ -74,6 +74,7 @@ const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-l
 const ASKS = [
   "ask-deploy",
   "ask-prune",
+  "ask-page",
   "ask-secret",
   "ask-move-docs",
   "ask-first-deploy",
@@ -170,19 +171,28 @@ async function firstScreen(page: Page) {
         hiddenButtons: all(".decision-actions button")
           .filter((el) => !shows(el))
           .map(text),
-        hiddenLines: all(".must, .must li")
+        hiddenLines: all(".must > :first-child, .must li, .must pre")
           .filter((el) => {
             const box = el.getBoundingClientRect();
             return box.top < body.top - 1 || box.bottom > Math.min(body.bottom, innerHeight) + 1;
           })
           .map(text),
         approve: approve ? (approve.disabled ? "off" : "on") : "none",
+        cutReason: all(".decision-why, .decision-why > bdi").some(
+          (el) => el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight),
+        ),
         says: all(".decision-unread").some(shows),
       };
     });
-  const now = await look();
+  // Approve is off until the first measurement. Then it works or the screen says what to read. A decided one has none.
+  let now = await look();
+  for (let wait = 0; wait < 30 && now.approve === "off" && !now.says; wait += 1) {
+    await page.waitForTimeout(50);
+    now = await look();
+  }
   if (now.hiddenButtons.length > 0)
     throw new Error(`buttons off the first screen: ${now.hiddenButtons.join(", ")}`);
+  if (now.cutReason) throw new Error("the reason of the caller is cut away");
   if (now.hiddenLines.length === 0) return;
   if (now.approve === "on" || !now.says)
     throw new Error(`not on the first screen, and Approve does not wait: ${now.hiddenLines.join("; ")}`);
