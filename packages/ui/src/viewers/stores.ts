@@ -12,6 +12,7 @@ import {
   type JsonObject,
   type KeyMeta,
   type MemberId,
+  isRecord,
 } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
 import {
@@ -20,7 +21,7 @@ import {
   type EnvBindings,
   type EnvSchema,
 } from "@kitshn/edge/store-env";
-import { isRecord, readJson } from "../lib/kernel.ts";
+import { readJson } from "../lib/kernel.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { canRunPassive } from "../lib/passive.ts";
 

@@ -1,8 +1,9 @@
 // The metadata of each card's web address (`GET /api/cards/<cardId>/meta`): title, description, social image, favicon
 // and whether the site loads in a frame. One in-memory cache per source, read lazily by the tiles and the card panel.
+import { isRecord } from "@kitshn/core/client";
 import type { SiteMeta } from "@kitshn/edge/reads";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { getJson, isRecord } from "../lib/kernel.ts";
+import { getJson } from "../lib/kernel.ts";
 
 export type { SiteMeta };
 

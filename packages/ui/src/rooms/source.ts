@@ -7,6 +7,7 @@ import {
   type RouteResult,
   localConnection,
   type MachineConnection,
+  isRecord,
 } from "@kitshn/core/client";
 import type {
   BuiltinInput,
@@ -28,7 +29,7 @@ import type {
 import { contentType } from "@kitshn/core/media";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
+import { LAYOUT_SCOPE, decodeAsk, getJson, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";

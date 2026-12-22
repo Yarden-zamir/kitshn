@@ -9,9 +9,9 @@ import {
   type Graph,
   type MemberId,
   type SessionGrant,
+  isRecord,
 } from "@kitshn/core/client";
 import { lazy, Suspense, useState } from "react";
-import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData, PluginOpRefused } from "../lib/plugin-op.ts";
 import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";

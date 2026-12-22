@@ -2,6 +2,7 @@
 // what the Cloudflare analytics report for the account, polled at most every 15 minutes. Monitoring must not spend the
 // plan it watches: a request writes nothing. The alarm folds the counters into one compact `meta` row at most every
 // `USAGE_TICK_MS` (`usageTick` of do.ts), and a read merges the counters in memory without a write.
+import { isRecord } from "@kitshn/core";
 import {
   USAGE_QUOTAS,
   anomaliesToNotify,
@@ -327,12 +328,9 @@ const isTally = (value: unknown): value is Tally =>
   value.length === 4 &&
   value.every((n) => typeof n === "number" && Number.isFinite(n));
 const isTotals = (value: unknown): value is UsageTotals =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  Object.values(value).every((n) => typeof n === "number" && Number.isFinite(n));
+  isRecord(value) && Object.values(value).every((n) => typeof n === "number" && Number.isFinite(n));
 const tallies = (value: unknown): Record<string, Tally> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
+  isRecord(value)
     ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Tally] => isTally(entry[1])))
     : {};
 const mask = (value: unknown): SourceMask =>

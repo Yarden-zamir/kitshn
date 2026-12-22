@@ -1,5 +1,6 @@
 // The Recipe tab of an app card: the compiled recipe that the last production deploy stored (`deploy.recipe_read`),
 // with a diff against the one before it. The map reads this stored copy and never runs repo code.
+import { isRecord } from "@kitshn/core/client";
 import type { CardId, Graph } from "@kitshn/core/client";
 import type { EnvSpec, RecipeSnapshot } from "@kitshn/edge/store-env";
 import { useState, type ReactNode } from "react";
@@ -206,10 +207,7 @@ function Kv({ value }: { readonly value: Readonly<Record<string, unknown>> }) {
   );
 }
 
-const asRecord = (value: unknown): Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : { value };
+const asRecord = (value: unknown): Readonly<Record<string, unknown>> => (isRecord(value) ? value : { value });
 
 function Summary({
   app,

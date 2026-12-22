@@ -1,10 +1,9 @@
-import { resourceLogs } from "@kitshn/core/client";
+import { resourceLogs, isRecord } from "@kitshn/core/client";
 // The live logs of app cards over the Worker (K-1801 to K-1807). A Compose app opens a Session of
 // `compose.logs_live` on its machine, which starts with the last 100 lines. A Worker shows the last hour of
 // `cf-app.logs`, then reads the Cloudflare tail of `cf-app.logs_live` itself, so its events cost kitshn nothing.
 import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
 import { ALLOW, cardOpGate, worstGate, type Gate, type GateOptions } from "./impact.ts";
-import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpName, PluginOpResult } from "../lib/op.ts";
 import { callPluginOp } from "../lib/plugin-op.ts";
 import {

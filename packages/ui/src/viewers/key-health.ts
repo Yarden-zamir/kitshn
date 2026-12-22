@@ -7,9 +7,9 @@ import {
   type Card,
   type JsonObject,
   type KeyMeta,
+  isRecord,
 } from "@kitshn/core/client";
 import { capabilityConfig } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import { ago } from "../panels/history.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { HIDDEN_KEY_REF, type ActionSchedule } from "../rooms/actions.ts";

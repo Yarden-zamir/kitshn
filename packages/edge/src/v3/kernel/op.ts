@@ -127,6 +127,7 @@ import {
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
   PLACE_EDGE_ID,
+  isRecord,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -346,9 +347,6 @@ export interface PluginCaller {
   readonly name: string;
   readonly placeId: CardId;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Only addresses the existing Site actually serves can survive an update at the primary apex. */
 export function retainedSiteHosts(graph: Graph, cardId: CardId) {
