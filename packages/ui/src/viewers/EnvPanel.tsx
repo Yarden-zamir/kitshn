@@ -14,6 +14,8 @@ import {
   type ValueSpec,
 } from "@kitshn/edge/store-env";
 import { useEffect, useRef, useState } from "react";
+import { isLocked, type ReadCall } from "../lib/plugin-op.ts";
+import { Locked, messageOf, useLoad } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -60,19 +62,12 @@ const UNDO_MS = 7000;
 
 type Filter = "all" | "attention" | "secret" | "value";
 
-type Loaded =
-  | { readonly status: "loading" }
-  | { readonly status: "failed"; readonly message: string }
-  | { readonly status: "no-recipe" }
-  | {
-      readonly status: "ready";
-      readonly recipe: StoredRecipe;
-      readonly appKey: string;
-      readonly env: Readonly<Record<string, EnvSpec>>;
-      readonly check: AppEnvCheck;
-    };
-
-type Ready = Extract<Loaded, { status: "ready" }>;
+interface Ready {
+  readonly recipe: StoredRecipe;
+  readonly appKey: string;
+  readonly env: Readonly<Record<string, EnvSpec>>;
+  readonly check: AppEnvCheck;
+}
 
 export interface EnvPanelProps {
   readonly card: Card;
@@ -106,8 +101,34 @@ function reachingStores(graph: Graph, cardId: CardId, bindings: EnvBindings) {
 }
 
 export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, onSummary }: EnvPanelProps) {
-  const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
-  const [lists, setLists] = useState<ReadonlyMap<string, StoreList>>(new Map());
+  /** null: no production deploy stored a recipe for this card. */
+  const checked = useLoad<Ready | null>(async (call) => {
+    const recipe = await recipes.read({ cardId: card.id }, call);
+    const app = recipe === null ? null : appOfCard(recipe, card.id);
+    if (recipe === null || app === null) return null;
+    const check = await stores.check({ cardId: card.id }, undefined, call);
+    onSummary?.({ blocks: check.blocksDeploy.length, previews: previewOnly(check).length });
+    return { recipe, appKey: app.key, env: app.env, check };
+  });
+  const loaded = checked.state;
+  const readStores = async (call: ReadCall) => {
+    let locked: string | null = null;
+    const entries = await Promise.all(
+      storeCards(graph).map(async (each) => {
+        try {
+          return [each.id as string, await stores.list(each.id, call)] as const;
+        } catch (error) {
+          // A store that the viewer may not list shows no keys: its rows stay unchecked.
+          if (isLocked(error)) locked ??= messageOf(error);
+          return null;
+        }
+      }),
+    );
+    return { locked, lists: new Map(entries.filter((entry) => entry !== null)) };
+  };
+  const stored = useLoad(readStores, "", 0, (data) => data.locked);
+  const lists: ReadonlyMap<string, StoreList> =
+    stored.state.status === "ready" ? stored.state.data.lists : new Map();
   const [mode, setMode] = useState<EnvMode>("prod");
   const [filter, setFilter] = useState<Filter>("all");
   const [editing, setEditing] = useState<{ readonly key: string; readonly tab: "set" | "map" } | null>(null);
@@ -127,51 +148,33 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
     row?.focus({ preventScroll: true });
   }, [loaded.status]);
 
-  const reload = async () => {
-    try {
-      const recipe = await recipes.read({ cardId: card.id });
-      const app = recipe === null ? null : appOfCard(recipe, card.id);
-      if (recipe === null || app === null) {
-        setLoaded({ status: "no-recipe" });
-        return;
-      }
-      const check = await stores.check({ cardId: card.id });
-      setLoaded({ status: "ready", recipe, appKey: app.key, env: app.env, check });
-      onSummary?.({ blocks: check.blocksDeploy.length, previews: previewOnly(check).length });
-    } catch (error) {
-      setLoaded({ status: "failed", message: errorText(error) });
-    }
-  };
-  const reloadLists = async () => {
-    const entries = await Promise.all(
-      storeCards(graph).map(async (each) => {
-        try {
-          return [each.id as string, await stores.list(each.id)] as const;
-        } catch {
-          // A store that the viewer may not list shows no keys: its rows stay unchecked.
-          return null;
-        }
-      }),
-    );
-    setLists(new Map(entries.filter((entry) => entry !== null)));
-  };
-  useEffect(() => {
-    void reload();
-    void reloadLists();
-    return () => {
+  // The card panel is keyed by card; the graph changes after every save, and the save reloads itself.
+  useEffect(
+    () => () => {
       if (undoTimer.current !== null) clearTimeout(undoTimer.current);
-    };
-    // The card panel is keyed by card; the graph changes after every save, and the save reloads itself.
-  }, []);
+    },
+    [],
+  );
 
   if (loaded.status === "loading") return <p className="muted">Checking the env…</p>;
+  if (checked.locked)
+    return (
+      <Locked
+        what="the env of this app"
+        why={checked.why}
+        onUnlock={() => {
+          checked.unlock();
+          stored.unlock();
+        }}
+      />
+    );
   if (loaded.status === "failed")
     return (
       <p className="matrix-alert" role="alert">
         Could not check the env: {loaded.message}
       </p>
     );
-  if (loaded.status === "no-recipe")
+  if (loaded.data === null)
     return (
       <p className="env-empty">
         No stored recipe for this card yet. kitshn stores the compiled <code>kitshn.recipe.ts</code> on the
@@ -179,7 +182,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       </p>
     );
 
-  const ready: Ready = loaded;
+  const ready = loaded.data;
   const { check, env } = ready;
   const bindings = check.bindings;
   const reaching = reachingStores(graph, card.id, bindings);
@@ -192,7 +195,8 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
     } catch (error) {
       setNotice(errorText(error));
     }
-    await Promise.all([reload(), reloadLists()]);
+    checked.reload();
+    stored.reload();
   };
   const setBindings = (next: EnvBindings, undoText: string | null) =>
     change(async () => {
@@ -203,8 +207,8 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
         undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
       }
     });
-  const simulate = async (next: EnvBindings) =>
-    impactOf(check, await stores.check({ cardId: card.id, bindings: next }));
+  const simulate = async (next: EnvBindings, call?: ReadCall) =>
+    impactOf(check, await stores.check({ cardId: card.id, bindings: next }, undefined, call));
 
   const app = cardFace(card).title;
   const cardOf = (id: string) => graph.cards.get(id as CardId);
@@ -281,6 +285,9 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
 
   return (
     <div className="env" aria-label={`Env and stores of ${app}`}>
+      {stored.state.status === "ready" && stored.state.data.locked !== null && (
+        <Locked what="the keys of its stores" onUnlock={stored.unlock} why={stored.why} />
+      )}
       {mode === "prod" ? (
         <div
           className={cx("env-sum", problems.length > 0 ? "bad" : onlyPreviews.length > 0 ? "warn" : "ok")}
@@ -365,7 +372,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
                 icon
                 aria-label={`Detach ${cardReference(graph, id)}`}
                 onClick={() =>
-                  void simulate(detach(bindings, id)).then(
+                  void simulate(detach(bindings, id), { interactive: true }).then(
                     (impact) => setDetaching({ storeId: id, impact }),
                     (error: unknown) => setNotice(errorText(error)),
                   )

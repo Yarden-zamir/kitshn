@@ -71,10 +71,10 @@ describe("CardStats", () => {
     const stats = source();
     render(<CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} read="open" />);
     expect(await screen.findByText("CPU")).toBeTruthy();
-    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "6h", { passkey: false });
+    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "6h", { interactive: false });
     await userEvent.click(screen.getByRole("button", { name: "Last 24 hours" }));
     await screen.findByText("CPU");
-    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "24h", { passkey: false });
+    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "24h", { interactive: false });
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(stats.compose).toHaveBeenCalledTimes(3);
     expect(screen.getAllByRole("button", { name: /^Deploy succeeded at/ }).length).toBeGreaterThan(0);
@@ -111,7 +111,7 @@ describe("PlaceStats", () => {
     expect(await screen.findByText("CPU · 8 cores")).toBeTruthy();
     expect(screen.getByText("Memory · 16.0 GiB")).toBeTruthy();
     expect(screen.getByText("Disk · 512.0 GiB")).toBeTruthy();
-    expect(stats.place).toHaveBeenCalledWith("studio", "6h", { passkey: false });
+    expect(stats.place).toHaveBeenCalledWith("studio", "6h", { interactive: false });
   });
 });
 
@@ -145,8 +145,8 @@ describe("passive metrics", () => {
           name: "Load metrics",
         }),
       );
-    expect(stats.compose).toHaveBeenCalledWith("atuin", "6h", { passkey: true });
-    expect(stats.place).toHaveBeenCalledWith("studio", "6h", { passkey: true });
+    expect(stats.compose).toHaveBeenCalledWith("atuin", "6h", { interactive: true, passkey: true });
+    expect(stats.place).toHaveBeenCalledWith("studio", "6h", { interactive: true, passkey: true });
   });
 
   it("sends no stats request on open for an asks or passkey Wire, and reads on Load metrics", async () => {
@@ -162,7 +162,7 @@ describe("passive metrics", () => {
     expect(stats.compose).not.toHaveBeenCalled();
     expect(stats.place).not.toHaveBeenCalled();
     await userEvent.click(within(card).getByRole("button", { name: "Load metrics" }));
-    expect(stats.compose).toHaveBeenCalledWith("minecraft", "6h", { passkey: false });
+    expect(stats.compose).toHaveBeenCalledWith("minecraft", "6h", { interactive: true, passkey: false });
     expect(stats.place).not.toHaveBeenCalled();
   });
 

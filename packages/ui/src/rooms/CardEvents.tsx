@@ -6,7 +6,7 @@ import type { Card, DeliveryView, Graph, MemberId, SubscriptionView } from "@kit
 import { useState } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
-import { messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -38,16 +38,25 @@ const SHOWN_DELIVERIES = 20;
 /** Events: nothing for a card that no subscription the viewer sees is about. */
 export function CardEvents(props: CardEventsProps) {
   const { card, graph, viewer, source, refreshKey } = props;
-  const loaded = useLoad(() => source.list(), `${card.id} ${refreshKey}`);
+  const loaded = useLoad(
+    (call) => source.list(call),
+    `${card.id} ${refreshKey}`,
+    0,
+    (data) => (data.locked ? (data.refusal ?? "") : null),
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   /** The subscription whose Delete waits for its confirm. */
   const [deleting, setDeleting] = useState<SubscriptionView | null>(null);
   if (loaded.state.status === "loading") return null;
+  if (loaded.locked)
+    return <Locked what="the events of this card" onUnlock={loaded.unlock} why={loaded.why} />;
   if (loaded.state.status === "failed")
     return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
-  const { subscriptions, deliveries } = cardEvents(graph, card, loaded.state.data);
+  const { subscriptions, deliveries, locked } = cardEvents(graph, card, loaded.state.data);
   // The last Delete leaves a short notice, so the section does not vanish under the pointer with no word.
+  if (subscriptions.length === 0 && locked)
+    return <Locked what="the events of this card" onUnlock={loaded.unlock} why={loaded.why} />;
   if (subscriptions.length === 0)
     return notice === null ? null : (
       <section className="card-ops card-events" aria-label="Events">
@@ -75,6 +84,7 @@ export function CardEvents(props: CardEventsProps) {
   return (
     <section className="card-ops card-events" aria-label="Events">
       <div className="label">Events</div>
+      {locked && <Locked what="the other events of this card" onUnlock={loaded.unlock} why={loaded.why} />}
       <ul className="ops-list" aria-label="Subscriptions">
         {subscriptions.map((subscription) => (
           <SubscriptionRow

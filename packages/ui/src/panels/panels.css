@@ -94,6 +94,14 @@
 .panel-note p {
   margin: 0;
 }
+.panel-locked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.panel-locked-why {
+  flex-basis: 100%;
+}
 
 /* --- Big Red Button ----------------------------------------------------------------------------------------- */
 .pause-banner {

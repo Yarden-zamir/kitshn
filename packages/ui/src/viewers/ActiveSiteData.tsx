@@ -3,6 +3,7 @@
 // queued hook calls, with Replay.
 import type { Card } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
+import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -246,11 +247,11 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = () => {
+  const load = (call?: ReadCall) => {
     setBusy(true);
     setProblem(null);
     sites
-      .kvGet(card.id, STATE_KEY)
+      .kvGet(card.id, STATE_KEY, call)
       .then(
         (value) => {
           setEntry(value);
@@ -261,7 +262,7 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
       .finally(() => setBusy(false));
   };
   useEffect(() => {
-    if (gates.view.kind === "allow") load();
+    if (gates.view.kind === "allow") load(BACKGROUND);
   }, []);
   const store = () => {
     let value: Json;
@@ -294,7 +295,7 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
         <span className="label">Shared state</span>
         {entry !== null && <span className="tag plain">v{entry.version}</span>}
         <span className="grow" />
-        <Button size="sm" disabled={busy} onClick={load}>
+        <Button size="sm" disabled={busy} onClick={() => load()}>
           {entry === null ? "Load" : "Reload"}
         </Button>
       </div>
@@ -361,7 +362,7 @@ function RowsBrowser({
   const current = collections.includes(collection) ? collection : collections[0]!;
   const reqId = useRef(0);
 
-  const load = (name: string, more: boolean) => {
+  const load = (name: string, more: boolean, call?: ReadCall) => {
     const filters = whereOf(filter);
     if ("problem" in filters) return setProblem(filters.problem);
     const { where } = filters;
@@ -369,11 +370,15 @@ function RowsBrowser({
     const seq = ++reqId.current;
     const cursor = more && page?.cursor != null ? page.cursor : undefined;
     sites
-      .rows(card.id, {
-        collection: name,
-        ...(Object.keys(where).length === 0 ? {} : { where }),
-        ...(cursor === undefined ? {} : { cursor }),
-      })
+      .rows(
+        card.id,
+        {
+          collection: name,
+          ...(Object.keys(where).length === 0 ? {} : { where }),
+          ...(cursor === undefined ? {} : { cursor }),
+        },
+        call,
+      )
       .then(
         (next) => {
           if (reqId.current !== seq) return;
@@ -385,7 +390,7 @@ function RowsBrowser({
       );
   };
   useEffect(() => {
-    if (gates.view.kind === "allow") load(current, false);
+    if (gates.view.kind === "allow") load(current, false, BACKGROUND);
   }, [current]);
 
   const remove = (id: string, ifVersion: string | number) =>
@@ -719,10 +724,10 @@ export function ActiveSiteDeliveries({
 }) {
   const [list, setList] = useState<readonly HookDelivery[] | { readonly problem: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const load = () =>
-    sites.deliveries(card.id).then(setList, (error: unknown) => setList({ problem: message(error) }));
+  const load = (call?: ReadCall) =>
+    sites.deliveries(card.id, call).then(setList, (error: unknown) => setList({ problem: message(error) }));
   useEffect(() => {
-    if (gates.control.kind === "allow") void load();
+    if (gates.control.kind === "allow") void load(BACKGROUND);
   }, []);
   const replay = (delivery: HookDelivery) => {
     setBusy(delivery.id);

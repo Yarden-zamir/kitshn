@@ -383,6 +383,7 @@ import {
   noteMachineOffline,
   parityRoute,
   removePushDevice,
+  signOutAll,
   takeOfflineDue,
   type PushDeviceTarget,
 } from "./parity.ts";
@@ -417,6 +418,7 @@ import {
   USAGE_PATH,
   error,
   isParityPath,
+  isSignOutPath,
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
@@ -550,7 +552,7 @@ function topRoomRefusal(
     : error(
         403,
         "passkey",
-        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
+        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}.`,
       );
 }
 
@@ -4049,7 +4051,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
+    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4360,6 +4362,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (refused !== null) return refused;
       return this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
     }
+    if (isSignOutPath(path) && request.method === "POST")
+      return (
+        topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
+        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+          this.pushGrants();
+          invalidate(this.ctx, this.identityRuntime());
+        })
+      );
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -4520,17 +4530,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        signedOut: () => {
-          this.pushGrants();
-          invalidate(this.ctx, this.identityRuntime());
-        },
         checkSiteFiles: this.checkSiteFiles,
         sql,
         graph,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        cloudflare: this.cloudflare()?.client ?? null,
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
       });
     return error(404, "not-found", "No such kernel route.");

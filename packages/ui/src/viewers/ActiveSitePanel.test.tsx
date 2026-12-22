@@ -157,7 +157,7 @@ describe("ActiveSitePanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "signups" }));
     await userEvent.type(screen.getByLabelText("Filter"), "day=1");
     await userEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(rows).toHaveBeenLastCalledWith(SITE, { collection: "signups", where: { day: 1 } });
+    expect(rows).toHaveBeenLastCalledWith(SITE, { collection: "signups", where: { day: 1 } }, undefined);
     await waitFor(() =>
       expect(
         within(screen.getByRole("list", { name: "Rows of signups" })).getAllByRole("listitem"),
@@ -261,7 +261,11 @@ describe("ActiveSitePanel", () => {
     await userEvent.type(filter, "zip=01234");
     await userEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
-      expect(rowsSpy).toHaveBeenLastCalledWith(SITE, { collection: "guestbook", where: { zip: "01234" } }),
+      expect(rowsSpy).toHaveBeenLastCalledWith(
+        SITE,
+        { collection: "guestbook", where: { zip: "01234" } },
+        undefined,
+      ),
     );
   });
 });

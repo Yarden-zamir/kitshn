@@ -1,8 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { SiteRecovery } from "./SiteRecovery.tsx";
-import { OpTransportError } from "../lib/op.ts";
-import type { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import type { callPluginOp } from "../lib/plugin-op.ts";
 import type { DropOps } from "./drop/types.ts";
 
 it("refreshes an unlocked deployment after an action and relocks on proof expiry without a prompt", async () => {
@@ -17,9 +16,9 @@ it("refreshes an unlocked deployment after an action and relocks on proof expiry
     routedAt: null,
   };
   let expired = false;
-  const plugin = vi.fn<typeof callPluginOpWithPasskey>(async (name, input, _bytes, opts) => {
+  const plugin = vi.fn<typeof callPluginOp>(async (name, input, _bytes, opts) => {
     if (name === "release.activate") return { ok: true, data: { state: "routing" } };
-    if (opts?.passkey && expired) throw new OpTransportError(401, "Expired");
+    if (opts?.passkey && expired) return { ok: false, error: { code: "passkey", message: "Expired" } };
     return { ok: true, data: [opts?.passkey || (input as { requestId?: string }).requestId ? row : locked] };
   });
   const view = (liveTick: number) => (
@@ -35,16 +34,16 @@ it("refreshes an unlocked deployment after an action and relocks on proof expiry
   fireEvent.click(await screen.findByText("Check with passkey"));
   fireEvent.click(await screen.findByText("Check routing"));
   await screen.findByText("Routing unconfirmed.");
-  await waitFor(() => expect(plugin.mock.calls.filter((call) => call[3]?.silent)).toHaveLength(2));
+  await waitFor(() => expect(plugin.mock.calls.filter((call) => call[3]?.passkey)).toHaveLength(2));
   expect(screen.queryByText("Check with passkey")).toBeNull();
   expired = true;
   rerender(view(1));
   expect(await screen.findByText("Check with passkey")).toBeTruthy();
-  expect(plugin.mock.calls.at(-2)?.[3]).toEqual({ passkey: true, interactive: false, silent: true });
+  expect(plugin.mock.calls.at(-2)?.[3]).toEqual({ passkey: true, interactive: false });
 });
 
 it("offers the original folder directly before staging", async () => {
-  const plugin = vi.fn<typeof callPluginOpWithPasskey>().mockResolvedValue({
+  const plugin = vi.fn<typeof callPluginOp>().mockResolvedValue({
     ok: true,
     data: [
       {
@@ -77,7 +76,7 @@ it.each(["complete", "partial", "changed", "confirmed"])(
       total: 1,
       routedAt: null,
     };
-    const plugin = vi.fn<typeof callPluginOpWithPasskey>(async (name, input) => {
+    const plugin = vi.fn<typeof callPluginOp>(async (name, input) => {
       if (name === "release.inspect") {
         const current = {
           ...row,
