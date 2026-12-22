@@ -241,3 +241,93 @@ describe("the page of a request", () => {
     `);
   });
 });
+
+/** Each row of the table in https://github.com/Yarden-zamir/kitshn/issues/782, with what its page must say first. */
+const ROWS: readonly (readonly [name: string, input: object, says: readonly string[]])[] = [
+  [
+    "actions.configure",
+    { actions: { sync: { title: "Sync", level: "use", run: ["bin/sync", "--all"], service: "web" } } },
+    ["Action sync runs in the service web. Whoever may use the app can start it. Command: bin/sync --all"],
+  ],
+  [
+    "service.apply",
+    { command: ["node", "a b.js"], hostnames: ["a.example.com"], env: { TOKEN: "s3cret" } },
+    ['Command: node "a b.js"', "Address: a.example.com", "Variables (values hidden): TOKEN"],
+  ],
+  [
+    "service.publish",
+    { command: ["node", "server.js"], hostnames: ["a.example.com"], key: "k" },
+    ["Command: node server.js", "Address: a.example.com"],
+  ],
+  [
+    "github.link_repo",
+    { repo: "example/shop", previewTrust: "strict", trustedActors: ["dana"] },
+    [
+      "Workflows of this repository can deploy the app: example/shop",
+      "Previews deploy without a question for: only the owner of the repository and the accounts below",
+      "Accounts that may deploy previews without a question: dana",
+    ],
+  ],
+  ["secrets.read", { key: "API_TOKEN" }, ["Reads the secret: API_TOKEN"]],
+  ["values.read", { key: "REGION" }, ["Reads the value: REGION"]],
+  ["secrets.inject", { keys: null }, ["Reads every secret and every value of the app."]],
+  ["secrets.inject", { keys: ["A", "B"] }, ["Reads the secrets and values: A, B"]],
+  [
+    "ports.set",
+    { hostname: "mc.example.com", port: 25565, protocol: "udp", srv: null, backup: null },
+    ["Port: 25565 over UDP", "Address: mc.example.com"],
+  ],
+  ["ports.open_door", { ip: "203.0.113.24" }, ["Opens the port for the IP address: 203.0.113.24"]],
+  [
+    "localhost.share",
+    { port: 5173, hostname: "try.example.com" },
+    ["Port of the machine: 5173", "Address: try.example.com"],
+  ],
+  [
+    "proxy.configure",
+    {
+      proxy: {
+        baseUrl: "https://api.example.com",
+        rules: [{ methods: ["GET"], path: "/v1/*" }],
+        auth: { header: "Authorization", key: "API_TOKEN", prefix: "Bearer " },
+      },
+    },
+    [
+      "Calls: https://api.example.com",
+      'Allows: GET "/v1/*"',
+      'Each call sends the key API_TOKEN of app in the header Authorization after "Bearer "',
+    ],
+  ],
+  [
+    "proxy.issue_token",
+    { name: "checker", rules: [{ methods: ["GET"], path: "/v1/*" }] },
+    ['Whoever holds the token can call: GET "/v1/*"', "The token works for: 30 days"],
+  ],
+  ["compose.remove", { volumes: true }, ["Deletes the volumes."]],
+  ["compose.remove", { volumes: false }, ["Keeps the volumes."]],
+  ["site.rollback", {}, ["Starts the release of: 21 Dec 2026, 10:00:00 UTC (20261221100000-abc1234)"]],
+  [
+    "backup.restore",
+    { runId: "run-1", paths: ["data"] },
+    ["Backup of: 21 Dec 2026, 10:00:00 UTC (run-1)", "Replaces what is there now at: data"],
+  ],
+  ["files.delete", { path: "a/b.txt" }, ["Deletes the file: a/b.txt"]],
+  ["files.delete", { path: null }, ["Deletes every file of the app."]],
+  [
+    "github.mint_token",
+    { permission: "write" },
+    ["Whoever asks can read and change the code of the repository for an hour."],
+  ],
+  [
+    "github.dispatch",
+    { workflow: "release.yml", inputs: { version: "2" } },
+    ["Workflow: release.yml", "Branch or tag: the default branch", "Input version: 2"],
+  ],
+];
+it.each(ROWS)("says on the first screen what %s does (%j)", (name, input, says) => {
+  const { shows, ask } = all[name]!;
+  const lines = inputLines({ shows: shows!, ask }, { cardId: "app", ...input }, NAMES, false);
+  const first = lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
+  expect(first).toEqual(expect.arrayContaining([...says]));
+  expect(JSON.stringify(lines)).not.toContain("s3cret");
+});
