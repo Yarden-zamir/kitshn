@@ -9,7 +9,7 @@
 //   `cpu.max` and `memory.max`, and `cgroup_parent` on every service.
 // Elsewhere (macOS, Windows, or a daemon that may not write the cgroup), each preview gets an even share of the cap
 // in `deploy.resources.limits` (`compose-divided`), and the deploy and `compose.stats` say so.
-import type { CardId, PreviewLimitMode, PreviewLimitsView } from "@kitshn/core/client";
+import { type CardId, type PreviewLimitMode, type PreviewLimitsView, isRecord } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -166,9 +166,6 @@ export async function releasePreviewGroup(
     }
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * The Compose settings with the plan on every service: `cgroup_parent` in a cgroup mode, or the share of the preview

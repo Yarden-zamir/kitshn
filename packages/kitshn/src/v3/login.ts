@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { findCloudflared } from "./cloudflared.ts";
+import { isRecord } from "./common.ts";
 
 /** The Access tokens of one kitshn. `sessions` and `passkey` are null until a login reaches those apps. */
 export interface LoginTokens {
@@ -29,9 +30,6 @@ export interface LoginStore {
 
 /** The header that carries an Access token of a person (what `cloudflared access curl` sends). */
 export const ACCESS_TOKEN_HEADER = "cf-access-token";
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The claims of a JWT, unverified: Access verifies the token; the CLI only reads its end and its email. */
 export function jwtClaims(token: string): { readonly exp: number | null; readonly email: string | null } {

@@ -33,7 +33,8 @@ export function slug(title: string): string {
   return words.join("-").slice(0, 63).replace(/-+$/, "") || "app";
 }
 
-const escapeHtml = (text: string) =>
+/** Text for HTML that kitshn writes itself: element content and double-quoted attributes. */
+export const escapeHtml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 /** Inline markdown of already escaped text: code, bold, italic and links with an http(s) target. */

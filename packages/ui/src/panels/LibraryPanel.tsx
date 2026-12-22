@@ -8,7 +8,7 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
-import { formatBytes } from "../viewers/FileViewer.tsx";
+import { formatBytes } from "../lib/format.ts";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
 import type { LibraryItem, PanelsSource } from "./source.ts";
 
