@@ -3,9 +3,11 @@
 import {
   LEVELS,
   cardTarget,
+  duplicateNames,
   roomTarget,
   normalizeWireRequirements,
   parseWireRequirements,
+  wireLimit,
   type WireId,
   type WireRequirement,
   canUsePasskey,
@@ -27,7 +29,7 @@ import {
   type IdentityEdit,
   type IdentitySharing,
 } from "./identity-sharing.ts";
-import { duplicateNames, nameOf, titleOf, lifetime } from "./sharing.ts";
+import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -389,6 +391,20 @@ export function WireEditor(props: WireEditorProps) {
     (!!identity && !!wire && !matchesSource(wire, source));
   const extended = identity?.extendedWrites && !!props.onReviewIdentity;
   const error = identity && extended ? requirementError(rows, identity) : null;
+  // Incomplete rows have an error of their own.
+  const limit =
+    identity && extended && !error
+      ? wireLimit(
+          {
+            ...target,
+            level,
+            ops: ops.length ? ops : null,
+            endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, now),
+            requirements: rows,
+          },
+          identity.trust.defaultAgeMs,
+        )
+      : null;
   const unsafe = stale || (!!identity && !extended);
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
@@ -682,7 +698,11 @@ export function WireEditor(props: WireEditorProps) {
                 <summary>
                   <Icon name="stack" /> Operations{" "}
                   <span>
-                    {ops.length ? ops.length + " selected" : "All " + level + " operations"}{" "}
+                    {ops.length
+                      ? ops.length + " selected"
+                      : limit
+                        ? "Limited by requirements"
+                        : "All " + level + " operations"}{" "}
                     <Icon name="down" />
                   </span>
                 </summary>
@@ -696,6 +716,7 @@ export function WireEditor(props: WireEditorProps) {
               rows={rows}
               change={setRows}
               error={error}
+              limit={limit}
               approvers={(selected, choose) => (
                 <MemberChoices
                   members={[...graph.members.values()]

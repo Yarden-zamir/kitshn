@@ -91,12 +91,15 @@ export function Requirements({
   change,
   approvers,
   error,
+  limit,
 }: {
   identity: IdentitySharing;
   rows: readonly WireRequirement[];
   change: (rows: readonly WireRequirement[]) => void;
   approvers: (id: MemberId | null, choose: (id: MemberId) => void) => ReactNode;
   error: string | null;
+  /** What the Wire allows with these rows, when that is less than its scope. */
+  limit: string | null;
 }) {
   const [adding, setAdding] = useState(false);
   const add = (row: WireRequirement) => {
@@ -280,6 +283,11 @@ export function Requirements({
       {error && (
         <p role="alert" className="share-warning">
           {error}
+        </p>
+      )}
+      {limit && (
+        <p role="status" className="share-warning">
+          {limit}
         </p>
       )}
       {rows.length > 0 && (

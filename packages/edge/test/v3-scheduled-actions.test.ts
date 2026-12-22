@@ -472,6 +472,10 @@ describe("scheduled Actions", () => {
 
     const at = now + 3 * HOUR;
     await runSchedules(at);
+    const usage = await (await send("/api/usage")).json();
+    expect(usage).toMatchObject({
+      operationUsage: { lastUsed: { "action.run": { kitshn: expect.any(String) } } },
+    });
     expect(jobStarts(box.messages)).toMatchObject([
       {
         spec: {

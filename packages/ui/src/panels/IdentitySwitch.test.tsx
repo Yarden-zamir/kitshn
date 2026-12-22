@@ -1,3 +1,4 @@
+import { COMBINED_LIMIT } from "@kitshn/core/client";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +29,7 @@ describe("IdentitySwitch", () => {
     const { set } = open(off);
     await userEvent.click(await button("Turn on…"));
     expect(screen.getByText(/can no longer go back to a release from before it/)).toBeTruthy();
+    expect(screen.getByText(COMBINED_LIMIT)).toBeTruthy();
     expect(set).not.toHaveBeenCalled();
     await userEvent.click(await button("Yes, turn on"));
     expect(await screen.findByText(/Turning on\./)).toBeTruthy();
