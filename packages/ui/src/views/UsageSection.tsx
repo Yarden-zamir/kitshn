@@ -53,26 +53,16 @@ export function UsageSection(props: {
     <section className="usage-card" aria-labelledby={headId}>
       <div className="usage-head">
         <h3 id={headId}>Cloudflare free plan</h3>
-        <Tag tone={measured ? "green" : "stone"}>
-          {measured ? "Cloudflare analytics" : "kitshn count only"}
-        </Tag>
+        {!measured && <Tag tone="stone">kitshn count only</Tag>}
         <span className="grow" />
         <span className="muted usage-day">
-          {usage.day} UTC
-          {usage.analytics.polledAt !== null && ` · polled ${timeOf(usage.analytics.polledAt)}`}
+          Today{usage.analytics.polledAt !== null && ` · checked at ${timeOf(usage.analytics.polledAt)}`}
         </span>
       </div>
       {note !== null && (
         <p className="usage-note" role="note">
           {note}
         </p>
-      )}
-      {usage.anomalies.length > 0 && (
-        <ul className="usage-anomalies" aria-label="Unusual usage">
-          {usage.anomalies.map((anomaly) => (
-            <AnomalyBanner key={anomaly.id} anomaly={anomaly} graph={graph} nav={nav} usage={usage} />
-          ))}
-        </ul>
       )}
       <ul className="usage-quotas" aria-label="Quotas">
         {usage.quotas.map((quota) => (
@@ -84,9 +74,6 @@ export function UsageSection(props: {
       )}
       <section className="usage-top" aria-label="Top causes today">
         <h4 className="label">What used the plan today</h4>
-        <span className="muted usage-source">
-          Local estimates, ranked by share of the busiest quota for each activity.
-        </span>
         {usage.causes?.length ? (
           <ol className="usage-top-rows">
             {usage.causes.map((row) => (
@@ -126,12 +113,14 @@ const isLowerBound = (quota: UsageQuotaView) => quota.source === "local" && quot
 
 function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
   const percent = quota.percent ?? 0;
+  // Storage above the free plan costs money and stops nothing, so it never turns coral.
+  const tier = !quota.daily && quota.tier > 80 ? 80 : quota.tier;
   const label = `${quota.label}${quota.daily ? " today" : ""}`;
   return (
-    <li className={cx("usage-quota", quota.tier >= 90 ? "critical" : quota.tier >= 80 ? "warning" : null)}>
+    <li className={cx("usage-quota", tier >= 90 ? "critical" : tier >= 80 ? "warning" : null)}>
       <div className="usage-quota-head">
         <span className="usage-quota-label">{quota.label}</span>
-        {quota.used !== null && <Tag tone={tierTone(quota.tier)}>{`${quota.percent ?? 0}%`}</Tag>}
+        {quota.used !== null && <Tag tone={tierTone(tier)}>{`${quota.percent ?? 0}%`}</Tag>}
       </div>
       <span className="mono usage-quota-num">
         {quota.used === null
@@ -154,36 +143,6 @@ function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
           />
         )}
       </div>
-    </li>
-  );
-}
-
-function AnomalyBanner(props: {
-  readonly anomaly: UsageAnomaly;
-  readonly usage: UsageSummary;
-  readonly graph: Graph;
-  readonly nav: EntityNav;
-}) {
-  const { anomaly, graph, nav, usage } = props;
-  const card = anomaly.culprit?.kind === "card" ? graph.cards.get(anomaly.culprit.id as CardId) : undefined;
-  const label = usage.quotas.find((quota) => quota.key === anomaly.metric)?.label ?? anomaly.metric;
-  return (
-    <li className="usage-anomaly">
-      <Tag tone="warning">{anomaly.kind === "spike" ? "Spike" : "Runaway"}</Tag>
-      <span className="usage-anomaly-what">
-        <strong>{label}</strong>
-        {anomaly.culprit !== null && (
-          <>
-            {" from "}
-            {card !== undefined ? (
-              <CardChip card={card} nav={nav} />
-            ) : (
-              <code className="mono">{anomaly.culprit.id}</code>
-            )}
-          </>
-        )}
-        <span className="usage-anomaly-reason">{anomaly.reason}</span>
-      </span>
     </li>
   );
 }

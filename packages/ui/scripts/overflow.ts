@@ -514,7 +514,7 @@ const CHECKS: readonly Check[] = [
   }),
   map("health", async (page) => {
     await page.getByRole("button", { name: /^Health/ }).click();
-    await page.getByRole("region", { name: "Integrations", exact: true }).waitFor();
+    await page.getByRole("region", { name: /^Can wait/ }).waitFor();
   }),
   ...["riffle", "trek-site"].map((card) =>
     map("releases-" + card, async (page) => {

@@ -220,6 +220,25 @@ describe("access grant with an address", () => {
     expect(r.text).toContain("Sign in with dana@example.com.");
   });
 
+  it("gives the Ask and the exact end when nobody approves in time", async () => {
+    const start = Date.now();
+    const late = {
+      get state() {
+        vi.spyOn(Date, "now").mockReturnValue(start + 120_000);
+        return "pending";
+      },
+    };
+    const r = await cli("menu dana@example.com --level view --until 3d --wait-for-approval 60 --json", [
+      ...reads,
+      asked,
+      ok(late),
+    ]);
+    const endsAt = new Date(Number(r.shares[0]?.["endsAt"])).toISOString();
+    expect(r.code).toBe(3);
+    expect(JSON.parse(r.text)).toMatchObject({ kind: "asked", askId: "ask-1", endsAt });
+    expect(r.error).toContain(`--until ${endsAt}`);
+  });
+
   it("says to run the same command again, with the exact end, when the reply is lost", async () => {
     const r = await cli("menu dana@example.com --level view --until 3d", [...reads, lost, noReceipt]);
     const endsAt = new Date(Number(r.shares[0]?.["endsAt"])).toISOString();

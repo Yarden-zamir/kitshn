@@ -112,14 +112,13 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                 dnsFailure(error, `Could not identify the Worker for ${hostname}.`);
               const { service } = domain;
               const holder = `Worker ${service} holds ${hostname}.`;
-              if (
-                !service.startsWith("kitshn-folder-") ||
-                reservedHosts.has(hostname.toLowerCase()) ||
-                !unclaimed(service) ||
-                !served()
-              )
-                throw new CfApiError(409, holder);
-              if (paused()) throw new CfApiError(409, holder, "resume");
+              const takeover =
+                service.startsWith("kitshn-folder-") &&
+                !reservedHosts.has(hostname.toLowerCase()) &&
+                unclaimed(service);
+              const held = { worker: service, takeover };
+              if (!takeover || !served()) throw new CfApiError(409, holder, "normal", held);
+              if (paused()) throw new CfApiError(409, holder, "resume", held);
               // Reserve the replacement before detaching. A lost DELETE response can mean DNS is already gone.
               try {
                 await call(() => api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`), false, 2);

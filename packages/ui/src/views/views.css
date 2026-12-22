@@ -6,22 +6,25 @@
   z-index: 40;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
 }
 .view-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 14px 18px 8px;
+  gap: 8px 12px;
+  min-height: 3.4rem;
+  padding: 8px 18px;
+  border-bottom: var(--bw) solid var(--border);
 }
 .view-head-icon {
   display: grid;
   place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
+  width: 2rem;
+  height: 2rem;
   flex: none;
   color: var(--accent-fg);
   background: var(--accent);
@@ -31,29 +34,21 @@
   rotate: -3deg;
 }
 .view-head-icon .icon {
-  width: 1.25rem;
-  height: 1.25rem;
-}
-.view-head-text {
-  min-width: 0;
+  width: 1.1rem;
+  height: 1.1rem;
 }
 .view-head h1 {
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 1.4rem;
   line-height: 1.1;
-}
-.view-head p {
-  margin: 2px 0 0;
-  font-size: 0.86rem;
-  font-weight: 600;
 }
 .view-toolbar {
   display: flex;
+  flex: 1 1 0;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 0 18px 10px;
-  border-bottom: var(--bw) solid var(--border);
 }
 .view-body {
   min-height: 0;
@@ -311,92 +306,17 @@
   overflow-wrap: anywhere;
 }
 
-/* Health: the areas, then their issues as cards. */
-.view-health {
-  display: grid;
-  gap: 16px;
-  padding: 14px 18px 22px;
-}
-.view-areas {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.view-area-link {
-  gap: 8px;
-}
-.view-area {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  scroll-margin-top: 8px;
-}
-.view-area h2 {
-  margin: 0;
-}
-.view-area-clear {
-  margin: 0;
-  padding: 8px 12px;
-  font-size: 0.84rem;
-  font-weight: 600;
-  background: var(--surface);
-  border: var(--bw) dashed var(--hairline);
-  border-radius: var(--r-card);
-}
-.view-issues {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.view-issue {
-  display: grid;
-  overflow-wrap: anywhere;
-  align-content: start;
-  gap: 8px;
-  padding: 10px 12px;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-  box-shadow:
-    inset 4px 0 0 var(--warning),
-    var(--shadow-sm);
-}
-.view-issue.critical {
-  box-shadow:
-    inset 4px 0 0 var(--coral),
-    var(--shadow-sm);
-}
-.view-issue p {
-  margin: 0;
-  font-size: 0.84rem;
-}
-.view-issue-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.view-issue h3 {
-  margin: 0;
-  font-size: 0.95rem;
-  line-height: 1.25;
-}
-
 @media (max-width: 720px) {
   .view-head {
-    padding: 10px 12px 6px;
+    min-height: 0;
+    padding: 6px 12px;
   }
   .view-head h1 {
-    font-size: 1.25rem;
+    font-size: 1.2rem;
   }
   .view-head-icon {
-    width: 2rem;
-    height: 2rem;
-  }
-  .view-toolbar {
-    padding: 0 12px 8px;
+    width: 1.8rem;
+    height: 1.8rem;
   }
   .view-toolbar .seg {
     flex-wrap: wrap;
@@ -428,8 +348,5 @@
   .view-row-side {
     grid-column: 1 / -1;
     justify-content: flex-start;
-  }
-  .view-health {
-    padding: 10px 12px 18px;
   }
 }

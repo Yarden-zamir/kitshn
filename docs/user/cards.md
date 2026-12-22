@@ -8,7 +8,7 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 - Use **Inbox** to review requests. **Approvals** holds what agents and Jobs ask for. **Account** holds requests that need you as a signed-in person. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
 - Use **Activity** to trace a change to its request, check Job output and find recovery options. Undo cannot reverse an external action.
 - Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
-- Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
+- Use **Health** to see what needs you. **Fix now** holds what somebody notices today: an app that is down, a page that does not answer, more access than the map says, or a limit that stops everything. The number on the tab counts exactly these. The rest is under **Can wait**. Open a row for the error, the raw names and **Ignore**. Health says when a check did not run.
 
 ## Drop a page on the map
 

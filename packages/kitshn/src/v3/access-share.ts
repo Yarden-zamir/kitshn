@@ -12,7 +12,7 @@ import { fail, usage } from "../cli-error.ts";
 import { exact, type AccessCommand } from "./access.ts";
 import type { WaitForApproval } from "./access-cli.ts";
 import { askLink, UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
-import { dataOf, EXIT, safeText, type CliIo } from "./common.ts";
+import { AskedError, dataOf, EXIT, safeText, type CliIo } from "./common.ts";
 import type { readState } from "./remote.ts";
 import { exactUntil, repeatHint } from "./until.ts";
 
@@ -113,20 +113,27 @@ export async function shareAccess(
   try {
     answer = await client.call("wire.share", input, { requestId });
     if (!answer.ok && "askId" in answer && !answer.identityRequest) {
-      const link = askLink(client.server, answer.askId);
-      const waitMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
-      if (waitMs > 0) {
-        io.err(`Waiting for approval: ${link}`);
-        await waitForApproval("wire.share", answer.askId, waitMs);
-        // A call of its own, so its receipt tells what became of the share and not of the Ask.
-        requestId = crypto.randomUUID();
-        answer = await client.call("wire.share", input, { requestId });
-      } else {
-        json({ kind: "asked", askId: answer.askId, link });
+      const { askId } = answer;
+      const link = askLink(client.server, askId);
+      const open = () => {
+        json({ kind: "asked", askId, link });
         io.err("One approval covers the people and their access. Nothing is shared yet.");
         const hint = repeatHint(flags.until, input.endsAt);
         if (hint !== null) io.err(hint);
-      }
+      };
+      const waitMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
+      if (waitMs > 0) {
+        io.err(`Waiting for approval: ${link}`);
+        try {
+          await waitForApproval("wire.share", askId, waitMs);
+        } catch (error) {
+          if (error instanceof AskedError) open();
+          throw error;
+        }
+        // A call of its own, so its receipt tells what became of the share and not of the Ask.
+        requestId = crypto.randomUUID();
+        answer = await client.call("wire.share", input, { requestId });
+      } else open();
     }
   } catch (error) {
     if (!(error instanceof UnconfirmedCommandError)) throw error;
