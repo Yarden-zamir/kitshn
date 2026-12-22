@@ -31,6 +31,7 @@ import { demoStats } from "./demo-stats.ts";
 import { demoUsage } from "./demo-usage.ts";
 import type {
   Change,
+  IdentityStatus,
   Job,
   NotificationFeed,
   NotificationKind,
@@ -44,6 +45,8 @@ import type {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+/** A real start waits about two minutes for the machines. */
+const DEMO_IDENTITY_START_MS = 8000;
 const LIBRARY_KINDS = new Set(["file", "site"]);
 
 export interface DemoPanelsOptions {
@@ -349,6 +352,7 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
+  let identity: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
   const source: PanelsSource = {
     async usage() {
       await wait();
@@ -644,6 +648,22 @@ export function demoPanelsSource({
     async signOutAll() {
       await wait();
       return { revoked: ["riffle", "trek-site", "docs"], left: [] };
+    },
+    identity: {
+      async status() {
+        await wait();
+        if (identity.readyAt !== null && Date.now() >= identity.readyAt)
+          identity = { ...identity, state: "on", readyAt: null };
+        return identity;
+      },
+      async set(enabled) {
+        await wait();
+        identity = {
+          ...identity,
+          state: enabled ? "starting" : "off",
+          readyAt: enabled ? Date.now() + DEMO_IDENTITY_START_MS : null,
+        };
+      },
     },
     async waitingRuns() {
       await wait();

@@ -8,6 +8,7 @@ import {
   INTENT_HEADER,
   REQUEST_HEADER,
   hasCommandReceipt,
+  isRecord,
   requestIdOf,
   recoverCommand,
   type OpInput,
@@ -441,9 +442,6 @@ export async function fetchWithAuthRedirect(
   }
   return second;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Checks the outer shape only. The Worker owns the output schema, so `data` passes as is. */
 function isOpResult(value: unknown): value is OpResult<OpName> {

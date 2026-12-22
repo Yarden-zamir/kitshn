@@ -4,6 +4,8 @@
 // Worker streams both bodies (`serveProxy`, and `serveProxyToken` for `/join/proxy/<cardId>/<path>`).
 // The key never reaches the caller: no redirect is followed, and the caller's own credentials never go upstream.
 import {
+  PROXY_CALL_OP,
+  PROXY_METHODS,
   evaluateRule,
   cardTarget,
   secretReadOp,
@@ -12,18 +14,16 @@ import {
   type Graph,
   type MemberId,
   type PauseMode,
+  type ProxyMethod,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import {
-  PROXY_METHODS,
-  PROXY_CALL_OP,
   PROXY_ROUTE,
   proxyAuthsOf,
   proxyConfigOf,
   proxyVaultOf,
   normalizeBaseUrl,
   ruleMatches,
-  type ProxyMethod,
   type ProxyRouteRule,
 } from "../plugins/proxy.ts";
 import { CardIdSchema, PluginError } from "../plugins/contract.ts";

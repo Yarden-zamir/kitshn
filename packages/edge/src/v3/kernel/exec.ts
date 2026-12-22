@@ -58,6 +58,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
+import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
@@ -144,14 +145,6 @@ export const isExecOp = (name: string) =>
 const invalid = (message: string) => new OpFailure("invalid", message);
 const offline = (placeId: CardId) =>
   new OpFailure("offline", `The machine ${placeId} is offline, or its daemon is older than Sessions.`);
-
-const decodeOr = <T>(decode: () => T): T => {
-  try {
-    return decode();
-  } catch (error) {
-    throw invalid(error instanceof Error ? error.message : String(error));
-  }
-};
 
 const isRecord = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

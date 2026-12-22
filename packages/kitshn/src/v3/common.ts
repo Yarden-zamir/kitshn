@@ -1,7 +1,7 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, UsageError, fail } from "../cli-error.ts";
 import { shellQuote } from "./help.ts";
-import { ASK_RECOVERY_LIMIT, type SignalName } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, isRecord, type SignalName } from "@kitshn/core/client";
 import {
   askLink,
   type CallOptions,
@@ -45,8 +45,7 @@ export class AskedError extends CliError {
   }
 }
 
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+export { isRecord };
 
 /** The answer's data, or a `CliError` that names the Ask link or the error. */
 export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {

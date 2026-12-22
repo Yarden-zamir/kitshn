@@ -37,6 +37,8 @@ interface Tab {
     live: Build;
     html: Build | null;
     login: boolean;
+    /** An owner turned combined approvals on after the page loaded, so the Worker refuses its reads. */
+    rules: boolean;
   };
   /** Every request path since the last `requests.length = 0`. */
   readonly requests: string[];
@@ -56,7 +58,7 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options });
   const page = await context.newPage();
   page.setDefaultTimeout(5_000);
-  const world: Tab["world"] = { live: "a", html: null, login: true };
+  const world: Tab["world"] = { live: "a", html: null, login: true, rules: false };
   const requests: string[] = [];
   const errors: string[] = [];
   const sockets = new Set<WebSocketRoute>();
@@ -83,6 +85,8 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
     };
     if (pathname === "/" || pathname.startsWith("/ask/")) {
       loads += 1;
+      // A page that loads now follows the new rules.
+      world.rules = false;
       return file(world.html ?? world.live, pathname === "/" ? "index.html" : "ask.html");
     }
     if (pathname.startsWith("/assets/")) return file(world.live, pathname.slice(1).replace("/b-", "/"));
@@ -93,6 +97,8 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
         : route.fulfill({ status: 401, json: {} });
     if (pathname === "/ui.json")
       return route.fulfill({ json: { entries: entries.map((entry) => nameIn(world.live, entry)) } });
+    if (pathname === "/api/state" && world.rules)
+      return route.fulfill({ status: 403, headers: { "Kitshn-Identity": "on" }, json: {} });
     if (pathname === "/api/state") return route.fulfill({ json: { ...stateBody(), admin: true } });
     if (pathname === "/api/asks/ask-1") return route.fulfill({ json: ask });
     if (pathname === "/api/asks/pending") return route.fulfill({ json: { asks: [ask] } });
@@ -143,7 +149,7 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
         }, visible);
         await settle();
       },
-      prompt: page.getByRole("button", { name: /New version|Sign in again/ }),
+      prompt: page.getByRole("button", { name: /New version|Sign in again|Access rules changed/ }),
     });
     assert.deepEqual(errors, []);
   } catch (error) {
@@ -266,7 +272,31 @@ const newRoom = async (page: Page) => {
   return field;
 };
 
+/** The Worker refuses the next read of the map, because an owner turned combined approvals on. */
+const changeRules = async ({ world, send, page }: Tab) => {
+  world.rules = true;
+  send({ type: "graph.changed", changeId: null });
+  await page.getByRole("button", { name: /Access rules changed/ }).waitFor();
+  // No second message with a Retry that cannot work.
+  assert.equal(await page.getByText(/Could not reload the map/).count(), 0);
+};
+
 const MAP: typeof BOTH = {
+  async "a change of combined approvals never reloads the tab, not even with a newer version"(tab) {
+    const { page, show, deploy, build, loads, pass, prompt } = tab;
+    await changeRules(tab);
+    await deploy();
+    await pass(IDLE_MS * 2);
+    await show(false);
+    await pass(IDLE_MS * 2);
+    await show(true);
+    await pass(IDLE_MS * 2);
+    assert.equal(loads(), 1);
+    assert.ok(await page.getByText("Riffle").first().isVisible());
+    await prompt.click();
+    assert.equal(await build(), "b");
+    assert.equal(await prompt.count(), 0);
+  },
   async "a draft survives the deploy, two idle minutes and a hidden tab, and the tab reloads after it"(tab) {
     const { page, show, deploy, build, loads, pass } = tab;
     const field = await newRoom(page);
@@ -324,6 +354,12 @@ const cases = [
   ...Object.entries(BOTH).flatMap(([name, run]) => ["/", "/ask/ask-1"].map((path) => ({ name, path, run }))),
   ...Object.entries(MAP).map(([name, run]) => ({ name, path: "/", run })),
 ];
+const look = (width: number, colorScheme: "light" | "dark"): BrowserContextOptions => ({
+  colorScheme,
+  viewport: { width, height: width === 390 ? 844 : 800 },
+  deviceScaleFactor: 2,
+  ...(width === 390 ? { isMobile: true, hasTouch: true } : {}),
+});
 try {
   const queue = [...cases];
   await Promise.all(
@@ -336,7 +372,15 @@ try {
   );
   if (args.out)
     for (const colorScheme of ["light", "dark"] as const)
-      for (const width of [390, 1280])
+      for (const width of [390, 1280]) {
+        await tab(
+          "/",
+          async (each) => {
+            await changeRules(each);
+            await each.page.screenshot({ path: resolve(args.out!, `rules-${width}-${colorScheme}.png`) });
+          },
+          look(width, colorScheme),
+        );
         for (const [name, path] of [
           ["map", "/"],
           ["ask", "/ask/ask-1"],
@@ -354,13 +398,9 @@ try {
               await page.getByText(/You have unfinished work here/).waitFor();
               await page.screenshot({ path: file("-draft") });
             },
-            {
-              colorScheme,
-              viewport: { width, height: width === 390 ? 844 : 800 },
-              deviceScaleFactor: 2,
-              ...(width === 390 ? { isMobile: true, hasTouch: true } : {}),
-            },
+            look(width, colorScheme),
           );
+      }
 } finally {
   await browser.close();
 }

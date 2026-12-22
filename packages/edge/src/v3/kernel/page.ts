@@ -23,7 +23,7 @@ import {
 import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
 import { approvalEnds, decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
-import { nameOf } from "./graph.ts";
+import { graphForProof, nameOf } from "./graph.ts";
 import { askableVerdict } from "./op.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -173,7 +173,8 @@ const approvalsOf = (sql: SqlStorage, caller: MemberId, cardId: CardId) =>
 /**
  * The approval that covers this release: the one of the page itself for its first files, or a day approval for new
  * versions. The caller must still ask the same approver, and the approver must still hold everything. A staged release
- * brings its approval as `consent`, so its uploads read that one row.
+ * brings its approval as `consent`, so its uploads read that one row. As in `reusable`, a day approval and a release
+ * that already runs on its approval do not lapse with the approver's passkey login. A one-time approval does.
  */
 export function pageConsent(
   sql: SqlStorage,
@@ -205,6 +206,11 @@ export function pageConsent(
     const { answer, publish } = spec;
     if (!answer || publish?.cardId !== cardId) return false;
     const by = answer.by as MemberId;
+    const day = answer.until !== undefined && now < answer.until;
+    const answerGraph =
+      answer.passkey === true && !day && release.consent === undefined
+        ? graphForProof(graph, answer.passkeyAt ?? 0, now)
+        : graph;
     return (
       publish.publisher === loginOfMember(graph, caller.memberId) &&
       answer.login === loginOfMember(graph, by) &&
@@ -212,7 +218,7 @@ export function pageConsent(
       !newViewers(spec, viewers).length &&
       verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)) &&
       evaluateAnswer(
-        graph,
+        answerGraph,
         {
           approver: by,
           passkey: answer.passkey === true,
