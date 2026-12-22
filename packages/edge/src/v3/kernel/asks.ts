@@ -155,6 +155,8 @@ const AskSpec = Schema.Struct({
   /** When the login behind `callerPasskey` was made. */
   callerPasskeyAt: Schema.optionalKey(Schema.Number),
   askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
+  /** The caller may run the call, and asks because an approver changed an earlier request (first-deploy.ts). */
+  again: Schema.optionalKey(Schema.Boolean),
   review: Schema.optionalKey(Schema.String),
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
@@ -1026,6 +1028,7 @@ export function reviewKey(
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,
+    ...(spec.again ? { again: true } : {}),
     ...(spec.requestedWire ? { requestedWire: spec.requestedWire } : {}),
     pending: spec.pending,
     effects: spec.effects,

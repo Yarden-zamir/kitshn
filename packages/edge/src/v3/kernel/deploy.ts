@@ -114,6 +114,7 @@ import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
+import { firstDeployText } from "./first-deploy.ts";
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
@@ -937,7 +938,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             .filter((part): part is string => part !== null)
             .join("; ");
           const text =
-            `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
+            `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}` +
             (containmentText === "" ? "" : `; ${containmentText}`);
           let placeId: CardId | null = null;
@@ -965,6 +966,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               askable: zoneNeeds,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
+              first: { cardId, placeId: PLACE_EDGE_ID },
               bind,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -1009,6 +1011,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               placeCriteria: runsOn === undefined ? {} : { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
+              first: { cardId, placeId: direct?.id ?? null },
               bind,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
