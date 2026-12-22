@@ -1,0 +1,21 @@
+name: macOS service
+
+on:
+  pull_request:
+    paths:
+      - scripts/macos-survey.sh
+      - .github/workflows/macos-service.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  survey:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sw_vers; launchctl managername; bash scripts/macos-survey.sh
