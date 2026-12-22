@@ -68,7 +68,6 @@ export const BUILT_IN_ISSUE_KINDS = [
   "usage_quota",
   "usage_anomaly",
 ] as const;
-export type BuiltInIssueKind = (typeof BUILT_IN_ISSUE_KINDS)[number];
 
 /** Any built-in kind or a namespaced plugin kind (`<plugin>.<kind>`). */
 export const ISSUE_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,39}(?:\.[a-z][a-z0-9_-]{0,39})?$/;

@@ -1,5 +1,4 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID, type MemberId, type SubscriptionSpec } from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -19,17 +18,13 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
+import { inDb, stub, testEnv } from "./kernel.ts";
 
 /**
  * The expiry of keys (kernel/expiry.ts): the alarm sweep that records each stage a key enters once, the typed events
  * with their key-name gate, the owner push, the alerts of the map and the retest of a key after a production write.
  */
-
-const testEnv = env as unknown as TestEnv;
-const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
-const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
-  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 const DAY = 86_400_000;
 const UPSTREAM = "https://api.upstream.dev/v1/verify";

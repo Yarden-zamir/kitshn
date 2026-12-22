@@ -3,7 +3,6 @@ import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3
 import type { RowWrite } from "@kitshn/core/active-site";
 import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
 import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
@@ -17,64 +16,28 @@ import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { HOOK_TOTAL_FACTOR, personalScope, type ActiveConfig } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import worker, { type V3Env } from "../src/v3/worker.ts";
+import worker from "../src/v3/worker.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import { SDK_SOURCE } from "../src/v3/shared/site-sdk.ts";
-import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+import {
+  dev,
+  kernel,
+  made,
+  op,
+  type OpBody,
+  person,
+  setPause,
+  upstream as targets,
+  v3Env,
+  wire,
+} from "./worker.ts";
+import { legacyCard } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
 
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
 
-const v3Env = env as unknown as V3Env;
-const DEV_ENV = devEnv(v3Env);
-
 beforeEach(() => stubAccessCerts());
-
-type OpBody = { ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } };
-
-/** A call of the localhost dev identity (owner@example.com), which seeds the demo map on its first request. */
-const dev = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
-
-async function op(name: string, input: unknown): Promise<OpBody> {
-  const response = await dev(`/op/${name}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(legacyOpInput(name, input)),
-  });
-  return (await response.json()) as OpBody;
-}
-
-async function made(name: string, input: unknown, field: string): Promise<string> {
-  const answer = await op(name, input);
-  expect(answer.ok, JSON.stringify(answer)).toBe(true);
-  return String(answer.data?.[field]);
-}
-
-const person = (email: string) =>
-  made(
-    "member.set",
-    { memberId: null, name: email.split("@")[0], kind: "leaf", verifier: "person", externalId: email },
-    "memberId",
-  );
-
-const wire = (cardId: string, who: string, level: "view" | "use" | "control") =>
-  made(
-    "wire.set",
-    {
-      wireId: null,
-      targetKind: "card",
-      targetId: cardId,
-      who,
-      level,
-      ops: null,
-      needsPasskey: false,
-      asks: null,
-      endsAt: null,
-    },
-    "wireId",
-  );
 
 /**
  * A public site card (`everyone` views it) on `<name>.example.com`. Ana signs in with two emails behind one identity
@@ -687,7 +650,6 @@ describe("an Active Site", () => {
 
 // ── Slice 3: outgoing hooks ──────────────────────────────────────────────────
 
-const kernel = () => v3Env.KITSHN.getByName("kitshn");
 const MACHINE_CLIENT_ID = "vps-1.access";
 const tokenOf = (cardId: string) => ({
   id: `st-${cardId}`,
@@ -705,24 +667,6 @@ const hookToken = (cardId: string) =>
       JSON.stringify(tokenOf(cardId)),
     ),
   );
-
-/**
- * Every outbound fetch other than the Access certs goes to `answer`; the returned list records each request. A hook
- * reaches no real network.
- */
-function targets(answer: (request: Request) => Response | Promise<Response>) {
-  const spy = vi.mocked(globalThis.fetch);
-  const certs = spy.getMockImplementation()!;
-  const seen: Request[] = [];
-  spy.mockImplementation(async (input, init) => {
-    const url = input instanceof Request ? input.url : String(input);
-    if (url.startsWith("https://team.example.com/")) return certs(input, init);
-    const request = new Request(input, init);
-    seen.push(request.clone());
-    return answer(request);
-  });
-  return seen;
-}
 
 /** A private Compose app at `<id>.example.com`, on no machine unless `placeId` names one. */
 const appCard = (id: string, more: { hostname?: string; placeId?: string } = {}) =>
@@ -762,9 +706,6 @@ const toApp = (cardId: string, more: Record<string, unknown> = {}) => ({
 
 const errorCode = async (response: Response) =>
   [response.status, ((await response.json()) as { error?: { code: string } }).error?.code] as const;
-
-const setPause = (mode: "pause" | "off") =>
-  runInDurableObject(kernel(), (_, state) => putMeta(state.storage.sql, PAUSE_MODE_KEY, mode));
 
 describe("an Active Site hook", () => {
   it("flags an incomplete sync reply even when its prefix parses as JSON", async () => {

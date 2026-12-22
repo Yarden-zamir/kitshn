@@ -18,6 +18,7 @@ import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/cor
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import { watchBackground } from "./background.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** `actions.configure`, `actions.schedules` and the alarm runs of scheduled Actions, through the production Worker. */
@@ -576,6 +577,7 @@ describe("scheduled Actions", () => {
     });
     expect(subscribed.status).toBe(201);
 
+    const backgroundDone = await watchBackground(kernel());
     let at = Date.now();
     /** One scheduled run of an Action with `notify` that exits with `code`; the pushes it sent. */
     const runWith = async (notify: string, code: number) => {
@@ -594,7 +596,7 @@ describe("scheduled Actions", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       // Pushes run after the answer, in waitUntil.
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await backgroundDone();
       return [...pushed];
     };
     expect(await runWith("on-fail", 0)).toEqual([]);

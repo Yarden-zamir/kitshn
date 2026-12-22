@@ -50,9 +50,6 @@ export function cardLook(card: HasCapabilities): CardLook {
   return external === undefined ? "plain" : (external as ExternalCapability);
 }
 
-/** The text form of a look, for a badge: the plugin name of an external capability. */
-export const lookLabel = (look: CardLook): string => externalPluginOf(look) ?? look;
-
 /** The configs that may name the hostnames and address of a card: its workload, then its external capabilities. */
 export const addressCapabilities = (card: HasCapabilities) =>
   (["workload", ...externalPluginsOf(card).map(externalCapability)] as const).flatMap((key) => {

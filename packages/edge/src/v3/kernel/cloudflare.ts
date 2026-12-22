@@ -4,6 +4,7 @@ import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import {
   isJsonObject,
   machinePlace,
+  workloadDriver,
   workloadIngress,
   type Card,
   type CardId,
@@ -750,7 +751,13 @@ export async function reconcileCloudflare(input: {
     client: config.client,
     now,
     reservedHosts: config.reservedHosts,
-    scriptOwners: sqlWorkerScriptOwners(sql),
+    // A card from kitshn 2 keeps its id, so its old Worker has the default script name of the card. That alone is no
+    // claim: only a card that still runs a Worker keeps its address there.
+    scriptOwners: (script: string) =>
+      sqlWorkerScriptOwners(sql)(script).filter((id) => {
+        const card = graph.cards.get(id);
+        return card === undefined || workloadDriver(card) === "cf-worker";
+      }),
     pauseMode: () => pauseModeOf(sql),
     heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
     keptHostnames: [...plan.keptHostnames, ...blockedHosts],

@@ -120,6 +120,7 @@ import { seesCard } from "../src/v3/kernel/stats.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { sqlCfObjectStore } from "../src/v3/reconcile/client.ts";
 import { mcpAccessReconciler } from "../src/v3/reconcile/mcp-oauth.ts";
+import type { CfApiClient } from "../src/v3/reconcile/engine.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
@@ -4947,6 +4948,47 @@ describe("Cloudflare reconciler", () => {
       saveSite({});
       await reconcile("example.com");
       expect(applied()).toEqual([]);
+    });
+  });
+
+  it("counts an old Worker as free once its card runs as a Site", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      // Cards from kitshn 2 keep their ids, so the default script name of each is its old Worker.
+      const card = { placeId: null, roomId: "lab" };
+      const hostname = "moved.example.com";
+      putCard(sql, legacyCard({ ...card, id: "folder-moved", kind: "site", body: { hostname } }));
+      const script = "kitshn-folder-live";
+      putCard(
+        sql,
+        legacyCard({ ...card, id: "folder-live", kind: "cf-app", body: { script, hostnames: [] } }),
+      );
+      const free: Record<string, boolean> = {};
+      const put = instance.cf.put.bind(instance.cf);
+      instance.cf.put = (...args: Parameters<CfApiClient["put"]>) => {
+        const [request, id, , recovery] = args;
+        if (request.kind === "dns" && request.key === hostname)
+          for (const name of ["kitshn-folder-moved", script]) free[name] = recovery!.unclaimed(name);
+        return put(request, id);
+      };
+      await reconcileCloudflare({
+        sql,
+        graph: loadGraph(sql),
+        registry: createRegistry([filesPlugin({ bucket: instance.bucket, cards: sqlCards(sql) })]),
+        now: Date.now(),
+        expired: [],
+        config: {
+          client: instance.cf,
+          zone: "example.com",
+          zoneId: "zone-1",
+          edgeScript: "kitshn",
+          tunnelOf: () => null,
+          teamName: null,
+          reservedHosts: new Set(["kit.example.com"]),
+        },
+      });
+      expect(free).toEqual({ "kitshn-folder-moved": true, [script]: false });
     });
   });
 

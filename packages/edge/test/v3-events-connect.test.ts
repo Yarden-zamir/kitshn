@@ -1,23 +1,20 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { NO_RECIPE_RUNTIME } from "@kitshn/core";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { putCard, putMember } from "../src/v3/db/store.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
-import worker, { type V3Env } from "../src/v3/worker.ts";
-import { accessToken, devEnv, stubAccessCerts } from "./access.ts";
+import worker from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+import { dev, kernel, type OpBody, v3Env } from "./worker.ts";
 
 /** The `events` push and `deliveries.wake` of `/connect` (protocol 4.3), through the production Worker. */
 
-const v3Env = env as unknown as V3Env;
-const DEV_ENV = devEnv(v3Env);
 const HOST = "kit.example.com";
 
 beforeEach(() => stubAccessCerts());
 
-type OpBody = { ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } };
 type Message = { type: string; [key: string]: unknown };
 
 /** An op through `send`, which adds who calls. */
@@ -35,14 +32,11 @@ async function opThrough(
 }
 
 /** An op of the owner (the localhost dev identity). */
-const op = (name: string, input: unknown) =>
-  opThrough((path, init) => worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV), name, input);
-
-const kernel = () => v3Env.KITSHN.getByName("kitshn");
+const op = (name: string, input: unknown) => opThrough(dev, name, input);
 
 /** A machine with a key and the Access service token `<id>.access`, as a join leaves it. */
 async function machine(id: string) {
-  await worker.fetch(new Request("http://localhost/api/state"), DEV_ENV);
+  await dev("/api/state");
   const key = await newMachineKey();
   const fingerprint = await fingerprintOf(key.x);
   await runInDurableObject(kernel(), (_, state) => {

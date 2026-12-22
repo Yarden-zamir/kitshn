@@ -327,10 +327,6 @@ section {
   background: var(--info);
   color: #000000;
 }
-.sticker.orange {
-  background: var(--warning);
-  color: #000000;
-}
 
 .actions {
   display: flex;
@@ -1068,24 +1064,6 @@ section {
   transform: translate(-2px, -2px);
   box-shadow: var(--shadow-up);
 }
-
-.split {
-  display: grid;
-  gap: 2.5rem;
-  grid-template-columns: 1fr 1fr;
-  align-items: center;
-}
-.split.narrow-pic {
-  grid-template-columns: 2fr 1fr;
-}
-.split p {
-  font-size: 1.05rem;
-}
-.split ul.ticks {
-  list-style: none;
-  padding: 0;
-  margin: 1rem 0 0;
-}
 .ticks li {
   position: relative;
   padding-left: 1.8rem;
@@ -1107,22 +1085,8 @@ section {
   border-radius: 50%;
   color: #000000;
 }
-@media (max-width: 760px) {
-  .split,
-  .split.narrow-pic {
-    grid-template-columns: 1fr;
-    gap: 1.4rem;
-  }
-  .split > figure {
-    order: -1;
-  }
-}
 figure {
   margin: 0;
-}
-figure.shot {
-  overflow: hidden;
-  padding: 0;
 }
 figcaption {
   padding: 0.55rem 0.9rem;
@@ -1130,12 +1094,6 @@ figcaption {
   font-size: 0.85rem;
   color: var(--muted);
   background: var(--raised);
-}
-.diagram {
-  padding: 1.2rem;
-}
-.diagram img {
-  margin: 0 auto;
 }
 
 /* A soft yellow band that runs the full width. */
@@ -2143,39 +2101,6 @@ figcaption {
   }
 }
 
-/* The three kinds of apps. */
-.kinds {
-  display: grid;
-  gap: 1.2rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
-}
-.kinds .card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  padding: 1.3rem 1.4rem;
-}
-.kinds .sticker {
-  align-self: flex-start;
-  margin-bottom: 0.5rem;
-}
-.kinds dl {
-  margin: 0.6rem 0 0;
-  padding-top: 0.8rem;
-  border-top: var(--bw) dashed var(--hairline);
-  font-size: 0.92rem;
-}
-.kinds dt {
-  font-weight: 800;
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.kinds dd {
-  margin: 0 0 0.5rem;
-}
-
 .apps {
   display: grid;
   gap: 1rem;
@@ -2353,12 +2278,6 @@ th {
   font-weight: 800;
   border-bottom-color: var(--border);
 }
-.table-wrap {
-  overflow-x: auto;
-  border: var(--bw) solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-}
 
 footer {
   margin: 4rem auto 1.5rem;
@@ -2380,12 +2299,6 @@ footer .brand {
 footer .brand img {
   width: 1.5rem;
   height: 1.5rem;
-}
-
-/* A picture keeps its own size in a split, so a narrow one leaves no empty frame. */
-.split > figure.shot {
-  justify-self: center;
-  width: fit-content;
 }
 .ticks.row {
   display: grid;

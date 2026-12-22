@@ -396,7 +396,7 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   expect(
     edge.jobs.browser!.steps.flatMap((step) => (step.run?.startsWith("pnpm --filter") ? [step.run] : [])),
   ).toEqual([
-    "pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium",
+    "pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
     "pnpm --filter @kitshn/ui overflow",
   ]);
 });
@@ -453,9 +453,9 @@ test("check exercises the packed CLI, native daemon and offline examples before 
     if (job === "packaging") {
       const browser = index("pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts");
       expect(index("pnpm --filter @kitshn/ui build")).toBeLessThan(browser);
-      expect(
-        index("pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium"),
-      ).toBeLessThan(browser);
+      expect(index("pnpm --filter @kitshn/ui exec playwright install --only-shell chromium")).toBeLessThan(
+        browser,
+      );
       expect(index("pnpm exec tsc -p scripts/app-recipes")).toBeGreaterThan(pack);
       index("node --test examples/active-sites/*/*.test.mjs");
       expect(index("for recipe in examples/active-sites/*/kitshn.recipe.ts; do")).toBeGreaterThan(build);
