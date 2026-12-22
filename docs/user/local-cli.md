@@ -362,7 +362,7 @@ https://report.example.com
 Version 2 of "report".
 ```
 
-The same path updates the same page. Another folder with the same name gets a page of its own at the next free address. This machine remembers which page belongs to which path, under `~/.local/state/kitshn/pages` or `$XDG_STATE_HOME`.
+Publish the same path again to update its page. Another folder with the same name gets a page of its own at the next free address. This machine remembers which page belongs to which path, under `~/.local/state/kitshn/pages` or `$XDG_STATE_HOME`.
 
 | You want | Use |
 | --- | --- |

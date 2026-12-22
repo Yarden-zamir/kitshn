@@ -325,6 +325,9 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
   const store = workflow === null ? memory(io, client.server, state.viewerId, path) : null;
   const say = (line: string) => io.err(safeText(line));
 
+  const gone = (name: string, cardId: string): never =>
+    fail(`The page ${nameWithId(name, cardId)} is gone. Make another one with --new.`);
+
   // Which page. A first publish that did not finish always continues, so a lost answer never makes a second page.
   let page = store?.read() ?? null;
   let known = page !== null;
@@ -360,7 +363,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
   if (page?.cardId) {
     const { cardId, name } = page;
     const card = state.cards.find((each) => each.id === cardId);
-    if (!card) return fail(`The page ${nameWithId(name, cardId)} is gone. Make another one with --new.`);
+    if (!card) return gone(name, cardId);
     if (options.room !== undefined && roomOf(state.rooms, options.room) !== card.roomId)
       return fail(
         `${nameWithId(name, cardId)} is in another Room. Move it on the map, or make another page with --new.`,
@@ -511,8 +514,12 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
         retried = row === undefined;
         continue;
       }
-      if (error instanceof Changed)
+      if (error instanceof Changed) {
+        const { cards } = await readState(client);
+        const { name, cardId } = saved;
+        if (cardId && !cards.some((card) => card.id === cardId)) return gone(name, cardId);
         return fail("The page changed while this ran. Check it on the map, then run the same command again.");
+      }
       if (!(error instanceof Waiting)) throw error;
       const askUrl = askLink(client.server, error.askId);
       const address = saved.host ? `https://${saved.host}` : null;

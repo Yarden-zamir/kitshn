@@ -43,6 +43,8 @@ let cards: {
 }[];
 let viewers: { everyone: boolean; people: number };
 let refuseNext: Record<string, string>;
+/** Runs before kitshn answers a call. */
+let before: (name: string) => void;
 
 const ROOMS = [
   { id: "private", name: "Private", parentRoomId: null, wires: [] },
@@ -79,6 +81,7 @@ function answer(call: Recorded): Reply {
   const name = call.path.replace("/op/", "");
   // oxlint-disable-next-line typescript/no-explicit-any
   const input = call.input as any;
+  before(name);
   const refusal = refuseNext[name];
   if (refusal) {
     delete refuseNext[name];
@@ -148,7 +151,8 @@ function answer(call: Recorded): Reply {
     case "release.deploy": {
       let request = find(input.requestId);
       if (!request) {
-        const card = cards.find((each) => each.id === input.cardId)!;
+        const card = cards.find((each) => each.id === input.cardId);
+        if (!card) return refuse(RELEASE_CHANGED);
         request = {
           id: input.requestId,
           draft: false,
@@ -211,6 +215,7 @@ beforeEach(async () => {
   rooms = ROOMS;
   viewers = { everyone: false, people: 2 };
   refuseNext = {};
+  before = () => {};
   server = await fakeKitshn((call) => {
     const reply = answer(call);
     const at = lose.indexOf(call.path.replace("/op/", ""));
@@ -524,6 +529,19 @@ describe("kitshn publish", () => {
     expect(await publish(["report"])).toBe(EXIT.failed);
     expect(err.at(-1)).toContain("is gone. Make another one with --new.");
     expect(await publish(["report", "--new"])).toBe(EXIT.ok);
+  });
+
+  it("says that the page is gone when kitshn still answers with its Card", async () => {
+    files(REPORT);
+    lose = Array.from({ length: 9 }, () => "release.missing");
+    await publish(["report"]);
+    lose = [];
+    requests[0]!.state = "changed";
+    before = (name) => {
+      if (name === "release.deploy") cards.length = 0;
+    };
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("is gone. Make another one with --new.");
   });
 
   it("keeps an address that somebody gave the page before it was live", async () => {

@@ -224,6 +224,15 @@ describe("the approval of a page", () => {
     );
   });
 
+  it("frees the address with a page that somebody deletes before it is live", async () => {
+    const object = await seed();
+    const { data } = await op(object, ana, "card.create", await draft({ "index.html": "one" }));
+    const again = async () => op(object, ana, "card.create", await draft({ "index.html": "two" }));
+    expect((await again()).error?.message).toBe(ADDRESS_IN_USE);
+    expect(await op(object, ana, "card.delete", { cardId: data.cardId })).toMatchObject({ ok: true });
+    expect(await again()).toMatchObject({ ok: true });
+  });
+
   it("asks again for each new version unless the approver allowed them for a day", async () => {
     const object = await seed();
     const { cardId } = await first(object);
