@@ -22,6 +22,9 @@ import { partitionMcpStore } from "../reconcile/mcp-oauth.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import {
   BACKOFF_BASE_MS,
+  CALLS_PER_RUN,
+  CfApiError,
+  backoffMs,
   cardsReachedBy,
   reconcile,
   revokeSessionsForExpiredWires,
@@ -30,13 +33,17 @@ import {
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import { syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
+import { liveRules, rulesOf } from "../reconcile/tunnel-rules.ts";
 import { adminPeople, syncAdminApp } from "../reconcile/admin.ts";
 import {
   ACCESS_NAME_PREFIX,
   PUBLIC_OP_KEY,
   PUBLIC_OP_POLICY_KEY,
+  appKey,
   freshPasskeyPolicy,
   planDesired,
+  ruleKey,
+  unknownHostnames,
   type AccessAppListing,
   type CloudflaredRule,
   type DesiredCfObject,
@@ -234,28 +241,6 @@ function placedHostnames(card: Card, config: CloudflareConfig): string[] {
   );
 }
 
-const IngressRule = Schema.Struct({
-  hostname: Schema.String,
-  path: Schema.optionalKey(Schema.String),
-  service: Schema.String,
-  originRequest: Schema.optionalKey(
-    Schema.Struct({
-      httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
-      access: Schema.optionalKey(
-        Schema.Struct({
-          required: Schema.Literal(true),
-          teamName: Schema.String,
-          audTag: Schema.Array(Schema.String),
-        }),
-      ),
-    }),
-  ),
-});
-const decodeRule = Schema.decodeUnknownOption(IngressRule);
-/** The host rules of an ingress list; the catch-all has no hostname, so it stays out. */
-const rulesOf = (ingress: unknown): CloudflaredRule[] | null =>
-  Array.isArray(ingress) ? ingress.flatMap((rule) => Option.toArray(decodeRule(rule))) : null;
-
 const fieldOf = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 
@@ -267,14 +252,22 @@ const CARRIED_INGRESS_KIND = "carried-ingress";
 interface CarriedIngress {
   readonly from: readonly string[];
   readonly rules: readonly CloudflaredRule[];
+  readonly found?: readonly string[];
 }
 const carriedIngress = (blob: ArrayBuffer) => JSON.parse(new TextDecoder().decode(blob)) as CarriedIngress;
 const tunnelHost = (tunnelId: string) => `${tunnelId}.cfargotunnel.com`;
 
+/** `IngressBody.found` of a stored ingress. */
+const foundOf = (body: unknown): string[] => {
+  const found = fieldOf(body, "found");
+  return Array.isArray(found) ? found.filter((key) => typeof key === "string") : [];
+};
+
 /** The ingress that the reconciler last wrote to a tunnel, or null when it wrote none. */
-function writtenRules(sql: SqlStorage, tunnelId: string): CloudflaredRule[] | null {
-  const applied = store.getCfObject(sql, "tunnel_ingress", tunnelId)?.applied ?? null;
-  return rulesOf(fieldOf(fieldOf(applied, "body"), "ingress"));
+function written(sql: SqlStorage, tunnelId: string): Pick<CarriedIngress, "rules" | "found"> | null {
+  const body = fieldOf(store.getCfObject(sql, "tunnel_ingress", tunnelId)?.applied ?? null, "body");
+  const rules = rulesOf(fieldOf(body, "ingress"));
+  return rules === null ? null : { rules, found: foundOf(body) };
 }
 
 /**
@@ -286,8 +279,10 @@ export function carryIngress(sql: SqlStorage, from: string, to: string) {
   const before = blob === null ? null : carriedIngress(blob);
   store.deletePluginKv(sql, CARRIED_INGRESS_KIND, from);
   const carried: CarriedIngress = {
+    rules: [],
+    ...before,
+    ...written(sql, from),
     from: [...(before?.from ?? []), from],
-    rules: writtenRules(sql, from) ?? before?.rules ?? [],
   };
   store.putPluginKv(
     sql,
@@ -330,7 +325,7 @@ function dropCarried(sql: SqlStorage) {
   for (const { tunnelId, from } of carriedRows(sql)) {
     const old = new Set(from.map(tunnelHost));
     if (
-      writtenRules(sql, tunnelId) !== null &&
+      written(sql, tunnelId) !== null &&
       !sqlCfObjectStore(sql)
         .list("dns")
         .some((row) => old.has(String(fieldOf(fieldOf(row.applied, "body"), "content"))))
@@ -356,6 +351,15 @@ function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
   }
 }
 
+/** What kitshn knows about a tunnel before it reads the live rules. */
+interface KnownTunnel extends PlacedTunnel {
+  readonly placeId: CardId;
+  /** `ruleKey` of the rules that kitshn itself made. */
+  readonly made: ReadonlySet<string>;
+  /** The tunnel replaced another one and has no ingress yet. `applied` is what the other one served. */
+  readonly fresh: boolean;
+}
+
 /**
  * #348: per tunnel, the hostnames of every card that its place holds, of any kind (a site, a T3 app, a plugin card),
  * and the rules that it holds now: those that the reconciler wrote, then the kitshn 2 rules of hostnames that it did
@@ -366,7 +370,7 @@ export function placedTunnels(
   sql: SqlStorage,
   graph: Graph,
   config: CloudflareConfig,
-): Map<string, PlacedTunnel> {
+): Map<string, KnownTunnel> {
   const placed = new Map<string, { placeId: CardId; hosts: Map<string, CardId> }>();
   const claimed = new Set<string>();
   for (const card of graph.cards.values()) {
@@ -384,23 +388,55 @@ export function placedTunnels(
       }
     placed.set(tunnelId, entry);
   }
-  const tunnels = new Map<string, PlacedTunnel>();
+  const tunnels = new Map<string, KnownTunnel>();
   for (const [tunnelId, { placeId, hosts }] of placed) {
-    const own = writtenRules(sql, tunnelId);
+    const own = written(sql, tunnelId);
     const blob = own === null ? store.getPluginKv(sql, CARRIED_INGRESS_KIND, tunnelId) : null;
-    const written = own ?? (blob === null ? null : carriedIngress(blob).rules);
+    const last = own ?? (blob === null ? null : carriedIngress(blob));
     const older = v2Rules(sql, placeId);
-    const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname.toLowerCase()));
-    const applied =
-      written === null && older === null
-        ? null
-        : [
-            ...(written ?? []),
-            ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname.toLowerCase())),
-          ];
-    tunnels.set(tunnelId, { placed: hosts, applied, fresh: blob !== null });
+    const found = new Set(last?.found);
+    tunnels.set(tunnelId, {
+      placeId,
+      placed: hosts,
+      applied: last === null && older === null ? null : withOlder(last?.rules ?? [], older ?? []),
+      found,
+      made: new Set(last?.rules.map(ruleKey).filter((key) => !found.has(key))),
+      fresh: blob !== null,
+    });
   }
   return tunnels;
+}
+
+/** `rules`, then the `older` rules of the hostnames that `rules` does not serve. */
+function withOlder(rules: readonly CloudflaredRule[], older: readonly CloudflaredRule[]): CloudflaredRule[] {
+  const hosts = new Set(rules.map((rule) => rule.hostname.toLowerCase()));
+  return [...rules, ...older.filter((rule) => !hosts.has(rule.hostname.toLowerCase()))];
+}
+
+/** The tunnel for the planner, once kitshn knows every rule that it serves. */
+function withLiveRules(
+  sql: SqlStorage,
+  graph: Graph,
+  exposures: readonly Exposure[],
+  { placeId, placed, applied, made }: KnownTunnel,
+  rules: readonly CloudflaredRule[],
+): PlacedTunnel {
+  const hosts = new Map(placed);
+  // A card can serve an address that its body does not name. While it reports nothing, such as a plugin that did not
+  // connect yet, its Access application says which rule is its own. A card that reports others gave the address up.
+  const reporting = new Set(exposures.map((exposure) => exposure.cardId));
+  for (const card of graph.cards.values()) {
+    if (card.placeId !== placeId || card.id === placeId || reporting.has(card.id)) continue;
+    for (const host of new Set(rules.map((rule) => rule.hostname.toLowerCase())))
+      if (!hosts.has(host) && store.getCfObject(sql, "access_app", appKey(card.id, host)) !== null)
+        hosts.set(host, card.id);
+  }
+  return {
+    placed: hosts,
+    applied: withOlder(rules, applied ?? []),
+    live: true,
+    found: new Set(rules.map(ruleKey).filter((key) => !made.has(key))),
+  };
 }
 
 /** The `meta` key of the Access applications that K-1623 reads, and when kitshn read them. */
@@ -721,16 +757,43 @@ export async function reconcileCloudflare(input: {
   const pending = input.pending ?? pendingSiteRoutes(sql);
   const reports = publishing ? daemonTunnels(sql, graph) : [];
   const exposures = publishing ? exposuresOf(graph, registry, config, reports) : [];
-  const tunnels = publishing ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
+  const known = publishing ? placedTunnels(sql, graph, config) : new Map<string, KnownTunnel>();
   const serviceTokenId = serviceTokenIds(sql, graph);
   const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
   // Every exposure and every placed card may need an Access application, which the engine may adopt. `sessions.hostnames`
   // is a subset of `exposures`, so `exposures.length > 0` already covers the sessions app.
   const listed =
-    tunnels.size > 0 || exposures.length > 0
+    known.size > 0 || exposures.length > 0
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
+  // #348: only a tunnel with an address that nobody reports and that kitshn knows no rule for costs a read.
+  const tunnels = new Map<string, PlacedTunnel>(known);
+  let reads = 0;
+  let readAgainIn = Infinity;
+  if (accessApps !== null)
+    for (const tunnelId of unknownHostnames({ graph, exposures, sessions, tunnels }).keys()) {
+      const tunnel = known.get(tunnelId)!;
+      let rules = tunnel.fresh ? tunnel.applied : null;
+      if (rules === null) {
+        let status = 0;
+        try {
+          reads += 1;
+          rules = liveRules(await config.client.readTunnel(tunnelId));
+          // The same answer comes again until a person changes the tunnel.
+          if (rules === null) status = 422;
+        } catch (error) {
+          if (!(error instanceof CfApiError)) throw error;
+          status = error.status;
+        }
+        if (rules === null) {
+          console.warn(`v3 could not use the live rules of tunnel ${tunnelId} (${status})`);
+          readAgainIn = Math.min(readAgainIn, backoffMs(status, 1));
+          continue;
+        }
+      }
+      tunnels.set(tunnelId, withLiveRules(sql, graph, exposures, tunnel, rules));
+    }
   checkSnapshot();
   const plan = planDesired({
     projection,
@@ -771,12 +834,14 @@ export async function reconcileCloudflare(input: {
     for (const row of list("tunnel_ingress")) {
       const body = row.applied === null ? row.desired : fieldOf(row.applied, "body");
       const rules = fieldOf(body, "ingress");
+      const found = new Set(foundOf(body));
       if (
         !Array.isArray(rules) ||
         !rules.length ||
         !rules.every((rule) => {
           const hostname = fieldOf(rule, "hostname");
-          return typeof hostname === "string" && managed(hostname);
+          // A write keeps a rule that kitshn found in the tunnel, so that one is in nobody's way.
+          return typeof hostname === "string" && (managed(hostname) || found.has(ruleKey(rule)));
         })
       )
         preservedTunnels.add(row.key);
@@ -840,6 +905,7 @@ export async function reconcileCloudflare(input: {
     store: objects,
     client: config.client,
     now,
+    maxCalls: Math.max(1, CALLS_PER_RUN - reads),
     reservedHosts: config.reservedHosts,
     // A card from kitshn 2 keeps its id, so its old Worker has the default script name of the card. That alone is no
     // claim: only a card that still runs a Worker keeps its address there.
@@ -884,13 +950,14 @@ export async function reconcileCloudflare(input: {
   )
     input.onSiteConfirmed?.();
 
-  if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0))
-    return { ...result, heldCards };
-  const retryAt = now + BACKOFF_BASE_MS;
+  const done = freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0);
+  const retryAt = now + (done ? readAgainIn : BACKOFF_BASE_MS);
+  if (retryAt === Infinity) return { ...result, heldCards };
   return {
     ...result,
     heldCards,
-    settled: false,
+    // A tunnel that kitshn could not read concerns only its own cards, and `heldCards` names them.
+    settled: done && result.settled,
     nextRetryAt: result.nextRetryAt === null ? retryAt : Math.min(result.nextRetryAt, retryAt),
   };
 }

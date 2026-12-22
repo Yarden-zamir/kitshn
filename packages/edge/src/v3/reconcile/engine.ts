@@ -52,7 +52,9 @@ export type ResolvedAppBody = Omit<Extract<DesiredCfObject, { kind: "access_app"
   readonly policies: ReadonlyArray<{ readonly id: string; readonly precedence: number }>;
 };
 /** The ingress as cloudflared takes it, with the AUD of each check in place of its application key. */
-export type ResolvedIngressBody = { readonly tunnelId: string; readonly ingress: readonly CloudflaredRule[] };
+export type ResolvedIngressBody = Pick<IngressBody, "tunnelId" | "found"> & {
+  readonly ingress: readonly CloudflaredRule[];
+};
 /**
  * What the engine sends: the plan's body, with the Cloudflare ids of an app's policies in place of their keys, and
  * ingress checks with the AUDs that Cloudflare holds.
@@ -93,6 +95,8 @@ export interface CfApiClient {
   revokeSessions(appId: string): Promise<void>;
   /** K-1623: every Access application of the account, also those that kitshn did not make. */
   listAccessApps(): Promise<readonly AccessAppListing[]>;
+  /** #348: the live configuration of a tunnel as Cloudflare answers it. The caller checks its shape. */
+  readTunnel(tunnelId: string): Promise<unknown>;
   /** K-1723: every reusable Access policy of the account, also those that kitshn did not make. */
   listAccessPolicies(): Promise<readonly AccessPolicyListing[]>;
 }
@@ -568,29 +572,38 @@ export async function reconcile({
    */
   const resolveIngress = (body: IngressBody): { body: ResolvedIngressBody; pending: string[] } => {
     const pending: string[] = [];
-    const ingress = body.ingress.map(({ check, httpHostHeader, ...rule }): CloudflaredRule => {
+    const ingress = body.ingress.map(({ check, httpHostHeader, origin, ...rule }): CloudflaredRule => {
+      const { access: held, ...settings } = origin ?? {};
       let aud: string | null = null;
+      let missing: string | null = null;
       if (check !== null && "aud" in check) aud = check.aud;
       else if (check !== null) {
         const bypass = appliedBypass(check.app);
         const known = rows.get(rowId("access_app", check.app))?.applied?.aud ?? "";
         if (bypass === false && known !== "") aud = known;
         else if (bypass === null || known === "")
-          pending.push(`${rule.hostname}: its Access application or its audience is not known yet`);
+          missing = "its Access application or its audience is not known yet";
       }
       if (aud !== null && body.teamName === null) {
-        pending.push(`${rule.hostname}: the Access team name is unknown`);
+        missing = "the Access team name is unknown";
         aud = null;
       }
+      // A kept rule never loses the check that it has now for one that kitshn cannot build yet.
+      const keeps = held !== undefined && (missing !== null || (aud !== null && held.audTag.includes(aud)));
+      if (missing !== null && !keeps) pending.push(`${rule.hostname}: ${missing}`);
       const originRequest = {
+        ...settings,
         ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
-        ...(aud === null || body.teamName === null
-          ? {}
-          : { access: { required: true as const, teamName: body.teamName, audTag: [aud] } }),
+        ...(keeps
+          ? { access: held }
+          : aud === null || body.teamName === null
+            ? {}
+            : { access: { required: true, teamName: body.teamName, audTag: [aud] } }),
       };
       return Object.keys(originRequest).length > 0 ? { ...rule, originRequest } : rule;
     });
-    return { body: { tunnelId: body.tunnelId, ingress }, pending };
+    const { tunnelId, found } = body;
+    return { body: { tunnelId, ingress, ...(found === undefined ? {} : { found }) }, pending };
   };
   /** The body that Cloudflare must hold for a desired object, or null while it cannot be built. */
   const requestOf = (object: DesiredCfObject): CfRequest | null => {

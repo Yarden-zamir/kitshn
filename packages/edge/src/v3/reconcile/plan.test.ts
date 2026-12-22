@@ -9,6 +9,8 @@ import {
   lanCardsOf,
   planDesired,
   routesSite,
+  ruleKey,
+  unknownHostnames,
   type AccessAppListing,
   type DesiredCfObject,
   type Exposure,
@@ -577,24 +579,61 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
   });
 
-  it("never holds a tunnel that replaced another one, and takes every rule of that one along", () => {
+  it("holds nothing for an address that the live tunnel does not serve, and keeps each rule that it does", () => {
     const applied = [
-      { hostname: "groceries.example.com", service: "unix:/g.sock" },
+      { hostname: "*.example.com", service: "http://localhost:2" },
       { hostname: "gone.example.com", service: "http://localhost:1" },
+      { hostname: "groceries.example.com", service: "https://g", originRequest: { noTLSVerify: true } },
+      { hostname: "hand.example.com", service: "http://localhost:3" },
+      { hostname: "money.example.com", path: "^/hand", service: "http://localhost:4" },
+      { hostname: "money.example.com", service: "http://localhost:5" },
     ];
-    const hosts = { "groceries.example.com": "money", "never.example.com": "money" };
-    const [held] = placed(applied, hosts).values();
-    const result = plan(graph, exposures, T0, "off", {
-      tunnels: new Map([["tun-1", { ...held!, fresh: true }]]),
+    const hosts = { "groceries.example.com": "site", "never.example.com": "t3" };
+    const result = plan(graph, [exposures[2]!], T0, "off", {
+      tunnels: new Map([
+        [
+          "tun-1",
+          {
+            ...placed(applied, hosts).get("tun-1")!,
+            live: true,
+            // kitshn made the rule of `gone`, and no card names it any more, so it goes.
+            found: new Set(applied.map(ruleKey).filter((key) => key !== "gone.example.com")),
+          },
+        ],
+      ]),
     });
     expect(result.heldTunnels).toEqual([]);
-    const [rules] = ingressOf(result.objects);
-    const served = rules!.body.ingress.map((rule) => rule.hostname);
-    expect(served).toEqual(expect.arrayContaining(["gone.example.com", "groceries.example.com"]));
-    for (const { hostname } of exposures) expect(served).toContain(hostname);
-    expect(served).not.toContain("never.example.com");
-    // The records of all of them stay, and `reconcileCloudflare` points them at this tunnel.
-    expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
+    const { found, ingress } = ingressOf(result.objects)[0]!.body;
+    // A wildcard comes last and a path before its host, because cloudflared takes the first match.
+    expect(ingress.map((rule) => [rule.hostname, rule.path, rule.service, rule.origin])).toEqual([
+      ["groceries.example.com", undefined, "https://g", { noTLSVerify: true }],
+      ["hand.example.com", undefined, "http://localhost:3", undefined],
+      ["money.example.com", "^/hand", "http://localhost:4", undefined],
+      ["money.example.com", undefined, "unix:/s/money/app.sock", undefined],
+      ["*.example.com", undefined, "http://localhost:2", undefined],
+    ]);
+    expect(found).toEqual(["*.example.com", "hand.example.com", "money.example.com ^/hand"]);
+    expect([...result.heldCards.keys()].sort()).toEqual(["site", "t3"]);
+    expect(result.keptHostnames).toEqual([
+      "*.example.com",
+      "groceries.example.com",
+      "hand.example.com",
+      "never.example.com",
+    ]);
+  });
+
+  it("names the tunnels whose live rules it needs, and no tunnel that it can plan without them", () => {
+    const tunnels = placed([{ hostname: "known.example.com", service: "http://localhost:1" }], {
+      "known.example.com": "money",
+      "money.example.com": "money",
+    });
+    const input = { graph, exposures, tunnels };
+    expect(unknownHostnames(input)).toEqual(new Map());
+    expect(unknownHostnames({ ...input, exposures: [] })).toEqual(
+      new Map([["tun-1", ["money.example.com"]]]),
+    );
+    const live = new Map([["tun-1", { ...tunnels.get("tun-1")!, live: true }]]);
+    expect(unknownHostnames({ ...input, exposures: [], tunnels: live })).toEqual(new Map());
   });
 
   it("gives a kept host rule the check of its card: none while public, its app while private", () => {
