@@ -407,25 +407,19 @@ describe("the chores of a daemon v3 start (K-618, K-620)", () => {
     return { home, bin, binary, logs: [] as string[] };
   }
 
-  it("writes the global skill of this release, and on Windows deletes all old copies but the newest", () => {
+  it("keeps the installed guide until acceptance and removes old binaries on Windows", () => {
     const m = machine();
-    startChores("win32", m.binary, m.home, "b", (line) => m.logs.push(line));
+    startChores("win32", m.binary, m.home, (line) => m.logs.push(line));
     const copy = readFileSync(join(globalSkillPaths(m.home).dir, "SKILL.md"), "utf8");
-    expect(skillVersion(copy)).toBe("b");
-    expect(m.logs.join("\n")).toContain("edge-b");
+    expect(skillVersion(copy)).toBe("a");
     expect(readdirSync(m.bin).toSorted()).toEqual(["kitshn.exe", "kitshn.old-3.exe"]);
   });
 
-  it("keeps the old copies on Linux and macOS, and logs a skill that it cannot write", () => {
+  it("keeps the old copies on Linux and macOS", () => {
     const m = machine();
-    startChores("linux", m.binary, m.home, "a", (line) => m.logs.push(line));
+    startChores("linux", m.binary, m.home, (line) => m.logs.push(line));
     expect(readdirSync(m.bin)).toHaveLength(4);
     expect(m.logs).toEqual([]);
-    // The skills folder is a file, so the skill of release b cannot be linked.
-    rmSync(join(m.home, ".claude", "skills"), { recursive: true });
-    writeFileSync(join(m.home, ".claude", "skills"), "");
-    startChores("linux", m.binary, m.home, "b", (line) => m.logs.push(line));
-    expect(m.logs).toEqual([expect.stringContaining("the global kitshn skill was not written again")]);
   });
 });
 

@@ -30,7 +30,7 @@ import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
 import { bindMetricsPort, isTunnelRemoved } from "../pin.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
-import { refreshGlobalSkill } from "../skill.ts";
+import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
 import {
@@ -1129,11 +1129,6 @@ export function readIdentity(
 }
 
 /**
- * The chores of a start that the kitshn 2 daemon also did. K-618: the global skill follows this release after an
- * update. K-620: on Windows, the copies of `binary` that earlier updates renamed go. A copy that still runs stays
- * until a later start. A skill that cannot be written and a copy that cannot be deleted do not stop the start.
- */
-/**
  * Keeps the logs of the macOS LaunchAgents bounded (`capLogFile`). Known limit: it runs on each start only; updates
  * and restarts start the daemon often. Revisit if a log grows far past the cap between two starts.
  */
@@ -1147,19 +1142,8 @@ function capMacLogs(home: string, log: (text: string) => void) {
     }
 }
 
-export function startChores(
-  os: Platform,
-  binary: string,
-  home: string,
-  version: string,
-  log: (text: string) => void,
-): void {
-  try {
-    const refreshed = refreshGlobalSkill(home, version);
-    if (refreshed) log(refreshed);
-  } catch (error) {
-    log(`the global kitshn skill was not written again: ${String(error)}`);
-  }
+/** K-620: on Windows, remove old binary copies. A copy still in use waits until a later start. */
+export function startChores(os: Platform, binary: string, home: string, log: (text: string) => void): void {
   if (os === "darwin") capMacLogs(home, log);
   if (os !== "win32") return;
   for (const file of oldBinaries(binary, readdirSync(dirname(binary))))
@@ -1204,7 +1188,13 @@ export async function startMachine(
   log(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it cannot accept Jobs until rekey (K-1708)"}`,
   );
-  startChores(config.os, process.execPath, homedir(), version, log);
+  startChores(config.os, process.execPath, homedir(), log);
+  // A development daemon with a copied config or a server override must not rewrite the user's guide.
+  const paths = pathsFor(config.os, process.env);
+  const skill =
+    resolve(config.machineFile) === resolve(paths.config) && identity.server === fromFile("server")
+      ? skillUpdates(homedir(), identity.server, log)
+      : null;
   let stopAll = async () => {};
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
@@ -1226,22 +1216,24 @@ export async function startMachine(
     pluginSocket: config.pluginSocket,
     pluginSocketAccess: access,
     allowedPlugins: allowed,
-    onAccepted: () => watch.accepted(),
-    onDropped: () => watch.dropped(),
+    onAccepted: () => {
+      watch.accepted();
+      void skill?.accepted();
+    },
+    onDropped: () => {
+      watch.dropped();
+      skill?.dropped();
+    },
     // Only watch the installed user tunnel service when running against the machine's default data folder, so a
     // dev `kitshn run --data <dir>` with a copied folder never restarts the real tunnel service.
-    ...(resolve(config.data) === resolve(pathsFor(config.os, process.env).data)
+    ...(resolve(config.data) === resolve(paths.data)
       ? {
-          tunnelWatch: serviceTunnelWatch(
-            config.os,
-            pathsFor(config.os, process.env).tunnelService,
-            ownUid(),
-            bunRunner,
-          ),
+          tunnelWatch: serviceTunnelWatch(config.os, paths.tunnelService, ownUid(), bunRunner),
         }
       : {}),
   });
   stopAll = () => {
+    skill?.dropped();
     watch.stop();
     return stop();
   };

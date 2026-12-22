@@ -1,0 +1,126 @@
+# Where a card runs: place-edge, machines and the LAN
+
+Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a [machine that joined kitshn](machines.md).
+
+| Workload | place-edge | A machine |
+| --- | --- | --- |
+| `site` | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon; an Active Site keeps its data in `site.db` beside them |
+| `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
+| `compose`, `service`, `local-port`, `port` | No | Yes |
+
+A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. Before deploying a Site, choose `place-edge` or a machine in its panel ([the card panel](cards.md#places-on-the-map)).
+
+## Which machine a deploy picks: sets and `runsOn`
+
+Machines have no labels. Member sets group them.
+
+- **Deploy machines** is the set of machines that you offer to the apps of repos. A first deploy lands only on a machine of it. Add a machine to it in the Who panel, as to any set. It stays: you cannot delete it.
+- **Automated sets** follow what each daemon reports when it connects: `place:os-macos`, `place:os-linux`, `place:os-windows`, `place:arch-arm64`, `place:arch-x86_64`, `place:docker` (`docker info` answers) and `place:gpu` (an NVIDIA GPU, or Apple Silicon). The daemon checks Docker and the GPU again every 10 minutes. A machine reports them about itself, so they only pick machines: they hold no Wire, approve none and sit in no other set. The kernel keeps `all:people`, `all:machines` and `all:repos` from the verified identity of each Member; you may wire those. Nobody edits an automated set. The Who panel lists them in a collapsed Auto sets group, and no picker offers a `place:*` set for a Wire, an approver or a set.
+- `runsOn` names Members by id (`place:arch-arm64`, `place:os-linux`, `place:docker`, a machine's card id) or by name in any case: one Member, an ordered list (the first entry with an online machine wins), or `{ allOf: [...] }` for the machines in every Member.
+
+```ts
+compose({ runsOn: "Docker" });                                 // any Deploy machine with Docker
+compose({ runsOn: ["bigmac", "Macs"] });                       // bigmac, else a machine of the set Macs
+compose({ runsOn: { allOf: ["place:docker", "arm64"] } });     // Docker and arm64
+```
+
+Your machine labels became sets in place: `deploy` became Deploy machines, a label such as `docker` or `arm64` the automated set of that fact, and every other label (`server`) a set of its own (`label:server`). A list in `runsOn` means "this one, else that one", so write a recipe that needs all of several sets with `{ allOf: [...] }`, such as `{ allOf: ["place:docker", "label:server"] }`. A name that no Member has, or that two Members share, fails the deploy.
+
+## A site on a machine
+
+Use a daemon that supports staged Site releases. Create the Card on that machine or set its place before the first deployment. Each deploy publishes one release.
+
+```ts
+docs: site({ output: "dist", hostname: "docs", spa: true, card: "docs-card" }),
+```
+
+```sh
+kitshn op card.set_place '{"cardId":"docs-card","placeId":"<machine>"}'
+kitshn deploy --app docs
+```
+
+- `kitshn deploy` sends the whole folder to the machine over a Session. The bundle goes directly to the machine. It can be up to 256 MiB compressed and 1 GiB extracted. The file manifest can be up to 1 MiB.
+- The machine checks the files against the approved hashes in a staging folder. Activation switches the current release in one step.
+- `spa: true` serves `index.html` for document navigations that miss a file or directory index. On both edge and machine Sites, `spa: { fallback: "__spa-fallback.html" }` selects a separate shell for mixed prerendered builds. Include that HTML file in the output. Missing scripts, asset paths and API calls keep their 404. `autoindex: true` lists a folder with no `index.html`. `headers` adds headers to each answer, but never `Set-Cookie` or transport headers.
+- The machine keeps the last 3 releases. Go back with `kitshn op site.rollback '{"cardId":"docs-card"}'`.
+
+An Active Site works on a machine too: give the `site()` its Active Site fields and deploy, and the daemon serves `/_kitshn/*` from `site.db` on the machine, with uploads in a folder beside it. Each backup of the site takes that data.
+
+Known limits:
+
+- A site on a machine has state, KV, live, collections, queries and uploads. Hooks, op buttons, inbound webhooks, notify and crons run on `place-edge` only, and `kitshn check` refuses them for a `site()` with `runsOn`.
+- `card.set_place` cannot transfer a deployed release or Active Site data. Back up the data with `site.export` on `place-edge` or a machine backup. See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
+- The `site.*` data ops (`kv_get`, `rows_list`, `export`, ...) work on `place-edge` only; a site on a machine is reached through its own `/_kitshn/*` routes.
+- On a machine every login is its own person: an identity does not join a person's logins, and a passkey Wire does not count.
+
+## Move an app to a site
+
+A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` with one recipe change:
+
+1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
+2. Merge the change. The deploy of a GitHub Actions run of the repo moves the card: a local deploy cannot find the card of an app without `card`, so it cannot move one. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
+3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
+
+After approval, kitshn reruns the workflow. The card keeps its id, Room, Wires, links and keys.
+
+1. The CLI builds the Site before requesting approval. The approval covers the files, configuration, destination and resources to retire. A different build needs a new decision.
+2. The CLI stages the files in a new R2 revision on `place-edge`, or on the current Compose machine if you set `runsOn`. A failed build or upload leaves the old app running. On `place-edge`, the CLI uploads up to eight files at a time. It tries a file up to four times after a dropped connection, HTTP 429 or 5xx without an op answer, or an `internal` error. A retry writes nothing new if the file is already staged. A denial, Ask, invalid or changed release stops the upload at once. After the first final failure, the CLI starts no new upload, waits for uploads in progress and does not activate. Run the deploy again.
+3. kitshn activates the verified release, which makes the new files current. Verify the address separately. kitshn then checks its DNS, Access and Worker route or machine tunnel. Until those checks pass, the release stays in the `routing` state and kitshn leaves the previous Compose project or Worker in place.
+4. kitshn stops the approved Compose project and keeps its volumes, or deletes the approved Worker deployment and its listed KV namespaces. Deleting the Worker also destroys its Durable Object data. Copy out what you need first. Undo cannot restore that data.
+
+If routing or cleanup is pending, the CLI says that the release is active and prints a `kitshn op release.activate` command with the card id and revision. `kitshn op release.inspect '{"cardId":"<card>"}'` shows the state. A release that is still `staging` or `activating` has not activated yet. Any previous release remains in place. Retry with the same identity. In GitHub Actions, rerun the same workflow run. A failed cleanup leaves the new Site active. If the old deployment, storage mapping or project changed, kitshn leaves it alone. A Compose move needs a known release. A move to a machine needs a verifiable tunnel. Resolve pending retirement before another release, workload removal or card deletion. A deleted machine Site keeps its card id reserved. The edge cannot erase the local database.
+
+### Static rules on the edge
+
+For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` files at activation. Each file can use up to 16 KiB. Check the rules before a move. Only these forms work.
+
+- Replace a catch-all `200` rewrite with `spa: true` or a named HTML fallback. The CLI rejects unsupported rewrites when it can inspect the build output.
+- Match a path with at most one `*`. Redirect to a local path or an HTTPS URL. Use `:splat` once in the destination path for the matched text. Supported codes are 301, 302 (default), 303, 307 and 308.
+- Put header lines under a path. Use `Content-Disposition: attachment` for downloads. Public responses also accept `Cache-Control` and `Access-Control-Allow-Origin`. Private assets use `private, no-cache` so browsers must recheck access before reuse. Private redirects and errors keep `private, no-store`.
+
+### Who may move a card
+
+- The move needs `control` for `release.deploy` on the card and on its Room, as a first deploy does, and the op that retires the old app on the card (`cf-app.teardown` or `compose.remove`). A Wire for `deploy.ensure_card` alone does not do. A repo with an `asks` Wire on the Room gets the Ask, and an Owner moves it at once.
+- A repo moves only a card that it deployed.
+- kitshn refuses the move while a preview card of the app runs: close those pull requests first.
+- The pull request that makes the change gets no preview: its deploy skips the app with a note, and its check passes.
+- An app with `card` set never moves: its deploy fails with a hint. Remove `card` from the app and deploy from a GitHub Actions run of the repo so that its deploy moves the card.
+- kitshn moves no Worker onto a machine, and no Compose app to another machine.
+
+## Deploy a Site to an existing card
+
+`release.deploy` takes a Site release only on a Site card, or on a Compose or Worker card that it moves. Choose where the deploy runs:
+
+- **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
+- **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
+
+For an imported folder, check the Card, current hostname and Wires in `kitshn op state.read`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
+
+~~~sh
+kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'
+~~~
+
+This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. Use `kitshn asks wait` and follow the decision. The deploy flag `--wait-for-approval` applies to Worker uploads.
+
+## A single LAN workload on a shared machine
+
+Set [LAN ingress in the recipe](deploy-app.md#serve-an-app-only-on-the-lan) to keep a workload off the Cloudflare Tunnel while other apps on its machine continue using it. The map shows **LAN** and the Card panel shows **Ingress · LAN only**. This setting alone grants nobody access. A LAN port open to everyone has a separate **LAN · Everyone** label.
+
+The first per-app LAN setting on an installation prevents rollback to Workers that do not understand it. Keep a compatible Worker build available for recovery. An existing app needs control of both its Card and its machine to switch to LAN. Omitting the setting on a later deploy keeps it on the LAN. To publish through Cloudflare again, deploy a separate Card and verify its access before retiring the original.
+
+## A machine on the LAN only: `ingress: "lan"`
+
+By default a machine serves its cards through a Cloudflare Tunnel, behind Access (`ingress: "tunnel"`). On a corporate network or a private VM, turn Cloudflare off for every card of the machine:
+
+```sh
+kitshn op place.set_ingress '{"placeId":"<machine>","ingress":"lan"}'
+```
+
+On the map, the ingress control of the machine card does the same. With `lan`, kitshn makes no DNS record, Tunnel route or Access application for any card of that machine. A card stays on its loopback port or socket. You reach it:
+
+- on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](remote.md#reach-your-cards-from-local-tools-kitshn-mesh)),
+- from another machine, with `kitshn forward` or a Session.
+
+To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. On the machine, check `daemon.lanDoors` in `kitshn status --json` for each LAN port and any error.
+
+The session host of the machine keeps its Tunnel, so Sessions, `kitshn run` and `kitshn ssh` keep working.

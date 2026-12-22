@@ -169,8 +169,8 @@ const coverage: Record<string, Coverage> = {
     "Waiting neither grants approval nor retries the original call.",
   ],
   "app:skill": [
-    "Prints the bundled agent guide offline.",
-    "Check the printed guide against the installed release.",
+    "Reads the installation guide or one task guide.",
+    "Check stderr for a fallback to an offline copy.",
     "Showing the guide installs no files.",
   ],
   "app:completion": [
@@ -265,7 +265,7 @@ const coverage: Record<string, Coverage> = {
   ],
   "daemon:skill": [
     "Installs or checks the agent guide.",
-    "Check the reported global and repository copies against the binary version.",
+    "Check the reported global and repository copies against the installation.",
     "Installing the guide does not update the binary.",
   ],
   "daemon:servers": [

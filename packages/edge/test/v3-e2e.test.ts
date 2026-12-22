@@ -2975,6 +2975,37 @@ describe("hosts of the production Worker", () => {
     expect(store).not.toHaveBeenCalled();
   });
 
+  it("serves only public guide assets without credentials or the SPA fallback (K-618)", async () => {
+    const paths: string[] = [];
+    const env: V3Env = {
+      ...v3Env,
+      KITSHN_HOST: "kit.example.com",
+      KITSHN_VERSION: "abc123def456",
+      ASSETS: {
+        fetch: async (req: Request) => {
+          paths.push(req.url);
+          expect(req.headers.has("cookie")).toBe(false);
+          return new URL(req.url).pathname === "/skill/machines.md"
+            ? new Response("# Machines", { headers: { "content-type": "text/markdown; charset=utf-8" } })
+            : new Response("<html>", { headers: { "content-type": "text/html" } });
+        },
+      } as Fetcher,
+    };
+    const get = (name: string) =>
+      worker.fetch(new Request("https://kit.example.com/join/skill/" + name), env);
+    const guide = await get("machines.md?ignored");
+    expect(await guide.text()).toBe("# Machines");
+    expect(guide.headers.get("x-kitshn-version")).toBe("abc123def456");
+    expect(guide.headers.get("cache-control")).toBe("no-store");
+    expect((await get("missing.md")).status).toBe(404);
+    expect((await get("nested/secret.md")).status).toBe(404);
+    expect((await get("join.ps1")).status).toBe(404);
+    expect(paths).toEqual([
+      "https://kit.example.com/skill/machines.md",
+      "https://kit.example.com/skill/missing.md",
+    ]);
+  });
+
   it("serves /join/version, /deploy/version, and /join/windows.ps1 on the admin host (K-617, K-625)", async () => {
     const assets: Fetcher = {
       fetch: async (input: RequestInfo | URL) => {

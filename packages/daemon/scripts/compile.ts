@@ -30,7 +30,6 @@ export function compileDaemon(
     readonly stdio?: "inherit" | "pipe";
   } = {},
 ): void {
-  // The skill alone approaches Linux's per-argument limit and exceeds the Windows command line limit.
   const job: CompileJob = {
     entry: "src/v3/main.ts",
     bundleOnly: options.bundleOnly ?? false,
