@@ -1,7 +1,13 @@
 // What a share does for every operation when only combined approvals can check its requirements. Each operation either
 // asks through combined approvals, or says why it is refused, or never depends on a share. A new operation fails here
 // until one of them holds.
-import { identityMapOperations, KITSHN_ROOM_ID, type MemberId, type WireRequirement } from "@kitshn/core";
+import {
+  combinedOperations,
+  identityMapOperations,
+  KITSHN_ROOM_ID,
+  type MemberId,
+  type WireRequirement,
+} from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
@@ -20,7 +26,7 @@ import type { V3Env } from "../src/v3/worker.ts";
 const now = Date.now();
 const HOLDS = "You hold a share here";
 const LIMIT = `${HOLDS}, but its requirements allow only these changes: renaming a Room`;
-const ASKS = `${HOLDS}, but this call cannot ask for its approvals.`;
+const ASKS = `${HOLDS}, but this call cannot ask for its approvals. Make this change in the map.`;
 const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId }) as const;
 const verification = (maxAgeMs: number | null, ...methods: string[]) =>
   ({ kind: "verification", methods, maxAgeMs }) as const;
@@ -81,6 +87,7 @@ const inputs: Record<string, object> = {
 const OWN_CONNECTION = "finds only a connection of the caller";
 const OWN_ASK = "finds only an Ask that the caller made or answers";
 const MACHINE = "takes only the service token of a machine";
+const UNATTENDED = "runs later, so it can never collect approvals";
 const UNSEEN = "never tells that a subscription of somebody else exists";
 /** The operations that no share refuses, with the reason. A listed operation that a share does refuse fails too. */
 const WITHOUT_SHARE: Record<string, string> = {
@@ -108,7 +115,8 @@ const WITHOUT_SHARE: Record<string, string> = {
   "subscriptions.list": UNSEEN,
   "subscriptions.update": UNSEEN,
   "subscriptions.delete": UNSEEN,
-  "subscriptions.replace": "checks each subscription as subscriptions.create does",
+  "subscriptions.create": UNATTENDED,
+  "subscriptions.replace": UNATTENDED,
   "state.readiness": "reads what the caller may see",
 };
 
@@ -228,9 +236,7 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   const refusals = await everyRefusal(storage);
   const unexplained = [...refusals].filter(([name, message]) => {
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
-    return identityMapOperations.some((op) => op === name)
-      ? !message.includes(ASKS)
-      : !message.includes(LIMIT);
+    return combinedOperations.some((op) => op === name) ? !message.includes(ASKS) : !message.includes(LIMIT);
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
@@ -263,6 +269,10 @@ inside("the limit follows the requirements, the level and the operations of the 
     unshare();
     return message;
   };
+  const some =
+    "renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing";
+  const forMost = `${some}, and removing a share`;
+  const forOwner = `${some}, removing a share, and changing the default verification time`;
   for (const requirements of [
     TWO,
     [verification(0, "trusted-device")],
@@ -271,7 +281,7 @@ inside("the limit follows the requirements, the level and the operations of the 
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
     expect(await refusal(requirements), JSON.stringify(requirements)).toBe(
-      `Refused: needs control on card:c1. ${HOLDS}, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, and uploading a Card's icon. Nobody was asked.`,
+      `Refused: needs control on card:c1. ${HOLDS}, but its requirements allow only these changes: ${requirements[0].kind === "verification" ? forOwner : forMost}. Nobody was asked.`,
     );
   expect(await refusal(TWO, { ops: ["card.delete", "card.set_tags"] })).toContain(
     "allow only these changes: setting a Card's tags. Nobody",
@@ -279,6 +289,9 @@ inside("the limit follows the requirements, the level and the operations of the 
   expect(await refusal(TWO, { ops: ["card.delete"] })).toContain("allow no changes. Nobody");
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain("allow no changes. Nobody");
+  // Without its requirements, this share would refuse these calls too.
+  for (const need of ["exec.run", "exec.ssh", "ports.connect", "action.run", "jobs.stop"])
+    expect(await refusal(TWO, { level: "view" }, need), need).not.toContain(HOLDS);
   expect(await refusal(TWO, { targetKind: "card", targetId: "entry" })).not.toContain(HOLDS);
   expect(await refusal(TWO, { endsAt: now - 1 })).not.toContain(HOLDS);
 });
@@ -291,8 +304,40 @@ inside("a share of a Card names exactly the changes that it can ask for", async 
     if (reason(await call(storage, op, inputs[op] ?? { cardId: "c1" })).includes(ASKS)) asked.push(op);
   expect(asked).toEqual(["card.set_tags", "card.set_data", "card.stage_icon"]);
   expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
-    "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, and uploading a Card's icon. Nobody",
+    "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. Nobody",
   );
+});
+
+inside("several limited shares of one Card say what they allow together, in any order", async (storage) => {
+  const { share } = setup(storage);
+  const none = { targetKind: "card", targetId: "c1", ops: ["card.delete"] };
+  const tags = { ...none, ops: ["card.delete", "card.set_tags"] };
+  for (const [first, second] of [
+    [none, tags],
+    [tags, none],
+  ]) {
+    share(TWO, { ...first, id: "share" });
+    share(TWO, { ...second, id: "share2" });
+    expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
+      "You hold shares here, but their requirements allow only these changes: setting a Card's tags. Nobody",
+    );
+  }
+});
+
+inside("a limited share changes no answer to a subscription, for a missing Card either", async (storage) => {
+  const { share, unshare } = setup(storage);
+  const missing = { ...subscription, where: { subject: "gone" } };
+  const answers = async () => {
+    const all = [];
+    for (const who of ["owner", "sam", "alice"])
+      for (const input of [subscription, missing])
+        all.push((await call(storage, "subscriptions.create", input, who)).result);
+    return all;
+  };
+  const before = await answers();
+  share(TWO);
+  expect(await answers()).toEqual(before);
+  unshare();
 });
 
 inside("while combined approvals are off, a limited share says that it gives no access", async (storage) => {

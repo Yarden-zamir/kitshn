@@ -4,18 +4,26 @@ With combined approvals on, a share can need several approvals, a recent passkey
 
 ## What these shares allow today
 
-A share that needs several approvals allows only these changes:
+These requirements limit what a share allows:
+
+- Several approvals.
+- A signed check.
+- A verification on a trusted device only, without the Cloudflare passkey.
+- A verification from less than ten minutes ago.
+
+A share with one of them allows only these changes:
 
 - Renaming a Room.
 - Setting a Card's tags.
 - Editing a Card's name, icon or notes.
 - Uploading a Card's icon.
+- Sharing.
+- Removing a share.
+- Changing the default verification time.
 
-kitshn refuses every other operation of such a share at once, such as a deploy, a restart or reading a secret. It asks nobody. The same limit applies to a share that needs one of these:
+Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map.
 
-- A signed check.
-- A verification on a trusted device only, without the Cloudflare passkey.
-- A verification from less than ten minutes ago.
+kitshn refuses every other operation of such a share at once, such as a deploy, a restart or reading a secret. It asks nobody.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 

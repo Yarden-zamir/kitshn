@@ -950,7 +950,7 @@ scenario("a deploy under a share with two approvals says why nobody is asked", a
   const capabilities = { workload: { driver: "site", hostname: null, name: "New" } };
   const page = { name: "New", roomId: "garden", placeId: null, capabilities, siteDrop };
   const limit = expect.stringMatching(
-    /^Refused: .*You hold a share here, but its requirements allow only these changes: renaming a Room, .* Nobody was asked\.$/,
+    /You hold a share here, but its requirements allow only these changes: renaming a Room, .* Nobody was asked\.$/,
   );
 
   f.share(combined(["owner", "sam"], { level: "control" }));
@@ -965,6 +965,29 @@ scenario("a deploy under a share with two approvals says why nobody is asked", a
 
   f.share(combined(["owner"], { level: "control" }));
   expect(await release("one")).toMatchObject({ ok: false, askId: expect.any(String) });
+});
+
+scenario("a handler keeps its own refusal, and a limited share only adds its reason", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putCard(f.sql, card("page", { roomId: "garden", placeId: "place-edge" }));
+  const input = { cardId: "page", existingPlace: "gone", key: "app", driver: "site", hostnames: [] };
+  const deploy = () => f.op("deploy.ensure_card", input, { person: "sam", passkey: false });
+  const refused = (message: string) => ({ ok: false, error: { code: "refused", message } });
+  const own = "The selected workload or its machine changed. Check the Card before retrying.";
+  expect(await deploy()).toEqual(refused(own));
+
+  f.share(combined(["owner", "bot"], { level: "control", who: "sam" }));
+  expect(await deploy()).toEqual(
+    refused(
+      `${own} You hold a share here, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. Nobody was asked.`,
+    ),
+  );
+  // Neither a passkey nor these approvals would change the answer to a caller who reaches the Card another way.
+  for (const needsPasskey of [true, false]) {
+    putWire(f.sql, { ...admin, id: "other", targetId: "garden", who: "sam" as MemberId, needsPasskey });
+    expect(await deploy()).toEqual(refused(own));
+  }
 });
 
 const direct = (targetId: string) =>

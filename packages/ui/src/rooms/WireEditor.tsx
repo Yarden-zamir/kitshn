@@ -392,7 +392,13 @@ export function WireEditor(props: WireEditorProps) {
   const limit =
     identity && extended && !error
       ? wireLimit(
-          { level, ops: ops.length ? ops : null, targetKind: target.targetKind, requirements: rows },
+          {
+            ...target,
+            level,
+            ops: ops.length ? ops : null,
+            endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, now),
+            requirements: rows,
+          },
           identity.trust.defaultAgeMs,
         )
       : null;

@@ -1812,7 +1812,7 @@ async function runPlugin(
   const output = await withJob(storage, graph, caller, call, now, plugins, () =>
     plugins.registry.run(call, context),
   ).catch((error: unknown) => {
-    throw selfCheckedRefusal(sql, caller, call, error);
+    throw selfCheckedRefusal(sql, caller, call, error, now);
   });
   const outcome = pluginResult(call, output);
   if (used && outcome.result.ok && unchanged(outcome.result.data))
@@ -1823,24 +1823,29 @@ async function runPlugin(
   return outcome;
 }
 
-/** A handler that checks its card itself may refuse with a reason of its own, so the caller's limited Wire says why. */
-function selfCheckedRefusal(sql: SqlStorage, caller: Caller, call: PreparedCall, error: unknown): unknown {
+/** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
+function selfCheckedRefusal(
+  sql: SqlStorage,
+  caller: Caller,
+  call: PreparedCall,
+  error: unknown,
+  now: number,
+): unknown {
   if (!checksCallerItself(call.op) || !(error instanceof PluginError) || error.code !== "refused")
     return error;
   const id = isRecord(call.input) ? call.input["cardId"] : undefined;
   const graph = loadGraph(sql);
   if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
   const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op: call.name };
-  const now = Date.now();
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements: [need] },
     now,
   );
-  // The caller holds the card, so the handler refused for another reason.
-  if (verdict.verdict !== "refuse") return error;
+  // With the card held, or held after a passkey, the limited Wire is not what stops the caller.
+  if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || verdict.passkeyHelps) return error;
   const limit = limitedShare(sql, graph, caller.memberId, [need], now);
-  return limit === null ? error : refusal(sql, graph, caller.memberId, verdict, call.name, now);
+  return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
 function pluginResult(call: PreparedCall, output: unknown): OpOutcome {
