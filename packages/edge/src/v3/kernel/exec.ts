@@ -41,6 +41,7 @@ import {
   machinePlace,
   PLACE_EDGE_ID,
   afterOf,
+  isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -146,9 +147,6 @@ export const isExecOp = (name: string) =>
 const invalid = (message: string) => new OpFailure("invalid", message);
 const offline = (placeId: CardId) =>
   new OpFailure("offline", `The machine ${placeId} is offline, or its daemon is older than Sessions.`);
-
-const isRecord = (value: unknown): value is Record<string, store.Json> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** A card of an exec op that exists. Only its existence is checked: the kind, Actions and Jobs wait for `seenBy`. */
 function existingCard(graph: Graph, cardId: CardId): Card {

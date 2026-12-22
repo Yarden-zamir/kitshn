@@ -31,6 +31,7 @@ import {
   type DeploySlot,
   type DeployStrategy,
   type MeshProxyTarget,
+  isRecord,
 } from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import {
@@ -212,8 +213,7 @@ export function meshProxyEnv(
 }
 
 type Json = Record<string, unknown>;
-const recordOf = (value: unknown): Json =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
+const recordOf = (value: unknown): Json => (isRecord(value) ? value : {});
 
 /**
  * The networks of a config that are the app's own (never `external`), and that its services use: the sidecar joins each,

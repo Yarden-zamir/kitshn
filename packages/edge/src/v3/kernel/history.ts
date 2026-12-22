@@ -9,6 +9,7 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  isRecord,
 } from "@kitshn/core";
 import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { sampleSql } from "../db/cost.ts";
@@ -474,10 +475,7 @@ function jobItems(
           signal: job.signal ?? null,
           createdAt: job.createdAt,
           endedAt: job.endedAt ?? null,
-          progress:
-            typeof progress === "object" && progress !== null && !Array.isArray(progress)
-              ? (progress as Record<string, unknown>)
-              : null,
+          progress: isRecord(progress) ? progress : null,
         },
       };
     },

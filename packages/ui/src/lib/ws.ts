@@ -1,9 +1,9 @@
 // The live socket: one Hibernatable WebSocket per open tab (docs/v3/pillars.md section 1). It reconnects with
 // backoff and hands each parsed message to the caller, who narrows it. A hidden tab stops trying once the backoff
 // reaches its maximum, and connects again at once when it comes back into view.
+import { isRecord } from "@kitshn/core/client";
 import { checkPlan } from "./op.ts";
 import { useEffect, useEffectEvent, useState } from "react";
-import { isRecord } from "./kernel.ts";
 import { checkVersionSoon } from "./reload.ts";
 import { onTabVisible, tabHidden } from "./visible.ts";
 

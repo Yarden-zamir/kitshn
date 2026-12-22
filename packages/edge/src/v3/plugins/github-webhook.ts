@@ -1,6 +1,7 @@
 // The webhook of the kitshn GitHub App (docs/internals/events.md K-2118): the Worker proves each delivery with its
 // `X-Hub-Signature-256` and turns it into one fact about a repo, which the Durable Object matches to `repo` cards by
 // the numeric repo id and publishes as a typed event. Pure, so the Worker and the tests share it.
+import { isRecord } from "@kitshn/core";
 import { evaluatePreviewTrust, type PreviewTrustMode, type RepoPreviewPolicy } from "./github.ts";
 
 /** `POST /join/hooks/github`: below the public Access path `/join`, so the bootstrap needs no new application. */
@@ -84,10 +85,7 @@ const PR_ACTIONS: ReadonlySet<string> = new Set(["opened", "synchronize", "reope
 const SHA = /^[0-9a-f]{40,64}$/;
 const ZERO_SHA = /^0+$/;
 
-const record = (value: unknown): Record<string, unknown> | null =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+const record = (value: unknown): Record<string, unknown> | null => (isRecord(value) ? value : null);
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 const numericId = (value: unknown): string | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : null;

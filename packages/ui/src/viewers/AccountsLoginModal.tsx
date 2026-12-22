@@ -3,6 +3,7 @@
 // `pkce_redirect`, `done` or `error`; stdin: `callback` (a pasted redirect or code) or `cancel`. A sign-in link opens
 // only when it is https on an origin that the owner approved (`authOrigins`); any other link shows as a warning, never
 // as a link. kitshn stores no code or token: the machine keeps the login.
+import { isRecord } from "@kitshn/core/client";
 import type { Card, SessionGrant } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { openSession, sessionKey } from "../lib/session.ts";
@@ -12,7 +13,6 @@ import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { isRecord } from "../lib/kernel.ts";
 import type { AccountSlot, AccountsSource, LoginTransport } from "./AccountsPanel.tsx";
 import "./accounts.css";
 

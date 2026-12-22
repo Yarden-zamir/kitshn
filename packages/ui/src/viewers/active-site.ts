@@ -15,6 +15,7 @@ import {
   type MemberId,
   capabilityConfig,
   type BuiltinOutput,
+  isRecord,
 } from "@kitshn/core/client";
 import type {
   ActiveConfig,
@@ -27,7 +28,6 @@ import type {
   SiteRow,
   SiteSnapshot,
 } from "@kitshn/core/active-site";
-import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export type {

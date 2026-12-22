@@ -5,6 +5,7 @@
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast. A user that cannot read
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
+import { isRecord } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
 import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
@@ -20,9 +21,6 @@ import { defaultPluginSocket } from "./cli-shared.ts";
 import type { Command, DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import type { LocalStatus } from "./protocol.ts";
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The join secrets of machine.json that the commands use (K-602). */
 export interface MachineFile {

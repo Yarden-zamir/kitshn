@@ -59,6 +59,7 @@ import {
   line,
   type Aftermath,
   SIGNED_IN_LINE,
+  isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -170,9 +171,6 @@ const withoutSubscriptions = (apps: Readonly<Record<string, unknown>>): Record<s
       return [key, rest];
     }),
   );
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Deterministic preview card id derived from its parent prod card (`app-foo-123-prod` → `app-foo-123-pr-42`). */
 export function previewCardId(parentCardId: CardId, pr: number): CardId {

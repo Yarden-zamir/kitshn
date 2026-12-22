@@ -7,8 +7,9 @@ import {
   type OpResult,
   type Requirement,
   type RoomId,
+  isRecord,
 } from "@kitshn/core/client";
-import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
+import { KernelReadError, decodeAsk, getJson, type KernelAsk } from "../lib/kernel.ts";
 import { callOp, isPasskeyRefusal, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
 import { decisionOf } from "./consequences.ts";

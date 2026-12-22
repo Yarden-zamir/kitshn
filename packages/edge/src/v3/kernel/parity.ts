@@ -9,6 +9,7 @@ import {
   effectiveAudience,
   everyoneViews,
   isIssueMuted,
+  isRecord,
   issueMuteKey,
   opPatternCovers,
   parseIssueMuteKey,
@@ -677,11 +678,7 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
  */
 export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch | null {
   const progress = job.progress;
-  const onFail =
-    typeof progress === "object" &&
-    progress !== null &&
-    !Array.isArray(progress) &&
-    (progress as Readonly<Record<string, unknown>>)["notify"] === "on-fail";
+  const onFail = isRecord(progress) && progress["notify"] === "on-fail";
   if (job.state === "failed" || !(job.notify === true || (onFail && job.state === "lost"))) return null;
   const caller = job.caller as MemberId;
   if (activeMutes(readMutes(sql, caller), now).job !== undefined) return null;

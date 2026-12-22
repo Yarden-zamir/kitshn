@@ -1,7 +1,7 @@
 // The `device` kernel plugin ops (packages/edge/src/v3/kernel/devices.ts): `device.invite` makes a one-time link that
 // pairs a phone or desktop app, and `device.revoke` removes a token Member and, for an invite token, its Access token.
+import { isRecord } from "@kitshn/core/client";
 import type { MemberId } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 
 /** The output of `device.invite`. */

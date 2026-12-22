@@ -2,6 +2,7 @@
 // socket, for a user that cannot read machine.json, such as an agent user in the group of the socket. The daemon checks
 // the attestation and adds the machine's Access service token, so this process never holds the machine secrets.
 // It loads no `effect`, so the CLI starts fast.
+import { isRecord } from "@kitshn/core/client";
 import type { Fetch } from "kitshn/v3";
 import { CliError } from "kitshn/cli-error";
 import { once } from "node:events";
@@ -12,9 +13,6 @@ const CHUNK_BYTES = 256 * 1024;
 
 /** Statuses whose `Response` takes no body. */
 const NO_BODY: ReadonlySet<number> = new Set([204, 205, 304]);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** A `fetch` of `POST` requests to `server`, sent by the daemon on `socket` as the subject of `attest`. */
 export function daemonFetch(socket: string, server: string, attest: string): Fetch {

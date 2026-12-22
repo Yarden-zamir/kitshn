@@ -1,4 +1,4 @@
-import { PLACE_EDGE_ID, runtimeConfig, type JsonObject } from "@kitshn/core/client";
+import { PLACE_EDGE_ID, runtimeConfig, type JsonObject, isRecord } from "@kitshn/core/client";
 import { capabilityCard } from "./capability-card.ts";
 // The typed env of the `?demo=1` map: two apps of one repo (`notes`, `notes-api`), their stores, the stored compiled
 // recipe with the one before it, and the env ops. The ops run the resolver of the Worker (`@kitshn/edge/store-env`)
@@ -15,7 +15,6 @@ import {
   type StoreView,
 } from "@kitshn/edge/store-env";
 import type { Call } from "./source.ts";
-import { isRecord } from "../lib/kernel.ts";
 import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { appOfCard, recipeApps, type RecipesSource } from "../viewers/recipes.ts";
 import { allowsPreview, bindingsOf, storeData, type StoresSource } from "../viewers/stores.ts";

@@ -1,10 +1,10 @@
 // The streams that the Session viewer shows: live logs and the output of Jobs. A source reads lines from one place
 // (a Session, the spool of a Job, a Cloudflare tail) and ends once, with the reason. `sessionStream` gets a Pass from
 // an op, opens its Session, and gets a new Pass when the connection drops.
+import { isRecord } from "@kitshn/core/client";
 import type { SessionGrant } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
 import type { PluginOpRefusal } from "./plugin-op.ts";
-import { isRecord } from "./kernel.ts";
 import { openSession, sessionKey, type CloseWhy, type SessionEnd, type SessionHandlers } from "./session.ts";
 import { onVisibility, tabHidden } from "./visible.ts";
 
