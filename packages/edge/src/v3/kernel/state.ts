@@ -1,6 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
+  KERNEL_SETS,
   KITSHN_ROOM_ID,
   type CardHealth,
   type CardIssue,
@@ -148,13 +149,16 @@ export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: 
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
  * - cards and Rooms that a Wire gives the viewer or `everyone`, with the Room (and parent Room) of each such card;
  * - the Wires that give the viewer or `everyone` something, and the Wires on what the viewer controls in full;
- * - the viewer, and the Members that those Wires name.
+ * - the viewer, and the Members that those Wires name;
+ * - `Anyone who signs in`, for a viewer who can give or request access to something, so that they can name it. It is
+ *   always empty, so it tells them nothing (`access/signed-in`).
  * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
  * Access Matrix of such a viewer needs them.
  */
 export function visibleGraph(graph: Graph, viewer: MemberId, now: number, authority = graph) {
   const controlled = new Set<string>();
   const leaves = callerLeaves(graph, viewer);
+  let grantsAccess = false;
   const reach = (target: Target) => {
     const audience = effectiveAudience(graph, target, now);
     const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
@@ -164,6 +168,9 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
       )
     )
       controlled.add(targetKey(target));
+    grantsAccess ||= mine.some((grant) =>
+      covers(grant, { ...target, level: "control", op: "wire.set" }, true),
+    );
     return mine.length > 0;
   };
   const cards = [...graph.cards.values()].filter((card) => reach(cardTarget(card.id)));
@@ -189,6 +196,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
     memberIds.add(wire.who);
     if (wire.asks !== null) memberIds.add(wire.asks);
   }
+  if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
   return {
     rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
     cards,
