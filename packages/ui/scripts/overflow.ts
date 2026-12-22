@@ -333,7 +333,11 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
   await page.locator(".world .tile").first().waitFor();
   const zoom = async () => Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
   while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
-  await page.waitForTimeout(250);
+  const settled = async () => {
+    await page.locator(".world:not(.glide)").waitFor({ state: "attached" });
+    await page.waitForTimeout(250);
+  };
+  await settled();
   for (let last = Infinity, now = await zoom(); now < last; last = now, now = await zoom()) {
     const found = [
       ...(await page.evaluate(smallText)),
@@ -343,7 +347,7 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
     ];
     if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
     await out.click();
-    await page.waitForTimeout(250);
+    await settled();
   }
 }
 

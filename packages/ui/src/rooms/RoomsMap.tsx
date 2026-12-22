@@ -89,7 +89,7 @@ import {
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
-import { lodStep, lodText, lodWords, resolveLiveZoom, resolveOverview } from "./lod.ts";
+import { lodStep, lodText, lodWords, resolveLiveZoom } from "./lod.ts";
 import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
   aimFromRect,
@@ -875,7 +875,6 @@ export function RoomsMap(props: RoomsMapProps) {
   const snapRoomsRef = useRef(uiPrefs.snapRoomsToGrid);
   const liveAboveRef = useRef(uiPrefs.livePreviewsAbove);
   const overviewBelowRef = useRef(0);
-  const overviewRef = useRef(false);
   const lodRef = useRef("");
   const liveZoomRef = useRef(false);
   const [liveZoom, setLiveZoom] = useState(false);
@@ -1281,18 +1280,20 @@ export function RoomsMap(props: RoomsMapProps) {
   );
 
   /**
-   * Sizes the text, drops the parts of the tiles and turns names into lines for the zoom (lod.ts). This restyles every tile, so a wheel or pinch
-   * zoom does it once, when it ends and the map repaints sharp anyway.
+   * Sizes the text, drops the parts of the tiles and turns names into lines for the zoom (lod.ts). This restyles every
+   * tile, so a wheel or pinch zoom does it once, when it ends and the map repaints sharp anyway.
    */
   const syncLod = useCallback(() => {
     const step = lodStep(viewRef.current.s);
-    const key = `${step} ${overviewRef.current && overviewBelowRef.current}`;
+    const below = overviewBelowRef.current;
+    const overview = viewRef.current.s < below;
+    const key = `${step} ${overview && below}`;
     if (key === lodRef.current || !viewport.current || !worldRef.current) return;
     lodRef.current = key;
     viewport.current.dataset.lod = lodWords(step);
-    viewport.current.toggleAttribute("data-overview", overviewRef.current);
+    viewport.current.toggleAttribute("data-overview", overview);
     // A line needs no room of its own, so in Overview mode a tile keeps the layout of the threshold and only scales.
-    const tileStep = overviewRef.current ? Math.min(step, lodStep(overviewBelowRef.current)) : step;
+    const tileStep = overview ? Math.min(step, lodStep(below)) : step;
     viewport.current.dataset.tileLod = lodWords(tileStep);
     worldRef.current.style.setProperty("--tile-text", lodText(tileStep));
     worldRef.current.style.setProperty("--text-min", lodText(step));
@@ -1309,7 +1310,6 @@ export function RoomsMap(props: RoomsMapProps) {
         lastZoomPctRef.current = pct;
         zoomRef.current.textContent = `${pct}%`;
       }
-      overviewRef.current = resolveOverview(next.s, overviewBelowRef.current, overviewRef.current);
       if (wheelTimer.current === null && dragRef.current?.kind !== "pinch") syncLod();
       if (viewport.current) {
         if (snapRoomsRef.current) {
@@ -1324,7 +1324,9 @@ export function RoomsMap(props: RoomsMapProps) {
           viewport.current.style.backgroundPosition = "";
         }
       }
-      const live = !overviewRef.current && resolveLiveZoom(next.s, liveAboveRef.current, liveZoomRef.current);
+      // Live previews never mount in Overview mode.
+      const liveAbove = Math.max(liveAboveRef.current, overviewBelowRef.current);
+      const live = resolveLiveZoom(next.s, liveAbove, liveZoomRef.current);
       if (live !== liveZoomRef.current) {
         liveZoomRef.current = live;
         setLiveZoom(live);

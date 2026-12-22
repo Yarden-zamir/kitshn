@@ -140,6 +140,18 @@ describe("Overview mode", () => {
     expect(screen.getByRole("button", { name: /^riffle, / }).textContent).toContain("riffle");
   });
 
+  it("shows the names as text again as soon as the zoom is back above the setting", async () => {
+    await zoomedOut();
+    const map = screen.getByRole("application", { name: "Rooms map" });
+    const scale = () =>
+      Number(/scale\((.+)\)/.exec(document.querySelector<HTMLElement>(".world")!.style.transform)![1]);
+    const pinch = new WheelEvent("wheel", { deltaY: -Math.log(0.66 / scale()) * 100, bubbles: true });
+    Object.defineProperty(pinch, "ctrlKey", { value: true });
+    fireEvent(map, pinch);
+    expect(scale()).toBeCloseTo(0.66, 2);
+    await waitFor(() => expect(map.hasAttribute("data-overview")).toBe(false));
+  });
+
   it("never does when it is Off, or on a phone", async () => {
     expect(await zoomedOut(0)).toEqual({ near: false, far: false });
     cleanup();

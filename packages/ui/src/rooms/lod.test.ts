@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_UI_PREFS, decodeUiPrefs } from "../lib/prefs.ts";
 import { MIN_ZOOM } from "./grid.ts";
-import { TEXT_PX, lodStep, lodText, lodWords, resolveLiveZoom, resolveOverview } from "./lod.ts";
+import { TEXT_PX, lodStep, lodText, lodWords, resolveLiveZoom } from "./lod.ts";
 
 describe("lodStep", () => {
   it("keeps text at its smallest screen size or more at every zoom, and never much larger than needed", () => {
@@ -25,18 +25,6 @@ describe("resolveLiveZoom", () => {
     expect(resolveLiveZoom(0.63, 0.65, true)).toBe(true);
     expect(resolveLiveZoom(0.6, 0.65, true)).toBe(false);
     expect(resolveLiveZoom(0.3, 0, false)).toBe(true);
-  });
-});
-
-describe("resolveOverview", () => {
-  it("turns names into lines below the zoom of the preference, with a deadband, and never when it is Off", () => {
-    const below = DEFAULT_UI_PREFS.overviewBelow;
-    expect(below).toBe(0.65);
-    expect(resolveOverview(0.65, below, false)).toBe(false);
-    expect(resolveOverview(0.64, below, false)).toBe(true);
-    expect(resolveOverview(0.67, below, true)).toBe(true);
-    expect(resolveOverview(0.68, below, true)).toBe(false);
-    expect(resolveOverview(0.3, 0, true)).toBe(false);
   });
 });
 
