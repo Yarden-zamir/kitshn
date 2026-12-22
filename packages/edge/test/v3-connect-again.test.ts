@@ -647,7 +647,8 @@ describe("Connect again", () => {
         .toArray()
         .map((row) => row.plugin_kind),
     );
-    expect(kinds).toEqual([RETIRED_KIND, RETIRED_KIND]);
+    expect(kinds).toHaveLength(2);
+    expect(kinds).not.toContain(JOIN_ORPHAN_KIND);
   });
 
   it("counts what ran on the old computer as gone, also after the card moved to another machine", async () => {

@@ -987,13 +987,14 @@ export function healthIssues(input: HealthInput): Issue[] {
   const apps = appIssues(input, offline);
   const missing = new Set(apps.flatMap((each) => (each.kind === "app_missing" ? [each.cardId] : [])));
   // What the old computer said of a missing app is no longer true, and the one line says what to do.
-  const ofApps = [...apps, ...reportedIssues(input), ...actionIssues(input)].filter(
-    (each) => each.kind === "app_missing" || each.kind === "pr_waiting" || !missing.has(each.cardId),
-  );
+  const current = (each: Issue) =>
+    each.kind === "app_missing" || each.kind === "pr_waiting" || !missing.has(each.cardId);
   const all = [
     ...machineIssues(input, offline),
-    ...ofApps,
+    ...apps.filter(current),
     ...cloudflareIssues(input),
+    ...reportedIssues(input).filter(current),
+    ...actionIssues(input).filter(current),
     ...permissionIssues(input),
     ...usageIssues(input),
     ...proxyIssues(input),
