@@ -28,6 +28,7 @@ import { sqlScope, type SqlScope } from "../db/cost.ts";
 export { USAGE_META_KEY } from "../db/store.ts";
 /** The counters reach the row, and the analytics are polled, at most this often. */
 export const USAGE_TICK_MS = 15 * 60 * 1000;
+export const IDLE_USAGE_MS = 4 * USAGE_TICK_MS;
 /** A token without the analytics read permission is tried again only after this, so it never loops. */
 export const ANALYTICS_DENIED_BACKOFF_MS = 6 * 60 * 60 * 1000;
 export const STORED_CARDS = 50;
@@ -124,6 +125,7 @@ export class UsageMeter {
   private causes = new Map<string, Tally>();
   /** Something was counted since the last `take`. */
   dirty = false;
+  interval = IDLE_USAGE_MS;
 
   /**
    * Runs `fn` as one request of `op` (`weight` of a request: a WebSocket message counts 1/20, as Cloudflare bills it).
@@ -143,6 +145,13 @@ export class UsageMeter {
           : "visitor";
     const tag: UsageTag = { op, caller, card: target?.card ?? null, host: normalHost(target?.host) };
     if (sqlScope.getStore() !== undefined) return fn(tag);
+    // The first mutation can plan the alarm before it settles. Only socket traffic
+    // needs the final row count to distinguish a quiet lease from other work.
+    if (!op.startsWith("alarm") && op !== "ws.message") {
+      this.roll(Date.now());
+      this.dirty = true;
+      this.interval = USAGE_TICK_MS;
+    }
     const scope: SqlScope = { cursors: [] };
     let result: T;
     try {
@@ -167,7 +176,11 @@ export class UsageMeter {
     if (tag.card !== null) bump(this.cards, tag.card, tally);
     else if (tag.host !== null) bump(this.hosts, tag.host, tally);
     // The alarm counts too, but alone it needs no tick: else a quiet object would wake every tick to count its wakes.
-    if (!tag.op.startsWith("alarm")) this.dirty = true;
+    if (!tag.op.startsWith("alarm")) {
+      this.dirty = true;
+      // A routine lease renewal reads only the policy fences. Keep the hourly cadence.
+      if (tag.op !== "ws.message" || rowsWritten || rowsRead > 4) this.interval = USAGE_TICK_MS;
+    }
   }
 
   private settle(tag: UsageTag, scope: SqlScope, weight: number): void {
@@ -213,6 +226,7 @@ export class UsageMeter {
     this.ops = new Map();
     this.causes = new Map();
     this.dirty = false;
+    this.interval = IDLE_USAGE_MS;
   }
 }
 
@@ -463,7 +477,7 @@ export function mergePending(
  * analytics arrive minutes late. R2 falls back to the size that the daily backup run measured.
  *
  * The local count is a lower bound for a second reason: it lives in memory until a tick, so an eviction or hibernation of
- * the object drops what it counted since the last tick (at most `USAGE_TICK_MS`). With analytics configured, the
+ * the object drops what it counted since the last tick. With analytics configured, the
  * Cloudflare totals are the authority and the local count only fills in while they lag.
  */
 export function totalsOf(
