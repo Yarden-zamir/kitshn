@@ -35,9 +35,9 @@ const execInPlace: Exec = (file, args) => process.execve?.(file, [file, ...args]
  * K-601: ends this run so that the daemon starts again from the file at its path.
  *
  * - Linux: it exits, and systemd starts it.
- * - macOS: it runs the file in this same process. launchd pins the signature of the program that it started, and kills
- *   the first start of another program at that path (K-629). It does not see this one. If the file cannot run, the
- *   daemon exits and launchd starts it.
+ * - macOS: it runs the file in this same process. An installed Mac starts the launcher (mac-launcher.ts) only from its
+ *   next login. Until then launchd still pins the program itself and kills the first start of another one, which it
+ *   does not do here. If the file cannot run, the daemon exits and launchd starts it.
  * - Windows (K-622): Task Scheduler does not start an action that ended, so a waiter outside the task starts it again
  *   once this run is over.
  */

@@ -55,7 +55,10 @@ describe("daemon service (K-601)", () => {
       'ExecStart="/home/u/.local/bin/kitshn" run',
     );
     expect(serviceFile("linux", "/b")).toContain("Restart=always");
-    expect(serviceFile("darwin", "/a&b")).toContain("<string>/a&amp;b</string>");
+    // launchd starts the launcher, which stays the same across updates, so it never pins the daemon itself.
+    expect(serviceFile("darwin", "/b/kitshn", {}, "/Users/a&b")).toContain(
+      "<array><string>/Users/a&amp;b/Library/Application Support/kitshn/launch/kitshn</string><string>run</string></array>",
+    );
     // K-622: a task of the user at logon, started again every 5 minutes, with no window.
     const task = serviceFile("win32", "C:\\k\\kitshn.exe", { USERDOMAIN: "PC", USERNAME: "ya" });
     expect(task).toContain("<UserId>PC\\ya</UserId>");
