@@ -1,7 +1,8 @@
 // K-105: the lockout guard. The kernel runs it after every Wire and Member edit and rejects an edit that fails it.
 // Only K-105 and Pause override the owner (pillar 2).
 import { effectiveAudience, hasFullControl } from "./audience.ts";
-import { KITSHN_ROOM_ID, roomTarget, type Graph, type MemberId, type WireId } from "./model.ts";
+import { mayHoldDuty } from "./guest.ts";
+import { KITSHN_ROOM_ID, getLeaf, roomTarget, type Graph, type MemberId, type WireId } from "./model.ts";
 
 export type K105Result =
   | { readonly ok: true; readonly owners: readonly MemberId[] }
@@ -9,7 +10,7 @@ export type K105Result =
 
 /**
  * The top Room stays reachable at `control` by at least one person. Timed, `ops`-scoped and `asks` Wires do not
- * count, because each of them can leave the owner locked out.
+ * count, because each of them can leave the owner locked out. Neither does a guest, who leaves with their last share.
  */
 export function checkK105(
   graph: Graph,
@@ -21,6 +22,7 @@ export function checkK105(
   for (const grant of effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants)
     if (
       grant.verifier === "person" &&
+      mayHoldDuty(getLeaf(graph, grant.leafId)) &&
       hasFullControl(grant) &&
       grant.asks === null &&
       grant.endsAt === null &&

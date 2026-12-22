@@ -35,6 +35,7 @@ import {
   machinePlace,
   workloadIngress,
   READS,
+  isGuest,
   PROBLEM_EFFECTS,
   unknownEffect,
 } from "@kitshn/core";
@@ -75,6 +76,7 @@ import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
+import { approvedWorker } from "./takeover.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
 import { visibleDescendants } from "./descendants.ts";
@@ -389,6 +391,7 @@ export function readStateSummary(
       externalId: member.kind === "leaf" ? member.externalId : null,
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
+      ...(isGuest(member) ? { guest: true as const } : {}),
     })),
     asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
       askSummary(ask, graph, now, viewer),
@@ -632,8 +635,14 @@ function readAccess(
 
 // ── diagnostics.read ────────────────────────────────────────────────────────
 
-const cfView = (row: store.CfObject, cardId: string | null): typeof CfObjectView.Type => {
+const cfView = (
+  sql: SqlStorage,
+  now: number,
+  row: store.CfObject,
+  cardId: string | null,
+): typeof CfObjectView.Type => {
   const error = decodeError(row.error);
+  const holder = error?.holder ?? null;
   return {
     kind: row.kind,
     key: row.key,
@@ -652,7 +661,15 @@ const cfView = (row: store.CfObject, cardId: string | null): typeof CfObjectView
     effect: error === null ? null : (error.effect ?? unknownEffect(row.kind)),
     since: error?.since ?? null,
     quietUntil: error === null ? null : quietUntil(error, row.retryAt),
-    holder: error?.holder?.worker ?? null,
+    holder: holder?.worker ?? null,
+    takeover:
+      holder === null
+        ? null
+        : approvedWorker(sql, row.key, now) === holder.worker
+          ? "approved"
+          : holder.offer
+            ? "offer"
+            : null,
   };
 };
 
@@ -714,7 +731,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
         hostnames.has(key),
     )
     .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
-    .map((row) => cfView(row, card.id));
+    .map((row) => cfView(source.sql, now, row, card.id));
   const full = controls(scope, cardTarget(card.id));
   const placeId = machinePlace(card);
   const place = placeId === null ? undefined : graph.cards.get(placeId);
@@ -805,7 +822,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     },
     cloudflare: {
       counts,
-      problems: failed.rows.map((row) => cfView(row, cardOf(row))),
+      problems: failed.rows.map((row) => cfView(sql, now, row, cardOf(row))),
       moreProblems: failed.more,
     },
     changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { checkK105 } from "./k105.ts";
 import { buildGraph } from "./build.ts";
-import { KITSHN_ROOM_ID, type GraphInput, type Wire } from "./model.ts";
+import { KITSHN_ROOM_ID, type GraphInput, type Member, type Wire } from "./model.ts";
 import { onRoom, wire, world } from "./testkit.ts";
 
 const check = (wires: readonly Wire[], input: GraphInput = world(wires)) => checkK105(buildGraph(input), 0);
@@ -17,6 +17,24 @@ describe("checkK105", () => {
     ).toEqual({
       ok: true,
       owners: ["alice", "bob"],
+    });
+  });
+
+  it("does not count a guest, who leaves with their last share", () => {
+    const wires = [wire("w", onRoom(KITSHN_ROOM_ID), "dana", { level: "control" })];
+    const input = world(wires);
+    const dana = {
+      id: "dana",
+      kind: "leaf",
+      name: "dana",
+      verifier: "person",
+      externalId: "dana@example.com",
+    };
+    const members = (guest: object) => [...input.members, { ...dana, ...guest } as Member];
+    expect(check(wires, { ...input, members: members({}) })).toEqual({ ok: true, owners: ["dana"] });
+    expect(check(wires, { ...input, members: members({ guest: true }) })).toEqual({
+      ok: false,
+      reason: "no-permanent-owner",
     });
   });
 

@@ -103,6 +103,7 @@ import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
+import { StartDialog, startHeading, type Start } from "../rooms/StartDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
@@ -181,9 +182,10 @@ const SITE_TABS: readonly { readonly id: SiteTab; readonly label: string }[] = [
 /** The rest of the drop code, loaded on the first drop on the map. */
 const loadDrop = () => import("../rooms/drop/pipeline.ts");
 
-/** Picker errors stay in the New Card dialog until the file has a matching choice. */
+/** The dialog of `+` that waits for a file. Its errors stay there until the file has a matching choice. */
 interface FilePick {
-  readonly title: string;
+  readonly heading: string;
+  readonly title?: string;
   readonly onError: (message: string) => void;
 }
 
@@ -193,7 +195,8 @@ interface DropChoice {
   readonly candidates: readonly DropCandidate[];
   readonly roomId: RoomId;
   readonly ops: DropOps;
-  readonly fromPicker: boolean;
+  /** Missing: a drop on the map. */
+  readonly heading?: string;
 }
 
 const cardsText = (count: number) => (count === 1 ? "1 card" : `${count} cards`);
@@ -391,7 +394,8 @@ export function App({
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [picked, setSelection] = useState<ReadonlySet<CardId>>(() => new Set(left.cards));
   const [newRoom, setNewRoom] = useState(false);
-  const [newCard, setNewCard] = useState(false);
+  /** The open dialog of `+` that makes a card: from a page, from an app, or from a preset. */
+  const [starting, setStarting] = useState<Start | "card" | null>(null);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
   const [joining, setJoining] = useState(false);
   /** The `+` menu of the topbar: creation and publishing actions. */
@@ -911,13 +915,13 @@ export function App({
     if (plan.kind === "choose") {
       store.setNotice(null);
       const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run, undefined, snapshot?.viewer);
-      if (picker) setNewCard(false);
+      if (picker) setStarting(null);
       setDropChoice({
         candidates: plan.candidates,
         formats: plan.formats,
         roomId,
         ops,
-        fromPicker: !!picker,
+        ...(picker && { heading: picker.heading }),
       });
       return;
     }
@@ -971,27 +975,41 @@ export function App({
 
   /** What `+` of the topbar and the palette create. */
   const creates = [
-    { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
     {
-      id: "new-card",
-      label: "New Card",
-      icon: "card",
-      keywords: "add card secret value store file site upload publish html",
-      run: () => setNewCard(true),
+      id: "new-page",
+      label: startHeading("page"),
+      icon: "globe",
+      keywords: "new add site file folder upload publish html",
+      run: () => setStarting("page"),
     },
     {
-      id: "new-member",
-      label: "New Member",
-      icon: "person",
-      keywords: "add member person",
-      run: () => setWizard({}),
+      id: "new-app",
+      label: startHeading("app"),
+      icon: "box",
+      keywords: "new add deploy compose docker",
+      run: () => setStarting("app"),
     },
     {
       id: "add-machine",
-      label: "Add machine",
+      label: "Add a machine",
       icon: "machine",
       keywords: "new machine join server computer",
       run: () => setJoining(true),
+    },
+    {
+      id: "new-member",
+      label: "Invite someone",
+      icon: "person",
+      keywords: "new add member person",
+      run: () => setWizard({}),
+    },
+    { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
+    {
+      id: "new-card",
+      label: "Something else",
+      icon: "plus",
+      keywords: "new add card secret value vault store proxy file",
+      run: () => setStarting("card"),
     },
   ] as const satisfies readonly {
     id: string;
@@ -1508,6 +1526,11 @@ export function App({
                 onTheme={changeTheme}
                 pauseMode={pauseMode}
                 onPause={() => setPauseOpen(true)}
+                cardName={(cardId) => {
+                  const named = ready.cards.get(cardId);
+                  return named === undefined ? "A deleted app" : cardFace(named).title;
+                }}
+                onBackups={() => openPanel("backups")}
                 onInspectPlugins={() => openPanel("plugins")}
                 onClose={closePanel}
               />
@@ -1589,7 +1612,7 @@ export function App({
               storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
-              fromPicker={dropChoice.fromPicker}
+              {...(dropChoice.heading && { heading: dropChoice.heading })}
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready)}
               publicRooms={publicRoomIds(ready, now)}
@@ -1600,7 +1623,23 @@ export function App({
             />
           </Suspense>
         )}
-        {ready && snapshot && newCard && (
+        {ready && snapshot && starting !== null && starting !== "card" && (
+          <StartDialog
+            start={starting}
+            graph={ready}
+            snapshot={snapshot}
+            now={now}
+            onPick={(files, roomId, onError) =>
+              dropOn(
+                roomId,
+                { looseFiles: files, entries: [], plain: "", uriList: "" },
+                { heading: startHeading(starting), onError },
+              )
+            }
+            onClose={() => setStarting(null)}
+          />
+        )}
+        {ready && snapshot && starting === "card" && (
           <NewCardDialog
             graph={ready}
             snapshot={snapshot}
@@ -1611,9 +1650,13 @@ export function App({
               openCardPanel(cardId);
             }}
             onPick={(file, roomId, title, onError) =>
-              dropOn(roomId, { looseFiles: [file], entries: [], plain: "", uriList: "" }, { title, onError })
+              dropOn(
+                roomId,
+                { looseFiles: [file], entries: [], plain: "", uriList: "" },
+                { heading: "New Card", title, onError },
+              )
             }
-            onClose={() => setNewCard(false)}
+            onClose={() => setStarting(null)}
           />
         )}
         {ready && snapshot && joining && (

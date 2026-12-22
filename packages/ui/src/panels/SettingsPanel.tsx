@@ -2,9 +2,10 @@ import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
 import { useSharingSurface } from "../rooms/MapSharing.tsx";
 import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
-// Settings: the map and display preferences of this browser, the runtime status of the Worker (admin), Web Push devices
+import { InstallationSection } from "./InstallationSection.tsx";
+// Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import type { PauseMode } from "@kitshn/core/client";
+import type { CardId, PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -27,7 +28,6 @@ import {
   type NewPushDevice,
   type NotificationKind,
   type PanelsSource,
-  type RuntimeInfo,
   type SignOutResult,
 } from "./source.ts";
 
@@ -36,16 +36,6 @@ const THEME_OPTIONS = [
   { value: "dark", label: "Dark" },
   { value: "system", label: "System" },
 ] as const satisfies readonly { value: Theme; label: string }[];
-
-/** The runtime flags of `plugins.list` that Settings shows, with the Worker variable that turns each one on. */
-const RUNTIME_FLAGS = [
-  { key: "reconcileEnabled", label: "Reconciler", variable: "KITSHN_V3_RECONCILE" },
-  { key: "daemonUpgradeEnabled", label: "Daemon auto-upgrade", variable: "KITSHN_V3_DAEMON_UPGRADE" },
-  { key: "storesConfigured", label: "Stores encryption", variable: "KITSHN_STORES_KEY" },
-  { key: "backupConfigured", label: "Backups", variable: "KITSHN_V3_BACKUP + KITSHN_BACKUP_KEY" },
-  { key: "githubAppConfigured", label: "GitHub App", variable: "GITHUB_APP_ID" },
-  { key: "cloudflareApiConfigured", label: "Cloudflare API", variable: "CLOUDFLARE_API_TOKEN" },
-] as const satisfies readonly { key: keyof RuntimeInfo; label: string; variable: string }[];
 
 const HOUR = 60 * 60 * 1000;
 const KIND_LABEL: Record<NotificationKind, string> = {
@@ -88,7 +78,7 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
 export interface SettingsPanelProps {
   readonly demo?: boolean;
   readonly source: PanelsSource;
-  /** Only an admin may sign everyone out and read the runtime status. */
+  /** Only an admin may sign everyone out and read the state of the installation. */
   readonly admin: boolean;
   /** The viewer may turn combined approvals on or off. An owner whose share needs a passkey is not an `admin` here. */
   readonly canSwitchIdentity: boolean;
@@ -99,6 +89,9 @@ export interface SettingsPanelProps {
   readonly pauseMode: PauseMode;
   /** Opens the Pause dialog. */
   readonly onPause: () => void;
+  /** The name of a card on the map. */
+  readonly cardName: (cardId: CardId) => string;
+  readonly onBackups: () => void;
   readonly onInspectPlugins: () => void;
   /** How this browser subscribes. Tests pass a fake. */
   readonly subscribeBrowser?: (vapidPublicKey: string) => Promise<NewPushDevice>;
@@ -135,7 +128,15 @@ export function SettingsPanel(props: SettingsPanelProps) {
         )}
         <MapIdentitySettings />
         <DisplaySection theme={theme} onTheme={onTheme} />
-        {admin && <RuntimeSection source={source} onInspectPlugins={onInspectPlugins} />}
+        {admin && (
+          <InstallationSection
+            source={source}
+            now={now}
+            cardName={props.cardName}
+            onBackups={props.onBackups}
+            onInspectPlugins={onInspectPlugins}
+          />
+        )}
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
         {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
@@ -251,58 +252,6 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         <span className="muted">Restore browser display defaults</span>
         <Button size="sm" disabled={!hasCustom} onClick={() => writeUiPrefs(DEFAULT_UI_PREFS)}>
           Reset defaults
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-function RuntimeSection({
-  source,
-  onInspectPlugins,
-}: Pick<SettingsPanelProps, "source" | "onInspectPlugins">) {
-  const { state, reload } = useLoad(source.plugins);
-  return (
-    <section className="ops-group" aria-label="Runtime and Worker">
-      <h3>Runtime & Worker</h3>
-      <Loaded state={state} what="the runtime status" onRetry={reload}>
-        {({ runtime }) => (
-          <>
-            <dl className="runtime-facts">
-              <dt>Version</dt>
-              <dd className="mono">{runtime.version ?? "unknown"}</dd>
-              <dt>Host</dt>
-              <dd className="mono">{runtime.host ?? "unknown"}</dd>
-              <dt>Zone</dt>
-              <dd className="mono">
-                {runtime.zone ?? (runtime.host?.endsWith(".workers.dev") ? "No custom domain" : "unknown")}
-              </dd>
-            </dl>
-            <ul className="ops-list" aria-label="Runtime flags">
-              {RUNTIME_FLAGS.map(({ key, label, variable }) => (
-                <li key={key} className="ops-item" aria-label={label}>
-                  <div className="ops-item-main">
-                    <strong>{label}</strong>
-                    <span className="muted mono ops-meta clip">{variable}</span>
-                  </div>
-                  <Tag tone={runtime[key] ? "green" : "stone"}>{runtime[key] ? "ON" : "OFF"}</Tag>
-                </li>
-              ))}
-              <li className="ops-item" aria-label="Machines connected">
-                <div className="ops-item-main">
-                  <strong>Machines connected</strong>
-                </div>
-                <Tag tone={runtime.connectedMachines < runtime.totalMachines ? "warning" : "green"}>
-                  {runtime.connectedMachines} / {runtime.totalMachines}
-                </Tag>
-              </li>
-            </ul>
-          </>
-        )}
-      </Loaded>
-      <div className="ops-row">
-        <Button size="sm" onClick={onInspectPlugins}>
-          Inspect plugins →
         </Button>
       </div>
     </section>

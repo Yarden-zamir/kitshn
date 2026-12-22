@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import {
   type CardId,
+  type MemberId,
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
   KEEPALIVE_MS,
@@ -21,7 +22,9 @@ import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { commit } from "../src/v3/kernel/op.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
@@ -1674,6 +1677,40 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     if (daily && key !== "r2Bytes") expect(day[key], key).toBeLessThanOrEqual(limit / 2);
   }
 }, 60000);
+
+it("reads nothing more for guests in a change that ends no share, and two rows by key in one that does", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, { storage }) => {
+    const { sql } = storage;
+    seed(sql, 1);
+    const change = (edit: (writer: Writer) => void) => {
+      loadGraph(sql);
+      const meter = trackSql(sql);
+      storage.transactionSync(() => {
+        const writer = new Writer(meter.sql);
+        edit(writer);
+        commit(meter.sql, writer, "owner" as MemberId, "test", Date.now(), null);
+      });
+      return meter.cost().rowsRead;
+    };
+    const rename = (name: string) =>
+      change((writer) => writer.cardRow("app0", { ...store.getCard(sql, "app0")!, name }));
+    const before = rename("Without guests");
+    const guests = Array.from({ length: 20 }, (_each, i) => "guest" + i);
+    for (const id of guests) {
+      const externalId = id + "@example.com";
+      store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId, body: { guest: true } });
+      store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: "app0", level: "view" }));
+    }
+    // Every change loads the new graph: three rows for the Member and the Wire of each guest, however many Wires exist.
+    const loaded = 3 * guests.length;
+    expect(rename("With guests") - before).toBeLessThanOrEqual(loaded + 5);
+    const ended = change((writer) => writer.wire("app1", null));
+    expect(ended - before).toBeLessThanOrEqual(loaded + 10);
+    change((writer) => writer.wire("guest0", null));
+    expect(store.getMember(sql, "guest0")).toBeNull();
+    expect(store.getMember(sql, "guest1")).not.toBeNull();
+  });
+});
 
 it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {

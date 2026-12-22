@@ -1,5 +1,6 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
 import type {
+  AddressNote,
   AskDecision,
   ApprovedRoom,
   ApprovedWire,
@@ -112,6 +113,24 @@ export interface TransitionPart {
   readonly hostnames: readonly string[];
 }
 
+/** One person whom a share names (`RecipientView` of packages/edge/src/v3/kernel/share.ts). */
+export interface SharePerson {
+  readonly address: string | null;
+  readonly name: string | null;
+  readonly state: "new-guest" | "guest" | "member";
+  readonly notes: readonly AddressNote[];
+}
+
+export interface SharePart {
+  /** What the people get. `AskView.level` is what the call itself needs. */
+  readonly level: Level;
+  readonly endsAt: number | null;
+  /** The zone of the caller, so that the approver reads the same date. */
+  readonly timeZone: string | null;
+  /** null: this viewer may not see who is on the map. */
+  readonly people: readonly SharePerson[] | null;
+}
+
 /** The first-deploy part of an Ask (`deploy.ensure_card`): each part the approver keeps, changes or drops. */
 export interface DeployPart {
   /** The Room that the card gets unless the approver picks another. */
@@ -213,6 +232,8 @@ export interface AskView {
   readonly chosenPlaceId: CardId | null;
   /** A first deploy or a move to a Site. */
   readonly deploy: DeployPart | null;
+  /** `wire.share`: who gets the access and when it ends. */
+  readonly share?: SharePart | null;
 }
 
 export interface Choice {

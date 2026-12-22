@@ -1,8 +1,10 @@
 import { effectiveAudience, type Audience, type Grant } from "./audience.ts";
+import { mayHoldDuty } from "./guest.ts";
 import {
   asTarget,
   atLeast,
   callerLeaves,
+  getLeaf,
   leavesOf,
   opPatternCovers,
   targetKey,
@@ -48,7 +50,9 @@ export function ruleScope(
   };
 }
 
-export function isApprover(graph: Graph, leaf: MemberId, approval: MemberId) {
+/** Whether `leaf` answers for the approver `approval`. A guest can only confirm a request of their own (`access/guest`). */
+export function isApprover(graph: Graph, leaf: MemberId, approval: MemberId, caller: MemberId) {
+  if (leaf !== caller && !mayHoldDuty(getLeaf(graph, leaf))) return false;
   const members = leavesOf(graph, approval);
   return [...callerLeaves(graph, leaf)].some((id) => members.has(id));
 }

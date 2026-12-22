@@ -24,6 +24,7 @@ import {
   linksOf,
   opPatternCovers,
   parseIssueMuteKey,
+  roomTarget,
   secretReadOp,
   storageText,
   unknownEffect,
@@ -58,6 +59,15 @@ import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 
+/** An address that a Worker outside kitshn holds, and that an owner may give to the card. */
+export interface Takeover {
+  readonly cardId: CardId;
+  readonly host: string;
+  readonly worker: string;
+  /** Whether the card answers there already. Else its visitors get the Worker, or nothing. */
+  readonly works: boolean;
+}
+
 /** The one button of an issue. The view gates it, and says whom to ask when the viewer may not press it. */
 export type Fix =
   | { readonly kind: "card"; readonly cardId: CardId; readonly label?: string }
@@ -66,6 +76,7 @@ export type Fix =
   | { readonly kind: "allow-run"; readonly cardId: CardId; readonly runId: string }
   | { readonly kind: "room"; readonly roomId: RoomId }
   | { readonly kind: "settings" | "resume" }
+  | { readonly kind: "take-over"; readonly takeover: Takeover }
   /** A page of the Cloudflare dashboard. */
   | { readonly kind: "link"; readonly label: string; readonly href: string };
 
@@ -407,17 +418,26 @@ function cloudflareIssues(input: HealthInput): Issue[] {
   return [...byCard].map(([cardId, rows]): Issue => {
     const effectOf = (row: (typeof rows)[number]) => row.effect ?? unknownEffect(row.kind);
     const rank = (row: (typeof rows)[number]) => PROBLEM_EFFECTS.indexOf(effectOf(row));
-    const worst = rows.toSorted((a, b) => rank(a) - rank(b))[0]!;
+    // Of two equal ones, the one that an owner can settle.
+    const offers = (row: (typeof rows)[number]) => (row.takeover === "offer" ? 0 : 1);
+    const worst = rows.toSorted((a, b) => rank(a) - rank(b) || offers(a) - offers(b))[0]!;
     const effect = effectOf(worst);
+    const { holder } = worst;
+    const offered = holder != null && worst.takeover === "offer";
     const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
-    const text = {
-      exposed: "More people may get in than the map says.",
-      down: "Its page does not answer.",
-      stale: worst.holder
-        ? `Works. kitshn does not manage its address yet, because the Worker ${worst.holder} holds it.`
-        : "Works, but its last change did not reach Cloudflare.",
-      unknown: "Its last change did not reach Cloudflare. Not checked whether it works.",
-    }[effect];
+    const text =
+      worst.takeover === "approved"
+        ? `Takes its address over from the Worker ${holder}.`
+        : {
+            exposed: "More people may get in than the map says.",
+            down: "Its page does not answer.",
+            stale: holder
+              ? `Works. kitshn does not manage its address yet, because the Worker ${holder} holds it.`
+              : "Works, but its last change did not reach Cloudflare.",
+            unknown: holder
+              ? `The Worker ${holder} holds its address, so visitors may get that instead.`
+              : "Its last change did not reach Cloudflare. Not checked whether it works.",
+          }[effect];
     const since = rows.flatMap((row) => row.since ?? []);
     return issue({
       id: `cloudflare:${cardId ?? ""}`,
@@ -425,22 +445,35 @@ function cloudflareIssues(input: HealthInput): Issue[] {
       when: effect === "exposed" || effect === "down" ? "now" : "later",
       icon: effect === "exposed" ? "globe" : "cloud",
       name: card === undefined ? "Cloudflare" : cardFace(card).title,
-      text: text + again(worst.retryAt, now),
+      // Only an owner ends this one, so the next try is no news.
+      text: text + (offered ? "" : again(worst.retryAt, now)),
       since: since.length === 0 ? null : Math.min(...since),
       facts: rows.map((row) => [`${row.kind} ${row.key}`, row.error ?? row.state]),
       cardId: card?.id ?? null,
-      fix: card === undefined ? { kind: "settings" } : { kind: "card", cardId: card.id },
+      // Control of the card is not enough to take an address from a Worker outside kitshn.
+      ...(offered ? { target: roomTarget(KITSHN_ROOM_ID) } : {}),
+      fix:
+        card === undefined
+          ? { kind: "settings" }
+          : offered
+            ? {
+                kind: "take-over",
+                takeover: { cardId: card.id, host: worst.key, worker: holder, works: effect === "stale" },
+              }
+            : { kind: "card", cardId: card.id },
     });
   });
 }
 
-/** The runtime flags of `plugins.list` that an install needs, with what does not work while one is off. */
+/**
+ * The runtime flags of `plugins.list` that an install needs, with what does not work while one is off. Backups and
+ * GitHub are a choice, so Settings says whether they are on.
+ */
 const RUNTIME_NEEDS = [
   ["cloudflareApiConfigured", "cloud", "Cloudflare", "Not connected, so no change on the map reaches it."],
   ["storesConfigured", "lock", "Secrets", "Not set up, so no card can keep a secret."],
-  ["backupConfigured", "database", "Backups", "Not set up, so apps on your machines have no copy."],
-  ["githubAppConfigured", "branch", "GitHub", "Not connected, so no repo can deploy by itself."],
 ] as const;
+const CHOICES: ReadonlySet<string> = new Set(["backup", "github"]);
 
 function integrationIssues(input: HealthInput): Issue[] {
   const settings = { cardId: null, fix: { kind: "settings" }, when: "later" } as const;
@@ -484,8 +517,7 @@ function integrationIssues(input: HealthInput): Issue[] {
           }),
         ]),
     ...edgePlugins.flatMap((plugin) =>
-      // The GitHub row above says the same.
-      plugin.enabled || (plugin.name === "github" && !runtime.githubAppConfigured)
+      plugin.enabled || CHOICES.has(plugin.name)
         ? []
         : [
             issue({

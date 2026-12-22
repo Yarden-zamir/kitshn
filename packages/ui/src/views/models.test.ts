@@ -176,9 +176,18 @@ describe("sentenceOf", () => {
       "you connected My Mac again with a new key",
     ],
     [
+      change({ op: "address.take_over", summary: "address.take_over docs.example.com docs-old" }),
+      "you let kitshn take docs.example.com over from the Worker docs-old",
+    ],
+    [
       change({ op: "wire.set", summary: "wire.set w-mc-sam on card:minecraft" }),
       "you gave sam control on minecraft",
     ],
+    [
+      change({ op: "wire.share", summary: "wire.share card:minecraft 1" }),
+      "you shared minecraft with 1 person",
+    ],
+    [ask({ op: "wire.share" }), "claude-laptop wants to share riffle"],
     [
       change({ cardId: "gone", op: "card.set_tags", summary: "x" }),
       "you changed the tags of a card that is gone",

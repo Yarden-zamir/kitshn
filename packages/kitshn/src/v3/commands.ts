@@ -193,7 +193,7 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
   {
     name: "until",
     value: "time",
-    about: "expire at a future time with a timezone, such as 2099-01-01T12:00Z",
+    about: 'end the access: 3d, friday (the end of that day here), "friday 18:00" or 2099-01-01T12:00Z',
   },
   { name: "permanent", about: "set no expiry" },
   {
@@ -513,12 +513,18 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     args: ["card"],
     usage: [
       "access <card> [--json]",
-      "access grant <card> <member> --level <level> (--until <time> | --permanent) [flags]",
+      "access grant <card> <address|member>... --level <level> (--until <time> | --permanent) [flags]",
       "access edit <wire-id> [flags]",
       "access revoke <wire-id> [--preview] [--json]",
     ],
     subcommands: [
-      { name: "grant", arity: 2, args: ["card", "member"], about: "create a Wire for one Member" },
+      {
+        name: "grant",
+        // A card and up to `SHARE_MAX` people.
+        arity: [2, 21],
+        args: ["card", "member"],
+        about: "share a Card with people by email address, or with a Member by ID",
+      },
       { name: "edit", arity: 1, about: "change at least one condition on an existing Wire" },
       { name: "revoke", arity: 1, about: "remove one Wire by its exact ID" },
     ],
@@ -532,15 +538,23 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       },
       { name: "preview", only: ACCESS_CHANGES, about: "review a change without submitting it" },
       ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ACCESS_CONDITIONS })),
+      {
+        name: "wait-for-approval",
+        value: "s",
+        only: ACCESS_CHANGES,
+        about: "wait up to this many seconds for the approval, then finish the change",
+      },
       { ...SERVER_FLAGS.find((flag) => flag.name === "intent")!, only: ACCESS_CHANGES },
     ],
     examples: [
       "kitshn access groceries",
+      "kitshn access grant menu dana@example.com --level view --until friday",
       "kitshn access grant groceries alex --level use --until 2099-01-01T12:00Z --op action.search --preview",
       "kitshn access edit wire-1 --require-passkey --preview",
       "kitshn access revoke wire-1 --preview",
     ],
     notes: [
+      "An address that nobody has becomes a guest in the same change, with one approval and one Undo. A guest opens only what is shared with them and leaves with their last share. kitshn sends no email: send the printed invitation yourself. --json has it as people[].invitation.",
       "With personal sharing, preview the effects and replace --preview with --confirm <review>. Use requests sharing-status <id> after interruption.",
       "Use a direct card Wire ID for edits and revocations. Inherited Room Wires are read-only here. Edits keep conditions you omit.",
       "Use action.<name> for an Action and secrets.read.<key> or values.read.<key> for one key.",

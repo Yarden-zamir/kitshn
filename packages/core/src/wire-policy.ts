@@ -188,7 +188,7 @@ export function buildWirePolicy(
         return members.filter(
           (leaf) =>
             leaf !== EVERYONE_MEMBER_ID &&
-            isApprover(graph, leaf, memberId) &&
+            isApprover(graph, leaf, memberId, caller) &&
             (independent(leaf) || (approvals.length === 1 && getLeaf(graph, leaf).verifier === "person")) &&
             canAnswer(leaf),
         );

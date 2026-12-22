@@ -21,6 +21,10 @@ function proposal(op: string, cardId: string, flags: AccessFlags, value?: string
     case "wire.set": {
       if (!value) return usage("Choose a Member ID for the proposed Wire.");
       const grant = parseAccess(["grant", cardId, value], flags);
+      if (grant.kind === "share")
+        return usage(
+          "Name a Member ID. To check a share by address, use kitshn access grant with --preview.",
+        );
       if (grant.kind !== "grant") return usage("Choose the proposed grant conditions.");
       return {
         op,

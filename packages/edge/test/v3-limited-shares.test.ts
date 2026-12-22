@@ -120,6 +120,10 @@ const WITHOUT_SHARE: Record<string, string> = {
   "state.readiness": "reads what the caller may see",
 };
 
+/** Its refusal must not answer "sharing" to a person who just tried to share. */
+const ASK_OWNER = `${HOLDS}, but it cannot add a person to kitshn. Ask an owner to share this.`;
+const OWN_REASON: Record<string, string> = { "wire.share": ASK_OWNER };
+
 function setup(storage: DurableObjectStorage, on = true) {
   const { sql } = storage;
   migrateV3(storage, "activate-identity");
@@ -236,6 +240,8 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   const refusals = await everyRefusal(storage);
   const unexplained = [...refusals].filter(([name, message]) => {
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
+    if (Object.hasOwn(OWN_REASON, name))
+      return !message.includes(OWN_REASON[name]!) || message.includes(LIMIT);
     return combinedOperations.some((op) => op === name) ? !message.includes(ASKS) : !message.includes(LIMIT);
   });
   expect(unexplained).toEqual([]);
@@ -306,6 +312,33 @@ inside("a share of a Card names exactly the changes that it can ask for", async 
   expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
     "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. Nobody",
   );
+});
+
+inside("a refused share says what works instead, and only when it works for this share", async (storage) => {
+  const { share } = setup(storage);
+  const card = { targetKind: "card", targetId: "c1" };
+  const wires = (who: object) => ({ ...samples["wire.share"], who: [who], endsAt: null });
+  const add = wires({ create: { verifier: "person", externalId: "dana@example.com" } });
+  const known = wires({ memberId: "sam" });
+  const refused = async (input: object) => reason(await call(storage, "wire.share", input));
+  const MAP = "In the map you can share it with somebody whom you see there.";
+
+  // The holder does not see the second approver, so the map cannot keep both approvals for them.
+  share(TWO, card);
+  expect(await refused(add)).toMatch(/Ask an owner to share this\.$/);
+  expect(await refused(known)).toMatch(
+    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to share this\.$/,
+  );
+  // With requirements that name nobody hidden, the map works.
+  share([verification(60_000, "access-passkey")], card);
+  expect(await refused(add)).toContain(`${ASK_OWNER} ${MAP}`);
+  expect(await refused(known)).toContain(ASKS);
+  // This share never covered sharing.
+  share(TWO, { ...card, ops: ["card.set_tags"] });
+  expect(await refused(add)).not.toContain(HOLDS);
+  // The owner whom the text names can do it.
+  const { result } = await call(storage, "wire.share", add, "owner");
+  expect(result).toMatchObject({ ok: true });
 });
 
 inside("several limited shares of one Card say what they allow together, in any order", async (storage) => {
