@@ -27,7 +27,8 @@ export function demoUsage(now: number): UsageSummary {
         used,
         percent: Math.round((used / quota.limit) * 1000) / 10,
         tier: tierOf(used, quota.limit),
-        source: "cloudflare",
+        // Cloudflare reports rows later than requests, so the first hours of a day show both sources.
+        source: quota.key.startsWith("sql") ? "local" : "cloudflare",
       };
     }),
     anomalies: [

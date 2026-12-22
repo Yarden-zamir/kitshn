@@ -39,7 +39,6 @@ import {
   authOriginProblem,
 } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/core/attest";
-import type { DaemonMessage, ServerToDaemon } from "@kitshn/core/machine";
 import { Schema } from "effect";
 
 /**
@@ -1140,14 +1139,22 @@ export const DaemonV3Message = Schema.Union([
 export type DaemonV3Message = typeof DaemonV3Message.Type;
 
 /**
- * Cutover (section 7, step 4): the messages that the new Worker keeps for a daemon of protocol 2, so it can update
- * itself. They are the v2 types, so this subset changes when the v2 protocol changes: `challenge`, `accepted`,
- * the `update` job from the Worker, and `answer`, `status` and `jobResult` from the daemon.
+ * Cutover (section 7, step 4): the messages that the Worker keeps for a daemon of protocol 2 or 3, so it can
+ * update itself. Keep these shapes as they are, because a daemon that is already installed decodes them.
  */
 export type LegacyWorkerMessage =
-  | Extract<ServerToDaemon, { type: "challenge" | "accepted" }>
-  | (Extract<ServerToDaemon, { type: "job" }> & { readonly command: { readonly kind: "update" } });
-export type LegacyDaemonMessage = Extract<DaemonMessage, { type: "answer" | "status" | "jobResult" }>;
+  /**
+   * K-1704: the challenge names the expected key, so a daemon can select the right file during rotation. With a null
+   * fingerprint the daemon sends neither an answer nor status (K-1708).
+   */
+  | { readonly type: "challenge"; readonly challenge: string; readonly fingerprint: string | null }
+  /** K-1704: the answer passed. `protocol` is the protocol of the Worker (K-724). */
+  | { readonly type: "accepted"; readonly fingerprint: string; readonly protocol: string }
+  | {
+      readonly type: "job";
+      readonly id: number;
+      readonly command: { readonly kind: "update"; readonly version: string };
+    };
 
 /**
  * What the Worker reads from a daemon of another major protocol, after its `answer`: the version in its `status` (the

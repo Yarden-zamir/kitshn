@@ -78,6 +78,9 @@ export function UsageSection(props: {
           <QuotaBar key={quota.key} quota={quota} />
         ))}
       </ul>
+      {usage.quotas.some(isLowerBound) && (
+        <span className="muted usage-source">≥ Counted by kitshn itself. The account may use more.</span>
+      )}
       <div className="usage-tops-bar">
         <Button size="sm" aria-expanded={open} aria-controls={topsId} onClick={() => setOpen((was) => !was)}>
           {open ? "Hide top cards & operations" : "Top cards & operations today"}
@@ -95,6 +98,9 @@ export function UsageSection(props: {
 
 const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/** kitshn counts only its own part, so the account may use more. */
+const isLowerBound = (quota: UsageQuotaView) => quota.source === "local" && quota.used !== null;
+
 function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
   const percent = quota.percent ?? 0;
   const label = `${quota.label}${quota.daily ? " today" : ""}`;
@@ -103,12 +109,12 @@ function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
       <div className="usage-quota-head">
         <span className="usage-quota-label">{quota.label}</span>
         {quota.used !== null && <Tag tone={tierTone(quota.tier)}>{`${quota.percent ?? 0}%`}</Tag>}
-        <span className="mono usage-quota-num">
-          {quota.used === null
-            ? "not measured"
-            : `${usageAmount(quota, quota.used)} / ${usageAmount(quota, quota.limit)}`}
-        </span>
       </div>
+      <span className="mono usage-quota-num">
+        {quota.used === null
+          ? "not measured"
+          : `${isLowerBound(quota) ? "≥ " : ""}${usageAmount(quota, quota.used)} / ${usageAmount(quota, quota.limit)}`}
+      </span>
       <div
         className="usage-bar"
         role="meter"
@@ -125,9 +131,6 @@ function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
           />
         )}
       </div>
-      {quota.source === "local" && (
-        <span className="muted usage-source">Counted by kitshn itself; the account may use more.</span>
-      )}
     </li>
   );
 }

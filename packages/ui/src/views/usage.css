@@ -47,16 +47,18 @@
   padding: 0;
   list-style: none;
 }
+/* The label, the number and the bar sit on rows of the list, so they line up when one label wraps. */
 .usage-quota {
   display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
   gap: 5px;
   min-width: 0;
 }
 .usage-quota-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 .usage-quota-label {
@@ -65,7 +67,6 @@
   font-weight: 700;
 }
 .usage-quota-num {
-  flex-basis: 100%;
   font-size: 0.76rem;
   color: var(--muted);
   overflow-wrap: anywhere;
