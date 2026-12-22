@@ -1438,6 +1438,7 @@ export function demoRoomsSource({
     devices,
     sites: demoSites({
       wait,
+      changed: () => emit({ type: "graph.changed", changeId: null }),
       graph: () => snapshot.graph,
       paused,
       configure(cardId, active) {

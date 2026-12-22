@@ -40,7 +40,7 @@ export interface ClosePlan {
   /** The point just before the app closed: the way back. */
   readonly undo: string;
   readonly target: string;
-  /** The highest version that a browser can have seen. */
+  /** Above every version that a browser can have seen. */
   readonly floor: number;
   readonly fates: Readonly<Record<string, Fate>>;
 }
@@ -105,6 +105,11 @@ const IDLE_MS = 12_000;
 /** A restore that did not show after this many restarts never will. */
 const MAX_RESTARTS = 5;
 const MISSING_NAMES = 20;
+/**
+ * How far new versions start above the highest one in the database. A deleted row or key took its version along, and a
+ * browser can still hold it, so this counts for the writes that nobody can see any more.
+ */
+const VERSION_GAP = 1_000_000;
 
 const NOT_THAT_TIME = "Cloudflare has no data of this app for that time.";
 const NOTHING_SINCE = "The app holds the data of that time already.";
@@ -145,7 +150,7 @@ type QueuedCall = {
   id: string;
   site_id: string;
   hook: string;
-  attempts: number;
+  unsent: number | null;
   max_attempts: number;
   hop: number;
   target_card: string | null;
@@ -156,6 +161,23 @@ type QueuedCall = {
   created_at: number;
 };
 const QUEUED = "status IN ('queued', 'retrying')";
+
+/** What the queue knows of a call that did not arrive. An older kitshn stored nothing, which proves nothing. */
+const callFate = (row: { readonly unsent: number | null }): Fate => (row.unsent === 1 ? "unsent" : "unsure");
+
+/**
+ * The new-row events with what is known of each. Only the first one can be on its way to the kernel. A try that got no
+ * answer moves its due time, and so does a person who runs an event that may have gone out before.
+ */
+const waitingEvents = (sql: SqlStorage) =>
+  sql
+    .exec<{ event: string; due: number }>("SELECT event, due FROM site_outbox ORDER BY position")
+    .toArray()
+    .map(({ event, due }, index) => {
+      const { id, time, collection } = JSON.parse(event) as { id: string; time: number; collection: string };
+      const fate: Fate = index > 0 && due === time ? "unsent" : "unsure";
+      return { id, time, collection, record: event, fate };
+    });
 
 /** A cron fills the actor of its call. A body in another form shows as an ordinary call. */
 function madeBySchedule(payload: string): boolean {
@@ -194,6 +216,11 @@ export class GoBack {
 
   get closed(): boolean {
     return this.#closing || this.#marker.closed;
+  }
+
+  /** The last change that this data went through. Right after a restore it is an earlier one than the kernel knows. */
+  get change(): number {
+    return this.#marker.seq;
   }
 
   /** The storage was deleted: a new life of the object starts with no marker. */
@@ -239,32 +266,47 @@ export class GoBack {
       data.closeAll(1012, "the app goes back in time");
       for (const end = Date.now() + IDLE_MS; this.#host.inflight().size > 0 && Date.now() < end;)
         await new Promise((resolve) => setTimeout(resolve, 50));
-      let problem = NOT_THAT_TIME;
-      try {
-        // Before the marker, so the way back opens an app that is not closed.
-        const undo = await history.current();
-        const target = "bookmark" in to ? to.bookmark : await history.at(to.time);
-        if (target < undo) {
-          const plan = { undo, target, floor: this.#topVersion(), fates: this.#fates() };
-          this.#mark({ seq, closed: true, floor: marker.floor, plan });
-          await storage.sync();
-          return { step: "closed", plan };
-        }
-        problem = NOTHING_SINCE;
-      } catch (error) {
-        // A database that takes no write is no answer about the time.
-        if (this.#marker.closed) throw error;
-        console.error("v3 site: no bookmark of that time", error);
+      // The way back holds every write that a visitor saw as saved. It comes before the marker, so it opens an app
+      // that is not closed.
+      await storage.sync();
+      const undo = await history.current();
+      const target = await this.#target(to, undo, history);
+      if ("problem" in target) {
+        this.#mark({ seq, closed: false, floor: marker.floor, problem: target.problem });
+        await this.#host.wake();
+        return { step: "problem", problem: target.problem };
       }
-      this.#mark({ seq, closed: false, floor: marker.floor, problem });
-      await this.#host.wake();
-      return { step: "problem", problem };
+      const plan = {
+        undo,
+        target: target.bookmark,
+        floor: this.#topVersion() + VERSION_GAP,
+        fates: this.#fates(),
+      };
+      this.#mark({ seq, closed: true, floor: marker.floor, plan });
+      await storage.sync();
+      return { step: "closed", plan };
     } finally {
       this.#closing = false;
     }
   }
 
-  /** Every version in the database, and the floor that its next write starts from. */
+  /** Only a chosen time can be refused. The bookmark of an Undo is known, so it needs no look at the history. */
+  async #target(
+    to: Extract<GoBackStep, { step: "close" }>["to"],
+    now: string,
+    history: PointInTime,
+  ): Promise<{ readonly bookmark: string } | { readonly problem: string }> {
+    if ("bookmark" in to) return to;
+    try {
+      const bookmark = await history.at(to.time);
+      return bookmark < now ? { bookmark } : { problem: NOTHING_SINCE };
+    } catch (error) {
+      console.error("v3 site: no bookmark of that time", error);
+      return { problem: NOT_THAT_TIME };
+    }
+  }
+
+  /** The highest version in the database, or the floor that its next write starts from. */
   #topVersion(): number {
     const [row] = this.#host.storage.sql
       .exec<{ top: number }>(
@@ -282,18 +324,11 @@ export class GoBack {
     if (this.#hasWaiting())
       for (const row of sql.exec<{ id: string; fate: string }>("SELECT id, fate FROM site_waiting"))
         fates[row.id] = JSON.parse(row.fate) as Fate;
-    for (const { event } of sql.exec<{ event: string }>("SELECT event FROM site_outbox"))
-      fates[(JSON.parse(event) as { id: string }).id] = "unsent";
-    const out = this.#host.inflight();
-    for (const row of sql.exec<{ id: string; status: string; attempts: number; updated_at: number }>(
-      "SELECT id, status, attempts, updated_at FROM hook_deliveries",
+    for (const { id, fate } of waitingEvents(sql)) fates[id] = fate;
+    for (const row of sql.exec<{ id: string; status: string; unsent: number | null; updated_at: number }>(
+      "SELECT id, status, unsent, updated_at FROM hook_deliveries",
     ))
-      fates[row.id] =
-        row.status === "delivered"
-          ? row.updated_at
-          : row.attempts > 0 || out.has(row.id)
-            ? "unsure"
-            : "unsent";
+      fates[row.id] = row.status === "delivered" ? row.updated_at : callFate(row);
     return fates;
   }
 
@@ -312,8 +347,12 @@ export class GoBack {
     } catch (error) {
       console.error("v3 site: the restore was refused", error);
     }
-    await this.#host.storage.sync();
-    // Also after a refusal: no restore may stay armed for a restart that comes after people use the app again.
+    try {
+      await this.#host.storage.sync();
+    } catch (error) {
+      console.error("v3 site: the database did not confirm its writes before the restore", error);
+    }
+    // In every case: no restore may stay armed for a restart that comes after people use the app again.
     return history.restart();
   }
 
@@ -367,17 +406,21 @@ export class GoBack {
   #hold(step: Extract<GoBackStep, { step: "settle" }>): void {
     const { sql } = this.#host.storage;
     sql.exec(WAITING_SCHEMA);
-    const fate = (id: string, since: number, attempts = 0): string =>
+    // What the old data knows of a call stays true, except that a call which had not gone out then can have since.
+    const fate = (id: string, since: number, then: Fate): string =>
       JSON.stringify(
         step.fates[id] ??
-          (attempts === 0 && step.unsentAfter !== null && since >= step.unsentAfter ? "unsent" : "unsure"),
+          (then !== "unsent" || (step.unsentAfter !== null && since >= step.unsentAfter) ? then : "unsure"),
       );
-    // A call that waited then already, from an earlier time change, can have gone out since.
-    for (const { id, since } of sql
-      .exec<{ id: string; since: number }>("SELECT id, since FROM site_waiting")
+    for (const row of sql
+      .exec<{ id: string; since: number; fate: string }>("SELECT id, since, fate FROM site_waiting")
       .toArray())
-      sql.exec("UPDATE site_waiting SET fate = ? WHERE id = ?", fate(id, since), id);
-    const add = (work: Omit<WaitingRow, "fate">, attempts = 0) =>
+      sql.exec(
+        "UPDATE site_waiting SET fate = ? WHERE id = ?",
+        fate(row.id, row.since, JSON.parse(row.fate) as Fate),
+        row.id,
+      );
+    const add = (work: Omit<WaitingRow, "fate">, then: Fate) =>
       sql.exec(
         "INSERT OR REPLACE INTO site_waiting (id, kind, name, since, target_card, fate, record) VALUES (?, ?, ?, ?, ?, ?, ?)",
         work.id,
@@ -385,7 +428,7 @@ export class GoBack {
         work.name,
         work.since,
         work.target_card,
-        fate(work.id, work.since, attempts),
+        fate(work.id, work.since, then),
         work.record,
       );
     for (const row of sql.exec<QueuedCall>(`SELECT * FROM hook_deliveries WHERE ${QUEUED}`).toArray())
@@ -398,13 +441,11 @@ export class GoBack {
           target_card: row.target_card,
           record: JSON.stringify(row),
         },
-        row.attempts,
+        callFate(row),
       );
     sql.exec(`DELETE FROM hook_deliveries WHERE ${QUEUED}`);
-    for (const { event } of sql.exec<{ event: string }>("SELECT event FROM site_outbox").toArray()) {
-      const { id, time, collection } = JSON.parse(event) as { id: string; time: number; collection: string };
-      add({ id, kind: "event", name: collection, since: time, target_card: null, record: event });
-    }
+    for (const { id, time, collection, record, fate: then } of waitingEvents(sql))
+      add({ id, kind: "event", name: collection, since: time, target_card: null, record }, then);
     sql.exec("DELETE FROM site_outbox");
   }
 
@@ -482,16 +523,17 @@ export class GoBack {
       sql.exec("DELETE FROM site_waiting WHERE id = ?", id);
       if (action === "drop") return "done" as const;
       const now = Date.now();
+      const unsent = (JSON.parse(row.fate) as Fate) === "unsent";
       if (row.kind === "event") {
-        sql.exec("INSERT INTO site_outbox (event, due) VALUES (?, ?)", row.record, now);
+        sql.exec("INSERT INTO site_outbox (event, due) VALUES (?, ?)", row.record, unsent ? row.since : now);
         return "done" as const;
       }
       const call = JSON.parse(row.record) as QueuedCall;
       // Its age counts from now, or a call for an offline machine would expire at once.
       sql.exec(
         `INSERT INTO hook_deliveries (id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
-           target_place, payload_json, envelope, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           target_place, payload_json, envelope, created_by, created_at, updated_at, unsent)
+         VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         call.id,
         call.site_id,
         call.hook,
@@ -505,6 +547,7 @@ export class GoBack {
         call.created_by,
         now,
         now,
+        unsent ? 1 : 0,
       );
       return "done" as const;
     });

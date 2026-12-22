@@ -1634,6 +1634,8 @@ const exportFilter: Partial<Record<ExportedTable, string>> = {
   wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
     AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,
   asks: "WHERE id NOT IN (SELECT ask_id FROM oauth_auth_requests WHERE ask_id IS NOT NULL)",
+  // The way back of an app names a moment of its one database, which stays here (kernel/site-go-back.ts).
+  plugin_kv: "WHERE plugin_kind <> 'site-go-back'",
 };
 
 // A restore serves a verified first upload from its pointer, and keeps the revision so an earlier approval cannot

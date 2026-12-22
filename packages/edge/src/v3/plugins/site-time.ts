@@ -122,7 +122,7 @@ export function siteTimeOps(config: {
       output: Schema.Struct({ change: Schema.Int }),
       ...onCard("control"),
       personPasskey: () => "asks",
-      ask: { text: "undo going back in {card} (change {change})" },
+      ask: { text: "undo going back in {card}" },
       headline: () => "Undo going back to an earlier time",
       after: BY_CALL,
       oneTimeReview({ cardId, change }) {
@@ -176,7 +176,7 @@ export function siteTimeOps(config: {
     }),
     waiting_decide: callOp({
       description:
-        "Run or drop one entry of site.waiting. A person confirms it with a passkey, so an agent asks. A call that runs keeps its delivery id, so a target that got it before can tell.",
+        "Run or drop one entry of site.waiting. Only a person with a passkey can do it, on the page of the app: an agent reads site.waiting and tells them. A call that runs keeps its delivery id, so a target that got it before can tell.",
       input: Schema.Struct({
         cardId: CardIdSchema,
         id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
@@ -184,9 +184,7 @@ export function siteTimeOps(config: {
       }),
       output: Schema.Struct({}),
       ...onCard("control"),
-      personPasskey: () => "asks",
-      ask: { text: "{action} the waiting work {id} of {card}" },
-      headline: ({ action }) => `${action === "run" ? "Run" : "Drop"} a call that waited at an earlier time`,
+      personPasskey: () => true,
       after: ({ action }) => lost(DECIDED[action]),
       oneTimeReview: ({ action }) => [line.final(DECIDED[action])],
       async run(_context, { cardId, id, action }) {

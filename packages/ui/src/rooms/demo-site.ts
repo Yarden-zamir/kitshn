@@ -113,6 +113,8 @@ export interface DemoSitesOptions {
   readonly configure: (cardId: CardId, active: ActiveConfig) => void;
   /** Puts a change of the time into History. */
   readonly record: (cardId: CardId, summary: string) => void;
+  /** Tells open tabs that something moved, as the Worker does after each step. */
+  readonly changed: () => void;
 }
 
 const DAY = 24 * 60 * MINUTE;
@@ -132,7 +134,14 @@ const demoWaiting = (to: number): WaitingWork[] => [
   { id: "w-3", kind: "event", name: "guestbook", since: to - MINUTE / 2, targetCard: null, fate: "unsent" },
 ];
 
-export function demoSites({ wait, graph, paused, configure, record }: DemoSitesOptions): SitesSource {
+export function demoSites({
+  wait,
+  graph,
+  paused,
+  configure,
+  record,
+  changed,
+}: DemoSitesOptions): SitesSource {
   const state = new Map<string, KvEntry>([
     [
       "trek-site",
@@ -194,6 +203,7 @@ export function demoSites({ wait, graph, paused, configure, record }: DemoSitesO
     for (const state of ["restoring", "checking"] as const) {
       await new Promise((resolve) => setTimeout(resolve, STEP_MS));
       change = { last: { ...base, state }, before };
+      changed();
     }
     await new Promise((resolve) => setTimeout(resolve, STEP_MS));
     rows = then;
@@ -208,6 +218,7 @@ export function demoSites({ wait, graph, paused, configure, record }: DemoSitesO
       },
       before,
     };
+    changed();
   };
 
   /** A site card of the demo map, as the plugin reads it: a missing card or a pause refuses. */

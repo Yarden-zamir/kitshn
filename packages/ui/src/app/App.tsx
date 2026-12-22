@@ -2282,8 +2282,10 @@ function CardPanel({
         {site &&
           card.placeId === PLACE_EDGE_ID &&
           isActive(activeOf(card)) &&
-          cardOpGate(graph, snapshot.viewer, card, "control", "site.go_back", now, gateOpts).kind ===
-            "allow" && (
+          // With a passkey Wire the section shows its locked view.
+          ["allow", "passkey"].includes(
+            cardOpGate(graph, snapshot.viewer, card, "control", "site.go_back", now, gateOpts).kind,
+          ) && (
             <SiteTime
               cardId={card.id}
               sites={source.sites}

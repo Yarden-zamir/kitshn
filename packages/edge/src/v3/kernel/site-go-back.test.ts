@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
-import type { GoBackReply } from "../site/go-back.ts";
+import type { CardId, MemberId } from "@kitshn/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import {
   GO_BACK_STATES,
   HISTORY_MS,
+  SiteGoBacks,
   after,
+  lastChange,
   wayBack,
   type GoBackRecord,
   type GoBackState,
@@ -102,5 +105,135 @@ describe("after", () => {
       NOW,
     );
     expect([done.state, wayBack(done, NOW)]).toEqual(["undone", null]);
+  });
+});
+
+describe("what people read", () => {
+  it("says after a few tries that the app does not open, and keeps the reason for later", () => {
+    const seen = (change: GoBackRecord) => lastChange(change, NOW, String)!.problem;
+    for (const state of ["restoring", "checking", "reopening"] as const) {
+      expect(seen(record(state, { tries: 2 })), state).toBeNull();
+      expect(seen(record(state, { tries: 3 })), state).toBe("The app does not open yet.");
+    }
+    const reopening = record("reopening", { tries: 3, problem: "No." });
+    expect(seen(reopening)).toBe("The app does not open yet.");
+    expect(seen(after(reopening, REPLIES["reopened"]!, NOW))).toBe("No.");
+  });
+});
+
+describe("a change that starts during a wait", () => {
+  afterEach(() => vi.useRealTimers());
+  const app = "app" as CardId;
+  const owner = "owner" as MemberId;
+
+  /** The rows of `plugin_kv`, which is all that the class reads and writes. */
+  function kernel(send: (step: GoBackStep) => GoBackReply, wake = async () => {}) {
+    vi.useFakeTimers({ now: NOW });
+    const rows = new Map<string, ArrayBuffer>();
+    const sql = {
+      exec(query: string, _kind: string, key: string, blob: ArrayBuffer) {
+        if (query.startsWith("INSERT")) rows.set(key, blob);
+        const found = query.includes("scope_key = ?")
+          ? [rows.get(key)].flatMap((each) => (each ? [{ blob: each }] : []))
+          : [...rows].map(([scope_key, each]) => ({ scope_key, blob: each }));
+        return { toArray: () => found };
+      },
+    } as unknown as SqlStorage;
+    const changed: string[] = [];
+    const goBacks = new SiteGoBacks({
+      sql,
+      transaction: (body) => body(),
+      now: () => Date.now(),
+      site: () => ({ shapes: {}, indexes: [], crons: [] }),
+      changed: (_, next) => void changed.push(`${next.state} ${lastChange(next, NOW, String)!.problem}`),
+      wake,
+      send: async (_, step) => send(step),
+    });
+    const start = (change: { to: number } | { undo: number }) =>
+      goBacks.start(app, change, owner, ({ seq }) => seq);
+    return { goBacks, start, changed };
+  }
+  const answer = (step: GoBackStep): GoBackReply => {
+    switch (step.step) {
+      case "close":
+        return { step: "closed", plan };
+      case "restore":
+        return { step: "restored" };
+      case "settle":
+        return { step: "settled", waiting: 0, shapeProblem: null };
+      case "files":
+        return { step: "files", missing: { names: [], count: 0 } };
+      case "reopen":
+        return { step: "reopened" };
+    }
+  };
+
+  it("keeps an Undo that starts while an app does not open", async () => {
+    let first = 0;
+    const { goBacks, start, changed } = kernel((step) => {
+      if (step.step === "settle" && step.seq === first) throw new Error("The data does not open.");
+      return answer(step);
+    });
+    first = start({ to: NOW - 60_000 });
+    const driving = goBacks.drive(app);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(goBacks.read(app)).toMatchObject({ seq: first, state: "checking", tries: 3 });
+    expect(changed).toEqual(["restoring null", "checking null", "checking The app does not open yet."]);
+    const undo = start({ undo: first });
+    await goBacks.drive(app);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await driving;
+    expect(goBacks.read(app)).toMatchObject({ seq: undo, kind: "undo", state: "undone" });
+  });
+
+  it("keeps an Undo that starts between two looks for files", async () => {
+    let looks = 0;
+    const { goBacks, start } = kernel((step) => {
+      if (step.step === "files" && looks++ === 0) throw new Error("R2 is away.");
+      return answer(step);
+    });
+    const first = start({ to: NOW - 60_000 });
+    const driving = goBacks.drive(app);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(goBacks.read(app)).toMatchObject({ state: "open", tries: 1 });
+    start({ undo: first });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await driving;
+    expect(goBacks.read(app)).toMatchObject({ kind: "undo", state: "undone" });
+  });
+
+  it("goes on with an Undo that starts while the alarm is planned", async () => {
+    let first = 0;
+    let undo = 0;
+    const { goBacks, start } = kernel(
+      (step) => {
+        if (step.step === "settle" && step.seq === first) throw new Error("The data does not open.");
+        return answer(step);
+      },
+      async () => {
+        const last = goBacks.read(app)!;
+        if (undo === 0 && last.tries === 4 && last.retryAt! - Date.now() === 15_000)
+          undo = start({ undo: first });
+      },
+    );
+    first = start({ to: NOW - 60_000 });
+    const driving = goBacks.drive(app);
+    await vi.advanceTimersByTimeAsync(8_000);
+    await driving;
+    expect(undo).toBeGreaterThan(first);
+    expect(goBacks.read(app)).toMatchObject({ seq: undo, state: "undone" });
+  });
+
+  it("refuses the calls of data that did not go through the last change", async () => {
+    const { goBacks, start } = kernel(answer);
+    expect(goBacks.closed(app, 0)).toBe(false);
+    const change = start({ to: NOW - 60_000 });
+    expect(goBacks.closed(app, change)).toBe(true);
+    await goBacks.drive(app);
+    expect([goBacks.closed(app), goBacks.closed(app, change), goBacks.closed(app, 0)]).toEqual([
+      false,
+      false,
+      true,
+    ]);
   });
 });

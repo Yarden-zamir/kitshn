@@ -22,7 +22,7 @@ const CLOSE_TRIES = 5;
 const STUCK_TRIES = 3;
 const FILE_TRIES = 3;
 /** The card is in the bin or on a machine: look again now and then, in case it comes back. */
-const ABSENT_MS = 60 * 60 * 1000;
+const ABSENT_MS = 5 * 60 * 1000;
 
 export const GO_BACK_STATES = [
   "closing",
@@ -46,7 +46,11 @@ interface WayBack {
 }
 
 export interface GoBackRecord {
-  /** Rises with each change of the time, so the app can tell a late step from the present one. */
+  /**
+   * Rises with each change of the time, so the app can tell a late step from the present one. It starts from the clock:
+   * an app outlives this record when kitshn itself comes back from its export, and must not take the next change for an
+   * old one.
+   */
   readonly seq: number;
   readonly kind: "back" | "undo";
   readonly state: GoBackState;
@@ -87,12 +91,13 @@ export interface SiteNow {
 
 export interface GoBackDeps {
   readonly sql: SqlStorage;
+  transaction<T>(body: () => T): T;
   readonly now: () => number;
   /** Sends one step to the app. It throws when the app did not answer. */
   send(cardId: CardId, step: GoBackStep): Promise<GoBackReply>;
   /** The settings of the app now, or null when it is not an app on place-edge any more. */
   site(cardId: CardId): SiteNow | null;
-  /** A state that people see changed. */
+  /** Something that people see changed: the state, a problem, or the files that are gone. */
   changed(cardId: CardId, record: GoBackRecord): void;
   /** Plans the alarm for `retryAt`. */
   wake(at: number): Promise<void>;
@@ -108,11 +113,17 @@ const timeout = <T>(work: Promise<T>, ms: number): Promise<T> => {
   ]).finally(() => clearTimeout(timer));
 };
 
+/** The app stays closed for longer than a moment, and nobody knows yet why. */
+const stuck = (record: GoBackRecord) =>
+  record.state !== "closing" && CLOSED.has(record.state) && record.tries >= STUCK_TRIES;
+/** The reason why the app reopens is for later, when it is open. Until then this counts. */
+const problemOf = (record: GoBackRecord) => (stuck(record) ? "The app does not open yet." : record.problem);
+
 /** The point that Undo returns to now, or null. */
 export function wayBack(record: GoBackRecord | null, now: number): WayBack | null {
   if (record === null) return null;
   const way =
-    record.state === "open" || (record.state === "checking" && record.tries >= STUCK_TRIES)
+    record.state === "open" || (record.state === "checking" && stuck(record))
       ? record.undo
       : record.state === "failed"
         ? record.before
@@ -137,7 +148,7 @@ export function lastChange(
     startedAt: record.startedAt,
     endedAt: record.endedAt,
     undo: way && { at: way.at, until: way.until },
-    problem: record.problem,
+    problem: problemOf(record),
     shapeProblem: record.shapeProblem,
     missing: record.missing,
   };
@@ -147,6 +158,8 @@ export class SiteGoBacks {
   readonly #deps: GoBackDeps;
   /** The apps with an unfinished change, read once per life of the object, so the hot paths cost no row. */
   #busy: Map<string, GoBackRecord> | null = null;
+  /** The last change of every app that ever had one. Loaded with `#busy`. */
+  readonly #changes = new Map<string, number>();
   readonly #running = new Set<string>();
 
   constructor(deps: GoBackDeps) {
@@ -154,17 +167,22 @@ export class SiteGoBacks {
   }
 
   #unfinished(): Map<string, GoBackRecord> {
-    this.#busy ??= new Map(
-      this.#deps.sql
-        .exec<{ scope_key: string; blob: ArrayBuffer }>(
-          "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-          KIND,
-        )
-        .toArray()
-        .map((row) => [row.scope_key, decode(row.blob)] as const)
-        .filter(([, record]) => record.retryAt !== null || CLOSED.has(record.state)),
-    );
+    if (this.#busy !== null) return this.#busy;
+    this.#busy = new Map();
+    for (const { scope_key, blob } of this.#deps.sql
+      .exec<{ scope_key: string; blob: ArrayBuffer }>(
+        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+        KIND,
+      )
+      .toArray())
+      this.#remember(scope_key, decode(blob));
     return this.#busy;
+  }
+
+  #remember(cardId: string, record: GoBackRecord): void {
+    this.#changes.set(cardId, record.seq);
+    if (record.retryAt !== null || CLOSED.has(record.state)) this.#unfinished().set(cardId, record);
+    else this.#unfinished().delete(cardId);
   }
 
   read(cardId: string): GoBackRecord | null {
@@ -174,10 +192,15 @@ export class SiteGoBacks {
     return blob === null ? null : decode(blob);
   }
 
-  /** The app is closed for a change of the time. Memory only. */
-  closed(cardId: string): boolean {
+  /**
+   * The app is closed for a change of the time. Memory only. A call that goes out by itself names the last `change` that
+   * its data went through. Right after a restore that is an earlier one, and such a call stays closed also when this
+   * question arrives after the app opened: the call stands in the list for a person.
+   */
+  closed(cardId: string, change?: number): boolean {
     const record = this.#unfinished().get(cardId);
-    return record !== undefined && CLOSED.has(record.state);
+    if (record !== undefined && CLOSED.has(record.state)) return true;
+    return change !== undefined && change < (this.#changes.get(cardId) ?? 0);
   }
 
   nextDue(): number | null {
@@ -188,12 +211,12 @@ export class SiteGoBacks {
   forget(cardId: string): void {
     store.deletePluginKv(this.#deps.sql, KIND, cardId);
     this.#busy?.delete(cardId);
+    this.#changes.delete(cardId);
   }
 
   #write(cardId: string, record: GoBackRecord): void {
     store.putPluginKv(this.#deps.sql, KIND, cardId, encode(record));
-    if (record.retryAt !== null || CLOSED.has(record.state)) this.#unfinished().set(cardId, record);
-    else this.#unfinished().delete(cardId);
+    this.#remember(cardId, record);
   }
 
   /** Why the app cannot change its time now, or null. */
@@ -212,15 +235,18 @@ export class SiteGoBacks {
     return null;
   }
 
-  /** Writes the wish down. Call it inside the transaction that spends the consent, then `drive`. */
-  start(cardId: string, change: TimeChange, by: MemberId): GoBackRecord {
+  /**
+   * Writes the wish down in one transaction with `commit`, then `drive`. The app counts as closed only once both are
+   * written, so a commit that fails starts nothing.
+   */
+  start<T>(cardId: string, change: TimeChange, by: MemberId, commit: (record: GoBackRecord) => T): T {
     const now = this.#deps.now();
     const problem = this.problem(cardId, change, now);
     if (problem !== null) throw new PluginError("invalid", problem);
     const last = this.read(cardId);
     const way = wayBack(last, now);
     const record: GoBackRecord = {
-      seq: (last?.seq ?? 0) + 1,
+      seq: Math.max((last?.seq ?? 0) + 1, now),
       kind: "undo" in change ? "undo" : "back",
       state: "closing",
       to: "undo" in change ? way!.at : change.to,
@@ -239,8 +265,12 @@ export class SiteGoBacks {
       shapeProblem: null,
       missing: null,
     };
-    this.#write(cardId, record);
-    return record;
+    const done = this.#deps.transaction(() => {
+      store.putPluginKv(this.#deps.sql, KIND, cardId, encode(record));
+      return commit(record);
+    });
+    this.#remember(cardId, record);
+    return done;
   }
 
   /** Takes the due steps of every app. The alarm calls it. */
@@ -252,7 +282,10 @@ export class SiteGoBacks {
     await Promise.all(due.map(([cardId]) => this.drive(cardId as CardId)));
   }
 
-  /** Takes steps until the app is open or a step has to wait. Never throws. */
+  /**
+   * Takes steps until the app is open or a step has to wait. Never throws. Another change, such as an Undo, can start
+   * during every wait, so the record is read again after each one.
+   */
   async drive(cardId: CardId): Promise<void> {
     if (this.#running.has(cardId)) return;
     this.#running.add(cardId);
@@ -261,10 +294,13 @@ export class SiteGoBacks {
         const record = this.#unfinished().get(cardId);
         if (record === undefined || record.retryAt === null) return;
         const wait = record.retryAt - this.#deps.now();
-        // A short wait keeps the app closed for seconds and not until the next alarm.
-        if (wait > 5_000) return await this.#deps.wake(record.retryAt);
-        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-        await this.#step(cardId, record);
+        if (wait > 5_000) {
+          await this.#deps.wake(record.retryAt);
+          if (this.#unfinished().get(cardId) === record) return;
+        } else if (wait > 0) {
+          // A short wait keeps the app closed for seconds and not until the next alarm.
+          await new Promise((resolve) => setTimeout(resolve, wait));
+        } else await this.#step(cardId, record);
       }
     } catch (error) {
       console.error(`v3 site ${cardId}: going back in time stopped; the alarm continues it`, error);
@@ -286,6 +322,7 @@ export class SiteGoBacks {
     const sent = { ...record, tries: record.tries + 1, retryAt: now() + STEP_MS };
     this.#write(cardId, sent);
     await this.#deps.wake(sent.retryAt);
+    if (this.#unfinished().get(cardId) !== sent) return;
     let reply: GoBackReply | null = null;
     try {
       reply = await timeout(this.#deps.send(cardId, stepOf(cardId, record, site)), STEP_MS - 5_000);
@@ -294,12 +331,15 @@ export class SiteGoBacks {
       if (record.state !== "restoring" || sent.tries > 1)
         console.warn(`v3 site ${cardId}: no answer while ${record.state}`, String(error));
     }
-    // Another change can have replaced this one while the app was silent.
-    const current = this.read(cardId);
-    if (current?.seq !== record.seq || current.state !== record.state) return;
+    if (this.#unfinished().get(cardId) !== sent) return;
     const next = after(sent, reply, now());
     this.#write(cardId, next);
-    if (next.state !== record.state || next.missing !== record.missing) this.#deps.changed(cardId, next);
+    if (
+      next.state !== record.state ||
+      next.missing !== record.missing ||
+      problemOf(next) !== problemOf(record)
+    )
+      this.#deps.changed(cardId, next);
   }
 }
 
@@ -366,7 +406,7 @@ export function after(record: GoBackRecord, reply: GoBackReply | null, now: numb
           tries: 0,
           retryAt: now,
         });
-      return { ...again, problem: record.tries >= STUCK_TRIES ? "The app does not open yet." : null };
+      return again;
     case "reopening":
       if (reply?.step === "reopened" || reply?.step === "problem") return ended(record, "failed", now, {});
       if (reply?.step === "restored") return move("checking", { problem: null });

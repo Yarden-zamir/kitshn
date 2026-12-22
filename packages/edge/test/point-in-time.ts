@@ -28,7 +28,7 @@ const armed = new Map<string, string>();
 let counter = 0;
 
 /** What goes wrong next, by object: the test sets it, and it counts down. */
-export const faults = { refuseRestore: 0, ignoreRestore: 0, refuseBookmark: 0 };
+export const faults = { refuseRestore: 0, ignoreRestore: 0, failCurrent: 0 };
 /** The restores that happened. */
 export const restores: string[] = [];
 
@@ -99,12 +99,14 @@ async function start(ctx: DurableObjectState): Promise<void> {
 }
 
 const fake = (ctx: DurableObjectState): PointInTime => ({
-  current: () => record(ctx),
-  at: async (time) => {
-    if (faults.refuseBookmark > 0) {
-      faults.refuseBookmark--;
+  current: async () => {
+    if (faults.failCurrent > 0) {
+      faults.failCurrent--;
       throw new Error("internal error");
     }
+    return record(ctx);
+  },
+  at: async (time) => {
     if (time < Date.now() - DAYS_30) throw new Error("The time lies more than 30 days back.");
     const found = (moments.get(ctx.id.toString()) ?? []).filter((each) => each.at <= time).at(-1);
     if (found === undefined) throw new Error("The object did not exist then.");
@@ -131,7 +133,7 @@ export function usePointInTime(): void {
       return fake((this as { ctx: DurableObjectState }).ctx);
     },
   );
-  Object.assign(faults, { refuseRestore: 0, ignoreRestore: 0, refuseBookmark: 0 });
+  Object.assign(faults, { refuseRestore: 0, ignoreRestore: 0, failCurrent: 0 });
   restores.length = 0;
 }
 

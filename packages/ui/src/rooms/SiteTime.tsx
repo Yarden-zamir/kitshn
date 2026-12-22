@@ -1,10 +1,9 @@
 // "Earlier data" on the page of an app: go back to an earlier time, Undo, and the work that came back with the old
 // data (#674). The Worker owns the steps (`kernel/site-go-back.ts`), so this shows its record and nothing else.
 import type { CardId } from "@kitshn/core/client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { fullTime, plural } from "../lib/format.ts";
 import type { ReadCall } from "../lib/plugin-op.ts";
-import { whenVisible } from "../lib/visible.ts";
 import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -16,7 +15,6 @@ import "./site-time.css";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-const POLL_MS = 1_500;
 const CLOSED: Partial<Record<SiteChange["state"], string>> = {
   closing: "The app finishes the calls that are out.",
   restoring: "The data of that time comes back.",
@@ -34,6 +32,7 @@ type Props = {
 
 export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
   const [asking, setAsking] = useState<"back" | "undo" | null>(null);
+  // The Worker tells open tabs about each step (`liveTick`), so a closed app needs no timer here.
   const { state, reload, unlock, why } = useLoad(
     async (call: ReadCall) => {
       const time = await sites.time(cardId, call);
@@ -45,15 +44,6 @@ export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
   );
   const last = state.status === "ready" ? state.data.last : null;
   const closed = last !== null && CLOSED[last.state] !== undefined;
-  useEffect(() => {
-    if (!closed) return;
-    const read = whenVisible(reload);
-    const timer = setInterval(read.run, POLL_MS);
-    return () => {
-      clearInterval(timer);
-      read.cancel();
-    };
-  }, [closed]);
 
   if (state.status === "loading") return null;
   if (state.status === "failed")
@@ -132,18 +122,21 @@ export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
   );
 }
 
-const TAG: Record<SiteChange["state"], readonly [TagTone, string]> = {
-  closing: ["warning", "Closed for a moment"],
-  restoring: ["warning", "Closed for a moment"],
-  checking: ["warning", "Closed for a moment"],
-  reopening: ["warning", "Closed for a moment"],
-  open: ["accent", "Went back"],
-  undone: ["green", "Undone"],
-  failed: ["coral", "Did not go back"],
+const tagOf = ({ state, kind }: SiteChange): readonly [TagTone, string] => {
+  switch (state) {
+    case "open":
+      return ["accent", "Went back"];
+    case "undone":
+      return ["green", "Undone"];
+    case "failed":
+      return ["coral", kind === "undo" ? "Not undone" : "Did not go back"];
+    default:
+      return ["warning", "Closed for a moment"];
+  }
 };
 
 function LastChange({ last }: { readonly last: SiteChange }) {
-  const [tone, tag] = TAG[last.state];
+  const [tone, tag] = tagOf(last);
   const step = CLOSED[last.state];
   return (
     <div className="site-time-last" role="status">

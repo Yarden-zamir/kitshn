@@ -1,7 +1,10 @@
 import type { CardId } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { App } from "../app/App.tsx";
 import type { SiteChange, SitesSource, SiteTimeView, WaitingWork } from "../viewers/active-site.ts";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
 import { SiteTime } from "./SiteTime.tsx";
 
 const NOW = Date.now();
@@ -30,16 +33,25 @@ function show(last: SiteChange | null, more: { unable?: string; waiting?: Waitin
     undoGoBack: vi.fn<SitesSource["undoGoBack"]>(async () => {}),
     decideWaiting: vi.fn<SitesSource["decideWaiting"]>(async () => {}),
   };
-  render(
+  const page = (liveTick: number) => (
     <SiteTime
       cardId={"lunch" as CardId}
       sites={sites as unknown as SitesSource}
       viewer="you"
-      liveTick={0}
+      liveTick={liveTick}
       now={NOW}
-    />,
+    />
   );
-  return { sites, set: (next: SiteChange) => (view = { ...view, last: next }) };
+  const { rerender } = render(page(0));
+  let ticks = 0;
+  return {
+    sites,
+    /** The Worker takes a step and tells the open tabs. */
+    set(next: SiteChange) {
+      view = { ...view, last: next };
+      rerender(page(++ticks));
+    },
+  };
 }
 
 it("sends the time that the dialog shows, and follows the app until it is open again", async () => {
@@ -58,8 +70,12 @@ it("sends the time that the dialog shows, and follows the app until it is open a
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Go back to…" }).disabled).toBe(true);
   // A closed app answers no list.
   expect(sites.waiting).not.toHaveBeenCalled();
+  // A closed app that never opens must not cost a request every few seconds.
+  const reads = sites.time.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  expect(sites.time).toHaveBeenCalledTimes(reads);
   set(open);
-  await screen.findByText("Went back", undefined, { timeout: 4_000 });
+  await screen.findByText("Went back");
 });
 
 it("refuses a time that Cloudflare does not keep before anything is sent", async () => {
@@ -113,4 +129,20 @@ it("says that nothing changed when the app could not go back", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Cloudflare has no data of this app for that time. The data did not change.",
   );
+  expect(screen.getByText("Did not go back")).toBeTruthy();
+});
+
+it("says that an Undo which failed is not undone", async () => {
+  show({ ...open, kind: "undo", state: "failed", problem: "The app did not answer." });
+  await screen.findByText("Not undone");
+});
+
+it("is on the page of an app also for an owner whose Wires need a passkey", async () => {
+  const graph = demoGraph(NOW);
+  const wires = graph.wires.map((wire) => ({ ...wire, needsPasskey: true }));
+  const map = { graph: { ...graph, wires }, layout: EMPTY_LAYOUT };
+  render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false, map })} />);
+  const [tile] = await screen.findAllByRole("button", { name: /^trek-site/ });
+  fireEvent.keyDown(tile!, { key: "Enter" });
+  await screen.findByRole("region", { name: "Earlier data" });
 });

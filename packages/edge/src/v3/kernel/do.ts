@@ -989,15 +989,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** SiteDO retains the event on a budget hold or an exception. No subscribers or a removed card need no delivery. */
-  publishSiteSubmission(event: SiteSubmission): SubmissionReply {
+  publishSiteSubmission(event: SiteSubmission, change?: number): SubmissionReply {
     return this.usage.run("site.submission", { card: event.siteId }, () =>
-      this.publishSiteSubmissionServed(event),
+      this.publishSiteSubmissionServed(event, change),
     );
   }
 
-  private publishSiteSubmissionServed(event: SiteSubmission): SubmissionReply {
+  private publishSiteSubmissionServed(event: SiteSubmission, change?: number): SubmissionReply {
     // The app keeps the event. It then waits for a person with the rest of the old data.
-    if (this.goBacks.closed(event.siteId)) throw new Error(SITE_CLOSED);
+    if (this.goBacks.closed(event.siteId, change)) throw new Error(SITE_CLOSED);
     if (!this.events().subscribed("site.submitted")) return "ack";
     const { siteId, id, time, collection, rowId, cause } = event;
     if (!unattendedGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
@@ -3268,14 +3268,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of `SiteDO`: what the cron `name` of a site sends now, read fresh from the map. `paused` while kitshn is paused
    * (the run is skipped, never queued), null when the cron or its hook went.
    */
-  resolveCron(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
+  resolveCron(
+    siteId: string,
+    name: string,
+    scheduledAt: number,
+    change?: number,
+  ): CronFire | "paused" | null {
     return this.usage.run("site.cron", { card: siteId }, () =>
-      this.resolveCronServed(siteId, name, scheduledAt),
+      this.resolveCronServed(siteId, name, scheduledAt, change),
     );
   }
 
-  private resolveCronServed(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
-    if (this.goBacks.closed(siteId)) return "paused";
+  private resolveCronServed(
+    siteId: string,
+    name: string,
+    scheduledAt: number,
+    change?: number,
+  ): CronFire | "paused" | null {
+    if (this.goBacks.closed(siteId, change)) return "paused";
     const config = this.siteConfig(siteId);
     const crons = config?.crons;
     const hooks = config?.hooks;
@@ -3423,11 +3433,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker and of `SiteDO`: where a hook of an Active Site goes now (kernel/hooks.ts). `withTurnstile` also
-   * reads its Turnstile secret.
+   * reads its Turnstile secret. Only a call that goes out by itself names the `change` of its data (`SiteGoBacks.closed`).
    */
-  resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
+  resolveHook(
+    siteId: string,
+    hook: string,
+    withTurnstile: boolean,
+    change?: number,
+  ): Promise<HookResolution> {
     return this.usage.run("site.hook", { card: siteId }, () =>
-      this.resolveHookServed(siteId, hook, withTurnstile),
+      this.resolveHookServed(siteId, hook, withTurnstile, change),
     );
   }
 
@@ -3435,8 +3450,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     siteId: string,
     hook: string,
     withTurnstile: boolean,
+    change?: number,
   ): Promise<HookResolution> {
-    if (this.goBacks.closed(siteId))
+    if (this.goBacks.closed(siteId, change))
       return { ok: false, status: 503, code: SITE_CLOSED, message: CHANGES_TIME, permanent: false };
     const sql = this.ctx.storage.sql;
     const host = this.deployment()?.host ?? null;
@@ -3463,6 +3479,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private get goBacks(): SiteGoBacks {
     return (this.goBacksMade ??= new SiteGoBacks({
       sql: this.ctx.storage.sql,
+      transaction: (body) => this.ctx.storage.transactionSync(body),
       now: () => Date.now(),
       send: (cardId, step) => this.siteStep(cardId, step),
       site: (cardId) => {
@@ -3486,9 +3503,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return Promise.reject(new Error("Site storage is unavailable."));
   }
 
-  /** History says when the app did not go back after all. Open tabs read the outcome. */
+  /** Open tabs read each step, so none of them has to ask again and again. History says when the app did not go back. */
   private siteTimeChanged(cardId: CardId, record: GoBackRecord): void {
-    if (record.endedAt === null) return;
     if (record.state === "failed") this.recordChange(record.by as MemberId, `site.go_back_failed ${cardId}`);
     else this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
@@ -3511,17 +3527,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       start: (cardId, change, memberId) => {
         const sql = this.ctx.storage.sql;
-        const { record, changeId } = this.ctx.storage.transactionSync(() => {
-          const started = this.goBacks.start(cardId, change, memberId);
-          const op = started.kind === "undo" ? "site.undo_go_back" : "site.go_back";
+        const { seq, changeId } = this.goBacks.start(cardId, change, memberId, (record) => {
+          const op = record.kind === "undo" ? "site.undo_go_back" : "site.go_back";
           return {
-            record: started,
+            seq: record.seq,
             changeId: commit(
               sql,
               new Writer(sql),
               memberId,
-              `${op} ${cardId} ${new Date(started.to).toISOString()}`,
-              started.startedAt,
+              `${op} ${cardId} ${new Date(record.to).toISOString()}`,
+              record.startedAt,
               null,
               "Use Undo on the page of the app.",
             ),
@@ -3529,7 +3544,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
         this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
         this.ctx.waitUntil(this.goBacks.drive(cardId));
-        return record.seq;
+        return seq;
       },
     };
   }
