@@ -6367,6 +6367,109 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  /** Cloudflare answers with the service token of `machine2`, so `connect("machine2")` is the new computer. */
+  const cloudflareGives = (clientId: string) =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+      const answers: Readonly<Record<string, unknown>> = {
+        "POST /accounts/acct/access/service_tokens": { id: "st-2", client_id: clientId, client_secret: "s" },
+        "POST /accounts/acct/cfd_tunnel": { id: "tun-2" },
+        "GET /accounts/acct/cfd_tunnel/tun-2/token": "tunnel-token",
+      };
+      const account = {
+        accountId: "acct",
+        call: async (method: string, path: string) => answers[`${method} ${path}`] ?? {},
+      };
+      return vi
+        .spyOn(instance as unknown as { accountApi: () => unknown }, "accountApi")
+        .mockReturnValue(account);
+    });
+  const closeOf = (socket: WebSocket) =>
+    new Promise<number>((resolve) => {
+      socket.addEventListener("close", (event) => {
+        resolve(event.code);
+      });
+    });
+  const isConnected = async () =>
+    ((await (await send("owner", "/api/plugins")).json()) as PluginsList).machines.find(
+      (each) => each.placeId === "vps-1",
+    )?.connected;
+
+  it("lets another computer take the place of a machine: the old one is out at once, and its Jobs and apps are not on the new one", async () => {
+    const old = await execDaemon();
+    old.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
+    await inObject((sql) =>
+      putPluginKv(sql, "deploy-place", "groceries", new TextEncoder().encode("vps-1").buffer),
+    );
+    const spy = await cloudflareGives(MACHINE2_CLIENT_ID);
+    let next: Awaited<ReturnType<typeof connect>> | null = null;
+    try {
+      const running = (await op("owner", "exec.run", { cardId: "vps-1", argv: ["sleep", "9"], detach: true }))
+        .body.data as { jobId: string };
+      const joined = await op("owner", "machine.join", { placeId: "vps-1" });
+      const code = (joined.body.data as { token: string }).token;
+      expect(await isConnected()).toBe(true);
+
+      const closed = closeOf(old.socket);
+      const key = await newMachineKey();
+      const traded = await worker.fetch(
+        new Request(`https://${HOST}/join/exchange`, {
+          method: "POST",
+          body: JSON.stringify({ code, publicKey: key.x }),
+        }),
+        v3Env,
+      );
+      expect(traded.status).toBe(200);
+      expect(await closed).toBe(4005);
+      expect(await isConnected()).toBe(false);
+      // The old computer comes back with the credentials that it still has.
+      expect((await send("machine", "/connect", { headers: { upgrade: "websocket" } })).status).toBe(403);
+
+      next = await connect("machine2");
+      await answer(next, key, V3_PROTOCOL);
+      const status = { type: "status", version: "3.0.0", os: "linux", plugins: [], bootId: "new-boot" };
+      next.send({ ...status, installation: "new-computer" });
+      expect((await jobIn(running.jobId, "lost"))?.state).toBe("lost");
+      const placed = async () => (await state("owner")).placements["groceries"];
+      expect(await placed()).toMatchObject({ lastDeploy: null, deployed: false, missing: true });
+      // A restart of the same computer changes nothing, and a report of the app from there finds it.
+      next.send({ ...status, bootId: "next-boot", installation: "new-computer" });
+      await received(next.socket);
+      expect((await placed())?.missing).toBe(true);
+      const exposure = {
+        kind: "tunnel",
+        cardId: "groceries",
+        hostname: "groceries.example.com",
+        service: { kind: "port", port: 3000 },
+      };
+      next.send({ type: "exposures", plugin: "compose", exposures: [exposure] });
+      await next.next("exposure-result");
+      expect(await placed()).toMatchObject({ lastDeploy: "vps-1", deployed: true });
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => {
+        deletePluginKv(sql, "deploy-place", "groceries");
+        sql.exec("DELETE FROM meta WHERE key IN ('daemon-boot:vps-1','daemon-installation:vps-1')");
+      });
+      old.socket.close();
+      next?.socket.close();
+    }
+  });
+
+  it("cuts a lost computer off before another one joins", async () => {
+    const old = await execDaemon();
+    const spy = await cloudflareGives(MACHINE2_CLIENT_ID);
+    try {
+      const closed = closeOf(old.socket);
+      expect((await op("owner", "machine.join", { placeId: "vps-1", cutOff: true })).status).toBe(200);
+      expect(await closed).toBe(4005);
+      expect(await isConnected()).toBe(false);
+      expect((await send("machine", "/connect", { headers: { upgrade: "websocket" } })).status).toBe(403);
+    } finally {
+      spy.mockRestore();
+      old.socket.close();
+    }
+  });
+
   it("closes on reconnect the Sessions whose Wire went while the daemon was away, once, and counts a deleted store as a revoke", async () => {
     let daemon = await execDaemon();
     await partnerRuns();

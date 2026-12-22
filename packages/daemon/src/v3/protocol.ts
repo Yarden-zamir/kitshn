@@ -67,6 +67,8 @@ import { Schema } from "effect";
  * file before it starts the handler (`speaksEventFiles`). An older one would run the handler with no file.
  */
 export const V3_PROTOCOL = "4.9.0";
+/** The `installation` of a machine that joined before its daemon named one. */
+export const FIRST_INSTALLATION = "first";
 /** 4.8 validates the identity projection across the entire lease, including future views. */
 export const speaksIdentityProjection = (protocol: string) =>
   /^4\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(protocol) && atLeast(protocol, 4, 8);
@@ -1027,6 +1029,11 @@ export const DaemonV3Message = Schema.Union([
      * so the Worker marks the running Jobs of this place that have no job-shim (dial and op Sessions) `lost`.
      */
     bootId: Schema.optionalKey(Text),
+    /**
+     * Names the state folder of this card on this computer. Another name means another computer, or a deleted folder: the
+     * apps and Jobs of the card are not there. The Worker then ends its running Jobs and marks its apps (`missing`).
+     */
+    installation: Schema.optionalKey(Text),
     /** Effective loopback mesh state (`protocol 4.6+`), after local `KITSHN_MESH_PORT=off` override. */
     mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
     /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh (`protocol 4.6+`). */

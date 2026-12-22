@@ -1,4 +1,4 @@
-// The commands that set a machine up: `kitshn join`, `rekey`, `service`, `skill`, `servers` and `ssh install`. They read
+// The commands that set a machine up: `kitshn join`, `service`, `skill`, `servers` and `ssh install`. They read
 // process.argv themselves and load only when one of them runs, so `kitshn run` keeps its small start (K-629).
 import {
   fingerprintOf,
@@ -50,7 +50,7 @@ import { overview } from "kitshn/help";
 import { fetchSkill, showSkill } from "kitshn/skill";
 import { checkSkill, globalSkillPaths, installGlobalSkill, installRepoSkill } from "../skill.ts";
 import { ownSid } from "../winpipe.ts";
-import { runningV3Daemon } from "./machine-cli.ts";
+import { restartRevisions } from "./connect.ts";
 import type { SetupCommand } from "./main.ts";
 import { sshInstall } from "./ssh.ts";
 
@@ -85,7 +85,7 @@ function readConfig(): JoinSecrets {
  * 0700.
  */
 const keyFile = join(dirname(paths.config), "machine.key");
-/** K-1703, K-1706: a key from a join or rekey code waits here until kitshn takes it. */
+/** K-1703: a key from a join code waits here until kitshn takes it. */
 const codeKeyFile = `${keyFile}.rekey`;
 
 /** Writes a key through a rename, so a stop never leaves half a key. */
@@ -152,42 +152,9 @@ async function joinCommand(code: string | undefined, server: string | undefined)
   if (existsSync(paths.config)) chmodSync(paths.config, 0o600);
   writeFileSync(paths.config, `${JSON.stringify(secrets, null, 2)}\n`, { mode: 0o600 });
   renameSync(codeKeyFile, keyFile);
+  restartRevisions(paths.data, secrets);
   clearTunnelRemoved(paths.data);
   console.log(`Joined as machine ${secrets.machineId} with the key ${await fingerprintOf(key.x)}.`);
-}
-
-/**
- * K-1706, K-1708: trades a key code for a new key. Only the daemon's own connection to kitshn changes; the tunnel
- * and the apps keep serving. A stopped daemon signs with the new `machine.key` when it starts.
- */
-async function rekeyCommand(code: string | undefined) {
-  if (!code) usage("rekey needs the key code of the machine panel:\n  kitshn rekey <code>");
-  const config = readConfig();
-  // In its own file before kitshn stores its public half, so a failed write cannot lock the machine out, a wrong
-  // code cannot replace a valid key, and a rotation or a reconnect never touches it. The next challenge that
-  // names it promotes it.
-  const key = await newMachineKey();
-  writeKey(codeKeyFile, key);
-  const response = await fetch(new URL("/join/rekey", config.server), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code, machineId: config.machineId, publicKey: key.x }),
-  });
-  const body = (await response.json().catch(() => null)) as { fingerprint?: string; error?: string } | null;
-  if (!response.ok || !body?.fingerprint) {
-    rmSync(codeKeyFile, { force: true });
-    fail(body?.error ?? `the server answered ${response.status}.`);
-  }
-  // A running daemon promotes machine.key.rekey itself (`signingKey`) when the next challenge names it, and kitshn
-  // makes it connect again (K-1708). A rename here would race that promotion, so the key waits for the daemon.
-  if ((await runningV3Daemon(platform, process.env, paths.data, config.machineId)) !== null) {
-    console.log(`Saved the new key ${body?.fingerprint}. The daemon takes it when it connects again.`);
-    return;
-  }
-  renameSync(codeKeyFile, keyFile);
-  console.log(
-    `Saved the new key ${body?.fingerprint} in ${keyFile}. The daemon is not running. It signs with the new key when it starts.`,
-  );
 }
 
 /** One service step. A step that may fail means "already so", such as ending a task that does not exist, so it is quiet. */
@@ -470,8 +437,6 @@ export async function runSetupCommand(command: SetupCommand, args: ReadonlyArray
   switch (command) {
     case "join":
       return joinCommand(args[0], flag("--server"));
-    case "rekey":
-      return rekeyCommand(args[0]);
     case "service":
       return serviceCommand(args[0], args.slice(1), flag("--lines"));
     case "skill":

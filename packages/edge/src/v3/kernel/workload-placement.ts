@@ -20,6 +20,32 @@ const DEPLOY_PLACE = "deploy-place";
 const SERVICE_PLACE = "service-place";
 // A missed acknowledgement pins cleanup to its original machine without claiming a successful deployment.
 const UNCONFIRMED_SERVICE = "service-unconfirmed";
+// Another computer took over the machine of this app. A deploy, a removal or a report of the app from there ends it.
+const MISSING_APP = "missing-app";
+
+/** Marks each app of the place that ran on the computer before. Returns whether there was one. */
+export function markMissing(sql: SqlStorage, placeId: CardId): boolean {
+  const cards = [...loadGraph(sql).cards.values()].filter((card) => card.placeId === placeId);
+  const gone = [...placements(sql, cards)].filter(
+    ([, each]) => each.deployed || each.unconfirmed || each.tunnelReported,
+  );
+  for (const [id] of gone) store.putPluginKv(sql, MISSING_APP, id, new ArrayBuffer(0));
+  return gone.length > 0;
+}
+
+const missingApps = (sql: SqlStorage) =>
+  sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind=?", MISSING_APP)
+    .toArray()
+    .map((row) => row.scope_key);
+
+/** Returns whether one of these apps was marked. */
+export function foundApps(sql: SqlStorage, ids: readonly string[]): boolean {
+  const found = missingApps(sql).filter((id) => ids.includes(id));
+  for (const id of found) store.deletePluginKv(sql, MISSING_APP, id);
+  return found.length > 0;
+}
+
 function unconfirmedPlace(sql: SqlStorage, id: string) {
   const value = store.getPluginKv(sql, UNCONFIRMED_SERVICE, id);
   return value ? new TextDecoder().decode(value) : null;
@@ -120,7 +146,11 @@ export function teardownProblem(
 }
 
 export function recordDeployment(sql: SqlStorage, job: store.Job) {
-  if (!job.cardId || job.summary === "site.deploy_bundle") return;
+  if (!job.cardId) return;
+  if (job.summary === "site.deploy_bundle") {
+    if (job.state === "succeeded") foundApps(sql, [job.cardId]);
+    return;
+  }
   if (job.state === "lost" && job.kind === "session" && job.summary === SERVICE_PUBLISH_OP && job.placeId)
     holdServicePlace(sql, job.cardId, job.placeId);
   if (job.state !== "succeeded") return;
@@ -145,6 +175,7 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
     store.deletePluginKv(sql, kind, job.cardId);
   } else if (outcome === "deploy" && job.placeId)
     store.putPluginKv(sql, kind, job.cardId, new TextEncoder().encode(job.placeId).buffer);
+  if (outcome) foundApps(sql, [job.cardId]);
   if (kind === SERVICE_PLACE && outcome && job.placeId && unconfirmedPlace(sql, job.cardId) === job.placeId)
     store.deletePluginKv(sql, UNCONFIRMED_SERVICE, job.cardId);
 }
@@ -245,6 +276,15 @@ export function placements(
     if (!visible.has(cardId) || results.has(cardId)) continue;
     results.set(cardId, { lastDeploy: null, deployed: false, busy: false, tunnelReported: true });
   }
+  // What ran on the computer before is gone for kitshn: a new deploy, a move or a removal needs no cleanup there.
+  for (const id of missingApps(sql))
+    if (visible.has(id))
+      results.set(id, {
+        lastDeploy: null,
+        deployed: false,
+        busy: results.get(id)?.busy ?? false,
+        missing: true,
+      });
   return results;
 }
 

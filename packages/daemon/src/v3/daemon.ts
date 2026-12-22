@@ -27,7 +27,6 @@ import {
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
-import { keyPlan } from "../keys.ts";
 import { installMacLauncher } from "../mac-launcher.ts";
 import { bindMetricsPort, isTunnelRemoved } from "../pin.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
@@ -984,6 +983,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       identity,
       version: options.version,
       bootId,
+      installation: recovery.installation,
       os: `${process.platform} ${process.arch}`,
       ...osUser(),
       host,
@@ -1075,34 +1075,22 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
 function readKeyFile(file: string): MachinePrivateKey | null {
   if (!existsSync(file)) return null;
   const key = parsePrivateKey(JSON.parse(readFileSync(file, "utf8")));
-  if (key === null)
-    throw new Error(`${file} holds no Ed25519 key. Use Reset key on the map, then kitshn rekey <code>.`);
+  if (key === null) throw new Error(`${file} holds no Ed25519 key. Use Connect again on its card.`);
   return key;
 }
 
 /**
- * K-1703 to K-1706: the key that signs a challenge that names the key `expected`, picked as kitshn 2 picks it. A
- * pending key that kitshn took becomes `machine.key` first: `machine.key.rekey` from `kitshn join` or `kitshn rekey`,
- * or `machine.key.next` from a kitshn 2 rotation. A rotation that kitshn never took goes. A key from a code stays
- * until a challenge names it, so a code that kitshn refused never replaces a valid key.
+ * K-1704: the key that signs a challenge that names the key `expected`. A key from a code waits in `machine.key.rekey`
+ * and becomes `machine.key` only when a challenge names it, so a code that kitshn refused never replaces a valid key.
  */
 export async function signingKey(keyFile: string, expected: string): Promise<MachinePrivateKey | null> {
-  const files = { next: `${keyFile}.next`, fromCode: `${keyFile}.rekey` } as const;
-  const fingerprint = async (file: string) => {
-    const key = readKeyFile(file);
-    return key === null ? null : fingerprintOf(key.x);
-  };
-  const plan = keyPlan(expected, {
-    current: await fingerprint(keyFile),
-    next: await fingerprint(files.next),
-    fromCode: await fingerprint(files.fromCode),
-  });
-  if (plan.promote !== null) {
-    renameSync(files[plan.promote], keyFile);
+  const pending = `${keyFile}.rekey`;
+  const fromCode = readKeyFile(pending);
+  if (fromCode !== null && (await fingerprintOf(fromCode.x)) === expected) {
+    renameSync(pending, keyFile);
     // The writer made the file 0600; a copy by hand may not have.
     if (process.platform !== "win32") chmodSync(keyFile, 0o600);
   }
-  if (plan.dropNext) rmSync(files.next, { force: true });
   return readKeyFile(keyFile);
 }
 
@@ -1120,7 +1108,7 @@ export function readIdentity(
     return value;
   };
   // K-006: a broken key file stops the daemon at its start, not at its first challenge.
-  for (const file of [config.keyFile, `${config.keyFile}.next`, `${config.keyFile}.rekey`]) readKeyFile(file);
+  for (const file of [config.keyFile, `${config.keyFile}.rekey`]) readKeyFile(file);
   return {
     server: config.server ?? text("server"),
     machineId: text("machineId"),
@@ -1189,7 +1177,7 @@ export async function startMachine(
   if (access.mode !== OWNER_ONLY.mode)
     for (const file of [config.machineFile, config.keyFile]) if (existsSync(file)) chmodSync(file, 0o600);
   log(
-    `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it cannot accept Jobs until rekey (K-1708)"}`,
+    `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets no Jobs until it connects again (K-1708)"}`,
   );
   startChores(config.os, process.execPath, homedir(), log);
   const paths = pathsFor(config.os, process.env);

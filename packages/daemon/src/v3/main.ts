@@ -26,7 +26,7 @@ const isReadCommand = (name: string): name is ReadCommand =>
   (READ_COMMANDS as readonly string[]).includes(name);
 
 /** The commands that set a machine up (setup-cli.ts). */
-export const SETUP_COMMANDS = ["join", "rekey", "service", "skill", "servers", "ssh"] as const;
+export const SETUP_COMMANDS = ["join", "service", "skill", "servers", "ssh"] as const;
 export type SetupCommand = (typeof SETUP_COMMANDS)[number];
 const isSetupCommand = (name: string): name is SetupCommand =>
   (SETUP_COMMANDS as readonly string[]).includes(name);
@@ -98,7 +98,6 @@ export type Command =
       /** The data folder of the daemon, for `ssh-agent init` (`daemonData` of the app CLI). */
       readonly data?: string;
     }
-  | { readonly kind: "fail"; readonly error: string }
   /** `command`: the command whose synopsis follows the error; null for none. */
   | { readonly kind: "usage"; readonly error: string; readonly command: string | null };
 
@@ -158,12 +157,6 @@ export function parseCommand(
   const setup = (isSetupCommand(name) && name !== "ssh") || (name === "ssh" && rest[0] === "install");
   if (setup && isHelp(rest)) return { kind: "help", command: name };
   if (name === "ssh" && rest[0] === "install") return { kind: "setup", name: "ssh", args: rest.slice(1) };
-  // K-1705: kitshn 2 rotates the key over its own local socket; daemon v3 has no rotation message yet.
-  if (name === "rotate-key")
-    return {
-      kind: "fail",
-      error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
-    };
   if (name !== "ssh" && isSetupCommand(name)) return { kind: "setup", name, args: rest };
   // Every other name goes to the app CLI, which owns its list (`COMMANDS` of `kitshn/v3`, checked in
   // machine-cli.ts): that module is too large for the start of the daemon (K-629).
@@ -344,10 +337,6 @@ async function main() {
     case "job-shim":
       await (await import("./job-shim.ts")).runJobShim(command.folder);
       process.exit(0);
-      return;
-    case "fail":
-      console.error(`kitshn: ${command.error}`);
-      process.exit(1);
       return;
     case "usage": {
       // C6 of the UX audit: bad arguments exit 2, with the synopsis of the command as the next step.

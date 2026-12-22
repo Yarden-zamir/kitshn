@@ -15,7 +15,9 @@ import {
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
+  foundApps,
   holdServicePlace,
+  markMissing,
   SERVICE_APPLY_OP,
   SERVICE_PUBLISH_OP,
   serviceProblem,
@@ -83,6 +85,7 @@ import {
   speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
+  FIRST_INSTALLATION,
   type CardAccess,
   type DaemonV3Message,
   type Exposure as ReportedExposure,
@@ -631,6 +634,8 @@ export const LOCKDOWN_REASON = "lockdown";
 const IN_DAEMON_JOB_KINDS: readonly JobKind[] = ["exec.ssh", "exec.forward", "ports.connect", "session"];
 /** The `meta` key of the `bootId` that the daemon of a place sent last. */
 const bootKey = (placeId: CardId) => `daemon-boot:${placeId}`;
+/** The `meta` key of the `installation` that the daemon of a place sent last. */
+const installationKey = (placeId: CardId) => `daemon-installation:${placeId}`;
 
 /** A single statement fences graph writes and all other policy inputs, even after hibernation. */
 function policyEpoch(sql: SqlStorage) {
@@ -1074,7 +1079,7 @@ export class ConnectBridge {
           );
           socket.serializeAttachment({ ...nextBase, plugins: stripAccepts(plugins) });
         }
-        this.booted(attachment.placeId, message.bootId);
+        this.booted(attachment.placeId, message.bootId, message.installation);
         // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
         const facts = { os: message.os, ...message.facts };
         if (
@@ -1292,16 +1297,19 @@ export class ConnectBridge {
 
   /**
    * A5: a new `bootId` of a place means that its daemon restarted, so the running Jobs that lived in its process are
-   * `lost`. A daemon that sends none, or the first id that kitshn hears, ends nothing.
+   * `lost`. A daemon that sends none, or the first id that kitshn hears, ends nothing. On another computer
+   * (`installation`) no Job of the place runs, and its apps wait for a deploy.
    */
-  private booted(placeId: CardId, bootId: string | undefined) {
+  private booted(placeId: CardId, bootId: string | undefined, installation = FIRST_INSTALLATION) {
     if (bootId === undefined) return;
     const sql = this.ctx.storage.sql;
     const before = store.getMeta(sql, bootKey(placeId));
     if (before === bootId) return;
     store.putMeta(sql, bootKey(placeId), bootId);
     this.startedDaemon(placeId);
-    if (before === null) return;
+    const moved = (store.getMeta(sql, installationKey(placeId)) ?? FIRST_INSTALLATION) !== installation;
+    if (moved) store.putMeta(sql, installationKey(placeId), installation);
+    if (before === null && !moved) return;
     const now = Date.now();
     const lost = sql
       .exec<{ id: string; kind: string }>(
@@ -1309,11 +1317,16 @@ export class ConnectBridge {
         placeId,
       )
       .toArray()
-      .filter(({ kind }) => (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
+      .filter(({ kind }) => moved || (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
       .flatMap(({ id }) => endJob(sql, id, "lost", now) ?? []);
     for (const job of lost)
       if (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP) this.jobDone(job);
     if (lost.length > 0) this.publish(lost.map(jobEvent));
+    if (moved && markMissing(sql, placeId)) this.mapChanged();
+  }
+
+  private mapChanged() {
+    this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 
   /** Duplicate completions acknowledge the durable winner without replaying its effects. */
@@ -1424,6 +1437,13 @@ export class ConnectBridge {
       accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
       dropped,
     });
+    if (
+      foundApps(
+        sql,
+        accepted.map(({ cardId }) => cardId),
+      )
+    )
+      this.mapChanged();
     if (!changed) return;
     this.exposuresChanged();
   }

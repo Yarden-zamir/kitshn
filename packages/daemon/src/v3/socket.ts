@@ -601,7 +601,7 @@ class PluginSession {
     const { identity } = this.deps;
     const key = identity.attestKey();
     if (key === null)
-      throw new Error("this machine has no machine.key, so it cannot attest. Use kitshn rekey <code> first.");
+      throw new Error("this machine has no machine.key, so it cannot attest. Use Connect again on its card.");
     const now = (this.deps.now ?? Date.now)();
     const placeId = identity.machineId;
     const { subject, labels, group, aud } = claim;
@@ -647,7 +647,7 @@ class PluginSession {
       const key = this.deps.identity.attestKey();
       if (key === null)
         throw new Error(
-          "this machine has no machine.key, so it cannot sign a plugin call. Use kitshn rekey <code> first.",
+          "this machine has no machine.key, so it cannot sign a plugin call. Use Connect again on its card.",
         );
       const now = (this.deps.now ?? Date.now)();
       headers[PLUGIN_HEADER] = await signPluginCall(
@@ -769,7 +769,7 @@ class PluginSession {
       return "the daemon forwards only a request with an attestation: set KITSHN_ATTEST or KITSHN_ATTEST_FILE.";
     const key = identity.attestKey();
     if (key === null)
-      return "this machine has no machine.key, so it cannot check an attestation. Use kitshn rekey <code> first.";
+      return "this machine has no machine.key, so it cannot check an attestation. Use Connect again on its card.";
     const now = (this.deps.now ?? Date.now)();
     const check = await verifyAttestation(
       message.attest,

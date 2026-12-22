@@ -42,7 +42,6 @@ import {
   machineEnv,
   maskEnv,
   runMachineCommand,
-  runningV3Daemon,
   linkLine,
 } from "./machine-cli.ts";
 import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main.ts";
@@ -286,11 +285,9 @@ describe("the command of a daemon v3 start", () => {
       kind: "app",
       argv: ["vault", "--as-machine", "list"],
     });
-    expect(parseCommand(["rotate-key"], {}, "linux", "/h").kind).toBe("fail");
     expect(parseCommand(["status", "x"], {}, "linux", "/h").kind).toBe("usage");
     for (const [name, ...args] of [
       ["join", "code"],
-      ["rekey", "code"],
       ["service", "install"],
       ["skill", "install"],
       ["servers"],
@@ -1010,19 +1007,6 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     expect(await runMachineCommand(m.command(["status"]), io)).toBe(1);
     expect(m.out[1]).toContain(`no answer on ${join(m.folder, "plugins.sock")}`);
     expect(m.out[0]).toContain(`not running (no answer on ${GROUP_PLUGIN_SOCKET})`);
-  });
-
-  it("finds a running daemon v3 of this machine for kitshn rekey, on any of its sockets", async () => {
-    const m = joined();
-    expect(await runningV3Daemon("linux", {}, m.folder, "m1", STATUS_WAIT_MS)).toBeNull();
-    await serveDaemon(m.folder);
-    const own = join(m.folder, "plugins.sock");
-    expect(await runningV3Daemon("linux", {}, m.folder, "m1", STATUS_WAIT_MS)).toBe(own);
-    expect(
-      await runningV3Daemon("linux", { KITSHN_PLUGINS_SOCKET: own }, tempFolder(), "m1", STATUS_WAIT_MS),
-    ).toBe(own);
-    // The daemon of another machine does not take this key.
-    expect(await runningV3Daemon("linux", {}, m.folder, "m2", STATUS_WAIT_MS)).toBeNull();
   });
 
   it("exits 1 when no daemon answers, and when the machine has not joined", async () => {
