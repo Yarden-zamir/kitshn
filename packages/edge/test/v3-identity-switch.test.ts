@@ -112,7 +112,10 @@ type Answer =
   | { ok: false; error: { code: string; message: string } }
   | { ok: false; askId: string };
 
-async function fixture(state: DurableObjectState) {
+/** `object` is the one that workerd made for this storage. Its settings lack the passkey login, so its alarm, which is due
+ * at once, would end a start before the map under test completes it. */
+async function fixture(object: object, state: DurableObjectState) {
+  Object.assign(object, { alarm: async () => {} });
   const live = stubCloudflare();
   let offset = 0;
   const clock = Date.now.bind(Date);
@@ -230,8 +233,8 @@ const approve = (answer: Answer) => {
 };
 const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
   it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
-      test(await fixture(state)),
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) =>
+      test(await fixture(object, state)),
     ),
   );
 const place = (id: string) => card(id, { capabilities: { place: {} } });
@@ -877,8 +880,8 @@ it.each([
   ["24h", true],
   ["once", false],
 ] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
-  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
-    const f = await fixture(state);
+  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
+    const f = await fixture(object, state);
     await f.turnOn();
     putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
     putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
