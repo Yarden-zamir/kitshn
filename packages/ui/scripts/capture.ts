@@ -60,6 +60,7 @@ type Shot =
   | "full"
   | "overview"
   | "settings"
+  | "installation"
   | "ask"
   | "why"
   | "actions"
@@ -191,6 +192,7 @@ const VIEWS: readonly View[] = [
       "public-full",
       "public-overview",
       "settings",
+      "installation",
       ...EXEC_SHOTS,
       "history",
       "history-split",
@@ -212,6 +214,7 @@ const VIEWS: readonly View[] = [
     // `who-lens` on a phone: Focus on map closes the panel, and the highlight pill holds the Member.
     shots: [
       "fit",
+      "installation",
       ...EXEC_SHOTS,
       "history",
       "who",
@@ -695,10 +698,15 @@ async function shoot(page: Page, shot: Shot) {
     const box = await games.boundingBox();
     if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
   }
-  if (shot === "settings") {
+  if (shot === "settings" || shot === "installation") {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();
+    if (shot === "installation") {
+      const section = page.getByRole("region", { name: "This installation" });
+      await section.getByRole("list").first().waitFor();
+      await section.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    }
   }
   // Pan and zoom ease in; let the last frame settle.
   await page.waitForTimeout(400);
