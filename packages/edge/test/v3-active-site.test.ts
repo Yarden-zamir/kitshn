@@ -2,7 +2,7 @@ import { EVENT_ROWS_PER_DAY } from "../src/v3/kernel/pubsub.ts";
 import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3/site/submissions.ts";
 import type { RowWrite } from "@kitshn/core/active-site";
 import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
-import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
@@ -20,6 +20,7 @@ import worker from "../src/v3/worker.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import { SDK_SOURCE } from "../src/v3/shared/site-sdk.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { runAlarm } from "./alarm.ts";
 import {
   dev,
   kernel,
@@ -908,7 +909,7 @@ describe("an Active Site hook", () => {
     const { host, cardId, emails } = await board("hook-kept", { hooks: queued as never });
     const site = v3Env.SITE_DO!.getByName(cardId);
     expect(await json(await call(host, "submit", emails.ana, { n: 1 }))).toMatchObject({ status: 202 });
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     await made(
       "site.configure",
       {
@@ -923,7 +924,7 @@ describe("an Active Site hook", () => {
     await runInDurableObject(site, (_, state) =>
       state.storage.sql.exec("UPDATE hook_deliveries SET next_retry_at = 0"),
     );
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     // Strict receivers refuse raw bodies, so a call that holds the envelope must never lose its label.
     expect(kinds).toEqual(["kitshn", "kitshn"]);
   });
@@ -952,7 +953,7 @@ describe("an Active Site hook", () => {
     };
     const answer = await json(await call(host, "submit", emails.ana, forged));
     expect(answer).toMatchObject({ status: 202 });
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(seen.at(-1)?.kind).toBe("raw");
     // The hook now sends the kitshn envelope, but the waiting call still holds the visitor's body.
     await made(
@@ -964,7 +965,7 @@ describe("an Active Site hook", () => {
     await runInDurableObject(site, (_, state) =>
       state.storage.sql.exec("UPDATE hook_deliveries SET next_retry_at = 0"),
     );
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(seen.at(-1)).toEqual({ site: cardId, kind: "raw", body: forged });
     // A call that an older Worker queued names no kind, so it goes as raw.
     await runInDurableObject(site, (_, state) =>
@@ -974,7 +975,7 @@ describe("an Active Site hook", () => {
     expect((await op("site.replay", { cardId, deliveryId: String(answer.body["deliveryId"]) })).ok).toBe(
       true,
     );
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(seen.length).toBe(before + 1);
     expect(seen.at(-1)?.kind).toBe("raw");
   });
@@ -1009,7 +1010,7 @@ describe("an Active Site hook", () => {
       const answer = await json(await call(host, hook, emails.ana, { n: 1 }));
       expect(answer).toMatchObject({ status: 202, body: { status: "queued" } });
       const id = String(answer.body["deliveryId"]);
-      await runDurableObjectAlarm(site);
+      await runAlarm(site);
       return id;
     };
     const dueNow = (id: string) =>
@@ -1034,7 +1035,7 @@ describe("an Active Site hook", () => {
       (await write(host, "/_kitshn/recovery/check", who, "POST", proof)).json();
     const other = await openLive(host, emails.bob);
     const first = String((await json(await submit(1))).body["deliveryId"]);
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(await check(emails.ana)).toMatchObject({ saved: true, status: "queued", deliveryId: first });
     expect(await check(emails.bob)).toEqual({ status: "unknown" });
     expect((await visit(host, "/_kitshn/delivery/" + first, emails.bob)).status).toBe(404);
@@ -1092,7 +1093,7 @@ describe("an Active Site hook", () => {
     expect(flushed).toBeLessThan(Date.now() + 10_000);
     // FLUSH_DELAY_MS lets the tunnel come up; the test does not wait it out.
     await dueNow(first);
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     await until(() => statusOf(first).includes("delivered"), "delivered after reconnect");
     expect(await check(emails.ana)).toMatchObject({ status: "delivered", attempts: 1 });
     expect(other.messages.filter((m) => m["type"] === "hook")).toEqual([]);
@@ -1109,14 +1110,14 @@ describe("an Active Site hook", () => {
     await setPause("pause");
     try {
       await dueNow(second);
-      await runDurableObjectAlarm(site);
+      await runAlarm(site);
       expect(await listed(second)).toMatchObject({ status: "retrying", attempts: 1 });
     } finally {
       await setPause("off");
     }
     up = true;
     await dueNow(second);
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     await until(() => statusOf(second).includes("delivered"), "delivered by alarm");
 
     // One attempt only: it fails, and Replay sends it again.
@@ -1126,7 +1127,7 @@ describe("an Active Site hook", () => {
     up = true;
     const replayed = await op("site.replay", { cardId, deliveryId: third });
     expect(replayed.data).toMatchObject({ id: third, status: "queued", attempts: 0 });
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     await until(() => statusOf(third).includes("delivered"), "replayed");
     expect((await op("site.replay", { cardId, deliveryId: "nope" })).error?.code).toBe("not-found");
     const delivered = (await op("site.deliveries", { cardId, status: "delivered" })).data;
@@ -1182,7 +1183,7 @@ describe("an Active Site hook", () => {
       (await write(host, "/_kitshn/recovery/check", emails.ana, "POST", handle)).json();
     const result = await json(await post());
     const site = v3Env.SITE_DO!.getByName(cardId);
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     const final = await status();
     expect(final).toMatchObject({ status: "completed", deliveryId: result.body["deliveryId"] });
     expect(JSON.stringify(final)).not.toContain("private");
@@ -3174,7 +3175,7 @@ describe("Active Site crons", () => {
     expect(await alarm()).toBe(every.nextRunAt);
 
     await due("every");
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(seen).toHaveLength(1);
     expect(seen[0]?.url).toBe("https://app-cron.example.com/api/hooks/in");
     expect(seen[0]?.headers.get("cf-access-client-id")).toBe(tokenOf("app-cron").clientId);
@@ -3192,7 +3193,7 @@ describe("Active Site crons", () => {
     await due("every");
     await setPause("pause");
     try {
-      await runDurableObjectAlarm(site);
+      await runAlarm(site);
     } finally {
       await setPause("off");
     }
@@ -3202,10 +3203,10 @@ describe("Active Site crons", () => {
     // A queue cron queues its call; a failed attempt retries on the same alarm as the crons.
     up = false;
     await due("nightly");
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     const [delivery] = await deliveries();
     expect(delivery).toMatchObject({ hook: "queued", createdBy: null });
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     const [retrying] = await deliveries();
     expect(retrying).toMatchObject({ status: "retrying", attempts: 1 });
     const nextEvery = (await crons()).find((cron) => cron.name === "every")!.nextRunAt;
@@ -3226,7 +3227,7 @@ describe("Active Site crons", () => {
     );
     expect(await crons()).toEqual([]);
     // The alarm only moves earlier, so an early one may still come; it runs nothing and plans the retry only.
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(await alarm()).toBe(Number(retrying!["nextRetryAt"]));
     expect(bodies).toHaveLength(2);
   });
@@ -3835,7 +3836,7 @@ describe("the SiteDO submission outbox", () => {
     expect((await write(host, "/_kitshn/data/orders?id=order", emails.ana, "POST", {})).status).toBe(201);
     const site = v3Env.SITE_DO!.getByName(cardId);
     for (let i = 0; i < 30; i++) {
-      await runDurableObjectAlarm(site);
+      await runAlarm(site);
       if ((await deliveriesOf(cardId)).length === 2) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -3867,7 +3868,7 @@ describe("the SiteDO submission outbox", () => {
     await budget(EVENT_ROWS_PER_DAY);
     const response = await write(host, "/_kitshn/data/orders?id=browser", emails.ana, "POST", { n: 1 });
     expect(response.status).toBe(201);
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(await runInDurableObject(site, (_, state) => state.storage.getAlarm())).toBe(midnight);
     const hook = await inbound(
       host,
@@ -3902,7 +3903,7 @@ describe("the SiteDO submission outbox", () => {
     await runInDurableObject(site, (_, state) => {
       state.storage.sql.exec("UPDATE site_outbox SET due = 0");
     });
-    await runDurableObjectAlarm(site);
+    await runAlarm(site);
     expect(await runInDurableObject(site, (_, state) => nextSubmission(state.storage.sql))).toBeNull();
     const deliveries = (await deliveriesOf(cardId)).map((row) => row.event);
     expect(deliveries).toHaveLength(3);
