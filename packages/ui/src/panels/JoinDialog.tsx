@@ -17,6 +17,7 @@ import { GateTag } from "../rooms/ActionGate.tsx";
 import { CardChip } from "../rooms/EntityText.tsx";
 import { RoomSelect } from "../rooms/RoomDirectory.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { NOT_HERE } from "../rooms/placement.ts";
 import { kernelGate } from "../rooms/impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
@@ -61,15 +62,21 @@ const JOIN_COMMAND: Record<JoinOs, (origin: string, token: string) => string> = 
 
 const FORM_ID = "join-machine-form";
 
+/** What a cut off leaves to Cloudflare. */
+const ADDRESSES_CLOSE = "Its public addresses close as soon as Cloudflare confirms, normally within seconds.";
+
 /** The input of `machine.join`: Private is no `roomId` (the kernel's default), so it needs `control` on kitshn. */
 const joinInput = (name: string, roomId: RoomId): OpInput<"machine.join"> => ({
   ...(name === "" ? {} : { name }),
   ...(roomId === PRIVATE_ROOM_ID ? {} : { roomId }),
 });
 
-/** Whether the viewer may let another computer take over this machine, also behind an approval or a passkey. */
+/**
+ * Whether the viewer may let another computer take over this machine, also behind an approval or a passkey. During a
+ * Pause the dialog opens too, because the cut off still works.
+ */
 export const mayConnectAgain = (graph: Graph, snapshot: RoomsSnapshot, placeId: CardId, now: number) =>
-  kernelGate(graph, snapshot.viewer, { op: "machine.join", input: { placeId } }, now, {
+  kernelGate(graph, snapshot.viewer, { op: "machine.join", input: { placeId, cutOff: true } }, now, {
     complete: snapshot.admin,
     pauseMode: snapshot.pauseMode,
   }).kind !== "deny";
@@ -141,6 +148,7 @@ export function JoinDialog(props: JoinDialogProps) {
     join.status === "shown" ? joinStage(graph, snapshot.liveMachines, join.placeId, join.oldKey) : null;
   const live = join.status === "shown" ? snapshot.liveMachines?.[join.placeId] : undefined;
   const title = again === undefined ? null : cardFace(again).title;
+  const paused = snapshot.pauseMode !== "off";
   const connected = again !== undefined && snapshot.liveMachines?.[again.id] !== undefined;
   const missing =
     stage === "online" && again !== undefined
@@ -184,7 +192,7 @@ export function JoinDialog(props: JoinDialogProps) {
               title === null
                 ? undefined
                 : cutOff
-                  ? `The old computer is cut off. ${title} is offline until you run the command.`
+                  ? `kitshn refuses the old computer now. ${ADDRESSES_CLOSE} ${title} is offline until you ${paused ? "resume kitshn and " : ""}run the command.`
                   : connected
                     ? `${title} stays connected until you run the command.`
                     : `${title} is offline until you run the command.`
@@ -222,17 +230,20 @@ export function JoinDialog(props: JoinDialogProps) {
               <CopyButton text={command} label="Copy the join command" />
             </div>
           </JoinCommand>
-          {stage !== "command" && live !== undefined && <MachineOnline live={live} />}
-          {missing.length > 0 && (
-            <div className="join-ssh">
-              <span className="label">Not on this computer yet</span>
-              <p className="ops-meta">Deploy these apps again:</p>
-              <div className="ops-row">
-                {missing.map((card) => (
-                  <CardChip key={card.id} card={card} />
-                ))}
-              </div>
-            </div>
+          {stage !== "command" && live !== undefined && (
+            <MachineOnline live={live}>
+              {missing.length > 0 && (
+                <div className="join-ssh">
+                  <span className="label">{NOT_HERE}</span>
+                  <p className="ops-meta">Deploy these apps again:</p>
+                  <div className="ops-row">
+                    {missing.map((card) => (
+                      <CardChip key={card.id} card={card} />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </MachineOnline>
           )}
         </div>
       ) : (
@@ -245,7 +256,13 @@ export function JoinDialog(props: JoinDialogProps) {
           }}
         >
           {again !== undefined ? (
-            <ConnectAgain card={again} connected={connected} cutOff={cutOff} onCutOff={setCutOff} />
+            <ConnectAgain
+              card={again}
+              connected={connected}
+              paused={paused}
+              cutOff={cutOff}
+              onCutOff={setCutOff}
+            />
           ) : (
             <>
               <Field
@@ -283,10 +300,11 @@ export function JoinDialog(props: JoinDialogProps) {
 function ConnectAgain(props: {
   readonly card: Card;
   readonly connected: boolean;
+  readonly paused: boolean;
   readonly cutOff: boolean;
   readonly onCutOff: (cutOff: boolean) => void;
 }) {
-  const { card, connected, cutOff, onCutOff } = props;
+  const { card, connected, paused, cutOff, onCutOff } = props;
   const { title } = cardFace(card);
   return (
     <>
@@ -307,8 +325,8 @@ function ConnectAgain(props: {
           />
           {cutOff && (
             <p className="matrix-alert">
-              kitshn stops trusting the old computer at once. {title} and its apps are offline until another
-              computer joins.
+              kitshn refuses the old computer at once. {ADDRESSES_CLOSE} {title} and its apps are offline
+              until another computer joins{paused ? ", which needs you to resume kitshn first" : ""}.
             </p>
           )}
         </>
@@ -435,8 +453,11 @@ function JoinCommand({
   );
 }
 
-/** The online machine: its version, OS and plugins, then the optional SSH step until the SSH CA file matches. */
-function MachineOnline({ live }: { readonly live: PlaceLive }) {
+/**
+ * The online machine: its version, OS and plugins, what still needs a deploy, then the optional SSH step until the SSH
+ * CA file matches.
+ */
+function MachineOnline({ live, children }: { readonly live: PlaceLive; readonly children: ReactNode }) {
   const ssh = sshInstallCommand(live.os);
   return (
     <>
@@ -454,6 +475,7 @@ function MachineOnline({ live }: { readonly live: PlaceLive }) {
           </div>
         )}
       </div>
+      {children}
       {live.sshReady === true && (
         <p className="join-ssh ready">
           <span className="join-step-mark" aria-hidden="true">

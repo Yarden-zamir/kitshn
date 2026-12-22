@@ -143,6 +143,32 @@ describe("what counts as Fix now", () => {
     ]);
   });
 
+  it("gives a missing app one line, without what the old computer said of it", () => {
+    const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    const old = {
+      cardHealth: {
+        photos: { state: "oom-killed", since: NOW, service: "web", restarts: 0, exitCode: 137 },
+      },
+      cardIssues: { photos: [{ kind: "disk.full", severity: "critical", since: NOW, count: 1 }] },
+    } as unknown as Partial<HealthInput>;
+    const base = demoGraph(NOW);
+    const graph = buildGraph({
+      ...base,
+      cards: base.cards.map((card) => {
+        const { workload } = card.capabilities;
+        if (card.id !== "photos" || workload === undefined) return card;
+        const config = { ...workload.config, configDrift: { since: NOW, stores: ["secrets"] } };
+        return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
+      }),
+    });
+    const kinds = (placements: HealthInput["placements"]) =>
+      healthIssues(input({ ...old, graph, placements }))
+        .filter((each) => each.cardId === "photos")
+        .map((each) => each.kind);
+    expect(kinds({}).toSorted()).toEqual(["app_drift", "app_health", "disk.full"]);
+    expect(kinds({ photos: missing })).toEqual(["app_missing"]);
+  });
+
   it("replays the storage notice of 21 December: a cost that can wait, also above the free 10 GB", () => {
     const stored = (bytes: number) => {
       const usage = demoUsage(NOW);

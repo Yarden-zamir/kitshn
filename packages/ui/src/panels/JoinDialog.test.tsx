@@ -169,7 +169,7 @@ describe("Connect again", () => {
     ),
   });
 
-  function open(viewer = "you", key: string | null = "old") {
+  function open(viewer = "you", key: string | null = "old", pauseMode: RoomsSnapshot["pauseMode"] = "off") {
     const run = vi.fn(async () => ({
       ok: true,
       data: { token: "kjt_abc", expiresAt: NOW + 3_600_000, roomId: "machines", placeId: STUDIO },
@@ -178,7 +178,7 @@ describe("Connect again", () => {
       const graph = buildGraph(input);
       const snapshot: RoomsSnapshot = {
         graph: input,
-        pauseMode: "off",
+        pauseMode,
         viewer: viewer as MemberId,
         admin: viewer === "you",
         layout: EMPTY_LAYOUT,
@@ -219,18 +219,37 @@ describe("Connect again", () => {
     expect(screen.queryByText(/kitshn 3\.1\.0/)).toBeNull();
     show(withKey("new"), {});
     expect(value()).toBeGreaterThanOrEqual(JOIN_BAR.registered.floor);
-    show(withKey("new"), { studio: LIVE }, ["riffle"]);
+    show(withKey("new"), { studio: { ...LIVE, sshReady: false } }, ["riffle"]);
     expect(value()).toBe(100);
-    expect(screen.getByText("Deploy these apps again:")).toBeTruthy();
+    // What the apps need comes before the optional step.
+    const deploy = screen.getByText("Deploy these apps again:");
+    const optional = screen.getByText("Optional: SSH");
+    expect(deploy.compareDocumentPosition(optional)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.getByText("riffle")).toBeTruthy();
   });
 
   it("cuts a lost computer off only when somebody says so, and says what stops", async () => {
     const { run } = open();
     await userEvent.click(screen.getByRole("switch", { name: /Lost or stolen/ }));
-    expect(screen.getByText(/stops trusting the old computer at once/)).toBeTruthy();
+    // kitshn answers for itself at once, and for Cloudflare only once that confirms.
+    const promise =
+      /kitshn refuses the old computer (at once|now)\. Its public addresses close as soon as Cloudflare confirms/;
+    expect(screen.getByText(promise)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Cut off and make command" }));
     expect(run).toHaveBeenCalledWith("machine.join", { placeId: STUDIO, cutOff: true });
+    await screen.findByLabelText("Join command");
+    expect(screen.getByText(promise).textContent).toContain("is offline until you run the command");
+  });
+
+  it("offers only the cut off during a Pause, and says that the command waits for Resume", async () => {
+    const { run } = open("you", "old", "pause");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Make join command" }).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("switch", { name: /Lost or stolen/ }));
+    expect(screen.getByText(/needs you to resume kitshn first/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Cut off and make command" }));
+    expect(run).toHaveBeenCalledWith("machine.join", { placeId: STUDIO, cutOff: true });
+    await screen.findByLabelText("Join command");
+    expect(screen.getByText(/until you resume kitshn and run the command/)).toBeTruthy();
   });
 
   it("offers no cut off when no computer holds the machine", () => {
@@ -242,6 +261,7 @@ describe("Connect again", () => {
     const graph = buildGraph(base);
     const snapshot = { viewer: "you", admin: true, pauseMode: "off" } as unknown as RoomsSnapshot;
     expect(mayConnectAgain(graph, snapshot, STUDIO, NOW)).toBe(true);
+    expect(mayConnectAgain(graph, { ...snapshot, pauseMode: "lockdown" }, STUDIO, NOW)).toBe(true);
     const sam = { ...snapshot, viewer: "sam" as MemberId };
     expect(mayConnectAgain(graph, sam, STUDIO, NOW)).toBe(false);
   });

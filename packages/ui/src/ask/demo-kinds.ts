@@ -241,12 +241,14 @@ export function demoKindAsks(now: number): AskView[] {
       op: "machine.join",
       oneUse: true,
       review: "demo-connect-again",
-      command: "let another computer take the place of the machine studio",
-      intent: "studio got a new disk. The new system needs the place of the old one.",
+      command: "cut off the computer of the machine studio now and let another computer take its place",
+      intent: "The laptop behind studio was stolen. A new one takes its place.",
       decision: {
         headline: null,
         lines: [
-          line.final("The present computer loses its access as soon as another one uses the code."),
+          line.final(
+            "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds.",
+          ),
           line.final("The other computer gets everything that this machine may do."),
           line.change(
             "The card keeps its Room, Wires, apps and schedules. The apps themselves are not copied.",
