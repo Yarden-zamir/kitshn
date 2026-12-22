@@ -231,7 +231,7 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 interface Scope {
   readonly map?: PolicyMap;
   /** The Sites without a file. */
-  readonly empty?: ReadonlySet<string>;
+  readonly empty?: ReadonlyMap<string, boolean>;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;

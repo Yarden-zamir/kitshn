@@ -355,7 +355,14 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     row = await inspect(page.requestId, page.cardId);
     if (row?.cardId) page = { ...page, cardId: row.cardId };
   }
-  // Somebody deleted the page before it was live, so there is nothing left to continue.
+  // The page went before it was live, so there is nothing left to continue: kitshn deletes it when its approval ends.
+  if (page?.cardId && page.host !== null && !page.live && options.to === undefined) {
+    const { cardId } = page;
+    if (!state.cards.some((card) => card.id === cardId)) {
+      page = { ...page, cardId: null, requestId: "", digest: "" };
+      row = undefined;
+    }
+  }
   if (options.fresh && page) {
     const { cardId, digest } = page;
     if (cardId ? !state.cards.some((card) => card.id === cardId) : digest && !row) page = null;

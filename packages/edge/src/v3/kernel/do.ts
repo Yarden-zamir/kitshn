@@ -5453,7 +5453,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Removes the older versions of the Sites that are due at `now`. The alarm calls it; tests choose the time. */
   async pruneReleases(now: number, calls?: number): Promise<void> {
     const bucket = this.releaseBucket();
-    if (bucket) await pruneSites(this.ctx.storage.sql, bucket, this.siteUploads, now, calls);
+    if (bucket)
+      await pruneSites(
+        this.ctx.storage.sql,
+        bucket,
+        this.siteUploads,
+        now,
+        (card) => this.deleteEmptyPage(card),
+        calls,
+      );
+  }
+
+  /** In History as a change of the Member that asked for the page. */
+  private deleteEmptyPage(card: store.Card): void {
+    const sql = this.ctx.storage.sql;
+    const { caller } = sql
+      .exec<{ caller: MemberId }>("SELECT caller FROM site_drops WHERE card_id=? LIMIT 1", card.id)
+      .one();
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const writer = new Writer(sql);
+      writer.card(card.id, null);
+      return commit(sql, writer, caller, `card.delete ${cardTitle(card)} ${card.id}`, Date.now(), null);
+    });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
   }
 
   /** Subclasses with a `SITE_DO` binding override this to close live sockets on Lockdown or grant changes. */

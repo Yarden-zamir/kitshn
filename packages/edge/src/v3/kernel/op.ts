@@ -180,6 +180,7 @@ import {
 } from "./changes.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
+import { pageAnswered } from "./site-prune.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import {
@@ -2597,6 +2598,7 @@ function revokeApproval(
   if (answer.until !== undefined) {
     // The published versions stay. The next one asks again.
     sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
+    pageAnswered(sql, ask, now);
     const grants = grantStatus(graph, { ...spec, revoked: true }, now);
     return {
       result: { ok: true, data: { grants } },
@@ -2674,6 +2676,7 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null)
         throw new OpFailure("invalid", "The Ask is no longer pending.");
       closeClientAsk(sql, ask, "denied");
+      pageAnswered(sql, ask, now);
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
       plugins.command?.confirm({});
     });
@@ -3034,6 +3037,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask.expiresAt <= now || store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
   closeClientAsk(sql, ask, "denied");
+  pageAnswered(sql, ask, now);
   const to = askAudience(graph, ask, now);
   return {
     result: { ok: true, data: {} },

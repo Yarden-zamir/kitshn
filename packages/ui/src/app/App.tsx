@@ -1,4 +1,5 @@
-import { SiteReleases } from "../rooms/site-face.ts";
+import { EmptySites, SiteReleases } from "../rooms/site-face.ts";
+import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
@@ -1913,7 +1914,9 @@ export function App({
     >
       <Placements value={snapshot?.placements}>
         <SiteReleases value={snapshot?.siteReleases ?? {}}>
-          <MapSharing value={sharing}>{shell}</MapSharing>
+          <EmptySites value={snapshot?.emptySites}>
+            <MapSharing value={sharing}>{shell}</MapSharing>
+          </EmptySites>
         </SiteReleases>
       </Placements>
     </Connections>
@@ -2139,6 +2142,14 @@ function CardPanel({
   const driver = workloadDriver(card);
   // A site of many files has the Active Site tab; a site in single-file mode (an older file card) has none.
   const site = driver === "site" && siteFile(card) === null;
+  const mayPublish =
+    driver === "site" &&
+    card.placeId === PLACE_EDGE_ID &&
+    snapshot.pauseMode === "off" &&
+    cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now, {
+      ...gateOpts,
+      requireVisibleWire: true,
+    }).kind !== "deny";
   const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
@@ -2431,19 +2442,15 @@ function CardPanel({
             startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
-        {driver === "site" &&
-          card.placeId === PLACE_EDGE_ID &&
-          snapshot.pauseMode === "off" &&
-          cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now, {
-            ...gateOpts,
-            requireVisibleWire: true,
-          }).kind !== "deny" &&
-          (site && snapshot.reservedSites?.includes(card.id) ? (
-            <p className="muted">
-              This Site has no active release. Deploy to this Card from the original project. A new drop
-              creates another Card.
-            </p>
-          ) : site && snapshot.siteReleases[card.id] ? (
+        {snapshot.emptySites?.includes(card.id) && (
+          <p className="muted">
+            {NO_FILE}
+            {mayPublish && ` ${howToPublish(face.address ?? card.id, card.capabilities.workload?.config)}`}
+          </p>
+        )}
+        {mayPublish &&
+          !snapshot.reservedSites?.includes(card.id) &&
+          (site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
           ) : (
             <FileViewer

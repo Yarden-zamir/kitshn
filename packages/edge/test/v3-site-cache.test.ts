@@ -676,3 +676,21 @@ it("bounds in-flight and settled hosts, expires from lookup start and retries fa
   await host("failed", load);
   expect(load).toHaveBeenCalledTimes(4);
 });
+
+it("says that no file arrived, and tells only a publisher how", async () => {
+  const { hostname, request, headers, change } = await fixture();
+  await change((sql) => sql.exec("UPDATE site_heads SET revision='' WHERE card_id=?", id));
+  const read = async (init?: RequestInit) => {
+    const response = await request("/", init);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    return response.text();
+  };
+  expect(await read()).toBe("No file has arrived yet.");
+  expect(await read({ headers })).toBe("No file has arrived yet.");
+  await change((sql) => sql.exec("UPDATE wires SET level='control' WHERE id='partner'"));
+  expect(await read({ headers })).toBe(
+    `No file has arrived yet.\nPublish one with: kitshn publish <file or folder> --to ${hostname}`,
+  );
+  expect(await read()).toBe("No file has arrived yet.");
+});

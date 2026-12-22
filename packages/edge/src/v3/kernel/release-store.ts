@@ -193,12 +193,13 @@ export function observeSiteRoutes(
 /** `''` in `site_heads` means that no file arrived yet. The first release or upload ends it. */
 export const isEmptySite = (sql: SqlStorage, cardId: string) => activeSiteRevision(sql, cardId) === "";
 
-export const emptySites = (sql: SqlStorage): ReadonlySet<string> =>
-  new Set(
+/** Each Site without a file, and whether `files.publish` may fill it. */
+export const emptySites = (sql: SqlStorage): ReadonlyMap<string, boolean> =>
+  new Map(
     sql
       .exec<{ card_id: string }>("SELECT card_id FROM site_heads WHERE revision=''")
       .toArray()
-      .map((row) => row.card_id),
+      .map((row) => [row.card_id, takesUploads(sql, row.card_id)]),
   );
 
 /** A Site that `files.publish` may still fill: `card.create` made it, and neither a recipe nor a page owns it. */

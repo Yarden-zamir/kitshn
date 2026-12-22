@@ -38,6 +38,7 @@ export interface KernelState {
   readonly siteStorageBound?: boolean;
   /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
   readonly canSwitchIdentity?: boolean;
+  readonly emptySites?: readonly string[];
   readonly reservedSites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;

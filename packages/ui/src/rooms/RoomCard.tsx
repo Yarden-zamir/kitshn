@@ -1,5 +1,5 @@
 import { usePlacementWarning, placementWarning, Placements } from "./placement.ts";
-import { useSiteFace } from "./site-face.ts";
+import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
@@ -369,14 +369,15 @@ export function TileFace(props: TileFaceProps) {
     </span>,
   );
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const warning = usePlacementWarning(card);
+  const noFile = useNoFile(card);
+  const warning = usePlacementWarning(card) ?? noFile;
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
   const status = tip(
     tips,
     warning ?? detail?.label ?? DOT_TEXT[dot],
     <Dot state={dot} label={warning ?? detail?.label ?? `${face.title} is ${dot}`} />,
   );
-  const kindTag = <span className="kind-tag">{detail?.label ?? lookOf(card)}</span>;
+  const kindTag = <span className="kind-tag">{noFile ?? detail?.label ?? lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
@@ -409,8 +410,8 @@ export function TileFace(props: TileFaceProps) {
         {name}
         {activity ? (
           jobTag(activity, false)
-        ) : detail ? (
-          <span className="tile-sub">{detail.label}</span>
+        ) : (noFile ?? detail) ? (
+          <span className="tile-sub">{noFile ?? detail?.label}</span>
         ) : (
           driftTag(card, tips)
         )}
@@ -624,7 +625,8 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const warning = usePlacementWarning(card);
+  const noFile = useNoFile(card);
+  const warning = usePlacementWarning(card) ?? noFile;
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
   const severity = severityOf(props);
   return (

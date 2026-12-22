@@ -531,6 +531,23 @@ describe("kitshn publish", () => {
     expect(await publish(["report", "--new"])).toBe(EXIT.ok);
   });
 
+  it("asks for the page again when kitshn deleted it before it was live", async () => {
+    asks = true;
+    files(REPORT);
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    decide("staging");
+    lose.push("release.deploy");
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    expect(cards).toHaveLength(1);
+    cards.length = 0;
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("https://report.example.com");
+    decide("staging");
+    expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report.example.com"]);
+    expect(cards).toHaveLength(1);
+  });
+
   it("says that the page is gone when kitshn still answers with its Card", async () => {
     files(REPORT);
     lose = Array.from({ length: 9 }, () => "release.missing");

@@ -65,6 +65,8 @@ export interface RoomsSnapshot {
   /** The viewer may turn combined approvals on or off (`identity.set`), perhaps with a passkey. */
   readonly canSwitchIdentity?: boolean;
   readonly graph: GraphInput;
+  /** The Sites without a file. `reservedSites`: those that only a release can fill. */
+  readonly emptySites?: readonly string[];
   readonly reservedSites?: readonly string[];
   readonly placements?: KernelState["placements"];
   readonly siteReleases: KernelState["siteReleases"];
@@ -223,6 +225,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
         ),
       }
     : {}),
+  emptySites: state.emptySites ?? [],
   reservedSites: state.reservedSites ?? [],
   placements: state.placements,
   siteReleases: state.siteReleases,

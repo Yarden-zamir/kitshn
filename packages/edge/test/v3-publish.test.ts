@@ -19,6 +19,7 @@ import {
   revisionPrefix,
 } from "../src/v3/kernel/release-store.ts";
 import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
+import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
 import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
@@ -626,7 +627,7 @@ describe("what R2 keeps of a Site", () => {
       } as unknown as R2Bucket;
       const now = Date.now() + step * 120_000;
       await runInDurableObject(stub(object), (_, state) =>
-        pruneSites(state.storage.sql, flaky, new Map(), now),
+        pruneSites(state.storage.sql, flaky, new Map(), now, () => {}),
       );
       expect(await stored(cardId)).toEqual(expect.arrayContaining(kept));
       const due = await inDb(object, nextPrune);
@@ -896,7 +897,7 @@ describe("what R2 keeps of a Site", () => {
     } as unknown as R2Bucket;
     await release(object, cardId, "v2");
     await runInDurableObject(stub(object), (_, state) =>
-      pruneSites(state.storage.sql, slow, new Map(), Date.now() + 60_000),
+      pruneSites(state.storage.sql, slow, new Map(), Date.now() + 60_000, () => {}),
     );
     expect(staged).toBe(true);
     const until = await inDb(object, (sql) =>
@@ -1043,7 +1044,7 @@ describe("what R2 keeps of a Site", () => {
     } as unknown as R2Bucket;
     const now = Date.now() + 2 * DAY;
     await runInDurableObject(stub(object), (_instance, state) =>
-      pruneSites(state.storage.sql, racing, uploads, now),
+      pruneSites(state.storage.sql, racing, uploads, now, () => {}),
     );
     await end();
     expect(await stored(cardId)).toContain("old/index.html");
@@ -1158,7 +1159,7 @@ describe("what R2 keeps of a Site", () => {
     } as unknown as R2Bucket;
     const { rowsRead, rowsWritten } = await runInDurableObject(stub(object), async (_, state) => {
       const meter = trackSql(state.storage.sql);
-      await pruneSites(meter.sql, large, new Map(), Date.now() + 60_000);
+      await pruneSites(meter.sql, large, new Map(), Date.now() + 60_000, () => {});
       return meter.cost();
     });
     expect(keys.size).toBe(0);
@@ -1166,5 +1167,200 @@ describe("what R2 keeps of a Site", () => {
     // Measured: 15 read and 2 written, for a Site with three versions.
     expect(rowsRead).toBeLessThanOrEqual(18);
     expect(rowsWritten).toBeLessThanOrEqual(3);
+  });
+});
+
+describe("a Card without a file", () => {
+  const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+  const DAY = 24 * 60 * 60 * 1000;
+  const HOWTO = "Publish one with: kitshn publish <file or folder> --to " + HOST;
+  const seen = (object: string, email: string | null) =>
+    inDb(object, (sql) =>
+      resolveContent(sql, { kind: "host", hostname: HOST, pathname: "/" } as never, {
+        login: email === null ? null : ({ email, passkey: false } as ContentLogin),
+        now: Date.now(),
+      }),
+    );
+  const emptyFor = async (object: string, who: Identity, cardId: string) =>
+    (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId)
+      ?.empty;
+  /** A Site that somebody made on the map, public and with an address. */
+  async function made(workload: Record<string, unknown> = {}) {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const { cardId } = (
+      await op(object, ana, "card.create", {
+        name: "report",
+        roomId: "team",
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: HOST, ...workload } },
+      })
+    ).data;
+    await inDb(object, (sql) => {
+      putWire(sql, wire("public", { targetKind: "card", targetId: cardId, who: "everyone", level: "view" }));
+      putWire(sql, wire("cleo", { targetKind: "card", targetId: cardId, who: "cleo", level: "view" }));
+    });
+    return { object, cardId: cardId as string };
+  }
+
+  it("says so, and tells how only to who may publish", async () => {
+    const { object, cardId } = await made();
+    expect(await seen(object, null)).toEqual({ kind: "empty", how: null });
+    expect(await seen(object, "cleo@example.com")).toEqual({ kind: "empty", how: null });
+    expect(await seen(object, "ana@example.com")).toEqual({ kind: "empty", how: HOWTO });
+    expect(await emptyFor(object, ana, cardId)).toBe("publish");
+    // An approval is enough to publish.
+    expect(await emptyFor(object, agent, cardId)).toBe("publish");
+    expect(await emptyFor(object, cleo, cardId)).toBe("view");
+  });
+
+  it("names the project of an app, which takes no other files", async () => {
+    const { object, cardId } = await made();
+    await inDb(object, (sql) => {
+      const { capabilities, ...rest } = getCard(sql, cardId)!;
+      const { version, config, grantedBy } = capabilities["workload"]!;
+      putCard(sql, {
+        ...rest,
+        capabilities: { workload: { version, grantedBy, config: { ...config, appKey: "notes/web" } } },
+      });
+    });
+    expect(await seen(object, "ana@example.com")).toEqual({
+      kind: "empty",
+      how: "Deploy it from its project.",
+    });
+  });
+
+  it.each([{}, { file: "app.apk" }])("ends with the first upload into %o", async (workload) => {
+    const { object, cardId } = await made(workload);
+    const input = { cardId, path: "file" in workload ? null : "index.html", contentType: "text/html" };
+    const upload = await op(object, ana, "files.publish", input, "hi");
+    expect(upload).toMatchObject({ ok: true });
+    expect((await seen(object, null)).kind).not.toBe("empty");
+    expect(await emptyFor(object, ana, cardId)).toBeUndefined();
+  });
+
+  it("ends with the first release", async () => {
+    const { object, cardId } = await made();
+    const release = await next(object, ana, cardId, { "index.html": "one" });
+    expect(await seen(object, null)).toEqual({ kind: "empty", how: null });
+    expect(await release.finish()).toMatchObject({ ok: true });
+    expect((await seen(object, null)).kind).not.toBe("empty");
+  });
+
+  it.each([true, false])("finds an older Card that never got its file: %s", async (missing) => {
+    const object = await seed();
+    const id = crypto.randomUUID();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card(id, {
+          roomId: "team",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site", hostname: HOST, file: "app.apk" } },
+        }),
+      ),
+    );
+    if (!missing) await bucket.put(`files/${id}/app.apk`, "file");
+    expect(await emptyFor(object, ana, id)).toBeUndefined();
+    const headers = {
+      [TEST_OBJECT_HEADER]: object,
+      [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...ana }),
+    };
+    const meta = await worker.fetch(
+      new Request(`https://kit.example.com/api/cards/${id}/meta`, { headers }),
+      testEnv,
+    );
+    expect(meta.status).toBe(200);
+    expect(await emptyFor(object, ana, id)).toBe(missing ? "publish" : undefined);
+    // Its owner decides about the Card.
+    await runInDurableObject(stub(object), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
+    expect(await inDb(object, (sql) => getCard(sql, id) !== null)).toBe(true);
+  });
+
+  /** An approved page whose publisher stopped before the files. */
+  async function stopped(duration = "once") {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const input = await draft({ "index.html": "one" });
+    const { askId } = await op(object, agent, "card.create", input);
+    await approve(object, askId, duration);
+    const { cardId } = (await op(object, agent, "card.create", input)).data;
+    const { requestId } = input.siteDrop;
+    const deploy = { cardId, requestId, manifest: dropManifest(input.siteDrop) };
+    const pass = (now: number) => runInDurableObject(stub(object), (instance) => instance.pruneReleases(now));
+    const there = () => inDb(object, (sql) => getCard(sql, cardId) !== null);
+    return { object, cardId: cardId as string, requestId, deploy, pass, there };
+  }
+  /** Other files: the publisher drops its first request and asks again. */
+  async function again({ object, cardId, requestId }: Awaited<ReturnType<typeof stopped>>) {
+    expect(await op(object, agent, "release.cancel", { requestId })).toMatchObject({ ok: true });
+    const { reply } = await next(object, agent, cardId, { "index.html": "two" });
+    expect(reply.askId).toBeTruthy();
+    return reply.askId;
+  }
+
+  it.each(["denied", "withdrawn"])("goes when the next request is %s", async (how) => {
+    const page = await stopped();
+    const { object, pass, there } = page;
+    const askId = await again(page);
+    await pass(Date.now());
+    expect(await there()).toBe(true);
+    const reply =
+      how === "denied"
+        ? await op(object, ana, "ask.answer", { askId, answer: "deny" })
+        : await op(object, agent, "ask.cancel", { askId });
+    expect(reply).toMatchObject({ ok: true });
+    await pass(Date.now());
+    expect(await there()).toBe(false);
+  });
+
+  it("goes when its approval expires, and Undo brings it back for good", async () => {
+    const { object, cardId, deploy, pass, there } = await stopped();
+    // The files are on their way, but never all arrive.
+    expect(await op(object, agent, "release.deploy", deploy)).toMatchObject({ ok: true });
+    await pass(Date.now() + DAY / 2);
+    expect(await there()).toBe(true);
+    for (const minute of [1, 2, 3]) await pass(Date.now() + DAY + minute * 60_000);
+    expect(await there()).toBe(false);
+    const change = await inDb(object, (sql) =>
+      sql.exec("SELECT id, member, summary FROM changes ORDER BY id DESC LIMIT 1").one(),
+    );
+    expect(change).toMatchObject({ member: "agent", summary: `card.delete report ${cardId}` });
+    expect(await op(object, ana, "change.undo", { changeId: `${change["id"] as number}` })).toMatchObject({
+      ok: true,
+    });
+    await pass(Date.now() + 3 * DAY);
+    expect(await there()).toBe(true);
+  });
+
+  it("stays while an approval, a publisher or somebody's change needs it", async () => {
+    const day = await stopped("24h");
+    await day.pass(Date.now() + DAY / 2);
+    expect(await day.there()).toBe(true);
+
+    const changed = await stopped();
+    await op(changed.object, ana, "card.set_data", { cardId: changed.cardId, notes: "For the board" });
+    await changed.pass(Date.now() + 2 * DAY);
+    expect(await changed.there()).toBe(true);
+
+    // Nobody had to approve this one, so its publisher can go on at any time.
+    const own = await seed();
+    await runInDurableObject(stub(own), (instance) => instance.stopReconciler());
+    const { cardId } = (await op(own, ana, "card.create", await draft({ "index.html": "one" }))).data;
+    await inDb(own, (sql) => pruneAt(sql, cardId, 0));
+    await runInDurableObject(stub(own), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
+    expect(await inDb(own, (sql) => getCard(sql, cardId) !== null)).toBe(true);
+  });
+
+  it("never takes a Card that nobody published to, or a page that was live", async () => {
+    const empty = await made();
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const live = { object, cardId: (await first(object)).cardId };
+    for (const { object, cardId } of [empty, live]) {
+      await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+      await runInDurableObject(stub(object), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
+      expect(await inDb(object, (sql) => getCard(sql, cardId) !== null)).toBe(true);
+    }
   });
 });

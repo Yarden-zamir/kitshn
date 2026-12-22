@@ -28,6 +28,7 @@ let advertised: boolean;
 let allowed: boolean;
 let readiness: boolean;
 let decision: Record<string, unknown> | null;
+let sites: Record<string, unknown>[];
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "kitshn-discover-"));
@@ -35,6 +36,7 @@ beforeEach(async () => {
   advertised = allowed = true;
   readiness = false;
   decision = {};
+  sites = [];
   server = await fakeKitshn(({ path }) => {
     if (path === "/token") return { json: { value: "synthetic" } };
     if (path === "/deploy/version")
@@ -80,6 +82,7 @@ beforeEach(async () => {
           ? [
               card,
               other,
+              ...sites,
               { id: "box", name: "Kitchen", look: "place" },
               { id: "edge", name: "Edge", look: "place" },
             ]
@@ -322,6 +325,28 @@ describe("scoped Action discovery", () => {
         });
     },
   );
+  it("shows that no file arrived, and how to publish only to who may", async () => {
+    const site = {
+      ...card,
+      look: "site",
+      capabilities: { workload: { config: { driver: "site", hostname: "app.example.com" } } },
+    };
+    sites = [
+      { ...site, id: "app", name: "App", empty: "publish" },
+      { ...site, id: "seen", name: "Seen", empty: "view" },
+    ];
+    const missing = "  No file has arrived yet.";
+    expect((await cli("show", "app")).out).toEqual(
+      expect.arrayContaining([
+        missing,
+        "  Publish one with: kitshn publish <file or folder> --to app.example.com",
+      ]),
+    );
+    const seen = (await cli("show", "seen")).out;
+    expect(seen).toContain(missing);
+    expect(seen.join("\n")).not.toContain("kitshn publish");
+    expect(JSON.parse((await cli("show", "seen", "--json")).out[0]!)).toMatchObject({ empty: "view" });
+  });
   it("uses only visible machines for ls, show and completion", async () => {
     expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)"]);
     expect((await cli("show", "Kitchen", "--kind", "machine")).code).toBe(EXIT.ok);
