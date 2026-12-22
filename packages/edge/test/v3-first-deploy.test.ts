@@ -377,7 +377,7 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     });
     // No Wire names an approver now, so the owner gets it, and still reads what the earlier approval changed.
     const toOwner = await asked(object);
-    expect((await askView(object, toOwner)).effects.slice(0, 2)).toEqual([
+    expect((await askView(object, toOwner)).effects.slice(1, 3)).toEqual([
       expect.stringContaining("has no app here yet"),
       expect.stringContaining("An earlier approval left out everyone"),
     ]);

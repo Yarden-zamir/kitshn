@@ -176,6 +176,8 @@ export interface RepoApp {
   readonly dispatched: boolean;
   /** The keyed hash of what the recipe asks for, without the release. */
   readonly asked: string;
+  /** What the approver reads first: the kind of the app, its key and its addresses. */
+  readonly creates: string;
   /** What the repository reads of its own request: nothing that it did not send. */
   readonly text: string;
   /** Only a machine that finished its join runs a LAN app. */

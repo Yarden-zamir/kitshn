@@ -946,6 +946,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   run: repoRun,
                   dispatched: caller.oidcEvent === "workflow_dispatch",
                   asked: await askBinding(await config.askKey(), `${ENSURE_OP} asked`, recipe),
+                  creates: `Create ${what} "${input.key}"${hostnames.length === 0 ? "" : ` at ${hostnames.join(", ")}`}.`,
                   text: `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}", hostnames: ${hostnames.toSorted().join(", ") || "none"}`,
                   lan,
                 };

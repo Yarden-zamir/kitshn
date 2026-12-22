@@ -166,11 +166,12 @@ describe("who gets the question", () => {
     const askId = await asked(object, run(1), { hostnames });
     const request = (await view(object, askId))!;
     expect(request).toMatchObject({ approver: "ana", oneUse: true });
-    expect(request.effects[0]).toBe(
-      `acme/shop has no app here yet. Check that the name is yours. Its GitHub number is 777.`,
-    );
-    // Nothing that reads as access to the Room or the domain.
-    expect(request.effects.slice(1)).toEqual(["Give the deployer permanent control of the new card."]);
+    // Nothing in it reads as access to the Room or the domain.
+    expect(request.effects).toEqual([
+      'Create Worker app "app" at shop.example.com.',
+      "acme/shop has no app here yet. Check that the name is yours. Its GitHub number is 777.",
+      "Give the deployer permanent control of the new card.",
+    ]);
     expect(await wiresOfRepo(object)).toEqual([]);
     // The answer counts once, whatever the client sends.
     expect(await respond(object, askId, { duration: "forever" })).toMatchObject({
@@ -187,9 +188,10 @@ describe("who gets the question", () => {
     // Later deploys run. The next new app asks again, and the request names the first one.
     expect(await deploy(object, run(2), { hostnames })).toMatchObject({ ok: true, data: { created: false } });
     const second = await asked(object, run(2), { key: "admin" });
-    expect((await view(object, second))!.effects[0]).toBe(
-      `acme/shop already has shop here, under the same GitHub number 777.`,
-    );
+    expect((await view(object, second))!.effects.slice(0, 2)).toEqual([
+      'Create Worker app "admin".',
+      "acme/shop already has shop here, under the same GitHub number 777.",
+    ]);
   });
 
   it("counts the number of the repository, not its name", async () => {
@@ -203,7 +205,7 @@ describe("who gets the question", () => {
         }),
       ),
     );
-    expect((await view(object, await asked(object)))!.effects[0]).toContain("has no app here yet");
+    expect((await view(object, await asked(object)))!.effects[1]).toContain("has no app here yet");
   });
 
   it("gives the approver only what the request said, also in another Room with other shares", async () => {

@@ -2617,7 +2617,7 @@ export async function gateDeployEnsure(
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
       lead: [
-        ...(app && newApp?.owner ? [knownRepo(graph, app.run)] : []),
+        ...(app && newApp?.owner ? [line.change(app.creates), knownRepo(graph, app.run)] : []),
         ...(changed ? [changed.line] : []),
       ],
       ...(app ? { app: app.key } : {}),
