@@ -75,7 +75,11 @@ function seed(sql: SqlStorage, n: number) {
     );
     store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
     store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: id, level: "view" }));
-    sql.exec("INSERT INTO cf_objects(kind,key) VALUES('access_app',?)", id);
+    sql.exec(
+      "INSERT INTO cf_objects(kind,key,applied) VALUES('access_app',?,?)",
+      id + ":" + id + ".example.com",
+      JSON.stringify({ aud: "aud-" + id }),
+    );
   }
   store.putCard(sql, card("vault", { roomId: "team", capabilities: { values_meta: config } }));
   for (let i = 0; i < 12; i++) {
@@ -831,11 +835,13 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("publicFile");
     expect(cold.app.publicHost("site1.example.com").kind).toBe("public-site");
     cold.mark("publicSite");
-    cold.app.contentAudiences("site1.example.com");
+    expect(cold.app.contentAudiences("site1.example.com")).toEqual({ login: [], passkey: [] });
     cold.app.signedOutAt();
     cold.mark("separateAuth");
     cold.app.contentAuth("site1.example.com");
     cold.mark("contentAuth");
+    expect(cold.app.contentAudiences("APP1.example.com")).toEqual({ login: ["aud-app1"], passkey: [] });
+    cold.mark("matchingAuth");
     cold.app.contentAuth(null);
     cold.mark("libraryAuth");
     const request = async (path: string, input?: unknown, id?: string) => {
@@ -964,7 +970,7 @@ async function measure(state: DurableObjectState, n: number) {
       () => store.putWire(db, wire("other")),
       () => store.putPluginKv(db, "daemon-exposures", "m0/compose", new TextEncoder().encode("[]").buffer),
       () => db.exec("UPDATE jobs SET progress='{\"sessions\":[]}' WHERE id='live'"),
-      () => db.exec("UPDATE cf_objects SET error='offline' WHERE key='app0'"),
+      () => db.exec("UPDATE cf_objects SET error='offline' WHERE key='app0:app0.example.com'"),
       () => db.exec("INSERT INTO gateway_routes VALUES('m0','app1','m1','[]',0)"),
       () => db.exec("DELETE FROM gateway_routes"),
       () => db.exec("INSERT INTO client_connections VALUES('client','app1','owner',0,'pending','{}')"),
@@ -1192,6 +1198,8 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   expect(costs.publicFile).toEqual(costs.content);
   expect(costs.publicSite!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);
   expect(costs.contentAuth).toEqual(costs.separateAuth);
+  expect(costs.contentAuth!.rowsRead).toBeLessThanOrEqual(4);
+  expect(costs.matchingAuth!.rowsRead).toBeLessThanOrEqual(10);
   expect(costs.libraryAuth!.rowsRead).toBeLessThanOrEqual(1);
   for (const key of ["publicSite", "publicFile", "contentAuth", "libraryAuth"])
     expect(costs[key]!.rowsWritten).toBe(0);
