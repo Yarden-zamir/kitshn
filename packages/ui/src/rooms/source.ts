@@ -72,6 +72,8 @@ export interface RoomsSnapshot {
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
+  readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
+  readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room: only then the map saves its layout and offers owner panels. */
@@ -230,6 +232,8 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   placements: state.placements,
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
+  pageClosures: state.pageClosures ?? [],
+  ...(state.pageStop ? { pageStop: state.pageStop } : {}),
   viewer: state.viewer,
   admin: state.admin,
   canSwitchIdentity: state.canSwitchIdentity === true,

@@ -51,6 +51,7 @@ describe("EntityText and ChangeSummary", () => {
     expect(formatChangeText("wire.set w-mc-sam on card:minecraft", g)).toBe(
       "Granted sam CONTROL on minecraft",
     );
+    expect(formatChangeText("pause.set restart-pages", g)).toBe("Restarted public pages");
     expect(formatChangeText("room.create Games", g)).toBe("Created Room Games");
     expect(formatChangeText("member.attest Fix room:games · T3 on Kitchen", g)).toBe(
       "Identified caller Fix room:games · T3 on Kitchen",

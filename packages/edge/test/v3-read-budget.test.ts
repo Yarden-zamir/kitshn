@@ -29,6 +29,7 @@ import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { publishSeed } from "./kernel.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
@@ -818,6 +819,7 @@ function alarmTest(
       sql,
       card("app", { roomId: "team", placeId: "m0", capabilities: { workload: { driver: "compose" } } }),
     );
+    await publishSeed(state.storage);
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     let armed: number | null = null;
@@ -988,6 +990,33 @@ it("keeps the hourly tick while only machines renew their policy", () =>
     expect(armed()).toBe(due);
   }));
 
+it("serves a deadline that passed together with a usage tick", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.alarm();
+    sql.exec(
+      "INSERT INTO public_pages(host,card,id,until_ms,state,due) VALUES('old.example.com','app','page',0,'draining',?)",
+      Date.now() + 5000,
+    );
+    advance(IDLE_USAGE_MS);
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
+  }));
+
+it("ends a Wire that expired just before a usage tick, also while a later run is owed", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.alarm();
+    const endsAt = Date.now() + IDLE_USAGE_MS - 10;
+    store.putWire(sql, wire("timed", { level: "view", targetKind: "card", targetId: "app", endsAt }));
+    const inner = app as unknown as { syncPages(): Promise<void>; scheduleAlarm(due: number): Promise<void> };
+    await inner.syncPages();
+    await inner.scheduleAlarm(Date.now() + IDLE_USAGE_MS + 30_000);
+    advance(IDLE_USAGE_MS);
+    await app.alarm();
+    expect(store.nextWireExpiry(sql)).toBeNull();
+  }));
+
 it("polls analytics when an active tick wakes a hibernated object", () =>
   alarmTest(async ({ wake, advance, sql }) => {
     const app = await wake({ analytics: true });
@@ -1004,6 +1033,9 @@ async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;
   const db = original.sql;
   original.transactionSync(() => seed(db, n));
+  // As on an established installation, the twelve published hosts already have their daily answers.
+  await publishSeed(original);
+  expect(db.exec("SELECT count(*) AS n FROM public_pages WHERE state='live'").one().n).toBe(12);
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
   let now = Date.now();
@@ -1293,6 +1325,9 @@ async function measure(state: DurableObjectState, n: number) {
     );
     db.exec("INSERT INTO capability_sync(card_id,capability,desired_version) VALUES('app0','workload',1)");
     expect(await cold.refresh()).toBe("grants");
+    // Direct fixture edits above include sign-out. Publish its cutoff before simulating
+    // a wake with only the machine and Wire deadlines outstanding.
+    await publishSeed(original);
     const restarted = start();
     await Promise.all(restarted.started);
     await restarted.ack();

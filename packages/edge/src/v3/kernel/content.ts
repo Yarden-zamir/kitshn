@@ -12,7 +12,6 @@ import {
   compileAccess,
   effectiveAudience,
   evaluateRule,
-  everyoneViews,
   getLeaf,
   higherLevel,
   isFullGrant,
@@ -42,7 +41,7 @@ import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { isEmptySite, revisionPrefix } from "./release-store.ts";
 import { howToPublish } from "@kitshn/core/publish";
-import { FilesData, cardPrefix } from "../plugins/files.ts";
+import { FilesData, cardPrefix, siteHostnames } from "../plugins/files.ts";
 import { isRelativePath, validFallback } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
@@ -104,7 +103,12 @@ type HostSource =
 
 type HostAnswer =
   | Exclude<ContentAnswer, { kind: "objects" }>
-  | { readonly kind: "objects"; readonly source: HostSource; readonly public: boolean };
+  | {
+      readonly kind: "objects";
+      readonly source: HostSource;
+      readonly public: boolean;
+      readonly until: number;
+    };
 
 /**
  * K-110: the `meta` key of the last "Sign out everywhere", in milliseconds. The v2 Worker wrote the same key, so a v2
@@ -126,7 +130,7 @@ export interface ContentViewer {
  * A card that everyone views answers anyone, except in `lockdown`. A private card answers a person who holds it in full (no op list,
  * no Ask) while the Pause mode is off. A Wire that needs a passkey opens only to a login of the passkey app.
  */
-function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "public" | "private" | false {
+function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): number | "private" | false {
   const projection = currentProjection(sql);
   const graph = projection?.facts ?? loadGraph(sql);
   const id = cardId as CardId;
@@ -134,7 +138,11 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "publ
   const pauseMode = pauseModeOf(sql);
   if (projection) {
     const access = projection.access(id, viewer.now, pauseMode);
-    if (access.bypass) return "public";
+    if (access.bypass)
+      return (
+        projection.compileOffline((g) => publicUntil(effectiveAudience(g, cardTarget(id), viewer.now))) ||
+        false
+      );
     const { login } = viewer;
     if (
       !login ||
@@ -153,7 +161,8 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "publ
       : false;
   }
   const audience = effectiveAudience(graph, cardTarget(id), viewer.now);
-  if (everyoneViews(audience) && pauseMode !== "lockdown") return "public";
+  const until = publicUntil(audience);
+  if (until && pauseMode !== "lockdown") return until;
   const { login } = viewer;
   if (login === null || pauseMode !== "off") return false;
   if (login.issuedAt * 1000 < signedOutAt(sql)) return false;
@@ -317,7 +326,12 @@ function hostContent(
           ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
         }
       : { key: singleFileKey(sql, card.id, data.file), fileName: data.file };
-  return { kind: "objects", source, public: access === "public" };
+  return {
+    kind: "objects",
+    source,
+    until: access === "private" ? 0 : access,
+    public: typeof access === "number",
+  };
 }
 
 /** Resolve authority once for the host. Only an anonymous, public answer can supply a reusable R2 location. */
@@ -325,9 +339,43 @@ export function resolvePublicHost(sql: SqlStorage, hostname: string, now: number
   const host = hostContent(sql, hostname, { login: null, now });
   if (host.kind !== "objects") return host;
   if (!host.public) return { kind: "private" } as const;
+  const lifetime = Number.isFinite(host.until) ? { endsAt: host.until } : {};
   return "prefix" in host.source
-    ? { kind: "public-site" as const, ...host.source }
-    : { kind: "public-file" as const, ...host.source };
+    ? { kind: "public-site" as const, ...host.source, ...lifetime }
+    : { kind: "public-file" as const, ...host.source, ...lifetime };
+}
+
+/** The anonymous answer still decides access. Only unconditional grants can carry it offline. */
+export function publicPages(sql: SqlStorage, graph: Graph, now: number) {
+  const pages = new Map<
+    string,
+    { card: string; answer: import("../public-page.ts").PublicAnswer; until: number }
+  >();
+  for (const card of graph.cards.values()) {
+    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID) continue;
+    const config = capabilityConfig(card, "workload");
+    if ((config?.driver !== "site" && config?.driver !== "file") || hasActiveFeatures(activeConfigOf(card)))
+      continue;
+    const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
+    if (!data) continue;
+
+    for (const name of siteHostnames(data)) {
+      const host = name.toLowerCase();
+      const answer = resolvePublicHost(sql, host, now);
+      if (answer.kind === "public-site" || answer.kind === "public-file")
+        pages.set(host, { card: card.id, answer, until: answer.endsAt ?? Infinity });
+    }
+  }
+  return pages;
+}
+
+function publicUntil(audience: ReturnType<typeof effectiveAudience>) {
+  return Math.max(
+    0,
+    ...audience.grants
+      .filter((g) => g.leafId === EVERYONE_MEMBER_ID && isFullGrant(g))
+      .map((g) => g.endsAt ?? Infinity),
+  );
 }
 
 /** Both the Worker and the kernel use the same path exclusions, directory indexes and single-file routing. */
@@ -400,7 +448,7 @@ function libraryContent(
       keys: [revisionPrefix(row.id, live.revision) + live.only],
       contentType: null,
       fileName: kind === "file" ? row.file_name : null,
-      public: access === "public",
+      public: typeof access === "number",
     };
   const key = objectKey({ id: row.id, kind, fileName: row.file_name, slot: row.current_slot === 1 ? 1 : 0 });
   return {
@@ -408,7 +456,7 @@ function libraryContent(
     keys: [key],
     contentType: kind === "page" ? "text/html; charset=utf-8" : row.content_type,
     fileName: kind === "file" ? row.file_name : null,
-    public: access === "public",
+    public: typeof access === "number",
   };
 }
 

@@ -364,6 +364,11 @@ export const TABLES = {
     audience TEXT NOT NULL, binding TEXT NOT NULL, principal TEXT NOT NULL, draft TEXT, ask_id TEXT, created INTEGER NOT NULL,
     PRIMARY KEY(caller,request_id)
   ) STRICT, WITHOUT ROWID`,
+  public_pages: `CREATE TABLE IF NOT EXISTS public_pages (
+    host TEXT PRIMARY KEY, card TEXT NOT NULL, stamp TEXT, id TEXT NOT NULL, until_ms INTEGER NOT NULL,
+    prior TEXT NOT NULL DEFAULT '[]', keep_until INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK(state IN ('writing','live','closing','draining','closed')), due INTEGER
+  ) STRICT, WITHOUT ROWID`,
   site_heads: "CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)",
   // Only an activated pointer can serve a verified single-file upload. Older Workers see no staged bytes.
   site_file_publications: `CREATE TABLE IF NOT EXISTS site_file_publications (
@@ -499,6 +504,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "site_releases",
   "site_heads",
   "site_file_publications",
+  "public_pages",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -1143,6 +1149,30 @@ export const ADDITIONS: readonly Addition[] = [
       WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
       BEGIN ${fail("a LAN workload runs only on a machine")}; END`,
   { sql: "INSERT OR IGNORE INTO meta(key,value) VALUES ('history_retention_due',?)", inMs: 86_400_000 },
+  TABLES.public_pages,
+  "CREATE INDEX IF NOT EXISTS page_alarm ON public_pages(due) WHERE due IS NOT NULL",
+  // The event after a commit can be lost. Include cascading graph edits and file activation.
+  ...["meta", "site_heads", "site_file_publications"].flatMap((table) =>
+    ["INSERT", "UPDATE", "DELETE"].map((action) => {
+      const row = action === "DELETE" ? "OLD" : "NEW";
+      const lockdown =
+        action === "UPDATE" ? "OLD.value='lockdown' OR NEW.value='lockdown'" : row + ".value='lockdown'";
+      // If everyone has neither a Wire nor a parent set, no file switch can change public access.
+      const relevant =
+        table === "meta"
+          ? `${row}.key='graph_revision' OR (${row}.key='pause_mode' AND (${lockdown}))`
+          : `EXISTS(SELECT 1 FROM wires WHERE who='${EVERYONE_MEMBER_ID}') OR EXISTS(SELECT 1 FROM member_edges WHERE member_id='${EVERYONE_MEMBER_ID}')`;
+      return `CREATE TRIGGER IF NOT EXISTS public_pages_${table}_${action} AFTER ${action} ON ${table}
+    WHEN (${relevant}) AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty')
+    BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`;
+    }),
+  ),
+  ...["INSERT", "UPDATE"].map(
+    (action) => `CREATE TRIGGER IF NOT EXISTS public_signout_${action} AFTER ${action} ON meta
+  WHEN NEW.key='signed_out_at' AND CAST(NEW.value AS INTEGER)>0 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty')
+  BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`,
+  ),
+  "INSERT OR IGNORE INTO meta(key,value) VALUES ('pages_dirty','1')",
   ...BUDGET_INDEXES,
   ...policyEpoch(),
   // The first pass removes the versions that piled up while kitshn kept them all (kernel/site-prune.ts).

@@ -749,10 +749,14 @@ export const kernelOps = {
     after: { undo: "history", access: "graph" },
   }),
   "pause.set": defineOp({
-    input: Schema.Struct({ paused: Schema.Boolean, lockdown: Schema.optionalKey(Schema.Boolean) }),
+    input: Schema.Struct({
+      paused: Schema.Boolean,
+      lockdown: Schema.optionalKey(Schema.Boolean),
+      restartPages: Schema.optionalKey(Id),
+    }),
     output: Schema.Struct({ paused: Schema.Boolean }),
     description:
-      "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504).",
+      "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504). With Pause off, send paused: false and restartPages with the stop ID from the map to restart public pages.",
     ask: { text: "set the pause to {paused}" },
     after: BY_CALL,
   }),

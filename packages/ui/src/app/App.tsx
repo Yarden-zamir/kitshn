@@ -135,7 +135,14 @@ import { PlaceDetail } from "../panels/MachineDetail.tsx";
 import { JoinDialog } from "../panels/JoinDialog.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
 import { PluginsPanel } from "../panels/PluginsPanel.tsx";
-import { PauseBanner, PauseDialog, PAUSE_PROGRESS, type SetPause } from "../panels/PauseDialog.tsx";
+import {
+  PageClosures,
+  PageStop,
+  PauseBanner,
+  PauseDialog,
+  PAUSE_PROGRESS,
+  type SetPause,
+} from "../panels/PauseDialog.tsx";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
@@ -1279,6 +1286,15 @@ export function App({
         </header>
         <ReloadPrompt reload={reloadPage} />
         <OpenPrompt show={showInPlace} />
+        {snapshot?.pageStop && (
+          <PageStop
+            key={snapshot.pageStop.id}
+            stop={snapshot.pageStop}
+            setPause={setPause}
+            paused={pauseMode !== "off"}
+          />
+        )}
+        <PageClosures pages={snapshot?.pageClosures ?? []} />
         {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
         {store.load.status === "failed" && snapshot === null ? (
