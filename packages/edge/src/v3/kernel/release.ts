@@ -63,7 +63,7 @@ import {
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
+import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -79,7 +79,6 @@ import {
   pauseModeOf,
   spendApproval,
 } from "./op.ts";
-import { approvalEnds } from "./site-prune.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
@@ -430,21 +429,18 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       changed();
     // A draft ends with the approval that it started from, also for a caller who needs none any more: the clean-up may
     // have its files by then. The caller stages again.
-    if (!row.current) {
-      const ends = draftEnds(row, plan);
-      if (ends !== null && ends <= now) changed();
-    }
+    const ask = approvalOf(plan);
+    if (!row.current && ask !== undefined && draftEnds(row, plan, ask) <= now) changed();
     // A live version needs no consent any more. Until then each step checks who can open the page now.
     const live = plan.page && row.current;
     if (
       plan.consentId &&
       !live &&
       verdict.verdict === "ask" &&
-      !consentOf(graph, { ...caller, ...(needsProof ? { passkey: true } : {}) }, row, plan, now)
+      !consentOf(graph, { ...caller, ...(needsProof ? { passkey: true } : {}) }, row, plan, now, ask)
     )
       changed();
     if (plan.approvalId && !live) {
-      const ask = store.getAsk(sql, plan.approvalId);
       if (ask?.state !== "approved") changed();
       const spec = decodeSpec(ask.spec);
       if (
@@ -482,22 +478,26 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     return { graph, card, plan, needsProof };
   }
-  const draftEnds = (
-    { request_id }: Pick<ReleaseRow, "request_id">,
-    { approvalId: approval, consentId }: Pick<Plan, "approvalId" | "consentId">,
-  ) => approvalEnds(sql, { request_id, approval, consent: consentId ?? null });
+  /** The approval that a release started from. undefined: it needed none. */
+  const approvalOf = ({ approvalId, consentId }: Plan) => {
+    const id = approvalId ?? consentId;
+    return id ? store.getAsk(sql, id) : undefined;
+  };
+  const draftEnds = (row: Pick<ReleaseRow, "request_id">, plan: Plan, ask: store.Ask | null) =>
+    approvalEnds(ask, plan.approvalId ? null : row.request_id);
   const consentOf = (
     graph: Graph,
     caller: PluginCaller,
     { card_id: cardId, request_id: requestId }: Pick<ReleaseRow, "card_id" | "request_id">,
     plan: Plan,
     now = Date.now(),
+    consent?: store.Ask | null,
   ) =>
     pageConsent(
       sql,
       graph,
       { memberId: caller.memberId, passkey: caller.passkey ?? false },
-      { ...plan, cardId, requestId },
+      { ...plan, cardId, requestId, ...(consent === undefined ? {} : { consent }) },
       now,
     );
   const liveRow = (cardId: CardId) => {
@@ -508,7 +508,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
   const liveApproval = (cardId: CardId) => {
     const live = liveRow(cardId);
     const plan = live && planOf(live);
-    const ask = store.getAsk(sql, plan?.approvalId ?? plan?.consentId ?? "");
+    const ask = plan && approvalOf(plan);
     return ask ? decodeSpec(ask.spec) : undefined;
   };
   /** What the publisher reads of a live page. */
@@ -849,8 +849,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       return outcome(row);
     });
     if (staged.revision === revision) {
-      const ends = draftEnds({ request_id: requestId }, plan);
-      if (ends !== null) pruneAt(sql, cardId, ends);
+      const ask = approvalOf(plan);
+      if (ask !== undefined) pruneAt(sql, cardId, draftEnds({ request_id: requestId }, plan, ask));
       notify();
     }
     return staged;

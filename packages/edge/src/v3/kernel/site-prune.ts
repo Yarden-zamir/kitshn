@@ -2,7 +2,7 @@
 // The alarm removes the rest: files first, then the row, so a failure leaves too much and the next pass goes on.
 import type { AskId, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { decodeSpec } from "./asks.ts";
+import { approvalEnds } from "./asks.ts";
 import { PRUNE_KIND, VIEW_MS, activeSiteRevision, revisionPrefix } from "./release-store.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -20,12 +20,10 @@ export const PRUNE_CALLS = 100;
 
 type PruneBucket = Pick<R2Bucket, "list" | "delete">;
 type Uploads = ReadonlyMap<string, number>;
-type Draft = {
+type Row = {
   readonly request_id: string;
   readonly approval: AskId | null;
   readonly consent: AskId | null;
-};
-type Row = Draft & {
   readonly revision: string;
   readonly caller: string;
   readonly current: number;
@@ -44,22 +42,6 @@ export const nextPrune = (sql: SqlStorage) =>
   sql
     .exec<{ due: number | null }>(`SELECT min(${DUE}) AS due FROM plugin_kv WHERE plugin_kind=?`, PRUNE_KIND)
     .one().due;
-
-/**
- * When the approval that a draft started from ends, or null for a draft that started without one. `verify` of
- * release.ts refuses the draft from then on, whoever calls, so the clean-up can remove its files.
- */
-export function approvalEnds(sql: SqlStorage, { request_id, approval, consent }: Draft): number | null {
-  const id = approval ?? consent;
-  if (!id) return null;
-  const ask = store.getAsk(sql, id);
-  if (ask?.state !== "approved") return 0;
-  const spec = decodeSpec(ask.spec);
-  if (spec.revoked || spec.superseded) return 0;
-  if (approval) return spec.usedAt === null ? ask.expiresAt : 0;
-  const first = spec.op === "card.create" && spec.publish?.requestId === request_id;
-  return Math.max(spec.answer?.until ?? 0, first ? ask.expiresAt : 0);
-}
 
 const REVISION = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})-[0-9a-f]{22}$/;
 /** The time in a revision. NaN for a name that kitshn did not make. */
@@ -101,13 +83,18 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
   const versions = rows.filter(
     (row) => row !== live && row.state !== "staging" && row.state !== "activating",
   );
+  /** The clean-up and `verify` of release.ts share this end, so no caller can use a draft whose files may be gone. */
+  const approved = ({ approval, consent, request_id }: Row) => {
+    const id = approval ?? consent;
+    return id ? approvalEnds(store.getAsk(sql, id), approval ? null : request_id) : Infinity;
+  };
   const drafts = rows.flatMap((row, index) => {
     if (row === live || versions.includes(row)) return [];
     const replaced = live && (index > at || stagedAt(row.revision) < wentLive);
     const ends = Math.min(
       row.cancelled ? 0 : Infinity,
       // A machine can hold an activated release whose reply got lost, so only a newer one ends that.
-      (row.state === "staging" ? approvalEnds(sql, row) : null) ?? Infinity,
+      row.state === "staging" ? approved(row) : Infinity,
       replaced ? wentLive + DAY_MS : Infinity,
     );
     return [{ row, ends }];

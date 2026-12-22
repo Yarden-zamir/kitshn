@@ -146,7 +146,7 @@ export function inspectReleases(
         sql,
         graph,
         { memberId: member, passkey: caller.passkey ?? false },
-        { ...plan, consentId: plan.consentId, cardId, requestId },
+        { ...plan, consent: getAsk(sql, plan.consentId), cardId, requestId },
         Date.now(),
       )
     )
