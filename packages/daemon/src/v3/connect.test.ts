@@ -45,7 +45,7 @@ import {
   type DaemonV3Message,
   type JobCommand,
 } from "./protocol.ts";
-import { C, owner, tempFolder, until } from "./testkit.ts";
+import { C, holdTimers, owner, tempFolder, until } from "./testkit.ts";
 
 /** A Worker that records what the daemon sends and lets the test send to it. */
 function fakeWorker() {
@@ -228,13 +228,18 @@ describe("/connect handshake (K-1704)", () => {
   });
 
   it("drops a socket whose handshake does not finish in time, and keeps one that kitshn knows has no key", async () => {
+    const deadline = holdTimers(50);
     // A socket that went half-open before the challenge: nothing ever comes.
     const silent = await setup({ extra: { handshakeMs: 50 } });
+    deadline.fire();
     expect(await silent.closed).toBe(DEAD_LINK);
     const keyless = await setup({ key: null, extra: { handshakeMs: 50 } });
     keyless.worker.send({ type: "challenge", challenge: "c", fingerprint: null });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(keyless.worker.seen.closed).toBeNull();
+    await until(() => !keyless.connection().handshaking, "the challenge to arrive");
+    deadline.fire();
+    // The link still lives: the daemon reads the next message, and refuses it as it came before `accepted`.
+    keyless.worker.send({ type: "grants", tables: [], hash: "h" });
+    expect(await keyless.closed).toBe(PROTOCOL_ERROR);
   });
 
   it("logs only the system error code when the WebSocket cannot connect", async () => {
@@ -644,36 +649,50 @@ describe("/connect after accepted", () => {
 
 describe("/connect keepalive", () => {
   it("pings a Worker of protocol 4, and drops a link whose ping gets no answer", async () => {
+    const tick = holdTimers(40);
     const health = new LinkHealth();
     const { worker, closed } = await setup({ extra: { health, keepaliveMs: 40 } });
     await handshake(worker);
     expect(health.pings).toBe(true);
-    await until(() => worker.pongs.pings >= 3, "three pings");
-    expect(worker.seen.closed).toBeNull();
-    const heard = health.lastHeardAt!;
+    for (let ping = 1; ping <= 3; ping++) {
+      health.lastHeardAt = null;
+      tick.fire();
+      await until(() => health.lastHeardAt !== null, `the answer to ping ${ping}`);
+      expect(worker.pongs.pings).toBe(ping);
+    }
+    const heard = health.lastHeardAt;
     // A half-open socket after a Worker deploy: the bytes go out, nothing comes back.
     worker.pongs.answer = false;
+    tick.fire();
+    await until(() => worker.pongs.pings === 4, "the ping with no answer");
+    tick.fire();
     expect(await closed).toBe(DEAD_LINK);
-    expect(health.lastHeardAt).toBeGreaterThanOrEqual(heard);
+    expect(health.lastHeardAt).toBe(heard);
   });
 
   it("does not ping a Worker of protocol 3, which answers no ping", async () => {
+    const tick = holdTimers(20);
     const { worker } = await setup({ extra: { keepaliveMs: 20 } });
     worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
     await worker.next("answer");
     worker.send({ type: "accepted", fingerprint: "fp", protocol: "3.1.0" });
     await worker.next("exposures");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    for (let ticks = 0; ticks < 3; ticks++) tick.fire();
+    // The answer of an op comes after any ping that the ticks sent, and shows that the link lives.
+    worker.send({ type: "op", id: "o1", op: "demo.echo", cardId: "app", caller: owner, input: null });
+    await worker.next("result");
     expect(worker.pongs.pings).toBe(0);
-    expect(worker.seen.closed).toBeNull();
   });
 
   it("measures a ping for kitshn status, and answers null when kitshn is silent", async () => {
+    const deadline = holdTimers(50);
     const { worker, connection } = await setup();
     await handshake(worker);
-    expect(await connection().ping(1000)).toBeGreaterThanOrEqual(0);
+    expect(await connection().ping(50)).toBeGreaterThanOrEqual(0);
     worker.pongs.answer = false;
-    expect(await connection().ping(50)).toBeNull();
+    const silent = connection().ping(50);
+    deadline.fire();
+    expect(await silent).toBeNull();
   });
 });
 

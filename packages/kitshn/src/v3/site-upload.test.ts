@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
-import { opClient } from "./client.ts";
+import { opClient, type OpClient, TransientHttpError } from "./client.ts";
 import { uploadSiteFiles, SITE_UPLOAD_ATTEMPTS, SITE_UPLOAD_CONCURRENCY } from "./site-upload.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
@@ -214,20 +214,37 @@ describe("edge Site upload", () => {
   });
 
   it("does not retry a transient failure after another file failed", async () => {
-    const paths = site(8);
-    const code = await deploy(async (call) => {
-      if (pathOf(call) === paths[0]) return refuse("You cannot deploy here.");
-      if (pathOf(call) === paths[1]) {
-        await later(40);
-        return unavailable;
-      }
-      return ok(call);
-    });
-    expect(code).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("You cannot deploy here.");
-    expect(attemptsOf(paths[1]!)).toBe(1);
+    const paths = site(2);
+    const refused = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const client = {
+      server: "https://example.com",
+      call: async (_name: string, input: unknown) => {
+        const { path } = input as { path: string };
+        calls.push(path);
+        if (path === paths[0]) {
+          refused.resolve();
+          return { ok: false, error: { code: "refused", message: "You cannot deploy here." } };
+        }
+        await refused.promise;
+        // The upload handles the refusal in microtasks, so it knows of it before the next task.
+        await new Promise((resolve) => setImmediate(resolve));
+        throw new TransientHttpError("kitshn answered HTTP 502");
+      },
+    } as OpClient;
+    await expect(
+      uploadSiteFiles({
+        client,
+        paths,
+        ref: { cardId: "docs", revision: "rev-1" },
+        folder: join(dir, "dist"),
+        sleep: async (ms) => void sleeps.push(ms),
+        note: (line) => err.push(line),
+      }),
+    ).rejects.toThrow("You cannot deploy here.");
+    expect(calls.sort()).toEqual(paths);
     expect(sleeps).toEqual([]);
-    expect(activated()).toBe(false);
+    expect(err).toEqual([]);
   });
 });
 
