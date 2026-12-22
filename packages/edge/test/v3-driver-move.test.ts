@@ -636,6 +636,19 @@ describe("moving a card to a site (release.deploy)", () => {
     return { activate, request, ref };
   }
 
+  it("finds a live machine Site again, until site.rollback switches the files on the machine", async () => {
+    const object = await seed();
+    const { activate, request, ref } = await stageMachineMove(object);
+    expect((await activate()).body.data?.["state"]).toBe("routing");
+    await routed(object, "api");
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    const again = async () => (await op(object, ana, "release.deploy", request)).body.data;
+    expect(await again()).toMatchObject({ revision: ref.revision, state: "confirmed" });
+    await runInDurableObject(stub(object), (machine) => {
+      machine.siteRevision = "20260101000000000-rolledback";
+    });
+    expect(await again()).toMatchObject({ state: "staging" });
+  });
   it("reports a staged machine release offline without sending a command", async () => {
     const object = await seed();
     const { ref } = await stageMachineMove(object);
@@ -1307,6 +1320,211 @@ describe("Site release recovery", () => {
       (await op(object, ana, "release.activate", { cardId, revision: fresh["revision"], manifest })).body
         .data?.["state"],
     ).toBe("routing");
+  });
+});
+
+describe("the same deploy again after a break (release.deploy)", () => {
+  const bob: Identity = { verifier: "person", externalId: "bob@example.com" };
+  const HELLO = toSite("", []).manifest.files[0]!;
+  const files = [{ ...HELLO, path: "about.html" }, HELLO];
+  const manifest = { key: "docs", move: false, hostnames: ["docs.example.com"], files };
+  /** The edge Site `docs`. bob and the repo acme/shop control it only once ana approves. */
+  async function seedDocs() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "bob",
+        kind: "leaf",
+        verifier: "person",
+        externalId: bob.externalId,
+        body: { name: "bob" },
+      });
+      putCard(
+        sql,
+        card("docs", {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: {
+            workload: { driver: "site", appKey: "docs", repoId: "777", hostnames: ["docs.example.com"] },
+          },
+        }),
+      );
+      for (const who of ["bob", "repo:acme/shop"])
+        putWire(sql, wire(`docs-${who}`, { targetKind: "card", targetId: "docs", who, asks: "ana" }));
+    });
+    return object;
+  }
+  const asks = (object: string) =>
+    inDb(object, (sql) => sql.exec<{ id: string }>("SELECT id FROM asks").toArray().length);
+  const releases = (object: string) =>
+    inDb(
+      object,
+      (sql) => sql.exec("SELECT revision FROM site_releases WHERE card_id='docs'").toArray().length,
+    );
+  const approve = async (object: string, askId: string | undefined) =>
+    expect(
+      (
+        await op(object, ana, "ask.answer", {
+          askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).body,
+    ).toMatchObject({ ok: true });
+
+  const BREAKS = ["planned", "uploading", "uploaded", "activated", "confirmed"] as const;
+  type Break = (typeof BREAKS)[number];
+  /** The calls of `kitshn deploy` for a Site, in its order. It stops after `end`, as a lost connection does. */
+  async function deploy(object: string, who: Identity, end: Break = "confirmed") {
+    const requestId = who === shop ? "github-9001" : undefined;
+    if (requestId) {
+      const found = await op(object, who, "deploy.ensure_card", {
+        key: "docs",
+        driver: "site",
+        hostnames: manifest.hostnames,
+        cardId: "docs",
+      });
+      if (!found.body.ok) return found.body;
+    }
+    const planned = await op(object, who, "release.deploy", { cardId: "docs", requestId, manifest });
+    if (!planned.body.ok || end === "planned") return planned.body;
+    const ref = { cardId: "docs", revision: planned.body.data!["revision"] };
+    let state = planned.body.data!["state"];
+    if (state === "staging")
+      for (const { path } of end === "uploading" ? files.slice(0, 1) : files)
+        // Reading the answer to its end lets the object be evicted.
+        expect(await (await upload(object, who, "docs", ref.revision, "hello", path)).json()).toMatchObject({
+          ok: true,
+        });
+    if (end === "uploading" || end === "uploaded") return planned.body;
+    let last = planned.body;
+    for (let tries = 0; tries < 100 && state !== "confirmed"; tries++) {
+      last = (
+        await op(object, who, "release.activate", { ...ref, ...(state === "staging" ? { manifest } : {}) })
+      ).body;
+      expect(last).toMatchObject({ ok: true });
+      state = last.data!["state"];
+      if (end === "activated") return last;
+      if (state !== "confirmed") await routed(object, "docs");
+    }
+    return last;
+  }
+
+  for (const [name, who] of [
+    ["a person", bob],
+    ["a GitHub workflow run", shop],
+  ] as const)
+    it.each(BREAKS)(
+      `finishes the release of ${name} that broke when it was %s, with one approval`,
+      async (end) => {
+        const object = await seedDocs();
+        const asked = await deploy(object, who);
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+        await approve(object, asked.askId);
+        const broken = await deploy(object, who, end);
+        expect(broken.data).toMatchObject({
+          state: end === "confirmed" ? "confirmed" : end === "activated" ? "routing" : "staging",
+        });
+        await evictDurableObject(stub(object));
+        const again = await deploy(object, who);
+        expect(again).toMatchObject({
+          ok: true,
+          data: {
+            state: "confirmed",
+            revision: broken.data!["revision"],
+            hostnames: ["docs.example.com"],
+          },
+        });
+        // Once more, now that it is live: the same answer, with no new release and no question to the approver.
+        expect((await deploy(object, who)).data).toMatchObject({ revision: broken.data!["revision"] });
+        expect([await asks(object), await releases(object)]).toEqual([1, 1]);
+      },
+    );
+
+  it.each([
+    ["access", "confirmed"],
+    ["access", "activated"],
+    ["address", "confirmed"],
+    ["version", "confirmed"],
+  ] as const)(
+    "makes a new release with its own approval after somebody changed the %s of a release that was %s",
+    async (what, end) => {
+      const object = await seedDocs();
+      await approve(object, (await deploy(object, bob)).askId);
+      const live = (await deploy(object, bob, end)).data!["revision"];
+      if (what === "access")
+        await inDb(object, (sql) =>
+          putWire(
+            sql,
+            wire("reader", { targetKind: "card", targetId: "docs", who: "everyone", level: "view" }),
+          ),
+        );
+      else {
+        const other = {
+          cardId: "docs",
+          requestId: "other",
+          manifest: {
+            ...manifest,
+            files: [HELLO],
+            ...(what === "address" ? { hostnames: ["docs.example.com", "help.example.com"] } : {}),
+          },
+        };
+        await publish(object, ana, other);
+      }
+      const before = await releases(object);
+      const next = await deploy(object, bob);
+      expect(next).toMatchObject({ ok: false, askId: expect.any(String) });
+      await approve(object, next.askId);
+      const fresh = await deploy(object, bob);
+      expect(fresh.data).toMatchObject({ state: "confirmed" });
+      expect(fresh.data!["revision"]).not.toBe(live);
+      expect(await releases(object)).toBe(before + 1);
+    },
+  );
+
+  it("finishes the clean-up of a move when the same workflow run runs again, with one approval", async () => {
+    const object = await seed();
+    const input = toSite("api", ["api.example.com"]);
+    const again = async () => {
+      const found = await op(object, shop, "deploy.ensure_card", discover("api", ["api.example.com"]));
+      expect(found.body).toMatchObject({ ok: true });
+      return (await op(object, shop, "release.deploy", input)).body;
+    };
+    const asked = await again();
+    const answered = await op(object, ana, "ask.answer", {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "room",
+      opScope: "op",
+      room: { roomId: "deployments" },
+      wires: [],
+    });
+    expect(answered.body).toMatchObject({ ok: true });
+    const ref = await publish(object, shop, input);
+    await routed(object, "api");
+    // The machine is offline, so the old app stays for now.
+    expect((await op(object, shop, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
+    expect((await again()).data).toMatchObject({ revision: ref.revision, state: "cleanup" });
+    await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
+    expect((await op(object, shop, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect((await again()).data).toMatchObject({ revision: ref.revision, state: "confirmed" });
+    expect(await asks(object)).toBe(1);
+  });
+
+  it("refuses to run an old workflow run again over a newer version", async () => {
+    const object = await seedDocs();
+    await approve(object, (await deploy(object, shop)).askId);
+    await deploy(object, shop);
+    const newer = await publish(object, ana, {
+      cardId: "docs",
+      requestId: "newer",
+      manifest: { ...manifest, files: [HELLO] },
+    });
+    expect((await deploy(object, shop)).error?.message).toContain("Start a new workflow run");
+    expect(await inDb(object, (sql) => activeSiteRevision(sql, "docs"))).toBe(newer.revision);
   });
 });
 
