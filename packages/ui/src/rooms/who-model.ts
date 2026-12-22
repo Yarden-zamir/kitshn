@@ -26,6 +26,7 @@ import {
   type SetMember,
   type Target,
   type Wire,
+  KERNEL_SETS,
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { applyCall, localRefusal } from "./apply.ts";
@@ -78,8 +79,12 @@ export function holds(graph: Graph, from: MemberId, target: MemberId, seen = new
 export const wireReaches = (graph: Graph, who: MemberId, memberId: MemberId) =>
   who === memberId || holds(graph, who, memberId);
 
+/** In place of the members of `Anyone who signs in`, which holds nobody. */
+export const SIGNED_IN_TEXT = "Everybody who proves an email address, on the Sites you choose";
+
 /** `dana, sam` or `dana, sam +2`: the first members of a set, or the first sign-ins of an account. */
 export function setPreview(graph: Graph, set: HolderMember): string {
+  if (set.id === KERNEL_SETS.signedIn.id) return SIGNED_IN_TEXT;
   const children = childrenOf(set);
   if (children.length === 0) return set.kind === "identity" ? "No sign-ins yet" : "Empty group";
   const names = children.map((id) => graph.members.get(id)?.name ?? id);

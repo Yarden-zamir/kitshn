@@ -4,6 +4,7 @@
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
+  cardTarget,
   EVERYONE_MEMBER_ID,
   GUEST_MESSAGE,
   mayHoldDuty,
@@ -22,13 +23,17 @@ import {
   isPlaceCard,
   isSelfReportedSet,
   SELF_REPORTED_SET_MESSAGE,
+  signedInGrantProblem,
+  signedInWireProblem,
+  SIGNED_IN_TARGET_MESSAGE,
+  KERNEL_SETS,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import { oauthMember, oauthRefusal } from "./oauth-members.ts";
-import { cardTitle, findLeaf, nameOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
 
 /** One suggested Wire after resolution: for an existing Member, for a leaf that an approval may create, or skipped. */
 export const SuggestedWireView = Schema.Struct({
@@ -80,7 +85,12 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
   return null;
 };
 
-export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined): ResolvedSuggest {
+export function resolveSuggest(
+  graph: Graph,
+  suggest: Suggest | null | undefined,
+  /** The new card is a Site on Cloudflare (`access/signed-in`). */
+  edgeSite = false,
+): ResolvedSuggest {
   const roomName = suggest?.room;
   const roomId = roomName === undefined ? null : findRoom(graph, roomName);
   const wires: SuggestedWireView[] = [];
@@ -106,7 +116,9 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
             ? `no Member ${wire.asks} to ask`
             : asks !== null && isSelfReportedSet(graph.members.get(asks))
               ? `${wire.asks} ${SELF_REPORTED_SET_MESSAGE}`
-              : null),
+              : null) ??
+          signedInGrantProblem({ ...base, who: entry.memberId as MemberId | null }) ??
+          (entry.memberId === KERNEL_SETS.signedIn.id && !edgeSite ? SIGNED_IN_TARGET_MESSAGE : null),
       });
     const who = wire.who;
     switch (who.kind) {
@@ -233,9 +245,14 @@ export const guestApproverProblem = (graph: Graph, id: string | null) =>
     ? null
     : `The approver ${GUEST_MESSAGE}, so that they can approve.`;
 
+/** `access/signed-in`: whether a deploy may give its new Site to anyone who signs in, so its request says so. */
+export const suggestsSignedIn = (wires: readonly { memberId: string | null; skipped: string | null }[]) =>
+  wires.some((wire) => wire.memberId === KERNEL_SETS.signedIn.id && wire.skipped === null);
+
 /** Why an approved Wire cannot be made in this graph, or null. */
 export const approvedWireProblem = (graph: Graph, wire: ApprovedWire): string | null =>
   recipientProblem(graph, wire.who, wire.asks) ??
+  signedInGrantProblem({ ...wire, who: "memberId" in wire.who ? wire.who.memberId : null }) ??
   (wire.asks !== null && !graph.members.has(wire.asks) ? `No Member ${wire.asks} to ask.` : null);
 
 /** What an approved Wire gives on `target`, for `holdsGrant`. Its end counts from `now`. */
@@ -341,7 +358,12 @@ export function writeWires(
   const skipped: string[] = [];
   const recipient = recipientWriter(sql, writer, graph, options.key);
   for (const wire of options.wires) {
-    const problem = approvedWireProblem(graph, wire);
+    const target = cardTarget(options.cardId);
+    const problem =
+      approvedWireProblem(graph, wire) ??
+      ("memberId" in wire.who && wire.who.memberId === KERNEL_SETS.signedIn.id
+        ? signedInWireProblem(loadGraph(sql), { ...target, ...wire, who: wire.who.memberId })
+        : null);
     if (problem !== null) {
       const label = "memberId" in wire.who ? wire.who.memberId : wire.who.create.externalId;
       skipped.push(`the Wire for ${label}: ${problem}`);
@@ -350,8 +372,7 @@ export function writeWires(
     const id = crypto.randomUUID();
     writer.wire(id, {
       id,
-      targetKind: "card",
-      targetId: options.cardId,
+      ...target,
       who: recipient(wire.who).memberId,
       level: wire.level,
       ops: wire.ops === null ? null : [...wire.ops],

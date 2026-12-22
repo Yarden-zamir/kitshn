@@ -406,6 +406,14 @@ export class SiteDO extends DurableObject {
     return this.data.importSite(snapshot);
   }
 
+  async signedInDayFull(max: number): Promise<boolean> {
+    return this.data.signedInDayFull(max);
+  }
+
+  async countSignedInWrite(max: number): Promise<boolean> {
+    return this.data.countSignedInWrite(max);
+  }
+
   async rateLimit(
     buckets: readonly { readonly key: string; readonly max: number }[],
     windowSec: number,
@@ -1030,6 +1038,8 @@ export function cloudflareSiteBackend(
     | "abandonUpload"
     | "attachment"
     | "bindOp"
+    | "countSignedInWrite"
+    | "signedInDayFull"
     | "issueRequest"
     | "createdRow"
     | "runQuery"
@@ -1043,6 +1053,8 @@ export function cloudflareSiteBackend(
   return {
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
+    signedInDayFull: (max) => stub.signedInDayFull(max),
+    countSignedInWrite: (max) => stub.countSignedInWrite(max),
     rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
     delivery: (id) => stub.delivery(id),
     enqueue: (call) => (call.request ? stub.enqueueWithReceipt(call) : stub.enqueue(call)),

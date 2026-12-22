@@ -17,6 +17,7 @@ export * from "./wire-policy.ts";
 export * from "./organize.ts";
 export * from "./guest.ts";
 export * from "./compile.ts";
+export * from "./signed-in.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
 export * from "./op-words.ts";

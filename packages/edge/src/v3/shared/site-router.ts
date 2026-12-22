@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
+  MAX_SIGNED_IN_WRITES_PER_DAY,
   queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
@@ -100,8 +101,11 @@ export interface SiteCaller {
   readonly principalId: MemberId | null;
   readonly leafId: MemberId;
   readonly name: string | null;
-  /** `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). */
-  readonly kind: "identity" | Verifier;
+  /**
+   * `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). `visitor` is a
+   * login that no Member stands behind (a Wire to `Anyone who signs in`): its ids name no Member, so it runs no op.
+   */
+  readonly kind: "identity" | "visitor" | Verifier;
   /** The set Members that hold the leaf. */
   readonly sets: readonly MemberId[];
   /** The highest full level on the site card, or null with none. */
@@ -119,7 +123,7 @@ export interface ActiveSiteVisit {
   readonly config: ActiveConfig;
   /** K-1504: any Pause refuses every runtime write; reads keep working. */
   readonly paused: boolean;
-  /** `everyone` holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+  /** `everyone`, or anyone who signs in, holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
   readonly everyoneUses: boolean;
   /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
   readonly everyoneLevel: Level | null;
@@ -193,6 +197,10 @@ const passkeyRaises = (site: Site) =>
   site.caller.passkeyLevel !== null &&
   !can(site.caller.level, site.caller.passkeyLevel);
 
+/** An op or a webhook runs for a Member, and a login with no Member is none. */
+const noMember = (what = "button") =>
+  fail(403, "refused", `Only a Member of this kitshn can use this ${what}.`);
+
 /** A 401 that sends a signed-in caller to prove a passkey (K-1723). */
 const provePasskey = (what: string) =>
   fail(401, "passkey", `Sign in with a passkey to ${what}.`, { login: LOGIN_PASSKEY_PATH });
@@ -220,7 +228,9 @@ function me(site: Site, url: URL, edge: boolean): Response {
     ...(Object.keys(config.collections ?? {}).length ? ["row.create", "patch", "delete"] : []),
     ...(config.uploads?.enabled ? ["upload"] : []),
     ...(edge && Object.values(config.hooks ?? {}).some((h) => h.delivery === "queue") ? ["hook"] : []),
-    ...(edge && caller.signedIn && Object.keys(config.ops ?? {}).length ? ["op"] : []),
+    ...(edge && caller.signedIn && caller.kind !== "visitor" && Object.keys(config.ops ?? {}).length
+      ? ["op"]
+      : []),
   ];
   return json({
     ...((site.caller.signedIn || url.protocol === "https:") && actions.length
@@ -621,6 +631,7 @@ function actionAccess(site: Site, action: string, name: string): Response | null
     if (!config || (action === "hook" && own(site.config.hooks, name)?.delivery !== "queue"))
       return fail(404, "not-found", "No such recoverable action.");
     if (action === "op" && !site.caller.signedIn) return signIn(site, "Sign in to use this button.");
+    if (action === "op" && site.caller.kind === "visitor") return noMember();
     const need = config.level ?? "use";
     return can(site.caller.level, need) ? null : refuse(site, need);
   }
@@ -1264,6 +1275,85 @@ async function limited(
   );
 }
 
+/** Whether the route of a write limits each caller itself. A limit that the Site turned off counts as none. */
+function limitsItself(site: Site, method: string, path: string): boolean {
+  const limits = (config: { readonly rateLimit?: unknown } | undefined) =>
+    config !== undefined && config.rateLimit !== false;
+  if (path === NOTIFY_PATH) return limits(site.config.notify);
+  const route = path.replace(/^recovery\/(?=hook\/)/, "");
+  if (route.startsWith(HOOK_ROUTE)) return limits(own(site.config.hooks, route.slice(HOOK_ROUTE.length)));
+  if (path.startsWith("recovery/create/"))
+    return own(site.config.collections, path.slice("recovery/create/".length)) !== undefined;
+  const name = method === "POST" && path.startsWith("data/") ? path.slice("data/".length) : null;
+  return name !== null && Boolean(own(site.config.collections, name)?.createRateLimit);
+}
+
+const WRITE_ROUTES = ["state", "kv", "data", "uploads", "hook", "op", "notify"];
+const RECOVERY_CHECKS = ["init", "status", "prepare", "check"];
+const RECOVERY_WRITES = ["create", "edit", "upload", "cleanup", "hook", "op"];
+
+/** The minute bucket of a write, by its route. All unknown paths share one, so they cannot fill the rate windows. */
+function writeBucket(path: string): string {
+  const [head = "", step = ""] = path.replace(/^autosave\//, "").split("/");
+  // One write with recovery makes several calls, so each step has a bucket of its own.
+  if (head === "recovery" && [...RECOVERY_CHECKS, ...RECOVERY_WRITES].includes(step))
+    return `recovery:${step}`;
+  return WRITE_ROUTES.includes(head) ? head : "unknown";
+}
+
+/**
+ * `access/signed-in`: the limits of a write by a caller with no Member, around every route at once, so no route can
+ * miss them. Only a write that the Site accepted counts for the day, so refused calls take nothing from the others.
+ */
+async function limitSignedIn(
+  request: Request,
+  url: URL,
+  site: Site,
+  path: string,
+  backend: () => ActiveSiteBackend | null,
+  route: () => Promise<Response>,
+): Promise<Response> {
+  // A query reads, and a webhook takes no such caller or knows them by its secret only.
+  if (!MUTATING.has(request.method) || path.startsWith("query/") || path.startsWith(INBOUND_ROUTE))
+    return route();
+  // The route refuses these before it does anything.
+  if (site.paused || !sameSiteWrite(request, url)) return route();
+  const data = backend();
+  if (data === null) return noBackend();
+  if (!limitsItself(site, request.method, path)) {
+    const refused = await limited(
+      data,
+      `!signed-in:${writeBucket(path)}`,
+      visitorOf(request, site),
+      DEFAULT_PUBLIC_RATE_LIMIT,
+    );
+    if (refused !== null) return refused;
+  }
+  // These steps change no row. The write that follows them counts.
+  if (RECOVERY_CHECKS.some((step) => path === `recovery/${step}`)) return route();
+  if (await data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY)) {
+    const now = Date.now();
+    return json(
+      {
+        error: {
+          code: "rate-limited",
+          message:
+            "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
+        },
+      },
+      429,
+      { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) },
+    );
+  }
+  const answer = await route();
+  // The write is saved by now. An error here would make the visitor send it again.
+  if (answer.ok)
+    await data
+      .countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY)
+      .catch((error: unknown) => console.error(`v3 write of a visitor on ${site.cardId} not counted`, error));
+  return answer;
+}
+
 /** The rate-limit visitor of a request: its principal, else its address (an IPv6 /64 counts as one). */
 const visitorOf = (request: Request, site: Site) =>
   site.caller.principalId ?? `ip:${ipBucket(request.headers.get("cf-connecting-ip"))}`;
@@ -1286,6 +1376,7 @@ async function opButton(
   const refused = writeGuard(request, url, site);
   if (refused !== null) return refused;
   if (!site.caller.signedIn) return signIn(site, "Sign in to use this button.");
+  if (site.caller.kind === "visitor") return noMember();
   const need: Level = config.level ?? "use";
   if (!can(site.caller.level, need)) return refuse(site, need);
   const body = await readBody(request);
@@ -1387,6 +1478,7 @@ async function inbound(
   let by: string | null;
   if (config.auth === "wire") {
     if (!site.caller.signedIn) return fail(401, "sign-in", "This webhook needs a signed-in kitshn caller.");
+    if (site.caller.kind === "visitor") return noMember("webhook");
     if (!can(site.caller.level, "use")) return refuse(site, "use");
     by = site.caller.principalId;
   } else {
@@ -1551,12 +1643,30 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const { backend } = runtime;
   const url = new URL(request.url);
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
-  const { config } = site;
   if (path === "me")
     return request.method === "GET"
       ? me(site, url, !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
+  // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.
+  if (site.caller.kind !== "visitor") return routeFeature(request, url, site, path, runtime);
+  const work = limitSignedIn(request, url, site, path, backend, () =>
+    routeFeature(request, url, site, path, runtime),
+  );
+  // A client that goes away after its write must not escape the count.
+  runtime.waitUntil?.(work.catch(() => {}));
+  return work;
+}
+
+async function routeFeature(
+  request: Request,
+  url: URL,
+  site: Site,
+  path: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  const { backend } = runtime;
+  const { config } = site;
   if (path === "recovery/init" || path === "recovery/status")
     return recovery(request, url, site, runtime, path === "recovery/init", true);
   if (path === "recovery/prepare" || path === "recovery/check")

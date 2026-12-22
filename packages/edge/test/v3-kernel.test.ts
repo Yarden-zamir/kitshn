@@ -145,6 +145,7 @@ import worker, {
   TEST_IDENTITY_HEADER,
   TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
+  ownPages,
   testRelease,
   type FakeAccount,
   type FakeSites,
@@ -246,7 +247,7 @@ async function seed() {
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
     putWire(sql, wire("w-ci", { who: "ci" }));
     putWire(sql, wire("w-lab", { targetId: "lab", who: "bob", needsPasskey: true }));
-    return publishSeed(state.storage);
+    return publishSeed(state);
   });
   return name;
 }
@@ -4715,7 +4716,7 @@ describe("plugin ops", () => {
     expect(data.key).toEqual(served.keys[0]);
     const publicKey = async () => {
       const answer = await publishedPage(
-        (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+        ownPages((env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, stub(current).id),
         "app.example.com",
         Date.now,
       );
@@ -9659,7 +9660,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       writeDevices(sql, "ana", [device("ana-phone"), device("ana-gone")]);
       for (const who of ["bob", "stranger", "agent"]) writeDevices(sql, who, [device(`${who}-phone`)]);
     });
-    await runInDurableObject(stub(object), (_, state) => publishSeed(state.storage));
+    await runInDurableObject(stub(object), (_, state) => publishSeed(state));
     return object;
   }
   const mute = async (object: string, who: Who, kind: string, until: number | "forever" | null) => {
@@ -9771,6 +9772,76 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     // bob reaches neither the card nor the place, and the agent is no person.
     expect(await devicesOf(object, "bob")).toEqual(["bob-phone"]);
     expect(await devicesOf(object, "agent")).toEqual(["agent-phone"]);
+  });
+
+  it("pushes the Job of an agent to the person who joined its machine, once, and names only what they see", async () => {
+    const object = await seedPush();
+    const joined = (joinedBy: string | null) =>
+      inDb(object, (sql) =>
+        putCard(
+          sql,
+          withCapability(getCard(sql, "vps")!, "place", {
+            machine: { clientId: "vps.access", ...(joinedBy === null ? {} : { joinedBy }) },
+          }),
+        ),
+      );
+    await inDb(object, (sql) => {
+      writeDevices(sql, "ana", [device("ana-phone")]);
+      for (const [id, externalId] of [
+        ["m-vps", "vps"],
+        ["m-thread", "vps/t3:thread-1"],
+      ] as const)
+        putMember(sql, { id, kind: "leaf", verifier: "place", externalId, body: { name: id } });
+    });
+    /** The pushes of one Job of the card `worker` that asked for them and ended. */
+    const ended = async (caller: string, state: Job["state"], more: Partial<Job> = {}) => {
+      const jobId = crypto.randomUUID();
+      const job = { id: jobId, placeId: "vps", cardId: "worker", kind: "exec.run", caller, state } as const;
+      await runInDurableObject(stub(object), (instance, durable) => {
+        const rest = { progress: null, summary: "make", createdAt: Date.now(), notify: true };
+        putJob(durable.storage.sql, { ...job, ...rest, ...more });
+        const event = { type: "job.updated", jobId, state, cardId: "worker", progress: null } as const;
+        instance.publish([{ event: { ...event, kind: "exec.run" }, to: "all" }]);
+        return instance.backgroundDone();
+      });
+      return takePushes(object);
+    };
+
+    // Nobody recorded joined the machine, and a repository has no person behind it.
+    await joined(null);
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
+    expect(await ended("repo:example/app", "succeeded")).toEqual([]);
+    await joined("ana");
+    expect(await ended("m-thread", "succeeded")).toEqual(["ana-phone make on worker ended"]);
+    expect(await ended("m-vps", "lost")).toEqual(["ana-phone make on worker lost"]);
+    // A person hears of their own Job on their own devices.
+    expect(await ended("bob", "succeeded")).toEqual(["bob-phone make on worker ended"]);
+    // A failure already reaches everybody who sees the card or the machine, so ana hears of it once.
+    const seen = ["ana-phone exec.run of worker failed", "stranger-phone exec.run failed"];
+    expect(await ended("m-thread", "failed")).toEqual(seen);
+
+    // bob joined the machine and sees neither the card nor the machine: he learns only that a Job ended.
+    await joined("bob");
+    expect(await ended("m-thread", "succeeded")).toEqual(["bob-phone exec.run ended"]);
+    expect(await ended("m-thread", "failed")).toEqual([
+      "ana-phone exec.run of worker failed",
+      "bob-phone exec.run failed",
+      "stranger-phone exec.run failed",
+    ]);
+    // Without --notify, the failure of an agent stays with those who see it.
+    expect(await ended("m-thread", "failed", { notify: false })).toEqual(seen);
+    expect(await ended("m-thread", "lost", { notify: false, progress: { notify: "on-fail" } })).toEqual([
+      "bob-phone exec.run lost",
+    ]);
+    await mute(object, "bob", "job", "forever");
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
+    await mute(object, "bob", "job", null);
+    // Only a person counts, and only while they are a Member. The device rows stay behind.
+    await joined("agent");
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
+    await joined("bob");
+    await inDb(object, (sql) => sql.exec("DELETE FROM members WHERE id = 'bob'"));
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
   });
 
   it("pushes a machine that stays offline for the grace time, once per episode", async () => {

@@ -8,6 +8,7 @@ const USED: Readonly<Record<UsageMetric, number>> = {
   sqlRowsWritten: 84_120,
   doGbSeconds: 3_410,
   r2Bytes: 9_790_000_000,
+  accessSeats: 9,
 };
 
 export function demoUsage(now: number): UsageSummary {

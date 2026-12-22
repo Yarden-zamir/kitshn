@@ -18,6 +18,7 @@ import {
   isActive,
   isGuest,
   isRestrictedVerifier,
+  KERNEL_SETS,
   KITSHN_ROOM_ID,
   leavesOf,
   line,
@@ -28,6 +29,9 @@ import {
   receivesWire,
   roomTarget,
   showValue,
+  signedInGrantProblem,
+  signedInWireProblem,
+  SIGNED_IN_LINE,
   targetKey,
   workloadIngress,
   addressNoteText,
@@ -81,6 +85,8 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
   if (share.endsAt !== null && (share.endsAt <= now || !Number.isFinite(new Date(share.endsAt).getTime())))
     return "The share needs an end in the future.";
   if (share.asks !== null && !graph.members.has(share.asks)) return `No Member ${share.asks} to ask.`;
+  const approver = signedInGrantProblem({ ...shareGrant(share), who: null });
+  if (approver !== null) return approver;
   const seen = new Set<string>();
   for (const who of share.who) {
     const problem = recipientProblem(graph, who, share.asks);
@@ -88,6 +94,10 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
     const member = "memberId" in who ? graph.members.get(who.memberId) : undefined;
     if (member?.kind === "leaf" && isRestrictedVerifier(member.verifier))
       return `${member.id} takes no new Wire.`;
+    if (member !== undefined) {
+      const signedIn = signedInWireProblem(graph, { ...shareGrant(share), who: member.id });
+      if (signedIn !== null) return signedIn;
+    }
     const key = "memberId" in who ? who.memberId : normalAddress(who.create.externalId);
     if (seen.has(key)) return `${key} is in this share twice.`;
     seen.add(key);
@@ -164,6 +174,10 @@ export function shareEffects(graph: Graph, share: Share) {
       lines.push(line.change(`Check the address: ${addressNoteText(view.address!, note)}`));
     const id = holderOf(graph, share.who[index]!);
     if (id === null) continue;
+    if (id === KERNEL_SETS.signedIn.id) {
+      lines.push(SIGNED_IN_LINE);
+      continue;
+    }
     const leaves = leavesOf(graph, id);
     if (leaves.has(EVERYONE_MEMBER_ID) && receivesWire(shareGrant(share), "everyone"))
       lines.push(line.open(`${label} includes Everyone. Anyone on the internet receives this access.`));

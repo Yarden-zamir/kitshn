@@ -25,6 +25,7 @@ import {
   type WireId,
   type Card,
   type JsonObject,
+  signedInWireProblem,
 } from "@kitshn/core/client";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
@@ -329,7 +330,9 @@ export function wireSetInput(
  */
 export function localRefusal(snapshot: RoomsSnapshot, call: Call, now: number): string | null {
   try {
-    return k105Refusal(snapshot, call, now);
+    const signedIn =
+      call.name === "wire.set" ? signedInWireProblem(buildGraph(snapshot.graph), call.input) : null;
+    return signedIn ?? k105Refusal(snapshot, call, now);
   } catch (error) {
     if (error instanceof GraphError)
       return `This change breaks the map: ${error.issues.map((each) => each.issue).join(", ")}.`;

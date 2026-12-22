@@ -4,14 +4,20 @@
 
 /** A metric with a free-plan limit. */
 export type UsageMetric =
-  "workerRequests" | "doRequests" | "sqlRowsRead" | "sqlRowsWritten" | "doGbSeconds" | "r2Bytes";
+  | "workerRequests"
+  | "doRequests"
+  | "sqlRowsRead"
+  | "sqlRowsWritten"
+  | "doGbSeconds"
+  | "r2Bytes"
+  | "accessSeats";
 
 export interface UsageQuota {
   readonly key: UsageMetric;
   readonly label: string;
   readonly limit: number;
-  readonly unit: "requests" | "rows" | "GB-s" | "bytes";
-  /** A daily quota resets at 00:00 UTC; R2 storage is a level that never resets. */
+  readonly unit: "requests" | "rows" | "GB-s" | "bytes" | "seats";
+  /** A daily quota resets at 00:00 UTC; R2 storage and the sign-in seats are levels that never reset. */
   readonly daily: boolean;
 }
 
@@ -23,6 +29,8 @@ export const USAGE_QUOTAS: readonly UsageQuota[] = [
   { key: "sqlRowsWritten", label: "SQL rows written", limit: 100_000, unit: "rows", daily: true },
   { key: "doGbSeconds", label: "Durable Object duration", limit: 13_000, unit: "GB-s", daily: true },
   { key: "r2Bytes", label: "R2 storage", limit: 10_000_000_000, unit: "bytes", daily: false },
+  // Zero Trust Free (K-111): each person who ever signed in through Access holds one until somebody frees it.
+  { key: "accessSeats", label: "Sign-in seats", limit: 50, unit: "seats", daily: false },
 ];
 
 export const quotaOf = (metric: UsageMetric): UsageQuota =>
@@ -162,6 +170,8 @@ export interface UsageSummary {
     readonly zones: AnalyticsStatus;
   };
   readonly quotas: readonly UsageQuotaView[];
+  /** Only while a Site lets anyone sign in (`access/signed-in`): whether it takes new people, and why not. */
+  readonly signIn?: { readonly open: boolean; readonly reason: string | null };
   /** Absent until a daily run measured it; an older Worker never sends it. */
   readonly storage?: StorageParts;
   readonly anomalies: readonly UsageAnomaly[];

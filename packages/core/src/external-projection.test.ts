@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { siteLogins } from "./active-site.ts";
+import { buildGraph } from "./build.ts";
 import { CONTENT_MFA_MS as day, externalProjection } from "./compile.ts";
 import { C, M, W, card, onCard, onRoom, set, wire, world } from "./testkit.ts";
 import type { PolicyWire } from "./wire-policy.ts";
@@ -9,10 +11,11 @@ const site = card(id, "work", {
   placeId: "box",
   capabilities: {
     workload: { version: 1, config: { driver: "site" }, grantedBy: null },
-    data: { version: 1, config: {}, grantedBy: null },
+    data: { version: 1, config: { state: true }, grantedBy: null },
   },
 });
-const input = world([], { cards: [site], members: [set("mixed", "everyone", "alice", "ci")] });
+const members = [set("mixed", "everyone", "alice", "ci"), set("all:signed-in")];
+const input = world([], { cards: [site], members });
 const project = (wires: PolicyWire[], age = ACCESS_WINDOW_MS) => externalProjection({ ...input, wires }, age);
 const verify = (maxAgeMs: number | null, method = "access-passkey") =>
   ({ kind: "verification", methods: [method], maxAgeMs }) as const;
@@ -100,5 +103,57 @@ describe("external Wire projection", () => {
     expect(p.daemon(id, 0, "lockdown").activeSite?.everyoneLevel).toBeNull();
     expect(p.doors(id, 0, "lockdown")).toMatchObject({ openToAll: false, people: [] });
     expect(p.access(id, 0, "lockdown").bypass).toBe(false);
+  });
+  it("admits any login to a Site on Cloudflare only while a Wire to Anyone who signs in is active", () => {
+    const site = (more: Record<string, unknown> = {}) =>
+      card(id, "work", {
+        capabilities: {
+          workload: { version: 1, config: { driver: "site" }, grantedBy: null },
+          data: { version: 1, config: { state: true }, grantedBy: null },
+        },
+        ...more,
+      });
+    const at = (
+      wires: PolicyWire[],
+      mode: "off" | "pause" | "lockdown" = "off",
+      target = site({ placeId: null }),
+      now = 0,
+    ) => {
+      const p = externalProjection(
+        { ...input, cards: input.cards.map((c) => (c.id === id ? target : c)), wires },
+        day,
+      );
+      const graph = world(wires as never, {
+        cards: [target],
+        members,
+      });
+      const direct = siteLogins(buildGraph(graph), id, p.access(id, now, mode), now);
+      const projected = p.siteLogins(id, now, mode);
+      // The Worker and the reconciler read either one, so they must never disagree.
+      expect(projected.plain?.anyLogin).toBe(direct.plain?.anyLogin);
+      expect(projected.passkey?.anyLogin).toBeUndefined();
+      expect(direct.passkey?.anyLogin).toBeUndefined();
+      return {
+        site: projected.plain?.anyLogin === true,
+        host: p.access(id, now, mode).anyLogin === true,
+      };
+    };
+    const view = wire("read", onCard(id), "everyone");
+    const anyone = wire("any", onCard(id), "all:signed-in", { level: "use" });
+    const owner = wire("write", onCard(id), "alice", { level: "control", needsPasskey: true });
+    const none = { site: false, host: false };
+    expect(at([view, owner, anyone]).site).toBe(true);
+    expect(at([view, anyone], "pause").site).toBe(true);
+    expect(at([view, anyone], "lockdown")).toEqual(none);
+    expect(at([view, owner])).toEqual(none);
+    // On a private Site the application of the host itself admits them.
+    expect(at([anyone]).host).toBe(true);
+    // A Wire that no op would accept admits nobody, whatever wrote it.
+    expect(at([anyone], "off", site({ placeId: "box" }))).toEqual(none);
+    expect(at([wire("c", onCard(id), "all:signed-in", { level: "control" })])).toEqual(none);
+    expect(at([wire("p", onCard(id), "all:signed-in", { needsPasskey: true })])).toEqual(none);
+    const ending = [wire("end", onCard(id), "all:signed-in", { level: "use", endsAt: day })];
+    expect(at(ending).host).toBe(true);
+    expect(at(ending, "off", site({ placeId: null }), day)).toEqual(none);
   });
 });

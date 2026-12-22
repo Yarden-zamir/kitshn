@@ -54,6 +54,7 @@ const testLevels = new Map<string, Level | null>([
   ["anonymous", "view"],
   ["view", "view"],
   ["use", "use"],
+  ["visitor", "use"],
   ["owner", "control"],
   ["expired", null],
   ["paused", "use"],
@@ -65,21 +66,22 @@ function testVisit({ cardId, config, identity = "use" }: ActiveTryOptions): Acti
   const level = testLevels.get(identity);
   if (level === undefined)
     throw new CliError(`KITSHN_TRY_AS takes one of ${[...testLevels.keys()].join(", ")}.`);
+  const visitor = identity === "visitor";
   const member = `local-${identity}` as MemberId;
   return {
     kind: "site",
     cardId: cardId as CardId,
     config,
     paused: identity === "paused",
-    everyoneUses: false,
+    everyoneUses: visitor,
     everyoneLevel: anonymous || identity === "paused" ? "view" : null,
     logins: { plain: false, passkey: false },
     caller: {
       signedIn: !anonymous,
       principalId: anonymous ? null : member,
       leafId: anonymous ? EVERYONE_MEMBER_ID : member,
-      name: anonymous ? null : member,
-      kind: anonymous ? "everyone" : "person",
+      name: anonymous || visitor ? null : member,
+      kind: anonymous ? "everyone" : visitor ? "visitor" : "person",
       sets: [],
       level,
       passkey: false,

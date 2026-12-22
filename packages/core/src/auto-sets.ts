@@ -32,6 +32,11 @@ export const KERNEL_SETS = {
   people: autoSet("all:people", "People", "kernel", "people"),
   machines: autoSet("all:machines", "Machines", "kernel", "machines"),
   repos: autoSet("all:repos", "Repos", "kernel", "repos"),
+  /**
+   * Always empty, so a Wire to it gives nothing by the ordinary rule. Only a Site on Cloudflare reads such a Wire, for
+   * a login that Access proved (`signedInLevel`).
+   */
+  signedIn: autoSet("all:signed-in", "Anyone who signs in", "kernel", "signed-in"),
 } as const;
 
 /** The `place` plugin keeps these from what each daemon reports when it connects (`placeSetsOf`). */

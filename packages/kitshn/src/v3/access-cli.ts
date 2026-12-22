@@ -133,7 +133,7 @@ function audience(view: Audience, line: (s: string) => void) {
   const site = view.site;
   if (!site) return;
   line(
-    `  Site · ${site.public ? "public" : "restricted"} · plain login ${site.plainLogin.join(", ") || "none"} · passkey login ${site.passkeyLogin.join(", ") || "none"}`,
+    `  Site · ${site.public ? "public" : "restricted"} · plain login ${site.anyLogin ? "anyone who signs in" : site.plainLogin.join(", ") || "none"} · passkey login ${site.passkeyLogin.join(", ") || "none"}`,
   );
   for (const c of site.collections)
     line(

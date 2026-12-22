@@ -396,7 +396,7 @@ export function decodeUsage(raw: string | null): UsageState | null {
 
 /**
  * A new UTC day: yesterday's totals join the history and every counter, daily tier and sample starts again. R2 storage
- * is a level, not a daily count, so its tier and its last account figure stay: it does not notify the same tier again
+ * and the seats are levels, not daily counts, so their tiers and last account figures stay: it does not notify the same tier again
  * after midnight, also when the first poll of the day fails and only the smaller backup figure would remain.
  */
 export function rollDay(state: UsageState, now: number, r2Bytes: number | null = null): UsageState {
@@ -404,14 +404,15 @@ export function rollDay(state: UsageState, now: number, r2Bytes: number | null =
   if (day === state.day) return state;
   const yesterday = plainTotals(totalsOf(state, null, r2Bytes));
   const measured = Object.keys(yesterday).length > 0;
-  const levels = Object.fromEntries(
-    Object.entries(state.tiers).filter(([metric]) => !quotaOf(metric as UsageMetric).daily),
-  );
+  const levelsOf = <T>(of: Readonly<Record<string, T>>) =>
+    Object.fromEntries(Object.entries(of).filter(([metric]) => !quotaOf(metric as UsageMetric).daily));
+  const levels = levelsOf(state.tiers);
+  const held: UsageTotals = levelsOf(state.cloud ?? {});
   return {
     ...emptyUsage(now, state.analytics.status),
     analytics: state.analytics,
     flushedAt: state.flushedAt,
-    cloud: state.cloud?.r2Bytes === undefined ? null : { r2Bytes: state.cloud.r2Bytes },
+    cloud: Object.keys(held).length === 0 ? null : held,
     tiers: levels,
     history: [
       ...state.history,
@@ -507,6 +508,7 @@ export function totalsOf(
   pick("sqlRowsWritten", local[2]);
   pick("doGbSeconds", null);
   pick("r2Bytes", r2Bytes);
+  pick("accessSeats", null);
   return Object.assign(totals, { sources }) as UsageTotals & { readonly sources: typeof sources };
 }
 
@@ -955,7 +957,7 @@ export function alertMessage(
       id: `${tag}:${alert.tier}`,
       tag,
       title:
-        alert.tier === 100 && !daily
+        alert.tier === 100 && alert.metric === "r2Bytes"
           ? `${label} passed the free ${amount(alert.metric, alert.limit)}`
           : alert.tier === 100
             ? `${label}: free plan limit reached`
@@ -976,9 +978,9 @@ export function alertMessage(
   };
 }
 
-/** A daily quota at 90% or more goes with high urgency: at 100% kitshn stops. More storage only costs money. */
+/** A quota at 90% or more goes with high urgency: at 100% kitshn or its logins stop. More storage only costs money. */
 export const alertUrgency = (alert: UsageAlert): "normal" | "high" =>
-  alert.kind === "quota" && alert.tier >= 90 && quotaOf(alert.metric).daily ? "high" : "normal";
+  alert.kind === "quota" && alert.tier >= 90 && alert.metric !== "r2Bytes" ? "high" : "normal";
 
 /** The counters without the cards that the map does not hold: a card id of an op input is the caller's word. */
 export function onlyCards(pending: PendingUsage, holds: (cardId: string) => boolean): PendingUsage {

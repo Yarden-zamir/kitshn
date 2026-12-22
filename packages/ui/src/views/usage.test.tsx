@@ -36,6 +36,14 @@ function usageWith(
 const quotaItem = (name: string) => screen.getByRole("meter", { name }).closest("li")!;
 
 describe("UsageSection", () => {
+  it("shows the sign-in seats only while kitshn counts them", () => {
+    const props = { graph, nav: {} };
+    const { rerender } = render(<UsageSection usage={usageWith({ accessSeats: null })} {...props} />);
+    expect(screen.queryByRole("meter", { name: "Sign-in seats" })).toBeNull();
+    rerender(<UsageSection usage={usageWith({ accessSeats: 9 })} {...props} />);
+    expect(quotaItem("Sign-in seats").textContent).toContain("9");
+  });
+
   it("draws a bar per quota: plain under 80%, yellow from 80%, coral from 90% and at 100%", () => {
     render(
       <UsageSection

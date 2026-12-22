@@ -870,6 +870,48 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
   });
 }
 
+/** `:account` lets Cloudflare fill in the account of the person who opens it. */
+const SEATS: Fix = {
+  kind: "link",
+  label: "Open the users",
+  href: "https://one.dash.cloudflare.com/?to=/:account/team-resources/users",
+};
+
+/** A full account lets nobody new sign in, the people of this kitshn included. */
+const seatsIssue = (quota: UsageQuotaView, used: number): Issue =>
+  issue({
+    id: `usage:${quota.key}`,
+    kind: "usage_quota",
+    when: quota.tier === 100 ? "now" : "later",
+    icon: "person",
+    name: quota.label,
+    text:
+      quota.tier === 100
+        ? "Every free sign-in seat of the Cloudflare account is in use, so nobody new can sign in."
+        : `${used} of ${quota.limit} free sign-in seats are in use. At ${quota.limit} nobody new can sign in.`,
+    facts: [],
+    cardId: null,
+    fix: SEATS,
+  });
+
+/** `access/signed-in`: the Sites that let anyone sign in take no new people now. */
+const signInIssues = (input: HealthInput): Issue[] =>
+  input.usage?.signIn?.open === false
+    ? [
+        issue({
+          id: "sign-in:closed",
+          kind: "usage_quota",
+          when: "now",
+          icon: "person",
+          name: "Sites for anyone who signs in",
+          text: `New people cannot sign in now. ${input.usage.signIn.reason ?? ""}`.trim(),
+          facts: [],
+          cardId: null,
+          fix: SEATS,
+        }),
+      ]
+    : [];
+
 /** The quotas at 90% or more, and the anomalies that the Worker flagged. 80% shows on its bar only. */
 function usageIssues(input: HealthInput): Issue[] {
   const { usage, graph, now } = input;
@@ -878,7 +920,8 @@ function usageIssues(input: HealthInput): Issue[] {
   const resets = `It starts again in ${span((Math.floor(now / DAY) + 1) * DAY - now)}.`;
   const quotas = usage.quotas.flatMap((quota): Issue[] => {
     if (quota.used === null || quota.tier < 90) return [];
-    if (!quota.daily) return [storageIssue(input, quota, quota.used)];
+    if (quota.key === "r2Bytes") return [storageIssue(input, quota, quota.used)];
+    if (quota.key === "accessSeats") return [seatsIssue(quota, quota.used)];
     const spent = quota.tier === 100;
     const culprit = topCulprit(usage.cards, [], quota.key)?.id as CardId | undefined;
     return [
@@ -916,7 +959,7 @@ function usageIssues(input: HealthInput): Issue[] {
       fix: cardId === null ? PLAN : { kind: "card", cardId },
     });
   });
-  return [...quotas, ...anomalies];
+  return [...signInIssues(input), ...quotas, ...anomalies];
 }
 
 /** Every issue, "Fix now" first. */

@@ -1,6 +1,7 @@
 // Fakes for the reconciler tests: a graph builder, an in-memory `cf_objects` store and a recording Cloudflare client.
 import {
   EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
   buildGraph,
   type Card,
   type CardId,
@@ -122,6 +123,7 @@ export function world(
         verifier: "place",
         externalId: "mac/compose:web",
       },
+      { ...KERNEL_SETS.signedIn, kind: "set", memberIds: [] },
     ],
   });
 }
@@ -142,7 +144,10 @@ export const plan = (
   now = T0,
   pauseMode: PauseMode = "off",
   more: Partial<
-    Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost" | "hookTokenIds">
+    Pick<
+      PlanInput,
+      "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost" | "hookTokenIds" | "signedInOpen"
+    >
   > = {},
 ) =>
   planDesired({
