@@ -261,7 +261,6 @@ function bundle(dir: string, contents: string, revision = sha, daemonRevision = 
 
 test("the combined revision gets the same offline checks and only publication can write", () => {
   expect(edge.on.pull_request).toBeNull();
-  expect(edge.on.merge_group).toMatchObject({ types: ["checks_requested"] });
   expect(Object.keys(workflow("recipe-compat").on).sort()).toEqual(["schedule", "workflow_dispatch"]);
   expect(edge.permissions.contents).toBe("read");
   for (const [name, job] of Object.entries(edge.jobs)) {
@@ -783,7 +782,7 @@ test("publication rejects other refs, a different revision and corrupt artifacts
         { GITHUB_REF: "refs/tags/trunk" },
         { GITHUB_SHA: other },
         { PR: "0" },
-        { GITHUB_EVENT_NAME: "merge_group" },
+        { GITHUB_EVENT_NAME: "pull_request" },
         { PR: "1", GITHUB_EVENT_NAME: "push" },
       ])
         expect(run(env).status).not.toBe(0);

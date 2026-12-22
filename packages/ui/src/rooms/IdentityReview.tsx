@@ -4,7 +4,7 @@ import { canonicalJson } from "@kitshn/core/client";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
-import { useHold } from "../lib/reload.ts";
+import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
 type Stage =
   | { kind: "editing" }
@@ -21,11 +21,13 @@ export function useIdentityReview(
 ) {
   const runtime = useContext(MapSharing);
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
-  useHold(stage.kind !== "editing");
   const lock = useRef(false);
   const busy = stage.kind === "saving" || stage.kind === "checking" || stage.kind === "checking receipt";
   const active = stage.kind !== "editing";
   const uncertain = stage.kind === "pending" || stage.kind === "checking receipt";
+  // The browser keeps a change that was sent, and the Inbox continues it, so another view loses nothing.
+  useHold(active, ASK_HOLD_MS);
+  useHold(active && !uncertain);
   const back = () => {
     if (!busy && !uncertain) setStage({ kind: "editing" });
   };

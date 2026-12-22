@@ -24,7 +24,7 @@ import {
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
-import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
+import { bundleWorker, insideRepo, moduleThatFits, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "@kitshn/core/media";
 import { showSkill, skillText } from "../skill.ts";
@@ -1158,7 +1158,7 @@ async function deployApp(
         } finally {
           rmSync(work, { recursive: true, force: true });
         }
-      } else moduleCode = readRepoFile(dir, cfApp.main);
+      } else moduleCode = moduleThatFits(readRepoFile(dir, cfApp.main));
 
       if ((cfApp.kv?.length ?? 0) > 0) {
         const storage = (await callData(client, "cf-app.storage", {

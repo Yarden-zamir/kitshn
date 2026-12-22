@@ -745,7 +745,7 @@ describe("migrateV3", () => {
     "runs the additions once on a store with the stamp %s",
     (stamp) =>
       withDb((sql, storage) => {
-        const indexes = ["site_card", "asks_page", "cf_access_host"];
+        const indexes = ["site_card", "asks_page", "cf_access_host", "cf_retry"];
         for (const index of indexes) sql.exec("DROP INDEX " + index);
         sql.exec("CREATE INDEX caller_releases ON site_releases(caller,revision DESC)");
         sql.exec("DELETE FROM meta WHERE key='v3_additions'");

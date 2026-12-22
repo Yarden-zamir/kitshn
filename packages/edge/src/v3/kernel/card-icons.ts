@@ -1,5 +1,5 @@
-import { RECEIPT_TTL, type CardId, type OpInput } from "@kitshn/core";
-import { ICON_LIMIT, iconType } from "kitshn/icon";
+import { CARD_ICON_MAX_BYTES, RECEIPT_TTL, type CardId, type OpInput } from "@kitshn/core";
+import { iconType } from "kitshn/icon";
 import type { StoredBlob } from "../db/store.ts";
 
 type Upload = OpInput<"card.stage_icon">;
@@ -58,14 +58,14 @@ function webpImage(binary: string, view: DataView, start: number, end: number): 
 
 /** Check the container and its signature. The browser decodes the pixels. */
 export function iconBytes({ contentType, base64 }: Upload): ArrayBuffer | null {
-  if (base64.length > 4 * Math.ceil(ICON_LIMIT / 3)) return null;
+  if (base64.length > 4 * Math.ceil(CARD_ICON_MAX_BYTES / 3)) return null;
   let binary: string;
   try {
     binary = atob(base64);
   } catch {
     return null;
   }
-  if (binary.length > ICON_LIMIT || btoa(binary) !== base64) return null;
+  if (binary.length > CARD_ICON_MAX_BYTES || btoa(binary) !== base64) return null;
   const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
   if (iconType(bytes) !== contentType) return null;
   const view = new DataView(bytes.buffer);

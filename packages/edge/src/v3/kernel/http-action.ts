@@ -1,7 +1,7 @@
 // The `http` Actions of a card (`kind: "http"`): the Worker calls an outside HTTPS URL itself, so the Action needs no
 // machine and fits any card. Headers and body may hold `{secret:KEY}` and `{value:KEY}` of the card, which kitshn reads
 // at each run as the Member who runs it (the caller, or `grantedBy` for a scheduled or webhook run) and never logs:
-// every error text loses the values of those keys first. kitshn follows no redirect and reads at most 64 KiB of the answer.
+// every error text loses the values of those keys first. kitshn follows no redirect and reads at most 64 KB of the answer.
 import {
   cardTarget,
   expandSecretVariants,
@@ -179,7 +179,7 @@ export async function runHttpCheck(
   if ("problem" in segments) return fail(segments.problem, status);
   const bytes =
     response.body === null ? new Uint8Array() : await readCapped(response.body, HTTP_ACTION_BODY_MAX_BYTES);
-  if (bytes === null) return fail(`HTTP ${status}, but the answer is larger than 64 KiB.`, status);
+  if (bytes === null) return fail(`HTTP ${status}, but the answer is larger than 64 KB.`, status);
   let json: unknown;
   try {
     json = JSON.parse(new TextDecoder().decode(bytes));

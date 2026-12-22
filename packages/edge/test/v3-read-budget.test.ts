@@ -780,9 +780,10 @@ class AlarmInstallation extends Installation {
   }
 }
 
+type WakeOptions = { backup?: boolean; analytics?: boolean; reconcile?: boolean };
 function alarmTest(
   run: (fixture: {
-    wake: (backup?: boolean, analytics?: boolean) => Promise<AlarmInstallation>;
+    wake: (settings?: WakeOptions) => Promise<AlarmInstallation>;
     sql: SqlStorage;
     armed: () => number | null;
     set: ReturnType<typeof vi.fn<(at: number) => Promise<void>>>;
@@ -832,8 +833,9 @@ function alarmTest(
     const wait = vi.spyOn(state, "waitUntil").mockImplementation((task) => {
       tasks.push(task);
     });
-    const wake = async (backup = false, analytics = false) => {
+    const wake = async ({ backup = false, analytics = false, reconcile = false }: WakeOptions = {}) => {
       const app = new AlarmInstallation(state, env);
+      app.offlineZones = !reconcile;
       app.backup = backup;
       if (analytics) {
         app.analytics = { accountId: "test", token: "test", zoneIds: [] };
@@ -869,9 +871,9 @@ it("replans when backup availability changes with the same bindings and release"
       sql.exec("SELECT 1 FROM action_schedules WHERE action_name='backup'").toArray().length;
     await wake();
     expect(backups()).toBe(0);
-    await wake(true);
+    await wake({ backup: true });
     expect(backups()).toBe(1);
-    await wake(false);
+    await wake();
     expect(backups()).toBe(0);
   }));
 
@@ -880,6 +882,29 @@ it("keeps alarm settings local to the object", () =>
     await wake();
     expect(store.getMeta(sql, "alarm_settings")).not.toBeNull();
     expect(store.stateRows(sql).meta.some((row) => row.key === "alarm_settings")).toBe(false);
+  }));
+
+it("restores the earliest token and object retries after a deploy loses the alarm", () =>
+  alarmTest(async ({ wake, sql, armed, advance }) => {
+    const restart = () => wake({ reconcile: true });
+    await restart();
+    const token = Date.now() + 12 * 60_000;
+    const object = Date.now() + 5 * 60_000;
+    store.putMeta(
+      sql,
+      store.TOKEN_WAITS_KEY,
+      JSON.stringify({
+        "session-relay-token": { attempts: 5, retryAt: token + 60_000 },
+        "site-hook-token:app": { attempts: 5, retryAt: token },
+      }),
+    );
+    advance(0);
+    await restart();
+    expect.soft(armed()).toBe(token);
+    sql.exec("INSERT INTO cf_objects(kind,key,retry_at) VALUES('dns','retry.example.com',?)", object);
+    advance(0);
+    await restart();
+    expect(armed()).toBe(object);
   }));
 
 it("repairs a failed offline notification alarm on the next wake", () =>
@@ -924,7 +949,7 @@ it("arms stale upload cleanup as soon as a drop reserves a slot", () =>
 
 it("schedules the active tick during the first mutation of a cold object", () =>
   alarmTest(async ({ wake, armed }) => {
-    const app = await wake(false, true);
+    const app = await wake({ analytics: true });
     const result = await app.fetch(
       new Request("https://kit.example.com/op/room.create", {
         method: "POST",
@@ -938,10 +963,10 @@ it("schedules the active tick during the first mutation of a cold object", () =>
 
 it("polls analytics when an active tick wakes a hibernated object", () =>
   alarmTest(async ({ wake, advance, sql }) => {
-    const app = await wake(false, true);
+    const app = await wake({ analytics: true });
     await app.usageTickNow(Date.now(), true);
     advance(USAGE_TICK_MS);
-    const cold = await wake(false, true);
+    const cold = await wake({ analytics: true });
     const poll = vi.spyOn(cold, "analyticsFetch");
     await cold.alarm();
     expect(poll).toHaveBeenCalled();
@@ -1624,6 +1649,7 @@ it("uses partial indexes for service recovery, placements, active History and As
       ).join(" "),
     ).toContain("site_visible");
     const queries = {
+      cf_retry: "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
       asks_release:
         "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,

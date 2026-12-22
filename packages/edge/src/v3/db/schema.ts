@@ -929,6 +929,7 @@ export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${do
 export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
 
 const BUDGET_INDEXES = [
+  "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
   `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
   "jobs_card_created ON jobs(card_id,created_at DESC)",

@@ -131,9 +131,9 @@ export interface MatrixDiffProps {
   readonly now: number;
   /** The small form of the drag bar and of a pending move: no empty tier, no Wire of the top Room. */
   readonly mini?: boolean;
-  /** Shows `＋ take` on each lost chip of a Wire (New Room). */
+  /** Shows `+ take` on each lost chip of a Wire (New Room). */
   readonly onTake?: ((chip: DiffChip) => void) | undefined;
-  /** The last cell of each tier row, such as the inert `＋` of the editable matrix that the diff stands in for. */
+  /** The last cell of each tier row, such as the inert `+` of the editable matrix that the diff stands in for. */
   readonly tierEnd?: ((level: Level) => ReactNode) | undefined;
   /**
    * The viewer reads only a part of the map (`snapshot.admin` is false). The diff then misses the Wires of other
@@ -225,7 +225,7 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
                 )}
                 {onTake && chip.tone === "lose" && (
                   <button type="button" className="chip-take" onClick={() => onTake(chip)}>
-                    ＋ take
+                    <Icon name="plus" /> take
                     <span className="sr-only"> {chip.member.name} to the new Room</span>
                   </button>
                 )}

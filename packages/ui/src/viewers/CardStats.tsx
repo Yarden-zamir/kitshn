@@ -1,7 +1,7 @@
 // The CPU and memory of a Compose app over 1h, 6h or 24h, its deploys, its health and the shared cap of its previews
 // (`compose.stats`). It reads on open, on a window change and on Refresh only: no polling. When reading would ask for
 // an approval or a passkey, it reads only on Load metrics, so opening the card never files an Ask.
-import type { CardHealth, CardId, StatsWindow } from "@kitshn/core/client";
+import { type CardHealth, type CardId, type StatsWindow, memoryText } from "@kitshn/core/client";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -12,7 +12,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { HEALTH_BADGES } from "../rooms/health.ts";
 import { Sparkline } from "./Sparkline.tsx";
 import { StatsPrompt } from "./StatsPrompt.tsx";
-import { WINDOW_OPTIONS, bytesText, cpusText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
+import { WINDOW_OPTIONS, cpusText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
 import "./stats.css";
 
 export interface CardStatsProps {
@@ -81,7 +81,7 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
                     All previews of <span className="mono">{limits.group}</span> share{" "}
                     {[
                       limits.cpus === null ? null : cpusText(limits.cpus),
-                      limits.memoryBytes === null ? null : bytesText(limits.memoryBytes),
+                      limits.memoryBytes === null ? null : memoryText(limits.memoryBytes),
                     ]
                       .filter((part) => part !== null)
                       .join(" and ")}{" "}
@@ -105,7 +105,7 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
                     {oomAtCap && limits?.memoryBytes != null && (
                       <>
                         {" "}
-                        It hit the shared memory cap of the previews ({bytesText(limits.memoryBytes)}): raise{" "}
+                        It hit the shared memory cap of the previews ({memoryText(limits.memoryBytes)}): raise{" "}
                         <span className="mono">previews.limits.memory</span>, or close older previews.
                       </>
                     )}
@@ -134,8 +134,8 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
                 to={to}
                 max={memCap ?? 0}
                 tone="violet"
-                format={bytesText}
-                cap={memCap === null ? null : { value: memCap, label: `Cap ${bytesText(memCap)}` }}
+                format={memoryText}
+                cap={memCap === null ? null : { value: memCap, label: `Cap ${memoryText(memCap)}` }}
                 markers={markers}
               />
               {data.containers.length > 0 && (

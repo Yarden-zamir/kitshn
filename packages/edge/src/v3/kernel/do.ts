@@ -2,10 +2,11 @@ import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
+import { CloudflareError } from "../plugins/cloudflare.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
-import { CALLS_PER_RUN } from "../reconcile/engine.ts";
+import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
 import { operations, operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
 import {
   currentProjection,
@@ -485,6 +486,16 @@ const hookClientKey = (cardId: string) => `site-hook-client:${cardId}`;
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
+/**
+ * Per service token (its name in `secrets`) that Cloudflare failed to make: how often, and when to try again. One
+ * `meta` row (`TOKEN_WAITS_KEY`), so it survives a restart.
+ */
+const TokenWaits = Schema.Record(
+  Schema.String,
+  Schema.Struct({ attempts: Schema.Number, retryAt: Schema.Number }),
+);
+type TokenWaits = typeof TokenWaits.Type;
+const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWaits));
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -723,6 +734,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private backupsOnce: Backups | null | undefined;
   private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
   private secretsKeyOnce: Promise<CryptoKey> | undefined;
+  /** When the reconciler comes back for the service tokens that its last run could not make; null when none waits. */
+  private tokenRetryAt: number | null = null;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
@@ -1483,10 +1496,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.storedToken(RELAY_TOKEN_SECRET);
   }
 
+  private tokenWaits(): TokenWaits {
+    return Option.getOrElse(
+      decodeTokenWaits(store.getMeta(this.ctx.storage.sql, store.TOKEN_WAITS_KEY)),
+      () => ({}),
+    );
+  }
+
+  /** Keeps the waits of the tokens that `needed` names. */
+  private putTokenWaits(waits: TokenWaits, needed: (secret: string) => boolean): void {
+    const kept = Object.entries(waits).filter(([secret]) => needed(secret));
+    const { sql } = this.ctx.storage;
+    if (kept.length > 0) store.putMeta(sql, store.TOKEN_WAITS_KEY, JSON.stringify(Object.fromEntries(kept)));
+    else store.deleteMeta(sql, store.TOKEN_WAITS_KEY);
+  }
+
   /**
    * A service token of kitshn, made once through the API token. It lives sealed in `secrets`, never in the state
-   * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until a
-   * later run.
+   * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until the
+   * reconciler comes back for it (`tokenRetryAt`) with the growing wait of its other objects.
    */
   private async ensureToken(secret: string, name: string): Promise<RelayToken | null> {
     const key = this.secretsKey();
@@ -1494,14 +1522,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (key === null) return null;
     const stored = await this.storedToken(secret);
     if (stored !== null || account === null) return stored;
-    try {
-      const value: RelayToken = await relayServiceToken(account, name);
-      await writeSecret(this.ctx.storage.sql, await key, secret, JSON.stringify(value));
-      return value;
-    } catch (tokenError) {
-      console.error(`v3 made no service token "${name}"; what needs it stays off`, tokenError);
-      return null;
-    }
+    const { sql } = this.ctx.storage;
+    const waited = this.tokenWaits()[secret];
+    const now = Date.now();
+    let retryAt = waited?.retryAt ?? now;
+    if (retryAt <= now)
+      try {
+        const value: RelayToken = await relayServiceToken(account, name);
+        await writeSecret(sql, await key, secret, JSON.stringify(value));
+        if (waited !== undefined) this.putTokenWaits(this.tokenWaits(), (other) => other !== secret);
+        return value;
+      } catch (tokenError) {
+        console.error(`v3 made no service token "${name}"; what needs it stays off`, tokenError);
+        const attempts = (waited?.attempts ?? 0) + 1;
+        retryAt = now + backoffMs(tokenError instanceof CloudflareError ? tokenError.status : 0, attempts);
+        this.putTokenWaits({ ...this.tokenWaits(), [secret]: { attempts, retryAt } }, () => true);
+      }
+    this.tokenRetryAt = Math.min(this.tokenRetryAt ?? retryAt, retryAt);
+    return null;
   }
 
   /**
@@ -1540,7 +1578,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
     const sql = this.ctx.storage.sql;
     const ids = new Map<string, string>();
-    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
+    const cards = hookTokenCards(graph, now, pauseModeOf(sql));
+    const needed = new Set([RELAY_TOKEN_SECRET, ...cards.map(hookTokenSecret)]);
+    const waits = this.tokenWaits();
+    if (Object.keys(waits).some((secret) => !needed.has(secret)))
+      this.putTokenWaits(waits, (secret) => needed.has(secret));
+    for (const cardId of cards) {
       const token = await this.ensureToken(hookTokenSecret(cardId), hookTokenName(cardId));
       if (token === null) continue;
       ids.set(cardId, token.id);
@@ -5468,17 +5511,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async repairAlarm(before: number) {
     const { sql } = this.ctx.storage;
+    const config = this.createCloudflare();
+    const account = this.accountApi() !== null;
     // Same-release configuration changes can enable work. Record capabilities, never credentials.
     this.alarmSettings = digest(
       JSON.stringify([
         this.deployment()?.version,
         Object.keys(this.env ?? {}).sort(),
         this.backupKey() !== null,
-        this.accountApi() !== null,
+        account,
         this.dropBucket() !== null,
         this.releaseBucket() !== null,
         this.usageAnalytics() !== null,
-        this.createCloudflare() !== null,
+        config !== null,
         this.zones(),
       ]),
     );
@@ -5496,7 +5541,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return;
       }
     }
-    await this.scheduleAlarm(null, { repairBy: Number.isFinite(by) ? by : Infinity });
+    // Only repair needs to rediscover provider waits. A full run supplies its
+    // retries directly, and a normal wake already has their promised deadline.
+    let repairBy = Number.isFinite(by) ? by : Infinity;
+    if (config) {
+      const retry = sql
+        .exec<{ retry_at: number }>(
+          "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
+        )
+        .toArray()[0];
+      if (retry) repairBy = Math.min(repairBy, retry.retry_at);
+      if (account && (config.zoneId || config.extraZones?.length || this.addedZones().length))
+        for (const wait of Object.values(this.tokenWaits())) repairBy = Math.min(repairBy, wait.retryAt);
+    }
+    await this.scheduleAlarm(null, { repairBy });
   }
 
   /**
@@ -5785,6 +5843,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? store.getMeta(this.ctx.storage.sql, SHARING_SYNC_KEY)
         : null;
       this.reconcileAgain = false;
+      this.tokenRetryAt = null;
       let due: number | null;
       try {
         // The K-409 run reconciles the whole map too, so one run serves both.
@@ -5859,7 +5918,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 older Site versions not removed", pruneError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
-      await this.scheduleAlarm(due, { completed: true });
+      // A missing token is no part of `due`, which says whether Cloudflare holds the current access.
+      await this.scheduleAlarm(
+        this.tokenRetryAt === null ? due : Math.min(due ?? this.tokenRetryAt, this.tokenRetryAt),
+        { completed: true },
+      );
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
     }

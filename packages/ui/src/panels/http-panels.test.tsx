@@ -443,7 +443,7 @@ describe("over the Worker", () => {
     const deleteCard = vi.fn(async () => ({ ok: true as const, data: { changeId: "c" as never } }));
     render(<LibraryPanel source={source} onOpenCard={onOpenCard} deleteCard={deleteCard} onClose={noop} />);
     const trek = await screen.findByRole("listitem", { name: "trek-site" });
-    expect(within(trek).getByText("2.0 KB")).toBeTruthy();
+    expect(within(trek).getByText("2 KB")).toBeTruthy();
     await userEvent.click(within(trek).getByRole("button", { name: "Open" }));
     expect(onOpenCard).toHaveBeenCalledWith("trek-site");
     await userEvent.click(within(trek).getByRole("button", { name: "Delete files…" }));
