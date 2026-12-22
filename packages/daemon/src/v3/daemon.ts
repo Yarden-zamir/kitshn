@@ -884,6 +884,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
     meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
     bridge: (cardId) => cardMesh.bridgeInfo(cardId),
+    places: (cardId) => grants.has(cardId),
   });
   const gateFile = join(data, "gate-port");
   const oldPort = existsSync(gateFile) ? Number(readFileSync(gateFile, "utf8")) : 0;

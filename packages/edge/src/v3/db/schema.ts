@@ -1131,9 +1131,6 @@ export const ADDITIONS: readonly Addition[] = [
   // `missing-app` says that another computer took over the machine of an app (`markMissing`).
   `CREATE TRIGGER IF NOT EXISTS missing_app_delete AFTER DELETE ON cards
       BEGIN DELETE FROM plugin_kv WHERE plugin_kind='missing-app' AND scope_key=OLD.id; END`,
-  `CREATE TRIGGER IF NOT EXISTS missing_app_move AFTER UPDATE OF place_id ON cards
-      WHEN OLD.place_id IS NOT NEW.place_id
-      BEGIN DELETE FROM plugin_kv WHERE plugin_kind='missing-app' AND scope_key=OLD.id; END`,
   // The codes of Reset key, which Connect again replaced.
   "DELETE FROM plugin_kv WHERE plugin_kind='rekey'",
   // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).

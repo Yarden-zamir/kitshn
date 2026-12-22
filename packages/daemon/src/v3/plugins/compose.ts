@@ -50,11 +50,11 @@ import {
   type RolloutPlan,
   type Source,
   activeProjectOf,
-  allProjects,
   keepReleases,
   pinVolumes,
   previousRelease,
   projectOf,
+  projectsOf,
   readRecord,
   recordFileOf,
   releaseFile,
@@ -885,7 +885,7 @@ export function composePlugin({
       const app = record(cardId);
       if (app === null) return null;
       const names = new Set<string>();
-      for (const project of allProjects(cardId)) {
+      for (const project of projectsOf(data, cardId)) {
         const listed = await must(runner, "docker volume ls", [
           "docker",
           "volume",

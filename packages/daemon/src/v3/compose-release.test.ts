@@ -80,6 +80,8 @@ function containment(
     readonly proxies?: readonly (CardId | MeshProxyTarget)[];
     readonly bridge?: BridgeInfo | null;
     readonly platform?: NodeJS.Platform;
+    /** The cards that kitshn places here. */
+    readonly places?: readonly string[];
   } = {},
 ) {
   containments.push(
@@ -87,6 +89,7 @@ function containment(
       hostAccess: () => options.hostAccess ?? [],
       meshProxies: () => options.proxies ?? [],
       bridge: () => options.bridge ?? null,
+      places: (cardId) => options.places?.includes(cardId) ?? false,
       ...(options.platform === undefined ? {} : { platform: options.platform }),
     }),
   );
@@ -136,6 +139,24 @@ function docker(
       };
     if (command.includes(" logs ")) return { stdout: `${project} | boom\n` };
   });
+}
+
+/** `docker()` whose `docker ps` lists the projects of `runs`. A `down` of one in `stuck` fails. */
+function dockerWith(runs: readonly string[], stuck: ReadonlySet<string> = new Set()) {
+  const fake = docker();
+  const runner: typeof fake.runner = {
+    ...fake.runner,
+    run: async (argv, options) => {
+      if (argv[1] === "ps") {
+        const listed = runs.some((run) => argv.at(-1)?.endsWith(`project=${run}`));
+        return { code: 0, stdout: listed ? "cid\n" : "", stderr: "" };
+      }
+      if (argv.at(-1) === "cid") return { code: 0, stdout: "[]", stderr: "" };
+      const ran = await fake.runner.run(argv, options);
+      return argv[4] === "down" && stuck.has(argv[3]!) ? { ...ran, code: 1, stderr: "busy" } : ran;
+    },
+  };
+  return { runner, calls: fake.calls };
 }
 
 const upOf = (calls: readonly Call[]) => calls.filter((call) => call.argv.includes("up"));
@@ -250,18 +271,7 @@ describe("compose releases", () => {
     { strategy: "recreate", slot: null, runs: ["shop-b"], port: null },
   ])("stops the slots $runs that a deleted data folder left behind ($strategy)", async (each) => {
     const data = tempFolder();
-    const fake = docker();
-    const listed = fakeRunner((command) =>
-      each.runs.some((run) => command.endsWith(`project=${run}`)) ? { stdout: "cid\n" } : undefined,
-    );
-    const runner: typeof fake.runner = {
-      ...fake.runner,
-      run: async (argv, options) => {
-        if (argv[1] === "ps") return listed.runner.run(argv, options);
-        if (argv.at(-1) === "cid") return { code: 0, stdout: "[]", stderr: "" };
-        return fake.runner.run(argv, options);
-      },
-    };
+    const { runner, calls } = dockerWith(each.runs);
     const host = new PluginHost([composePlugin({ data, runner })]);
     const port = each.port === null ? null : await freePort();
     const result = (await host.call(
@@ -274,13 +284,104 @@ describe("compose releases", () => {
       }),
     )) as { deploy: { slot: string | null } };
     expect(result.deploy.slot).toBe(each.slot);
-    const commands = commandsOf(fake.calls);
+    const commands = commandsOf(calls);
     const up = commands.findIndex((command) => command.includes(" up "));
     for (const run of each.runs)
       expect(
         commands.lastIndexOf(`docker compose -p ${run} down --remove-orphans --timeout 15`),
       ).toBeGreaterThan(up);
     expect(commands.some((command) => command.includes("--volumes"))).toBe(false);
+  });
+
+  it("stops a slot at the next deploy when its stop failed", async () => {
+    const data = tempFolder();
+    const stuck = new Set(["shop-g"]);
+    const { runner, calls } = dockerWith(["shop-g"], stuck);
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const stops = () =>
+      commandsOf(calls).filter((command) => command.startsWith("docker compose -p shop-g down")).length;
+    await host.call("compose.deploy", at("shop", deployInput));
+    expect(stops()).toBe(1);
+    stuck.clear();
+    // This deploy has a record of the app, and no note of the slot.
+    await host.call("compose.deploy", at("shop", deployInput));
+    expect(stops()).toBe(2);
+  });
+
+  describe("two apps with the names shop and shop-b", () => {
+    const blueGreen = {
+      ...deployInput,
+      strategy: "blue-green",
+      healthcheck: { path: "/up", intervalMs: 100, timeoutMs: 2000 },
+    };
+    const touches = (calls: readonly Call[], project: string) =>
+      commandsOf(calls).filter((command) => command.includes(`-p ${project} `));
+
+    // The other app has a record here, or only kitshn knows it, after somebody deleted the data folder.
+    it.each(["record", "placed"])("never touches the project of the other app (%s)", async (known) => {
+      const data = tempFolder();
+      const { runner, calls } = dockerWith(["shop", "shop-b", "shop-g"]);
+      containment(data, { places: ["shop", "shop-b"] });
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      if (known === "record") await host.call("compose.deploy", at("shop-b", deployInput));
+      const start = calls.length;
+      await host.call("compose.deploy", at("shop", deployInput));
+      await host.call("compose.deploy", at("shop", deployInput));
+      await host.call("compose.remove", at("shop", { volumes: true }));
+      const own = calls.slice(start);
+      expect(touches(own, "shop-b")).toEqual([]);
+      expect(commandsOf(own)).toContain("docker compose -p shop-g down --remove-orphans --timeout 15");
+      expect(commandsOf(own)).toContain("docker compose -p shop down --remove-orphans --volumes");
+      if (known === "record") {
+        // The other app still deploys and goes with its own project.
+        await host.call("compose.deploy", at("shop-b", deployInput));
+        await host.call("compose.remove", at("shop-b", { volumes: true }));
+        expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --volumes");
+      }
+    });
+
+    it("backs up no volume of the other app", async () => {
+      const data = tempFolder();
+      const { runner, calls } = docker();
+      const plugin = composePlugin({ data, runner });
+      const host = new PluginHost([plugin]);
+      await host.call("compose.deploy", at("shop-b", deployInput));
+      await host.call("compose.deploy", at("shop", deployInput));
+      await plugin.backup?.(C("shop"));
+      const listed = commandsOf(calls).filter((command) => command.startsWith("docker volume ls"));
+      expect(listed.map((command) => command.split("project=")[1])).toEqual(["shop", "shop-g"]);
+    });
+
+    it("refuses a blue/green deploy that needs the name of the other app, before anything starts", async () => {
+      const data = tempFolder();
+      const { runner, calls } = dockerWith(["shop-b"]);
+      containment(data, { places: ["shop", "shop-b"] });
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      const refused = host.call("compose.deploy", at("shop", blueGreen));
+      await expect(refused).rejects.toThrow(
+        "kitshn did not deploy shop: its blue/green deploy needs the Docker project shop-b, which belongs to the app shop-b",
+      );
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses the first deploy of an app whose name is a slot in use, and its removal keeps the slot", async () => {
+      const data = tempFolder();
+      const { runner, calls } = docker();
+      containment(data, { places: ["shop"] });
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      await host.call("compose.deploy", at("shop", blueGreen));
+      containment(data, { places: ["shop", "shop-b"] });
+      const start = calls.length;
+      await expect(host.call("compose.deploy", at("shop-b", deployInput))).rejects.toThrow(
+        "kitshn did not deploy shop-b: it needs the Docker project shop-b, which belongs to the app shop",
+      );
+      await host.call("compose.remove", at("shop-b", { volumes: true }));
+      expect(touches(calls.slice(start), "shop-b")).toEqual([]);
+      // The app that uses the slots goes on.
+      await host.call("compose.deploy", at("shop", blueGreen));
+      expect(activeProjectOf(data, C("shop"))).toBe("shop-g");
+      expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --timeout 15");
+    });
   });
 
   it("keeps the running slot when the new one fails its health check", async () => {

@@ -20,52 +20,62 @@ const DEPLOY_PLACE = "deploy-place";
 const SERVICE_PLACE = "service-place";
 // A missed acknowledgement pins cleanup to its original machine without claiming a successful deployment.
 const UNCONFIRMED_SERVICE = "service-unconfirmed";
-// Another computer took over the machine of this app. A deploy, a removal or a report of the app from there ends it.
+// The value is the machine that another computer took over: what this app had there is gone, also after the card moved.
+// A deploy ends it, and so does a removal or a report of the app from this machine.
 const MISSING_APP = "missing-app";
 
 /**
- * Marks each app of the place that ran on the computer before. Its releases stayed there, so Redeploy builds the app and
+ * Marks each app that ran on the computer that the place had before. Its releases stayed there, so Redeploy builds the app and
  * no value is old. Returns whether there was one.
  */
 export function markMissing(sql: SqlStorage, placeId: CardId, now: number): boolean {
-  const cards = [...loadGraph(sql).cards.values()].filter((card) => card.placeId === placeId);
-  const gone = [...placements(sql, cards)].filter(
-    ([, each]) => each.deployed || each.unconfirmed || each.tunnelReported,
+  const { cards } = loadGraph(sql);
+  const gone = [...placements(sql, [...cards.values()])].filter(
+    ([id, each]) =>
+      (each.deployed || each.unconfirmed || each.tunnelReported) &&
+      (each.lastDeploy ?? cards.get(id as CardId)?.placeId) === placeId,
   );
   for (const [id] of gone) {
-    store.putPluginKv(sql, MISSING_APP, id, new ArrayBuffer(0));
+    store.putPluginKv(sql, MISSING_APP, id, new TextEncoder().encode(placeId).buffer);
     removed({ sql, stores: null, now: () => now, changed: () => {} }, id as CardId);
   }
   return gone.length > 0;
 }
 
+/** The machine on which each marked app is missing. */
 const missingApps = (sql: SqlStorage) =>
-  sql
-    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind=?", MISSING_APP)
-    .toArray()
-    .map((row) => row.scope_key);
+  new Map(
+    sql
+      .exec<{ scope_key: string; blob: ArrayBuffer }>(
+        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind=?",
+        MISSING_APP,
+      )
+      .toArray()
+      .map((row) => [row.scope_key, new TextDecoder().decode(row.blob)]),
+  );
 
-/** Returns whether one of these apps was marked. */
-export function foundApps(sql: SqlStorage, ids: readonly string[]): boolean {
-  const found = missingApps(sql).filter((id) => ids.includes(id));
-  for (const id of found) store.deletePluginKv(sql, MISSING_APP, id);
+/** The apps are on this machine. Returns whether one of them was missing there. */
+export function foundApps(sql: SqlStorage, ids: readonly string[], placeId: string | null): boolean {
+  const found = [...missingApps(sql)].filter(([id, machine]) => ids.includes(id) && machine === placeId);
+  for (const [id] of found) store.deletePluginKv(sql, MISSING_APP, id);
   return found.length > 0;
 }
 
 function unconfirmedPlace(sql: SqlStorage, id: string) {
   const value = store.getPluginKv(sql, UNCONFIRMED_SERVICE, id);
-  return value ? new TextDecoder().decode(value) : null;
+  if (!value) return null;
+  const place = new TextDecoder().decode(value);
+  const missing = store.getPluginKv(sql, MISSING_APP, id);
+  // A service of a computer that is gone needs no check there.
+  return missing && new TextDecoder().decode(missing) === place ? null : place;
 }
 
 export function holdServicePlace(sql: SqlStorage, id: string, place: string) {
   const card = store.getCard(sql, id);
-  if (
-    !card ||
-    workloadDriver(card) !== "service" ||
-    card.placeId !== place ||
-    store.getPluginKv(sql, SERVICE_PLACE, id)
-  )
-    return;
+  if (!card || workloadDriver(card) !== "service" || card.placeId !== place) return;
+  // The service can run on the new computer now.
+  foundApps(sql, [id], place);
+  if (store.getPluginKv(sql, SERVICE_PLACE, id)) return;
   store.putPluginKv(sql, UNCONFIRMED_SERVICE, id, new TextEncoder().encode(place).buffer);
 }
 
@@ -154,7 +164,7 @@ export function teardownProblem(
 export function recordDeployment(sql: SqlStorage, job: store.Job) {
   if (!job.cardId) return;
   if (job.summary === "site.deploy_bundle") {
-    if (job.state === "succeeded") foundApps(sql, [job.cardId]);
+    if (job.state === "succeeded") store.deletePluginKv(sql, MISSING_APP, job.cardId);
     return;
   }
   if (job.state === "lost" && job.kind === "session" && job.summary === SERVICE_PUBLISH_OP && job.placeId)
@@ -181,7 +191,8 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
     store.deletePluginKv(sql, kind, job.cardId);
   } else if (outcome === "deploy" && job.placeId)
     store.putPluginKv(sql, kind, job.cardId, new TextEncoder().encode(job.placeId).buffer);
-  if (outcome) foundApps(sql, [job.cardId]);
+  if (outcome === "deploy") store.deletePluginKv(sql, MISSING_APP, job.cardId);
+  else if (outcome === "teardown") foundApps(sql, [job.cardId], job.placeId);
   if (kind === SERVICE_PLACE && outcome && job.placeId && unconfirmedPlace(sql, job.cardId) === job.placeId)
     store.deletePluginKv(sql, UNCONFIRMED_SERVICE, job.cardId);
 }
@@ -283,14 +294,19 @@ export function placements(
     results.set(cardId, { lastDeploy: null, deployed: false, busy: false, tunnelReported: true });
   }
   // What ran on the computer before is gone for kitshn: a new deploy, a move or a removal needs no cleanup there.
-  for (const id of missingApps(sql))
-    if (visible.has(id))
-      results.set(id, {
-        lastDeploy: null,
-        deployed: false,
-        busy: results.get(id)?.busy ?? false,
-        missing: true,
-      });
+  const missing = missingApps(sql);
+  if (missing.size > 0)
+    for (const { id, placeId } of cards) {
+      const machine = missing.get(id);
+      if (machine === undefined) continue;
+      const here = placeId === machine;
+      const found = results.get(id);
+      if (found !== undefined && (found.lastDeploy ?? placeId) !== machine) continue;
+      const busy = found?.busy ?? false;
+      if (here || busy)
+        results.set(id, { lastDeploy: null, deployed: false, busy, ...(here ? { missing: true } : {}) });
+      else results.delete(id);
+    }
   return results;
 }
 
