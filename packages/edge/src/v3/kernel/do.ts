@@ -5182,7 +5182,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private recordOperation(name: string, source: OperationSource) {
     // An Action name belongs to a card. Keep only its built-in operation.
     const op = name.startsWith("action.") && isExecOp(name) ? "action.run" : name;
-    this.operationUsage.record(this.ctx.storage.sql, op, source, Date.now());
+    try {
+      this.operationUsage.record(this.ctx.storage.sql, op, source, Date.now());
+    } catch (error) {
+      // At the daily write limit, reads still work. A count that cannot be saved never stops the call.
+      console.error("v3 use of an operation not saved", error);
+    }
   }
 
   private internalOp(caller: Caller, name: string, input: unknown) {

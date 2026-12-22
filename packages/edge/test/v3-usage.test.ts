@@ -299,6 +299,22 @@ describe("free-plan usage", () => {
     },
   );
 
+  it("answers a read although the count cannot be saved, and counts it once it can", async () => {
+    const object = await seed();
+    const read = () => request(object, "ana", "/op/state.read", { method: "POST", body: "{}" });
+    await runInDurableObject(stub(object), (_, state) =>
+      state.storage.sql.exec(
+        `CREATE TRIGGER write_limit BEFORE INSERT ON meta WHEN NEW.key='${OPERATION_USAGE_KEY}'
+         BEGIN SELECT RAISE(ABORT, 'Exceeded allowed rows written in Durable Objects free tier.'); END`,
+      ),
+    );
+    expect((await read()).status).toBe(200);
+    await runInDurableObject(stub(object), (_, state) => state.storage.sql.exec("DROP TRIGGER write_limit"));
+    expect((await read()).status).toBe(200);
+    const { body } = await usage(object);
+    expect(body.operationUsage?.lastUsed["state.read"]).toEqual({ cli: body.day });
+  });
+
   it("keeps the first report day even if no operation has run", async () => {
     const object = await seed();
     const day = Date.parse("2026-12-01T00:00:00Z");
