@@ -65,9 +65,12 @@ export function UsageSection(props: {
         </p>
       )}
       <ul className="usage-quotas" aria-label="Quotas">
-        {usage.quotas.map((quota) => (
-          <QuotaBar key={quota.key} quota={quota} />
-        ))}
+        {usage.quotas
+          // kitshn counts the seats only while a Site lets anyone sign in.
+          .filter((quota) => quota.key !== "accessSeats" || quota.used !== null)
+          .map((quota) => (
+            <QuotaBar key={quota.key} quota={quota} />
+          ))}
       </ul>
       {usage.quotas.some(isLowerBound) && (
         <span className="muted usage-source">≥ Counted by kitshn itself. The account may use more.</span>

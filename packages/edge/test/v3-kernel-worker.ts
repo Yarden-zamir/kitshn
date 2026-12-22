@@ -134,7 +134,10 @@ export class FakeAccount {
     if (method === "POST" && path.endsWith("/cfd_tunnel")) return { id: `tun-${++this.made}` } as T;
     if (method === "GET" && path.endsWith("/token")) return "tunnel-token" as T;
     if (method === "GET" && path.includes("/access/users?"))
-      return Array.from({ length: this.seats + 1 }, (_, i) => ({ access_seat: i < this.seats })) as T;
+      return Array.from({ length: this.seats + 1 }, (_, i) => ({
+        access_seat: i < this.seats && i !== 0,
+        gateway_seat: i === 0,
+      })) as T;
     throw new Error(`FakeAccount has no answer to ${method} ${path}`);
   };
 }

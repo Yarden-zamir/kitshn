@@ -1277,18 +1277,33 @@ async function limited(
 
 /** Whether the route of a write limits each caller itself. A limit that the Site turned off counts as none. */
 function limitsItself(site: Site, method: string, path: string): boolean {
-  if (path === NOTIFY_PATH) return site.config.notify?.rateLimit !== false;
+  const limits = (config: { readonly rateLimit?: unknown } | undefined) =>
+    config !== undefined && config.rateLimit !== false;
+  if (path === NOTIFY_PATH) return limits(site.config.notify);
   const route = path.replace(/^recovery\/(?=hook\/)/, "");
-  if (route.startsWith(HOOK_ROUTE))
-    return own(site.config.hooks, route.slice(HOOK_ROUTE.length))?.rateLimit !== false;
-  if (path.startsWith("recovery/create/")) return true;
+  if (route.startsWith(HOOK_ROUTE)) return limits(own(site.config.hooks, route.slice(HOOK_ROUTE.length)));
+  if (path.startsWith("recovery/create/"))
+    return own(site.config.collections, path.slice("recovery/create/".length)) !== undefined;
   const name = method === "POST" && path.startsWith("data/") ? path.slice("data/".length) : null;
   return name !== null && Boolean(own(site.config.collections, name)?.createRateLimit);
 }
 
+const WRITE_ROUTES = ["state", "kv", "data", "uploads", "hook", "op", "notify"];
+const RECOVERY_CHECKS = ["init", "status", "prepare", "check"];
+const RECOVERY_WRITES = ["create", "edit", "upload", "cleanup", "hook", "op"];
+
+/** The minute bucket of a write, by its route. All unknown paths share one, so they cannot fill the rate windows. */
+function writeBucket(path: string): string {
+  const [head = "", step = ""] = path.replace(/^autosave\//, "").split("/");
+  // One write with recovery makes several calls, so each step has a bucket of its own.
+  if (head === "recovery" && [...RECOVERY_CHECKS, ...RECOVERY_WRITES].includes(step))
+    return `recovery:${step}`;
+  return WRITE_ROUTES.includes(head) ? head : "unknown";
+}
+
 /**
- * `access/signed-in`: the limits of a write by a caller with no Member, for every route at once, so no route can miss
- * them. A write that its route refuses for its origin or a Pause costs the caller nothing.
+ * `access/signed-in`: the limits of a write by a caller with no Member, around every route at once, so no route can
+ * miss them. Only a write that the Site accepted counts for the day, so refused calls take nothing from the others.
  */
 async function limitSignedIn(
   request: Request,
@@ -1296,38 +1311,43 @@ async function limitSignedIn(
   site: Site,
   path: string,
   backend: () => ActiveSiteBackend | null,
-): Promise<Response | null> {
-  if (!MUTATING.has(request.method)) return null;
+  route: () => Promise<Response>,
+): Promise<Response> {
   // A query reads, and a webhook takes no such caller or knows them by its secret only.
-  if (path.startsWith("query/") || path.startsWith(INBOUND_ROUTE)) return null;
-  if (site.paused || !sameSiteWrite(request, url)) return null;
+  if (!MUTATING.has(request.method) || path.startsWith("query/") || path.startsWith(INBOUND_ROUTE))
+    return route();
+  // The route refuses these before it does anything.
+  if (site.paused || !sameSiteWrite(request, url)) return route();
   const data = backend();
   if (data === null) return noBackend();
   if (!limitsItself(site, request.method, path)) {
-    const parts = path.replace(/^autosave\//, "").split("/");
-    // One write with recovery makes several calls, so each step has a bucket of its own.
-    const route = parts[0] === "recovery" ? `recovery:${parts[1]}` : parts[0];
     const refused = await limited(
       data,
-      `!signed-in:${route}`,
+      `!signed-in:${writeBucket(path)}`,
       visitorOf(request, site),
       DEFAULT_PUBLIC_RATE_LIMIT,
     );
     if (refused !== null) return refused;
   }
-  if (await data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY)) return null;
-  const now = Date.now();
-  return json(
-    {
-      error: {
-        code: "rate-limited",
-        message:
-          "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
+  // These steps change no row. The write that follows them counts.
+  if (RECOVERY_CHECKS.some((step) => path === `recovery/${step}`)) return route();
+  if (await data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY)) {
+    const now = Date.now();
+    return json(
+      {
+        error: {
+          code: "rate-limited",
+          message:
+            "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
+        },
       },
-    },
-    429,
-    { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) },
-  );
+      429,
+      { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) },
+    );
+  }
+  const answer = await route();
+  if (answer.ok) await data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY);
+  return answer;
 }
 
 /** The rate-limit visitor of a request: its principal, else its address (an IPv6 /64 counts as one). */
@@ -1619,17 +1639,30 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const { backend } = runtime;
   const url = new URL(request.url);
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
-  const { config } = site;
   if (path === "me")
     return request.method === "GET"
       ? me(site, url, !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
   // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.
-  if (site.caller.kind === "visitor") {
-    const refused = await limitSignedIn(request, url, site, path, backend);
-    if (refused !== null) return refused;
-  }
+  if (site.caller.kind !== "visitor") return routeFeature(request, url, site, path, runtime);
+  const work = limitSignedIn(request, url, site, path, backend, () =>
+    routeFeature(request, url, site, path, runtime),
+  );
+  // A client that goes away after its write must not escape the count.
+  runtime.waitUntil?.(work.catch(() => {}));
+  return work;
+}
+
+async function routeFeature(
+  request: Request,
+  url: URL,
+  site: Site,
+  path: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  const { backend } = runtime;
+  const { config } = site;
   if (path === "recovery/init" || path === "recovery/status")
     return recovery(request, url, site, runtime, path === "recovery/init", true);
   if (path === "recovery/prepare" || path === "recovery/check")

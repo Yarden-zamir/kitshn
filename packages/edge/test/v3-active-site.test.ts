@@ -4175,6 +4175,110 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     }
   });
 
+  it("counts for the day only what the Site accepted, so refused calls take nothing from the others", async () => {
+    await hookToken("app-refused");
+    await appCard("app-refused");
+    targets(() => new Response("{}"));
+    const N = 60;
+    const { max } = DEFAULT_PUBLIC_RATE_LIMIT;
+    const day = (cardId: string) =>
+      runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
+        const rows = state.storage.sql
+          .exec<{ writes: number }>("SELECT writes FROM site_receipts_signed_in")
+          .toArray();
+        return rows[0]?.writes ?? 0;
+      });
+    const own = { collections: { asks: { rules, createRateLimit: { max: 5, windowSec: 60 } } } };
+    const hooks = { hooks: { submit: toApp("app-refused") } };
+    const cases: [
+      string,
+      unknown,
+      "view" | "use",
+      (host: string, i: number) => Promise<Response>,
+      object,
+      number,
+    ][] = [
+      ["own-limit", own, "use", (host) => add(host, eve!), { 201: 5, 429: N - 5 }, 5],
+      [
+        "hook",
+        hooks,
+        "use",
+        (host) => write(host, "/_kitshn/hook/submit", eve!, "POST", {}),
+        { 200: max, 429: N - max },
+        max,
+      ],
+      [
+        "no-hook",
+        hooks,
+        "use",
+        (host) => write(host, "/_kitshn/hook/nope", eve!, "POST", {}),
+        { 404: max, 429: N - max },
+        0,
+      ],
+      [
+        "notify-off",
+        { state: true },
+        "use",
+        (host) => write(host, "/_kitshn/notify", eve!, "POST", { title: "x", body: "y" }),
+        { 404: max, 429: N - max },
+        0,
+      ],
+      [
+        "unknown",
+        { state: true },
+        "use",
+        (host, i) => write(host, `/_kitshn/${i % 2 ? "recovery/" : ""}nope${i}`, eve!, "POST", {}),
+        { 404: max, 429: N - max },
+        0,
+      ],
+      [
+        "view-only",
+        { state: true },
+        "view",
+        (host) => write(host, "/_kitshn/state", eve!, "PUT", 1),
+        { 403: max, 429: N - max },
+        0,
+      ],
+    ];
+    for (const [name, config, level, call, statuses, counted] of cases) {
+      const { host, cardId } = await board(`refused-${name}`, config as ActiveConfig);
+      await share(cardId, { level });
+      const seen: Record<string, number> = {};
+      for (let i = 0; i < N; i++) {
+        const answer = await call(host, i);
+        await answer.body?.cancel();
+        seen[answer.status] = (seen[answer.status] ?? 0) + 1;
+      }
+      expect({ name, seen, day: await day(cardId) }).toEqual({ name, seen: statuses, day: counted });
+    }
+
+    // A write with recovery makes several calls and counts once.
+    const { host, cardId } = await board("refused-recovery", active);
+    await share(cardId);
+    const post = (path: string, body: unknown, extra = {}) =>
+      write(host, `/_kitshn/recovery/${path}`, eve!, "POST", body, extra);
+    const action = (await (await post("prepare", { action: "create", name: "asks" })).json()) as {
+      id: string;
+    };
+    expect((await post("create/asks", { a: 1 }, { "x-kitshn-request-id": action.id })).status).toBe(201);
+    expect((await post("check", { action: "create", name: "asks", id: action.id })).status).toBe(200);
+    expect(await day(cardId)).toBe(1);
+  });
+
+  it("lets a friend write after another visitor made more refused calls than the day allows", async () => {
+    const { host, cardId } = await board("signed-in-flood", active);
+    await share(cardId);
+    for (let i = 0; i < MAX_SIGNED_IN_WRITES_PER_DAY; i += 50)
+      await Promise.all(
+        Array.from({ length: 50 }, async (_, k) => {
+          const answer = await write(host, `/_kitshn/nope${i + k}`, eve!, "POST", {});
+          expect(answer.ok).toBe(false);
+          await answer.body?.cancel();
+        }),
+      );
+    expect((await add(host, "friend@elsewhere.example")).status).toBe(201);
+  }, 30_000);
+
   it("takes no webhook call from a login with no Member", async () => {
     const { host, cardId } = await board("signed-in-webhook", {
       kv: true,

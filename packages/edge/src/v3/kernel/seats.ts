@@ -64,11 +64,11 @@ export async function countSeats(sql: SqlStorage, account: AccountApi, now: numb
     let used = 0;
     for (let page = 1; ; page++) {
       if (page > MAX_PAGES) throw new Error("the account has too many users to count");
-      const users = await account.call<readonly { readonly access_seat?: unknown }[] | null>(
-        "GET",
-        `/accounts/${account.accountId}/access/users?per_page=${PER_PAGE}&page=${page}`,
-      );
-      used += (users ?? []).filter((user) => user.access_seat !== false).length;
+      const users = await account.call<
+        readonly { readonly access_seat?: unknown; readonly gateway_seat?: unknown }[] | null
+      >("GET", `/accounts/${account.accountId}/access/users?per_page=${PER_PAGE}&page=${page}`);
+      // The device client of Cloudflare takes one of the same seats.
+      used += (users ?? []).filter((user) => user.access_seat !== false || user.gateway_seat === true).length;
       if ((users ?? []).length < PER_PAGE) break;
     }
     keep({ used, at: now, error: null });

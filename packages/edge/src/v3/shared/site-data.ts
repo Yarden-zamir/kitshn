@@ -1221,7 +1221,17 @@ export class SiteData {
     return true;
   }
 
-  /** A refused write changes no row, so a flood past the limit costs none. */
+  signedInDayFull(max: number): boolean {
+    return (
+      this.sql.all(
+        "SELECT 1 FROM site_receipts_signed_in WHERE id = 1 AND day = ?1 AND writes >= ?2",
+        utcDay(Date.now()),
+        max,
+      ).length === 1
+    );
+  }
+
+  /** Past the limit it changes no row. */
   countSignedInWrite(max: number): boolean {
     return (
       this.sql.all(
@@ -1417,6 +1427,7 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   write: ActiveSiteBackend["write"] = async (write) => this.data.write(write);
   countSignedInWrite: ActiveSiteBackend["countSignedInWrite"] = async (max) =>
     this.data.countSignedInWrite(max);
+  signedInDayFull: ActiveSiteBackend["signedInDayFull"] = async (max) => this.data.signedInDayFull(max);
   rateLimit: ActiveSiteBackend["rateLimit"] = async (buckets, windowSec) =>
     this.data.rateLimit(buckets, windowSec);
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);

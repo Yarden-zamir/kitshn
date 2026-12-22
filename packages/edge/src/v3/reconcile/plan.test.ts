@@ -816,9 +816,14 @@ describe("Active Site split login", () => {
         (object): object is Extract<DesiredCfObject, { kind: "access_policy" }> =>
           object.kind === "access_policy" && JSON.stringify(object.body).includes('"everyone"'),
       );
+    const refusal = { ...everyone, decision: "deny" };
     const onPublic = world([owner, anyone], { publicSite: true, site: activeSite });
     const { objects } = plan(onPublic, [r2], T0, "off", open);
-    expect(policyOf(objects, "site:login-people")).toMatchObject(everyone);
+    expect(policyOf(objects, "site:login-anyone")).toMatchObject(everyone);
+    // The named people keep a rule of their own, so opening and closing takes none away.
+    expect(policyOf(objects, "site:login-people")).toMatchObject({
+      include: [{ email: { email: "bob@example.com" } }],
+    });
     expect(policyOf(objects, "site:login-passkey-people-passkey")).toMatchObject({
       include: [{ email: { email: "bob@example.com" } }],
       mfa_config: { allowed_authenticators: ["biometrics", "security_key"] },
@@ -828,23 +833,25 @@ describe("Active Site split login", () => {
     const onPrivate = world([anyone], { site: activeSite });
     const own = plan(onPrivate, [r2], T0, "off", open).objects;
     expect(domains(own)).toContain("site.example.com");
-    expect(admitsAll(own)).toHaveLength(1);
-    expect(admitsAll(own)[0]?.body).toMatchObject(everyone);
+    expect(admitsAll(own).map(({ key, body }) => [key, body.decision])).toEqual([["site:anyone", "allow"]]);
 
-    // Seats that are full or not counted, and Lockdown, let nobody new in. The people of the site keep their login.
-    for (const graph of [onPublic, onPrivate]) {
-      const closed = [
+    // Seats that are full or not counted refuse strangers, after the named people had their turn.
+    for (const [graph, key] of [
+      [onPublic, "site:login-anyone"],
+      [onPrivate, "site:anyone"],
+    ] as const) {
+      for (const each of [
         plan(graph, [r2], T0, "off", { signedInOpen: false }).objects,
         plan(graph, [r2]).objects,
-        plan(graph, [r2], T0, "lockdown", open).objects,
-      ];
-      for (const each of closed)
+      ]) {
         expect(admitsAll(each).filter(({ body }) => body.decision === "allow")).toEqual([]);
+        expect(policyOf(each, key)).toMatchObject(refusal);
+        const app = apps(each).find((body) => body.policies.includes(key));
+        expect(app?.policies.at(-1)).toBe(key);
+      }
+      const locked = plan(graph, [r2], T0, "lockdown", open).objects;
+      expect(admitsAll(locked).map(({ body }) => body.decision)).toEqual([]);
     }
-    const full = plan(onPublic, [r2], T0, "off", { signedInOpen: false }).objects;
-    expect(policyOf(full, "site:login-passkey-people-passkey")).toMatchObject({
-      include: [{ email: { email: "bob@example.com" } }],
-    });
   });
 
   it("adds a passkey login app to a private Active Site and in lockdown, but none to an open one", () => {

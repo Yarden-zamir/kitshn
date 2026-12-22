@@ -22,6 +22,7 @@ import {
   type AccessAppListing,
   type DesiredCfObject,
   type IngressBody,
+  isSignedInPolicy,
 } from "./plan.ts";
 
 /** The Worker that holds the address of a DNS record, and whether kitshn takes the address over by itself. */
@@ -651,7 +652,7 @@ export async function reconcile({
         body: asJson(object.body),
         revoke: before?.revoke ?? false,
       };
-      if (before !== null && lowersPolicy(before.body, asJson(object.body)))
+      if (before !== null && !isSignedInPolicy(object.key) && lowersPolicy(before.body, asJson(object.body)))
         for (const app of appsUsing(before.id))
           if (app.applied) {
             app.applied = { ...app.applied, revoke: true };

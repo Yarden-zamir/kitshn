@@ -1960,7 +1960,9 @@ export interface ActiveSiteBackend {
   write(write: KvWrite): Promise<KvWriteResult>;
   /** Takes a WebSocket upgrade of a proven viewer and answers 101. */
   live(request: Request, viewer: LiveViewer): Promise<Response>;
-  /** Counts one write of a caller with no Member; false once the day of the site holds `max` of them. */
+  /** Whether the day of the site holds `max` accepted writes of callers with no Member. */
+  signedInDayFull(max: number): Promise<boolean>;
+  /** Counts one accepted write of such a caller; false once the day holds `max` of them. */
   countSignedInWrite(max: number): Promise<boolean>;
   /**
    * Counts one call against every bucket in a fixed window, in memory. False, and nothing counted, when any bucket is

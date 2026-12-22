@@ -245,7 +245,7 @@ export type AccessRule =
 
 export type AccessPolicyBody = {
   readonly name: KitshnName;
-  readonly decision: "allow" | "bypass" | "non_identity";
+  readonly decision: "allow" | "bypass" | "deny" | "non_identity";
   readonly include: readonly AccessRule[];
   readonly require: readonly AccessRule[];
   readonly exclude: readonly AccessRule[];
@@ -415,9 +415,17 @@ export function projectedSessionDuration(access: AccessPolicy, now: number) {
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const unique = (values: readonly string[]) => [...new Set(values)].sort(byText);
 
+/**
+ * `access/signed-in`: the policy of a Wire to `Anyone who signs in`, beside the named people of the card, so adding it
+ * takes no rule away. Without seats for strangers it turns into a refusal and stays on the app. So the engine can tell
+ * that from a Wire that ended, which removes the policy: only the end of the Wire ends the sessions of who is in.
+ */
+export const isSignedInPolicy = (key: string): boolean => /:(login-)?anyone$/.test(key);
+
 function policiesOf(
   cardId: CardId,
   access: AccessPolicy,
+  signedInOpen: boolean,
   serviceTokenId: PlanInput["serviceTokenId"],
   missingTokens: Set<string>,
   heldCards: Map<CardId, string>,
@@ -453,10 +461,8 @@ function policiesOf(
     }
   }
   const emails = (list: string[]) => unique(list).map((email) => ({ email: { email } }));
-  // An allow policy still asks for a login, so `everyone` here is each person who proves an identity.
-  const plain: AccessPolicyBody["include"] = access.anyLogin ? [{ everyone: {} }] : emails(people);
   return [
-    ...(plain.length === 0 ? [] : [policy("people", { decision: "allow", include: plain })]),
+    ...(people.length === 0 ? [] : [policy("people", { decision: "allow", include: emails(people) })]),
     ...(passkeyPeople.length === 0
       ? []
       : [
@@ -475,6 +481,11 @@ function policiesOf(
             include: unique(tokens).map((token_id) => ({ service_token: { token_id } })),
           }),
         ]),
+    // Last, so a refusal of strangers never comes before the named people. An allow policy still asks for a login, so
+    // `everyone` here is each person who proves an identity.
+    ...(access.anyLogin
+      ? [policy("anyone", { decision: signedInOpen ? "allow" : "deny", include: [{ everyone: {} }] })]
+      : []),
   ];
 }
 
@@ -637,10 +648,6 @@ function planCloudflare(
   const hostnames = new Set<string>();
   const conflicts: Array<{ hostname: string; cardId: CardId; reason: string }> = [];
 
-  /** Without seats for strangers the app stays, with only its named people, so whoever is in keeps what they have. */
-  const admitted = ({ anyLogin, ...access }: AccessPolicy): AccessPolicy =>
-    anyLogin && signedInOpen ? { ...access, anyLogin } : access;
-
   /** The Access application of one hostname of one card, and the policies of the card once. */
   const guard = (cardId: CardId, hostname: string): AccessPolicy => {
     let compiled = accessOf.get(cardId);
@@ -651,7 +658,8 @@ function planCloudflare(
       const hookToken = hookTokenId === undefined ? [] : [hookTokenId];
       const policies = policiesOf(
         cardId,
-        admitted(access),
+        access,
+        signedInOpen,
         serviceTokenId,
         missingTokens,
         heldCards,
@@ -690,7 +698,8 @@ function planCloudflare(
       if (keys === undefined) {
         const policies = policiesOf(
           cardId,
-          admitted(access),
+          access,
+          signedInOpen,
           serviceTokenId,
           missingTokens,
           heldCards,
