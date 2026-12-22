@@ -2,7 +2,7 @@
 // now, when an answer of GitHub is lost, across an eviction, and until when kitshn goes on.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { RESTART_FOR_MS } from "../src/v3/kernel/run-restarts.ts";
+import { nextRestart, RESTART_FOR_MS, runRestarts } from "../src/v3/kernel/run-restarts.ts";
 import { GitHubError } from "../src/v3/plugins/github-app.ts";
 import { inDb, stub } from "./kernel.ts";
 import {
@@ -59,6 +59,29 @@ describe("the run that waits for an approval", () => {
     await later(object, 10 * MINUTE);
     expect(await reruns(object)).toEqual(["777 1"]);
     expect(await onGitHub(object, (github) => github.reads)).toBe(1);
+  });
+
+  it("looks once at an empty index while none waits", async () => {
+    const { object } = await approved();
+    const fail = () => expect.fail("nothing is due");
+    const calls = { clock: Date.now, paused: fail, workflowRun: fail, changed: fail };
+    const [read, written] = await runInDurableObject(stub(object), async (_, { storage }) => {
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      const exec = (query: string, ...values: SqlStorageValue[]) => {
+        const cursor = storage.sql.exec(query, ...values);
+        cursors.push(cursor);
+        return cursor;
+      };
+      const sql = { exec } as unknown as SqlStorage;
+      expect(nextRestart(sql)).toBeNull();
+      expect(await runRestarts(sql, calls)).toBe(false);
+      return [cursors.map((each) => each.rowsRead), cursors.map((each) => each.rowsWritten)];
+    });
+    // SQLite counts the look itself as one row.
+    expect([read, written]).toEqual([
+      [1, 1],
+      [0, 0],
+    ]);
   });
 
   it("starts again as soon as it ended, after a quick yes", async () => {
