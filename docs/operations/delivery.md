@@ -29,7 +29,7 @@ node scripts/check-app-recipes.ts
 
 The [package check](../../scripts/check-app-skill-package.ts) serves the generated guides on loopback and runs the native CLI in a temporary home and Git repo. It checks global and repository copies, offline behavior, package contents, guide links and recipe examples. To compare daemon builds across a guide change, hold `KITSHN_SHA` and the build environment fixed. Rebuild with `--host` after regenerating the guide and compare the binary bytes. `--host --aot` builds for the host using the pinned Bun version. Host builds always compile ahead of time, even if you omit `--aot`. Cross builds use the JIT.
 
-When the daemon changes, the release builds each daemon on its own platform. The Windows daemon builds on an optional [Windows builder](windows-builder.md) or on `windows-latest`.
+When the daemon changes, the release builds each daemon on its own platform. If no arm64 Mac has built its daemon when the others are done, the release builds that one on Linux with the JIT and says so in a notice on the run. A Mac job that still waits then ends, so such a run shows as cancelled although its release is live. The Windows daemon builds on an optional [Windows builder](windows-builder.md) or on `windows-latest`.
 
 Both Linux builds use Ubuntu 24.04 (glibc 2.39). Running the daemon there does not prove it works on Ubuntu 22.04 (glibc 2.35). To check older systems, run each published daemon with `--version` on the matching [GitHub runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) (`ubuntu-22.04` or `ubuntu-22.04-arm`) and compare the output with the first twelve characters of `daemonRevision` in `release.json`.
 
@@ -78,15 +78,7 @@ Compare both `edge-<version>` and `edge` with the full checked revision. The rol
 | Wrong version tag, incomplete files or invalid checksums | Stop before promotion. Investigate the original release. | Stop. |
 | Newer rolling tag | Refuse the stale update. | Refuse the stale retry. |
 
-Some runs on the default branch start their failed jobs again by themselves ([retry workflow](../../.github/workflows/edge-retry.yml)). Finished jobs keep their results, so only the missing platform builds again.
-
-| Why the run stopped | New tries |
-| --- | --- |
-| A network step failed, such as an artifact upload | One, at once |
-| GitHub had no free machine for a job | Up to three, after 15, 30 and 60 minutes |
-| A test or another check failed, or somebody cancelled the run | None |
-
-A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason for each step. To continue by hand, use `gh run rerun <run> --failed`. The retry then leaves the run to you.
+If only network steps failed on the default branch, such as an artifact upload, the [retry workflow](../../.github/workflows/edge-retry.yml) starts the failed jobs again once. Finished jobs keep their results. It never retries a test or another check. A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason. To continue by hand, use `gh run rerun <run> --failed`.
 
 If the rolling upload fails, retry publication for the same revision after you check both tags. Do not replace files under a version tag. Before each install attempt, the deploy job checks both tags again. If either lookup fails or returns another revision, inspect the current release before you retry.
 

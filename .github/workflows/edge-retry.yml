@@ -1,13 +1,9 @@
 name: kitshn v3 retry
 
-# One problem outside kitshn must not stop a release. So when a run on main stops, this starts its failed jobs again.
-# Finished jobs keep their results and artifacts. Two causes count, and it never retries a test:
-#
-# - Every failed step is one of NETWORK, the steps that talk to an outside service: once, right away. GitHub's artifact
-#   client gives up at once on a timeout, and a release makes dozens of such calls.
-# - GitHub had no free machine for a job. Such a job already waited 15 minutes, so the next tries spread out: WAITS.
-#
-# One job follows the run to its end, because a run that `github.token` starts does not promise to start this again.
+# One problem outside kitshn must not stop a release. So when a run on main stops, this starts its failed jobs again,
+# once, if every failed step is one of NETWORK, the steps that talk to an outside service. GitHub's artifact client gives
+# up at once on a timeout, and a release makes dozens of such calls. It never retries a test. Finished jobs keep their
+# results and artifacts.
 on:
   workflow_run:
     workflows: [kitshn v3]
@@ -23,11 +19,9 @@ jobs:
       github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 &&
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    # Three waits, and four runs that build a release.
-    timeout-minutes: 300
+    timeout-minutes: 5
     permissions:
       actions: write
-      checks: read
       contents: read
     steps:
       - name: Start the failed jobs again
@@ -37,65 +31,28 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          # Minutes before each new try when GitHub had no free machine.
-          WAITS: 15 30 60
           # Step names as GitHub shows them. `Run owner/action@` is any action: checkout, setup, upload and download.
+          # YAML turns each line break into a space, which is part of the pattern.
           NETWORK: >-
-            ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install |Run pnpm .* playwright install
-            |Build the daemon of this platform|Reuse the original daemon downloads|Publish edge-|Deploy v3 Worker)
+            ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install
+            |Run pnpm .* playwright install
+            |Build the (daemon of this platform|arm64 Mac daemon)|Reuse the original daemon|Publish edge-|Deploy v3 Worker)
         run: |
-          say() { echo "Try $attempt: $1" | tee -a "$GITHUB_STEP_SUMMARY"; }
-          state() { gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '"\(.run_attempt) \(.status) \(.conclusion)"'; }
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/1/jobs?per_page=100" --jq '.jobs[]')
+          # "kitshn v3 checks" only repeats the result of the others.
+          answer=$(jq -rs --arg network "$NETWORK" '
+            map(select(.name != "kitshn v3 checks")) as $jobs
+            | [$jobs[] | select(.conclusion == "failure")
+                | {name, steps: [.steps[] | select(.conclusion == "failure").name]}] as $failed
+            | [$failed[] | select(.steps == [] or any(.steps[]; test($network) | not)).name] as $other
+            | if any($jobs[]; .name == "deploy" and .conclusion == "success") then "stop, this run deployed its release"
+              elif $other != [] then "stop, not a network step in " + ($other | join(", "))
+              elif $failed != [] then "again, " + ($failed | map(.name + " stopped at " + .steps[0]) | join(", "))
+              else "stop, no job failed by itself" end' <<< "$jobs")
+          say "$answer"
+          if [[ "$answer" == stop* ]]; then exit; fi
           # The run of a newer commit releases this one too. A late retry could push that run out of the queue.
-          newest() {
-            head=$(gh api "repos/$GH_REPO/commits/$BRANCH" --jq .sha)
-            if [[ "$head" != "$SHA" ]]; then say "stop, $BRANCH has a newer commit"; exit; fi
-          }
-          read -ra waits <<< "$WAITS"
-          attempt=1 network=1
-          while true; do
-            path="repos/$GH_REPO/actions/runs/$RUN/attempts/$attempt/jobs?per_page=100"
-            jobs=$(gh api --paginate "$path" --jq '.jobs[]')
-            # A job that got no machine has no steps and ends as cancelled. Only its annotation tells why.
-            idle=
-            for id in $(jq -r 'select(.conclusion == "cancelled" and .steps == []).id' <<< "$jobs"); do
-              notes=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
-              if [[ "$notes" == *"was not acquired by Runner"* ]]; then idle+=" $id"; fi
-            done
-            # "kitshn v3 checks" only repeats the result of the others.
-            answer=$(jq -rs --arg network "$NETWORK" --arg idle "$idle" '
-              ($idle | split(" ")) as $idle
-              | map(select(.name != "kitshn v3 checks")) as $jobs
-              | [$jobs[] | select((.id | tostring) as $id | $idle | index($id)).name] as $waiting
-              | [$jobs[] | select(.conclusion == "failure")
-                  | {name, steps: [.steps[] | select(.conclusion == "failure").name]}] as $failed
-              | [$failed[] | select(.steps == [] or any(.steps[]; test($network) | not)).name] as $other
-              | if any($jobs[]; .name == "deploy" and .conclusion == "success") then "stop, this run deployed its release"
-                elif $other != [] then "stop, not a network step in " + ($other | join(", "))
-                elif $waiting != [] then "wait, no free machine for " + ($waiting | join(", "))
-                elif $failed != [] then "again, " + ($failed | map(.name + " stopped at " + .steps[0]) | join(", "))
-                else "stop, no job failed by itself" end' <<< "$jobs")
-            say "$answer"
-            minutes=0
-            case "$answer" in
-              stop*) exit ;;
-              again*) if ((network-- == 0)); then say "stop, a network step failed twice"; exit; fi ;;
-              wait*)
-                if ((${#waits[@]} == 0)); then say "stop, no free machine after $attempt tries"; exit; fi
-                minutes=${waits[0]} waits=("${waits[@]:1}") ;;
-            esac
-            newest
-            if ((minutes > 0)); then
-              say "the next one starts in $minutes minutes"
-              sleep "${minutes}m"
-              newest
-              # Somebody may have started or cancelled it by hand in the meantime.
-              if [[ "$(state)" != "$attempt completed failure" ]]; then say "stop, somebody continued this run"; exit; fi
-            fi
-            gh run rerun "$RUN" --failed
-            attempt=$((attempt + 1))
-            until result=$(state) && [[ "$result" == "$attempt completed "* || "${result%% *}" -gt "$attempt" ]]; do
-              sleep 60
-            done
-            if [[ "$result" != "$attempt completed failure" ]]; then say "ended as ${result##* }"; exit; fi
-          done
+          head=$(gh api "repos/$GH_REPO/commits/$BRANCH" --jq .sha)
+          if [[ "$head" != "$SHA" ]]; then say "stop, $BRANCH has a newer commit"; exit; fi
+          gh run rerun "$RUN" --failed
