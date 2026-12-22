@@ -19,6 +19,7 @@ import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
 import type { UsageAnalyticsConfig } from "../src/v3/kernel/usage.ts";
+import { Background } from "./background.ts";
 
 /** The v3 kernel behind a stand-in verifier, with the edge plugins on fakes and a recording Cloudflare client. */
 
@@ -141,33 +142,23 @@ export class TestKitshnV3 extends KitshnV3 {
   /** `<repoId> <runId>` of each workflow rerun that an approved Ask started. */
   readonly reruns: string[] = [];
 
-  private readonly background = new Set<Promise<unknown>>();
+  private readonly background: Background;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    const waitUntil = ctx.waitUntil.bind(ctx);
-    ctx.waitUntil = (task) => waitUntil(this.track(task));
-  }
-
-  private track<T>(task: Promise<T>): Promise<T> {
-    const done: Promise<unknown> = task.then(
-      () => this.background.delete(done),
-      () => this.background.delete(done),
-    );
-    this.background.add(done);
-    return task;
+    this.background = new Background(ctx);
   }
 
   override alarm(): Promise<void> {
-    return this.track(super.alarm());
+    return this.background.track(super.alarm());
   }
 
   /**
    * Waits for the work that the object does after it answered: its `waitUntil` tasks and an alarm that runs now. Use
    * it instead of a sleep before an exact comparison.
    */
-  async backgroundDone(): Promise<void> {
-    while (this.background.size > 0) await Promise.all(this.background);
+  backgroundDone(): Promise<void> {
+    return this.background.done();
   }
 
   /** Turns the reconciler off for good. Else the alarm that each graph change owes may run between any two calls. */
