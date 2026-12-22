@@ -8,6 +8,7 @@ export * from "./card.ts";
 export * from "./card-look.ts";
 export * from "./capability-rules.ts";
 export * from "./build.ts";
+export * from "./bytes.ts";
 export * from "./audience.ts";
 export * from "./rule.ts";
 export * from "./wire-requirements.ts";

@@ -3,7 +3,7 @@
  * has their bytes; the Worker gets the manifest of hashes only. The Worker checks it again with `iconType`.
  */
 
-import { CARD_ICON_MAX_BYTES } from "@kitshn/core/client";
+import { CARD_ICON_MAX_BYTES, bytesText } from "@kitshn/core/client";
 
 /** K-1113: the largest icon that kitshn keeps. */
 export const ICON_LIMIT = CARD_ICON_MAX_BYTES;
@@ -216,7 +216,7 @@ export async function pickSiteIcon(
       continue;
     }
     if (bytes.length > ICON_LIMIT) {
-      notes.push(`${candidate.path} is larger than ${ICON_LIMIT / 1024} KB, the limit of a card icon.`);
+      notes.push(`${candidate.path} is larger than ${bytesText(ICON_LIMIT)}, the limit of a card icon.`);
       continue;
     }
     const type = iconType(bytes);

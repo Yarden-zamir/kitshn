@@ -1,7 +1,7 @@
 // The CPU, memory and disk of a machine over 1h, 6h or 24h, with the deploys on it (`place.stats`). It reads on open,
 // on a window change and on Refresh only: no polling. When reading would ask for an approval or a passkey, it reads
 // only on Load metrics.
-import type { CardId, StatsWindow } from "@kitshn/core/client";
+import { type CardId, type StatsWindow, bytesText } from "@kitshn/core/client";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -10,7 +10,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Sparkline } from "./Sparkline.tsx";
 import { StatsPrompt } from "./StatsPrompt.tsx";
-import { WINDOW_OPTIONS, bytesText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
+import { WINDOW_OPTIONS, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
 import "./stats.css";
 
 export interface PlaceStatsProps {

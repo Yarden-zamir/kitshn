@@ -84,11 +84,13 @@ describe("CardStats", () => {
     const health = { state: "oom-killed", since: 1, service: "web", restarts: 2, exitCode: 137 } as const;
     render(<CardStats cardId={C("pr-88")} title="pr-88" stats={source()} health={health} read="open" />);
     const cap = await screen.findByRole("note");
-    expect(cap.textContent).toContain(`All previews of ${DEMO_PREVIEW_LIMITS.group} share 1 CPU and 256 MiB`);
+    expect(cap.textContent).toContain(
+      `All previews of ${DEMO_PREVIEW_LIMITS.group} share 1 CPU and 268.4 MB`,
+    );
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("OOMKILLED");
-    expect(status.textContent).toContain("shared memory cap of the previews (256 MiB)");
-    expect(screen.getByText("Cap 256 MiB")).toBeTruthy();
+    expect(status.textContent).toContain("shared memory cap of the previews (268.4 MB)");
+    expect(screen.getByText("Cap 268.4 MB")).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "Containers of pr-88" })).getByText("OOM")).toBeTruthy();
   });
 
@@ -109,8 +111,8 @@ describe("PlaceStats", () => {
     const stats = source();
     render(<PlaceStats placeId={C("studio")} name="studio" stats={stats} read="open" />);
     expect(await screen.findByText("CPU · 8 cores")).toBeTruthy();
-    expect(screen.getByText("Memory · 16.0 GiB")).toBeTruthy();
-    expect(screen.getByText("Disk · 512.0 GiB")).toBeTruthy();
+    expect(screen.getByText("Memory · 17.2 GB")).toBeTruthy();
+    expect(screen.getByText("Disk · 549.8 GB")).toBeTruthy();
     expect(stats.place).toHaveBeenCalledWith("studio", "6h", { interactive: false });
   });
 });

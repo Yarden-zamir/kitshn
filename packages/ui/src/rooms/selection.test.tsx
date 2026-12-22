@@ -411,7 +411,7 @@ describe("selection", () => {
     const { call } = renderApp();
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
-    await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.click(within(group).getByRole("button", { name: "Add a Wire to all" }));
     await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
@@ -447,7 +447,7 @@ describe("selection", () => {
     const { call } = renderApp();
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
-    await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.click(within(group).getByRole("button", { name: "Add a Wire to all" }));
     await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
@@ -503,15 +503,15 @@ describe("selection", () => {
     expect(await within(await room("trip.mp4")).findByRole("button", { name: /^trip\.mp4,/ })).toBeTruthy();
   });
 
-  it("takes Wires of the old Room along to a new Room: one with ＋ take, or all from the menu", async () => {
+  it("takes Wires of the old Room along to a new Room: one with + take, or all from the menu", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
     const panel = screen.getByRole("dialog", { name: "minecraft" });
     await userEvent.hover(within(panel).getByRole("button", { name: NEW_ROOM }));
-    // The Wires of Games stop reaching the card: each one offers ＋ take.
+    // The Wires of Games stop reaching the card: each one offers + take.
     expect((await within(panel).findByRole("status")).textContent).toContain("Leaves Games");
-    await userEvent.click(within(panel).getByRole("button", { name: "＋ take family to the new Room" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "take family to the new Room" }));
     expect(within(panel).getByText("family").closest(".chip")?.className).toContain("diff-copy");
     expect(within(panel).getByText("Preview · new Room")).toBeTruthy();
 
@@ -637,7 +637,7 @@ describe("selection", () => {
     const { call } = renderApp();
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
-    await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.click(within(group).getByRole("button", { name: "Add a Wire to all" }));
     await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
@@ -695,7 +695,7 @@ describe("selection", () => {
     ).toBeNull();
     // Machines holds 2 cards (`studio` and `pi`); give both the same direct Wire for sam.
     const group = await selectTwo(/^studio/, /^pi/);
-    await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.click(within(group).getByRole("button", { name: "Add a Wire to all" }));
     await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
+import { bytesText } from "@kitshn/core/client";
 import { fail } from "./cli-error.ts";
 import type { WorkerApp } from "./recipe.ts";
 
@@ -97,7 +98,7 @@ export function readBundle(app: Pick<WorkerApp, "main" | "durableObjects">, file
   const size = gzipSync(module).length;
   if (size > WORKER_GZIP_LIMIT)
     fail(
-      `the bundle is ${Math.round(size / 1024)} KB gzip-compressed; a Worker on the Free plan takes 3 MB.`,
+      `the bundle is ${bytesText(size)} gzip-compressed; a Worker on the Free plan takes ${bytesText(WORKER_GZIP_LIMIT)}.`,
     );
   const meta = JSON.parse(readFileSync(metafile, "utf8")) as {
     outputs: Record<string, { exports?: ReadonlyArray<string> }>;

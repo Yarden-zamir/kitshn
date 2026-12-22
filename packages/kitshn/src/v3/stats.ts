@@ -1,6 +1,7 @@
 // `kitshn stats`: the CPU, memory and disk of a machine or a Compose app (`place.stats`, `compose.stats`).
 import {
   STATS_WINDOW_NAMES,
+  bytesText,
   type ComposeSample,
   type PlaceSample,
   type StatsOpOutput,
@@ -10,7 +11,6 @@ import { EXIT, callData, nameWithId, usage, type CliIo } from "./common.ts";
 import type { OpClient } from "./client.ts";
 
 const BARS = "▁▂▃▄▅▆▇█";
-const MIB = 1024 * 1024;
 
 /** A row of block characters, one per sample, scaled to `max` (or to the highest sample). */
 export function sparkline(values: readonly number[], max = Math.max(0, ...values)): string {
@@ -23,8 +23,6 @@ export function sparkline(values: readonly number[], max = Math.max(0, ...values
     .join("");
 }
 
-export const bytesText = (bytes: number) =>
-  bytes >= 1024 * MIB ? `${(bytes / (1024 * MIB)).toFixed(1)} GiB` : `${Math.round(bytes / MIB)} MiB`;
 const pct = (value: number) => `${value.toFixed(1)}%`;
 const peak = (values: readonly number[]) => Math.max(0, ...values);
 const minutes = (ms: number) => (ms >= 3_600_000 ? `${ms / 3_600_000}h` : `${Math.round(ms / 60_000)}m`);

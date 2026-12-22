@@ -1,5 +1,6 @@
 // A Compose source bundle in the browser: a POSIX ustar archive (PAX headers for long or non-ASCII paths), gzipped by
 // the native `CompressionStream`. The archive is a Blob of parts, so no file is copied into one big buffer.
+import { bytesText } from "@kitshn/core/client";
 
 /**
  * The largest bundle that a drop packs. The Session of `deploy.start` takes any size; the page holds the gzipped bundle
@@ -78,7 +79,7 @@ export function tarBlob(entries: readonly TarEntry[], limit = MAX_BUNDLE_BYTES, 
   const total = blobs.reduce((sum, { blob }) => sum + blob.size, 0);
   if (total > limit)
     throw new BundleTooLarge(
-      `The files add up to ${Math.ceil(total / 1024 / 1024)} MB; a bundle takes at most ${Math.floor(limit / 1024 / 1024)} MB. Leave out build output and data, or deploy with kitshn deploy.`,
+      `The files add up to ${bytesText(total)}; a bundle takes at most ${bytesText(limit)}. Leave out build output and data, or deploy with kitshn deploy.`,
     );
   const mtime = Math.floor(now / 1000);
   const parts: BlobPart[] = [];
@@ -100,7 +101,7 @@ export async function tarGzip(entries: readonly TarEntry[], limit = MAX_BUNDLE_B
   const gzip = await new Response(tar.stream().pipeThrough(new CompressionStream("gzip"))).blob();
   if (gzip.size > limit)
     throw new BundleTooLarge(
-      `The bundle is ${Math.ceil(gzip.size / 1024 / 1024)} MB gzipped; the cap is ${Math.floor(limit / 1024 / 1024)} MB.`,
+      `The bundle is ${bytesText(gzip.size)} gzipped; the cap is ${bytesText(limit)}.`,
     );
   return new Blob([gzip], { type: "application/gzip" });
 }

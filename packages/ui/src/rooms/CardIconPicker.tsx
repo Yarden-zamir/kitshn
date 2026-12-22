@@ -10,6 +10,7 @@ import {
   CARD_ICON_TYPES as IMAGE_TYPES,
   CARD_ICON_COLORS as ICON_COLORS,
   CARD_ICON_SYMBOLS as ICON_SYMBOLS,
+  bytesText,
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
@@ -36,7 +37,6 @@ interface CardIconPickerProps {
   readonly onSave: (choice: string | null | File) => Promise<void>;
 }
 
-const MAX_KIB = MAX_BYTES / 1024;
 const modes = [
   { value: "auto", label: "Automatic" },
   { value: "custom", label: "Custom" },
@@ -95,7 +95,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
     select("upload");
     if (!IMAGE_TYPES.some((type) => type === file.type) || file.size > MAX_BYTES || file.size === 0) {
       setUpload(null);
-      setError(`Choose a PNG, JPEG or WebP up to ${MAX_KIB} KiB.`);
+      setError(`Choose a PNG, JPEG or WebP up to ${bytesText(MAX_BYTES)}.`);
       return;
     }
     setUpload({ file, url: URL.createObjectURL(file) });
@@ -299,7 +299,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
                   Upload image
                 </Button>
                 {stageGate.kind !== "allow" && <small>{stageGate.reason}</small>}
-                <small className="muted">PNG, JPEG, WebP · ≤{MAX_KIB} KiB</small>
+                <small className="muted">PNG, JPEG, WebP · ≤{bytesText(MAX_BYTES)}</small>
               </div>
             </div>
           </>

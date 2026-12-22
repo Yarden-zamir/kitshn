@@ -1,7 +1,7 @@
 // The CPU and memory of a Compose app over 1h, 6h or 24h, its deploys, its health and the shared cap of its previews
 // (`compose.stats`). It reads on open, on a window change and on Refresh only: no polling. When reading would ask for
 // an approval or a passkey, it reads only on Load metrics, so opening the card never files an Ask.
-import type { CardHealth, CardId, StatsWindow } from "@kitshn/core/client";
+import { type CardHealth, type CardId, type StatsWindow, bytesText } from "@kitshn/core/client";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -12,7 +12,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { HEALTH_BADGES } from "../rooms/health.ts";
 import { Sparkline } from "./Sparkline.tsx";
 import { StatsPrompt } from "./StatsPrompt.tsx";
-import { WINDOW_OPTIONS, bytesText, cpusText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
+import { WINDOW_OPTIONS, cpusText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
 import "./stats.css";
 
 export interface CardStatsProps {

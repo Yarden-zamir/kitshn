@@ -6,7 +6,7 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
 import { useHold } from "../lib/reload.ts";
-import { formatBytes } from "../lib/format.ts";
+import { bytesText } from "@kitshn/core/client";
 
 /** Text files up to this size preview inline. */
 export const TEXT_PREVIEW_BYTES = 256 * 1024;
@@ -128,7 +128,7 @@ export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
           <div className="file-meta">
             <strong className="clip">{file.name}</strong>
             <span className="mono muted">
-              {formatBytes(file.size)} · {file.type || "unknown type"}
+              {bytesText(file.size)} · {file.type || "unknown type"}
             </span>
             {upload.status === "done" && <Tag tone="green">UPLOADED</Tag>}
             {upload.status === "failed" && <Tag tone="coral">FAILED</Tag>}
