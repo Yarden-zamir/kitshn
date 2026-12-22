@@ -1,3 +1,7 @@
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { isoCBOR } from "@simplewebauthn/server/helpers";
+// The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
+import "../src/v3/identity/browser-ceremony.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { IdentityUnavailable } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
@@ -1425,8 +1429,6 @@ scenario(
 scenario(
   "a gated trust change requires both the owner Wire and fresh independent verification",
   async ({ sql, login }) => {
-    const { generateKeyPairSync, createHash, randomBytes, sign } = await import("node:crypto");
-    const { isoCBOR } = await import("@simplewebauthn/server/helpers");
     const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
     const jwk = key.publicKey.export({ format: "jwk" });
     const cose = isoCBOR.encode(

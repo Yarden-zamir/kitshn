@@ -319,23 +319,23 @@ describe("kitshn try: the Active Site runtime", () => {
   });
 
   it("sends kv, row and presence events on /_kitshn/live", async () => {
-    const events: { type: string }[] = [];
+    const missing = new Set(["presence", "kv", "row"]);
     const socket = new WebSocket(`${base.replace("http", "ws")}/_kitshn/live`, {
       headers: { origin: base },
     } as never);
-    socket.onmessage = (event) => events.push(JSON.parse(String(event.data)));
+    const seen = new Promise<void>((done) => {
+      socket.onmessage = (event) => {
+        missing.delete((JSON.parse(String(event.data)) as { type: string }).type);
+        if (missing.size === 0) done();
+      };
+    });
     await new Promise((done, failed) => {
       socket.onopen = done;
       socket.onerror = failed;
     });
     await call("PUT", "kv/live", 1);
     await call("POST", "data/todos", { title: "live" });
-    const seen = async (type: string) => {
-      for (let i = 0; i < 100 && !events.some((event) => event.type === type); i++)
-        await new Promise((done) => setTimeout(done, 20));
-      return events.some((event) => event.type === type);
-    };
-    for (const type of ["presence", "kv", "row"]) expect(await seen(type)).toBe(true);
+    await seen;
     socket.close();
   });
 });
