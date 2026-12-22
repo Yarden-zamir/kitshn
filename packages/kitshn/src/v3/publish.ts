@@ -264,17 +264,21 @@ function chooseRoom(state: State, options: PublishOptions): string {
       );
     return id;
   }
-  const open = rooms.find((room) => (options.public ? room.public : room.id === PRIVATE_ROOM_ID));
+  const home = rooms.find((room) => room.id === PRIVATE_ROOM_ID);
+  const open = options.public ? rooms.find((room) => room.public) : home?.public ? undefined : home;
   if (open) return open.id;
   if (options.public)
     return fail(
       "No Room that you see is public, and --public changes no access. Omit it, or ask an owner for one.",
     );
-  // An agent often sees only the Room that it works in.
+  // An agent often sees only the Room that it works in. Nobody publishes to everyone without saying so.
   const own = rooms.filter((room) => room.id !== KITSHN_ROOM_ID);
-  if (own.length === 1) return own[0]!.id;
-  const names = own.map((room) => nameWithId(room.name, room.id)).join(", ");
-  return usage(`You cannot see the Room Private. Choose a Room with --room: ${names || "none is visible"}.`);
+  if (own.length === 1 && own[0]!.closed) return own[0]!.id;
+  const names = own
+    .map((room) => nameWithId(room.name, room.id) + (room.public ? ", which everyone can open" : ""))
+    .join(", ");
+  const why = home ? "Everyone can open the Room Private." : "You cannot see the Room Private.";
+  return usage(`${why} Choose a Room with --room: ${names || "none is visible"}.`);
 }
 
 // ── The command ─────────────────────────────────────────────────────────────

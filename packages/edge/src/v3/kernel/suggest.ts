@@ -184,22 +184,23 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
   return { roomId, missingRoom: roomName !== undefined && roomId === null ? roomName : null, wires };
 }
 
+/** Each suggested Wire that kitshn can make, one for a new Member included. */
+export const suggestedWires = (wires: readonly SuggestedWireView[]): ApprovedWire[] =>
+  wires.flatMap((wire) => {
+    const who =
+      wire.memberId !== null
+        ? { memberId: wire.memberId as MemberId }
+        : wire.create === null
+          ? null
+          : { create: wire.create };
+    if (wire.skipped !== null || who === null) return [];
+    const { level, ops, needsPasskey, expiresIn } = wire;
+    return [{ who, level, ops, needsPasskey, asks: wire.asks as MemberId | null, expiresIn }];
+  });
+
 /** The approved Wires when an approval names none: each suggested Wire that needs no new Member and is not skipped. */
 export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[] =>
-  wires.flatMap((wire) =>
-    wire.skipped === null && wire.memberId !== null
-      ? [
-          {
-            who: { memberId: wire.memberId as MemberId },
-            level: wire.level,
-            ops: wire.ops,
-            needsPasskey: wire.needsPasskey,
-            asks: wire.asks as MemberId | null,
-            expiresIn: wire.expiresIn,
-          },
-        ]
-      : [],
-  );
+  suggestedWires(wires).filter((wire) => "memberId" in wire.who);
 
 /** Why an approved Wire cannot be made in this graph, or null. */
 export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | null {

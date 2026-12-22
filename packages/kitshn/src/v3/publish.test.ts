@@ -471,9 +471,22 @@ describe("kitshn publish", () => {
     rooms = [ROOMS[1], { ...ROOMS[1], id: "docs", name: "Docs" }];
     expect(await publish(["report"])).toBe(EXIT.usage);
     expect(err.join(" ")).toContain("Choose a Room with --room: Docs (docs), Team (team)");
-    rooms = [ROOMS[1]];
+    rooms = [{ ...ROOMS[1], publicView: false }];
     expect(await publish(["report"])).toBe(EXIT.ok);
     expect(err[0]).toContain('New page "report" in Team.');
+  });
+
+  it.each([
+    ["the only Room", { ...ROOMS[1], publicView: true }, "Team (team), which everyone can open"],
+    ["the only Room, on a kitshn that does not say who can open it", ROOMS[1], "Team (team)"],
+    ["Private", { ...ROOMS[0], publicView: true }, "Everyone can open the Room Private."],
+  ])("never picks %s by itself when everyone can open it", async (_, room, text) => {
+    files(REPORT);
+    rooms = [room];
+    expect(await publish(["report"])).toBe(EXIT.usage);
+    expect(err.join(" ")).toContain(text);
+    expect(calls("card.create")).toEqual([]);
+    expect(await publish(["report", "--room", String(room!.id)])).toBe(EXIT.ok);
   });
 
   it("needs --to in a workflow, and repeats a rerun with the same request", async () => {
