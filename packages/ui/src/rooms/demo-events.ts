@@ -223,6 +223,15 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       error: "exit 1",
     }),
     delivery(
+      "sub-signup",
+      "site.submitted",
+      "trek-site",
+      0,
+      "pending",
+      { error: "It waits because every machine is offline. It starts when one is back." },
+      { collection: "signups", rowId: "row-18" },
+    ),
+    delivery(
       "sub-upload",
       "site.uploaded",
       "trek-site",
@@ -260,15 +269,6 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       "dropped",
       { attempt: 1, error: "The upload was deleted before the handler started." },
       photo("Wrong_file.png", 210_000),
-    ),
-    delivery(
-      "sub-signup",
-      "site.submitted",
-      "trek-site",
-      55,
-      "pending",
-      { error: "It waits because every machine is offline. It starts when one is back." },
-      { collection: "signups", rowId: "row-18" },
     ),
   ];
   // A chain of handlers that publish stops at depth 4: a dead letter that its subscriber can replay.

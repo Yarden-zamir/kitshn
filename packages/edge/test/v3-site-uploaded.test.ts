@@ -477,14 +477,9 @@ describe("the file of a run", () => {
     for (const text of ["first", "second"]) {
       const lease = await claim(box);
       expect(await download(box, lease!)).toMatchObject({ status: 200, text });
-      await complete(box, lease!, { _tag: "retry", delay: 60_000 });
+      await complete(box, lease!, { _tag: "ack" });
     }
     daemon.socket.close(1000);
-    // A run that failed keeps its own reason.
-    expect((await deliveries(sub)).map(({ error }) => error)).toEqual([
-      "The handler asked to retry.",
-      "The handler asked to retry.",
-    ]);
   });
 
   it("names one attempt in its path and nothing else", () => {

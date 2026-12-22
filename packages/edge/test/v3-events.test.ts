@@ -30,6 +30,7 @@ import {
   specProblem,
   subscriberProblem,
   triggerUntil,
+  waitsForMachine,
 } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK, opHandlerOutcome, runEventOp, subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import { NO_ASK_MESSAGE } from "../src/v3/kernel/op.ts";
@@ -1225,8 +1226,11 @@ describe("a run about one item waits for its machine", () => {
       world.subscribe(items(), "waits");
       world.online.clear();
       world.publish(row("a"));
-      world.publish(row("b"));
-      expect(claim(world, PLACE_EDGE_ID)?.row).toMatchObject({ subscription_id: "fallback", event_id: "a" });
+      world.publish(row("b"), NOW + 1);
+      expect(claim(world, PLACE_EDGE_ID, NOW + 1)?.row).toMatchObject({
+        subscription_id: "fallback",
+        event_id: "a",
+      });
       world.sql.exec("DELETE FROM wires WHERE id = 'w-ana'");
       world.sql.exec(
         `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
@@ -1237,7 +1241,58 @@ describe("a run about one item waits for its machine", () => {
         ["a", "dead"],
         ["b", "dead"],
       ]);
-      expect(world.engine.nextDue(NOW + 1)).toBe(NOW + LEASE_MS);
+      expect(world.engine.nextDue(NOW + 1)).toBe(NOW + 1 + LEASE_MS);
+    }));
+
+  it("ends each waiting run of a subscriber who lost the event, on a machine or in kitshn", () =>
+    withWorld((world) => {
+      const op = { kind: "op", op: "files.delete", input: { cardId: "app", path: null } };
+      world.subscribe(items(), "machine");
+      world.subscribe(items({ runOn: undefined, handler: op, debounce: { period: 60_000 } }), "op");
+      world.online.clear();
+      world.publish(row("a"));
+      world.sql.exec("DELETE FROM wires WHERE id = 'w-ana'");
+      world.sql.exec(
+        `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+         VALUES ('w-mac', 'card', 'mac', 'ana', 'control', NULL, 0, NULL, NULL)`,
+      );
+      expect(world.engine.tick(NOW + 1, () => loadGraph(world.sql)).orphaned).toBe(2);
+      expect(world.rows().map((each) => each["state"])).toEqual(["dead", "dead"]);
+    }));
+
+  it("says why a due run waits, unless the run has a reason of its own", () =>
+    withWorld((world) => {
+      const id = world.subscribe(items({ onLost: "wait-for-place" }));
+      world.publish(row("lost"));
+      claim(world, MAC);
+      const later = NOW + LEASE_MS;
+      world.engine.tick(later, () => loadGraph(world.sql));
+      world.online.clear();
+      world.publish(row("new"), later);
+      const reasons = (now: number) =>
+        Object.fromEntries(
+          world.engine
+            .deliveries([id], { limit: 10 })
+            .map((each) => [
+              each.event.id,
+              waitsForMachine(
+                loadGraph(world.sql),
+                world.engine.subscription(id)!,
+                each,
+                now,
+                world.isOnline,
+                world.isOnline,
+              ),
+            ]),
+        );
+      expect(reasons(later)).toEqual({
+        lost: null,
+        new: expect.stringContaining("every machine is offline"),
+      });
+      // Not due yet, or a machine is back: nothing to say.
+      expect(reasons(later - 1)).toEqual({ lost: null, new: null });
+      world.online.add(MAC);
+      expect(reasons(later)).toEqual({ lost: null, new: null });
     }));
 
   it("ends the runs of a machine that is gone, also behind a long backlog", () =>
