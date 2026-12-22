@@ -279,6 +279,32 @@ export function demoKindAsks(now: number): AskView[] {
     },
     {
       ...base,
+      id: "ask-connect-again" as AskId,
+      caller: agent,
+      card: { id: "studio" as CardId, name: "studio" },
+      room: { id: "machines" as RoomId, name: "Machines" },
+      op: "machine.join",
+      oneUse: true,
+      review: "demo-connect-again",
+      command: "cut off the computer of the machine studio now and let another computer take its place",
+      intent: "The laptop behind studio was stolen. A new one takes its place.",
+      decision: {
+        headline: null,
+        lines: [
+          line.final(
+            "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds.",
+          ),
+          line.final("The other computer gets everything that this machine may do."),
+          line.change(
+            "The card keeps its Room, Wires, apps and schedules. The apps themselves are not copied.",
+          ),
+        ],
+        undo: { lost: "Undo does not let the present computer back in. That takes a new code." },
+        access: "forever",
+      },
+    },
+    {
+      ...base,
       id: "ask-go-back" as AskId,
       caller: agent,
       card: { id: "trek-site" as CardId, name: "trek-site" },

@@ -1208,7 +1208,10 @@ const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | unde
     : {};
 
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
-type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause" | "siteAction"> & {
+type JobCaller = Pick<
+  Caller,
+  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction"
+> & {
   readonly commandId?: string;
 };
 
@@ -1537,6 +1540,7 @@ function sessionPlan(input: SessionInput): Plan {
           placeId,
           op: input.op,
           keyThumbprint: input.keyThumbprint,
+          machineClient: caller.machineClient,
           ...(approvalId ? { approvalId } : {}),
           context: {
             caller: caller.memberId,

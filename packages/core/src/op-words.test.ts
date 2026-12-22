@@ -16,6 +16,8 @@ describe("wantWords", () => {
     expect(wantWords("card.move", room)).toBe("move a card to");
     expect(wantWords("card.create", room)).toBe("create a card in");
     expect(wantWords("card.create", { ...card, part: true })).toBe("create a card on");
+    expect(wantWords("machine.join", room)).toBe("add a machine to");
+    expect(wantWords("machine.join", card)).toBe("let another computer take over");
     expect(wantWords("room.move", room)).toBe("move");
     expect(wantWords("room.move", { ...room, part: true })).toBe("move a Folder to");
   });

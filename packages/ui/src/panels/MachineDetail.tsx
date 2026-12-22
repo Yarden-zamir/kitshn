@@ -1,13 +1,12 @@
 // One machine (a `place` card), as the Machines panel and the card panel of a `place` card both show it: its live
 // connection, daemon version and OS, the Member sets that hold it, the plugins its daemon loaded, the cards that run
-// on it, and Reset key (K-1706) and Remove. The admin routes behind it answer an admin only.
+// on it, and Connect again and Remove. The admin routes behind it answer an admin only.
 import type { Card, CardId, Graph, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { ConnectionDetails, useConnection } from "./Connection.tsx";
 import { useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import type { StatsRead } from "../lib/passive.ts";
 import { Button } from "../primitives/Button.tsx";
-import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { usePlacementWarning } from "../rooms/placement.ts";
@@ -15,14 +14,8 @@ import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityT
 import { cardFace } from "../rooms/face.ts";
 import { PlaceStats } from "../viewers/PlaceStats.tsx";
 import { useHold } from "../lib/reload.ts";
-import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
-import {
-  type Machine,
-  type MachinePluginsInfo,
-  type PanelsSource,
-  type PluginsList,
-  type RekeyCode,
-} from "./source.ts";
+import { Loaded, useLoad, type Load } from "./load.tsx";
+import { type Machine, type MachinePluginsInfo, type PanelsSource, type PluginsList } from "./source.ts";
 
 /** Deletes the `place` card of a machine (`card.delete`). */
 export type RemoveMachine = (placeId: CardId) => Promise<OpResult<OpName>>;
@@ -51,11 +44,12 @@ export interface MachineDetailProps {
   readonly nav?: EntityNav | undefined;
   /** Offers Remove when given. */
   readonly onRemove?: RemoveMachine | undefined;
+  /** Offers Connect again when given. */
+  readonly onConnectAgain?: (() => void) | undefined;
 }
 
 type Confirm =
-  | { readonly status: "idle" | "reset" | "remove" | "sending" }
-  | { readonly status: "shown"; readonly rekey: RekeyCode }
+  | { readonly status: "idle" | "remove" | "sending" }
   | { readonly status: "failed"; readonly message: string };
 
 export function MachineDetail({
@@ -66,20 +60,12 @@ export function MachineDetail({
   graph,
   nav,
   onRemove,
+  onConnectAgain,
 }: MachineDetailProps) {
   const [confirm, setConfirm] = useState<Confirm>({ status: "idle" });
-  // The Worker shows the rekey command once, and the machine is cut off until somebody runs it.
-  useHold(confirm.status === "sending" || confirm.status === "shown");
+  useHold(confirm.status === "sending");
   const room = graph?.rooms.get(machine.roomId as RoomId);
   const hosted = hostedCards(graph, machine.id);
-  const resetKey = async () => {
-    setConfirm({ status: "sending" });
-    try {
-      setConfirm({ status: "shown", rekey: await source.resetKey(machine.id) });
-    } catch (error) {
-      setConfirm({ status: "failed", message: `Could not reset the key: ${messageOf(error)}` });
-    }
-  };
   const remove = async (run: RemoveMachine) => {
     setConfirm({ status: "sending" });
     const notice = resultNotice(await run(machine.id));
@@ -120,16 +106,13 @@ export function MachineDetail({
 
       <HostedCards name={machine.name} cards={hosted} nav={nav} />
 
-      {(confirm.status === "idle" || confirm.status === "sending" || confirm.status === "failed") && (
+      {confirm.status !== "remove" && (
         <div className="ops-row machine-actions">
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={confirm.status === "sending"}
-            onClick={() => setConfirm({ status: "reset" })}
-          >
-            Reset key…
-          </Button>
+          {onConnectAgain && (
+            <Button size="sm" onClick={onConnectAgain}>
+              Connect again…
+            </Button>
+          )}
           {onRemove && (
             <Button
               size="sm"
@@ -143,17 +126,6 @@ export function MachineDetail({
           {onRemove && hosted.length > 0 && (
             <span className="muted ops-meta">Move or delete its cards to remove it.</span>
           )}
-        </div>
-      )}
-      {confirm.status === "reset" && (
-        <div className="ops-row machine-confirm">
-          <span>Forget the key of {machine.name} and close its connection now?</span>
-          <Button size="sm" variant="danger" onClick={() => void resetKey()}>
-            Reset key
-          </Button>
-          <Button size="sm" onClick={() => setConfirm({ status: "idle" })}>
-            Cancel
-          </Button>
         </div>
       )}
       {confirm.status === "remove" && onRemove && (
@@ -170,44 +142,11 @@ export function MachineDetail({
           </Button>
         </div>
       )}
-      {confirm.status === "shown" && (
-        <RekeyCommand
-          name={machine.name}
-          rekey={confirm.rekey}
-          onDone={() => setConfirm({ status: "idle" })}
-        />
-      )}
       {confirm.status === "failed" && (
         <p className="panel-note" role="alert">
           <EntityText text={confirm.message} graph={graph ?? null} nav={nav} />
         </p>
       )}
-    </div>
-  );
-}
-
-/** The one command that gives a machine its new key. The Worker shows it once. */
-export function RekeyCommand(props: {
-  readonly name: string;
-  readonly rekey: RekeyCode;
-  readonly onDone: () => void;
-}) {
-  const { name, rekey, onDone } = props;
-  return (
-    <div className="ops-panel">
-      <p className="ops-meta">
-        {name} cannot accept Jobs until you replace its key. Run this on the machine as the daemon user. Use
-        the one-time code before {when(rekey.expiresAt)}.
-      </p>
-      <pre className="mono ops-secret" aria-label={`Rekey command of ${name}`}>
-        {rekey.command}
-      </pre>
-      <div className="ops-row">
-        <CopyButton text={rekey.command} label="Copy the rekey command" />
-        <Button size="sm" onClick={onDone}>
-          Done
-        </Button>
-      </div>
     </div>
   );
 }
@@ -275,6 +214,7 @@ export interface PlaceDetailProps {
   /** How `place.stats` reads (`statsRead`). */
   readonly statsRead: StatsRead;
   readonly onRemove?: RemoveMachine | undefined;
+  readonly onConnectAgain?: (() => void) | undefined;
 }
 
 /** The machine part of the card panel of a `place` card. A viewer who is no admin sees the cards on it only. */
@@ -292,11 +232,19 @@ export function PlaceDetail(props: PlaceDetailProps) {
         read={props.statsRead}
       />
       <HostedOnly graph={props.graph} place={props.place} nav={props.nav} />
+      {props.onConnectAgain && (
+        <div className="ops-row machine-actions">
+          <Button size="sm" onClick={props.onConnectAgain}>
+            Connect again…
+          </Button>
+        </div>
+      )}
     </>
   );
 }
 
-function AdminPlaceDetail({ source, place, graph, nav, onRemove, statsRead }: PlaceDetailProps) {
+function AdminPlaceDetail(props: PlaceDetailProps) {
+  const { source, place, graph, nav, onRemove, onConnectAgain, statsRead } = props;
   const { state, reload } = useLoad(source.machines);
   const plugins = useLoad(source.plugins).state;
   return (
@@ -312,6 +260,7 @@ function AdminPlaceDetail({ source, place, graph, nav, onRemove, statsRead }: Pl
             graph={graph}
             nav={nav}
             onRemove={onRemove}
+            onConnectAgain={onConnectAgain}
           />
         ) : (
           <HostedOnly graph={graph} place={place} nav={nav} />

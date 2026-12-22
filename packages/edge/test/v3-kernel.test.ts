@@ -348,10 +348,10 @@ async function publicJoin(object: string, path: string, body: unknown, method = 
 }
 
 /**
- * Moves the end of every join or rekey code of the object into the past. The alarm of the last write drops codes that
+ * Moves the end of every join code of the object into the past. The alarm of the last write drops codes that
  * ended, so it finishes first.
  */
-const expireRecords = async (object: string, kind: "join" | "rekey") => {
+const expireRecords = async (object: string, kind: "join") => {
   await until(async () => ((await alarmAt(object)) ?? 0) > Date.now() + 60_000);
   await inDb(object, (sql) => {
     for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
@@ -6477,7 +6477,7 @@ describe("parity routes", () => {
     expect(await signedOutAt()).not.toBeNull();
   });
 
-  it("needs a passkey for a join code or a reset key when the admin Wire asks one", async () => {
+  it("needs a passkey for a join code when the admin Wire asks one", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
       putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
@@ -6485,28 +6485,17 @@ describe("parity routes", () => {
     const minted = await send(object, "ana", "POST", "/api/machines/join-token", {});
     expect(minted.status).toBe(403);
     expect(minted.body.error?.code).toBe("passkey");
-    const reset = await send(object, "ana", "POST", "/api/machines/vps/reset-key", {});
-    expect(reset.status).toBe(403);
-    expect(reset.body.error?.code).toBe("passkey");
 
-    // K-1723: the same routes under /op/passkey/machines/ count the passkey, only through the passkey app.
+    // K-1723: the same route under /op/passkey/machines/ counts the passkey, only through the passkey app.
     const passkeyRoute = async (path: string, passkeyApp: boolean) => {
       const response = await request(object, "ana", path, { method: "POST", body: "{}" }, passkeyApp);
       return { status: response.status, body: (await response.json()) as OpAnswer };
     };
     const noApp = await passkeyRoute("/op/passkey/machines/join-token", false);
     expect([noApp.status, noApp.body.error?.code]).toEqual([403, "passkey"]);
-    const resetNoApp = await passkeyRoute("/op/passkey/machines/vps/reset-key", false);
-    expect([resetNoApp.status, resetNoApp.body.error?.code]).toEqual([403, "passkey"]);
     const passkeyMint = await passkeyRoute("/op/passkey/machines/join-token", true);
     expect(passkeyMint.status).toBe(201);
-    const code = String(passkeyMint.body.data?.token);
-    const { x: publicKey } = await newMachineKey();
-    const joined = await publicJoin(object, "/join/exchange", { code, publicKey });
-    const placeId = (await openJoin(code, joined.body as { iv: string; sealed: string })).machineId;
-    const rekeyed = await passkeyRoute(`/op/passkey/machines/${encodeURIComponent(placeId)}/reset-key`, true);
-    expect(rekeyed.status).toBe(201);
-    expect(String(rekeyed.body.data?.code)).toMatch(/^kjr_/);
+    expect(String(passkeyMint.body.data?.token)).toMatch(/^kjt_/);
   });
 
   it("GET /api/machines and POST /api/machines/join-token, for owners of admin only", async () => {
@@ -6696,52 +6685,6 @@ describe("parity routes", () => {
     expect(await inDb(object, (sql) => getCard(sql, secrets.machineId))).toMatchObject({
       capabilities: { place: {} },
     });
-  });
-
-  it("Reset key makes a rekey code that POST /join/rekey trades once for a new key (K-1706)", async () => {
-    const object = await seed();
-    const code = String((await send(object, "ana", "POST", "/api/machines/join-token", {})).body.data?.token);
-    const { x: firstKey } = await newMachineKey();
-    const joined = await publicJoin(object, "/join/exchange", { code, publicKey: firstKey });
-    const placeId = (await openJoin(code, joined.body as { iv: string; sealed: string })).machineId;
-    const keyOf = () =>
-      inDb(object, (sql) => {
-        const card = getCard(sql, placeId);
-        if (card === null) throw new Error(`no place ${placeId}`);
-        return (card.capabilities.place!.config as { machine: { key: unknown } }).machine.key;
-      });
-
-    const reset = (who: Who = "ana", id = placeId) =>
-      send(object, who, "POST", `/api/machines/${encodeURIComponent(id)}/reset-key`, {});
-    expect((await reset("bob")).status).toBe(403);
-    expect((await reset("ana", "nope")).status).toBe(404);
-    const made = await reset();
-    expect(made.status).toBe(201);
-    const rekeyCode = String(made.body.data?.code);
-    expect(made.body.data?.command).toBe(`kitshn rekey ${rekeyCode}`);
-    expect(await keyOf()).toMatchObject({ kind: "waiting" });
-
-    const { x: newKey } = await newMachineKey();
-    const rekey = (machineId = placeId, sent = rekeyCode) =>
-      publicJoin(object, "/join/rekey", { code: sent, machineId, publicKey: newKey });
-    expect((await publicJoin(object, "/join/rekey", { code: rekeyCode, machineId: placeId })).status).toBe(
-      400,
-    );
-    // A code of another machine refuses, and stays valid for its own machine.
-    expect((await rekey("other")).status).toBe(403);
-    // A new key gives the machine its access back, so it waits for Resume; the code stays valid.
-    await op(object, "ana", "pause.set", { paused: true });
-    expect((await rekey()).status).toBe(423);
-    await op(object, "ana", "pause.set", { paused: false });
-    const done = await rekey();
-    expect(done.status).toBe(200);
-    expect(done.body).toEqual({ machineId: placeId, fingerprint: await fingerprintOf(newKey) });
-    expect(await keyOf()).toMatchObject({ kind: "public", publicKey: newKey });
-    expect((await rekey()).status).toBe(404);
-
-    const again = String((await reset()).body.data?.code);
-    await expireRecords(object, "rekey");
-    expect((await rekey(placeId, again)).status).toBe(410);
   });
 
   it("takes an address over once, from the Worker that the owner approved", async () => {
@@ -8197,6 +8140,19 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
   });
   const composeInput = { key: "app", driver: "compose", hostnames: ["shop.example.com"], runsOn: "Docker" };
 
+  it("adds no machine to a card that somebody made with the id of its code meanwhile", async () => {
+    const object = await seedDeploy();
+    const minted = await op(object, "ana", "machine.join", {});
+    const cardId = String(minted.body.data?.placeId);
+    const input = { ...composeInput, cardId, driver: "service", hostnames: [] };
+    expect((await op(object, "agent", "deploy.ensure_card", input)).body).toMatchObject({ ok: true });
+    const before = await inDb(object, (sql) => getCard(sql, cardId));
+    const { x: publicKey } = await newMachineKey();
+    const refused = await publicJoin(object, "/join/exchange", { code: minted.body.data?.token, publicKey });
+    expect(refused.status).toBe(403);
+    expect(await inDb(object, (sql) => getCard(sql, cardId))).toEqual(before);
+  });
+
   it("places a service in the requested deploy set without granting host execution", async () => {
     const object = await seedDeploy();
     const input = { ...composeInput, cardId: "service-web", driver: "service", hostnames: [] };
@@ -8386,7 +8342,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       const { sql } = state.storage;
       sql.exec("DELETE FROM meta WHERE key='v3_additions'");
       sql.exec("DROP TRIGGER gateway_review_delete");
-      sql.exec("DROP TRIGGER routes_place_config");
+      sql.exec("DROP TRIGGER routes_place_ingress");
+      sql.exec("DROP TRIGGER routes_place_client");
       sql.exec("DROP TRIGGER routes_workload_config");
       sql.exec(`CREATE TRIGGER routes_UPDATE AFTER UPDATE OF config ON card_capabilities
         WHEN OLD.capability='place' BEGIN DELETE FROM gateway_routes WHERE gateway_id=OLD.card_id; END`);

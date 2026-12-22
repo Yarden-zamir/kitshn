@@ -69,19 +69,51 @@ Changes to secrets and repository variables are invisible to fingerprints. For a
 
 Only a push or manual dispatch on the default branch can publish. `build-release` collects the five daemons, the Worker bundle, the CLI, its package, both installers and `release.json`. It requires each file to be present, valid and non-empty before it writes `SHA256SUMS`. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
 
-Compare both `edge-<version>` and `edge` with the full checked revision. The rolling tag accepts only fast-forward updates.
+Compare `edge-<version>` with the full checked revision. Every other installation takes the rolling release `edge`. It moves in the last job, `promote`, after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). The rolling tag accepts only fast-forward updates. A repository with none of `CLOUDFLARE_API_TOKEN`, `KITSHN_HOST` and `KITSHN_OWNER_EMAILS`, such as a fork, deploys nothing and moves its `edge` at once. If only some of them are missing, the job fails and `edge` stays.
 
 | Release state | Publication | Deployment |
 | --- | --- | --- |
-| New version | Publish the checked files under both tags. | Install the Worker from publication. |
-| Same version and revision | Verify the original files against their `SHA256SUMS` and check the bundled version. Use those files for `edge`, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
+| New version | Publish the checked files under the version tag. | Install the Worker from publication. |
+| Same version and revision | Verify the original files against their `SHA256SUMS` and check the bundled version. Deploy those files and use them for `edge`, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
 | Wrong version tag, incomplete files or invalid checksums | Stop before promotion. Investigate the original release. | Stop. |
-| Newer rolling tag | Refuse the stale update. | Refuse the stale retry. |
+| A newer commit has a release | Leave `edge` alone. | Refuse, also when `edge` does not name the newer release yet. |
 
-If only network steps failed on the default branch, such as an artifact upload, the [retry workflow](../../.github/workflows/edge-retry.yml) starts the failed jobs again once. Finished jobs keep their results. It never retries a test or another check. A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason. To continue by hand, use `gh run rerun <run> --failed`.
+If only network steps failed on the default branch, such as an artifact upload, the [retry workflow](../../.github/workflows/edge-retry.yml) starts the failed jobs again once. Finished jobs keep their results. It never retries a test, another check or a version that failed its check. A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason. To continue by hand, use `gh run rerun <run> --failed`.
 
-If the rolling upload fails, retry publication for the same revision after you check both tags. Do not replace files under a version tag. Before each install attempt, the deploy job checks both tags again. If either lookup fails or returns another revision, inspect the current release before you retry.
+If the rolling upload fails, start the job `promote` again. Do not replace files under a version tag. Before each install attempt, the deploy job checks the version tag and looks for releases of newer commits. If a lookup fails, it installs nothing.
 
-Deployment checks both public versions. `/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both.
+`/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both.
 
-The [site workflow](../../.github/workflows/kitshn-site.yml) checks the public rolling release before deploying the installation guide. The downloaded installer must match the checkout, and both the installer and Worker bundle must match the same published checksum file. A site-only change can reuse the existing release. Pull request previews and their cleanup run independently. If publication fails, finish publishing the release before rerunning the site workflow.
+The [site workflow](../../.github/workflows/kitshn-site.yml) checks the public rolling release before deploying the installation guide. The downloaded installer must match the checkout, and both the installer and Worker bundle must match the same published checksum file. A site-only change can reuse the existing release. Pull request previews and their cleanup run independently. If publication fails or the new version goes back, `edge` keeps the previous installer and the site workflow stops. Release a version that works before you run it again.
+
+## An update that breaks something goes back
+
+The [installer](../../packages/edge/public/install) asks the running version what works, uploads the new one and asks that one the same. Code, variables and secrets go up in one write, so an update is one version of the Worker. Only something that worked before can fail an update:
+
+- The map loads its data and finds its own files.
+- Work that is due has an alarm.
+- At least one machine connected to the new version, if one was connected before. A machine that leaves for its own update counts.
+- Each public page that answered before still answers. The installer visits them from outside. No answer, a 404, a 410 and a 5xx count as broken. A 403 or 429 can come from bot protection and proves nothing. A page that somebody closed in between does not count.
+
+A new version gets up to a minute, and the wait ends at the first good answer. If nothing answers at all, the check ends at most half a minute later. Then kitshn puts back the exact version from before, with its code, variables and secrets, and asks it the same questions. No data changes on the way back. Machines then [follow the version that runs](../internals/machines.md#updates). What is not part of a version stays: the log setting and the `workers.dev` switch of the Worker, its addresses and routes, and the Access applications. The output lists what this run changed there.
+
+The installer decides only with an answer, and a missing one proves nothing:
+
+- Another version, in the last answer of the check or in Cloudflare's list, belongs to somebody else. Then kitshn neither goes back nor reports success. The same holds when the answer to the upload names no version.
+- An upload without a clear answer changed nothing only if, for a whole minute, nothing but the previous version shows, and that version then answers the check and is in the list.
+- When Cloudflare refuses the way back, the new version stays. When the answer to the way back is lost, it counts once the previous version answers and is in the list.
+
+An upload takes each secret that it does not bring from the last upload, not from the version that runs. So the update after a way back brings the secrets of the failed one again, unless you set them then. The output names them. Keep a backup key that the failed update showed.
+
+| Exit status | What runs | What to do |
+| --- | --- | --- |
+| 0 | The new version. | Nothing. |
+| 3 | The previous version. The output says what failed. | Wait for a version with a fix. |
+| 4 | The new version, although its check failed. Or it is not known, and the output says so. | Install a version with a fix. If the update could have gone back, you can also choose a version on the Deployments page of the Worker. The output links to it. |
+| 1 | The version from before this run, unless the installer said that it cannot go back. | Fix what the output names and run it again. |
+
+The installer says before the upload when it cannot go back: the first installation, an update from a version without this check or to one without it, data that the running version cannot read, changed Durable Object classes, or a new master key. Such an update still goes on, and a check that fails ends with status 4.
+
+A release ends with a failed step of its own for 3 and 4. `edge` stays, and the retry workflow leaves that version alone. A later commit that still holds the fault is a new version, so it tries once and goes back too.
+
+If the installer itself is killed before it can check, run it again.

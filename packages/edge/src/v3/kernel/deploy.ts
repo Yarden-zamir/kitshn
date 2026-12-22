@@ -1603,6 +1603,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             { key: input.key },
             {
               memberId: caller.memberId,
+              machineClient: caller.machineClient,
               preview: caller.preview,
               passkey: caller.passkey ?? false,
               ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),

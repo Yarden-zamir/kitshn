@@ -39,6 +39,8 @@ import {
   planDesired,
   type AccessAppListing,
   type CloudflaredRule,
+  type DesiredCfObject,
+  type DnsBody,
   type Exposure,
   type PlanInput,
   type PlacedTunnel,
@@ -257,10 +259,84 @@ const rulesOf = (ingress: unknown): CloudflaredRule[] | null =>
 const fieldOf = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 
+/**
+ * `plugin_kv` rows keyed by tunnel id: the tunnels that this one replaced, and the ingress of the last one
+ * (`carryIngress`). A row goes when the tunnel has its own ingress and no DNS record points at a replaced one.
+ */
+const CARRIED_INGRESS_KIND = "carried-ingress";
+interface CarriedIngress {
+  readonly from: readonly string[];
+  readonly rules: readonly CloudflaredRule[];
+}
+const carriedIngress = (blob: ArrayBuffer) => JSON.parse(new TextDecoder().decode(blob)) as CarriedIngress;
+const tunnelHost = (tunnelId: string) => `${tunnelId}.cfargotunnel.com`;
+
 /** The ingress that the reconciler last wrote to a tunnel, or null when it wrote none. */
-function appliedRules(sql: SqlStorage, tunnelId: string): CloudflaredRule[] | null {
+function writtenRules(sql: SqlStorage, tunnelId: string): CloudflaredRule[] | null {
   const applied = store.getCfObject(sql, "tunnel_ingress", tunnelId)?.applied ?? null;
   return rulesOf(fieldOf(fieldOf(applied, "body"), "ingress"));
+}
+
+/**
+ * The machine of `from` gets the tunnel `to`, and every address of `from` goes along: its rules, so an app that is not on
+ * the new computer keeps its address and holds up no other app (#348), and its DNS records (`movedRecords`).
+ */
+export function carryIngress(sql: SqlStorage, from: string, to: string) {
+  const blob = store.getPluginKv(sql, CARRIED_INGRESS_KIND, from);
+  const before = blob === null ? null : carriedIngress(blob);
+  store.deletePluginKv(sql, CARRIED_INGRESS_KIND, from);
+  const carried: CarriedIngress = {
+    from: [...(before?.from ?? []), from],
+    rules: writtenRules(sql, from) ?? before?.rules ?? [],
+  };
+  store.putPluginKv(
+    sql,
+    CARRIED_INGRESS_KIND,
+    to,
+    new TextEncoder().encode(JSON.stringify(carried)).buffer as ArrayBuffer,
+  );
+}
+
+const carriedRows = (sql: SqlStorage) =>
+  sql
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      CARRIED_INGRESS_KIND,
+    )
+    .toArray()
+    .map((row) => ({ tunnelId: row.scope_key, ...carriedIngress(row.blob) }));
+
+/** The DNS records of `kept` that point at a tunnel that another one replaced, as they should be. */
+function movedRecords(sql: SqlStorage, kept: readonly string[]): DesiredCfObject[] {
+  const targets = new Map(
+    carriedRows(sql).flatMap(({ tunnelId, from }) =>
+      from.map((old) => [tunnelHost(old), tunnelHost(tunnelId)] as const),
+    ),
+  );
+  if (targets.size === 0) return [];
+  const hosts = new Set(kept);
+  return sqlCfObjectStore(sql)
+    .list("dns")
+    .flatMap((row) => {
+      const body = fieldOf(row.applied, "body");
+      const content = targets.get(String(fieldOf(body, "content")));
+      if (content === undefined || !hosts.has(row.key.toLowerCase())) return [];
+      return [{ kind: "dns", key: row.key, body: { ...(body as DnsBody), content } }];
+    });
+}
+
+/** Forgets the replaced tunnels that nothing needs any more. */
+function dropCarried(sql: SqlStorage) {
+  for (const { tunnelId, from } of carriedRows(sql)) {
+    const old = new Set(from.map(tunnelHost));
+    if (
+      writtenRules(sql, tunnelId) !== null &&
+      !sqlCfObjectStore(sql)
+        .list("dns")
+        .some((row) => old.has(String(fieldOf(fieldOf(row.applied, "body"), "content"))))
+    )
+      store.deletePluginKv(sql, CARRIED_INGRESS_KIND, tunnelId);
+  }
 }
 
 /**
@@ -310,7 +386,9 @@ export function placedTunnels(
   }
   const tunnels = new Map<string, PlacedTunnel>();
   for (const [tunnelId, { placeId, hosts }] of placed) {
-    const written = appliedRules(sql, tunnelId);
+    const own = writtenRules(sql, tunnelId);
+    const blob = own === null ? store.getPluginKv(sql, CARRIED_INGRESS_KIND, tunnelId) : null;
+    const written = own ?? (blob === null ? null : carriedIngress(blob).rules);
     const older = v2Rules(sql, placeId);
     const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname.toLowerCase()));
     const applied =
@@ -320,7 +398,7 @@ export function placedTunnels(
             ...(written ?? []),
             ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname.toLowerCase())),
           ];
-    tunnels.set(tunnelId, { placed: hosts, applied });
+    tunnels.set(tunnelId, { placed: hosts, applied, fresh: blob !== null });
   }
   return tunnels;
 }
@@ -541,9 +619,12 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
   }
   const machines = placeMachines(graph);
   for (const machine of machines.values())
-    if (machine.serviceTokenId !== undefined) add(machine.clientId, machine.serviceTokenId);
+    if (machine.clientId !== undefined && machine.serviceTokenId !== undefined)
+      add(machine.clientId, machine.serviceTokenId);
   return ({ verifier, externalId }) => {
-    const clientId = verifier === "token" ? externalId : machines.get(externalId as CardId)?.clientId;
+    const machine = verifier === "place" ? machines.get(externalId as CardId) : undefined;
+    if (machine !== undefined && machine.clientId === undefined) return undefined;
+    const clientId = verifier === "token" ? externalId : machine?.clientId;
     return clientId === undefined ? null : (ids.get(clientId) ?? null);
   };
 }
@@ -583,7 +664,7 @@ export function sessionsAccess(
       (member.verifier === "place" && machines.has(member.externalId as CardId))
     ) {
       const tokenId = serviceTokenId({ verifier: member.verifier, externalId: member.externalId });
-      if (tokenId !== null) tokenIds.push(tokenId);
+      if (typeof tokenId === "string") tokenIds.push(tokenId);
     }
   }
   return { hostnames, people, tokenIds };
@@ -748,8 +829,10 @@ export async function reconcileCloudflare(input: {
     heldCards.set(cardId, "The tunnel contains rules outside the attached publishing domains.");
   }
   const takeovers = takeoversFor(sql, now);
+  const moved = movedRecords(sql, plan.keptHostnames);
+  const movedHosts = new Set(moved.map((record) => record.key.toLowerCase()));
   const run = {
-    desired: plan.objects.filter((o) =>
+    desired: [...plan.objects, ...moved].filter((o) =>
       o.kind === "tunnel_ingress"
         ? !preservedTunnels.has(o.key)
         : o.kind !== "dns" || !blockedHosts.has(o.key),
@@ -768,12 +851,13 @@ export async function reconcileCloudflare(input: {
     takeovers,
     pauseMode: () => pauseModeOf(sql),
     heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
-    keptHostnames: [...plan.keptHostnames, ...blockedHosts],
+    keptHostnames: [...plan.keptHostnames.filter((host) => !movedHosts.has(host)), ...blockedHosts],
     kitshnApps: listed?.kitshn ?? [],
   };
   const result = await (expired.length === 0
     ? reconcile(run)
     : revokeSessionsForExpiredWires({ ...run, graph, expired }));
+  dropCarried(sql);
   if (takeovers.settle()) input.onTakeoverSettled?.();
   // K-1723: after the run, so a failure of this policy never stops the K-409 run of expired Wires.
   checkSnapshot();

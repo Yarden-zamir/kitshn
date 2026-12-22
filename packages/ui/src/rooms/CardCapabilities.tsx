@@ -39,6 +39,7 @@ import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { CapabilityPicker, type Setup } from "./CapabilityPicker.tsx";
+import { NOT_HERE } from "./placement.ts";
 import type { RoomsSource } from "./source.ts";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -348,13 +349,15 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                         <div>
                           <dt>Last deployment</dt>
                           <dd>
-                            {placement.unconfirmed
-                              ? "Activation unconfirmed"
-                              : !placement.deployed
-                                ? "No deployment recorded"
-                                : placement.lastDeploy
-                                  ? placeName(placement.lastDeploy)
-                                  : "Place unknown"}
+                            {placement.missing
+                              ? NOT_HERE
+                              : placement.unconfirmed
+                                ? "Activation unconfirmed"
+                                : !placement.deployed
+                                  ? "No deployment recorded"
+                                  : placement.lastDeploy
+                                    ? placeName(placement.lastDeploy)
+                                    : "Place unknown"}
                           </dd>
                         </div>
                       )}

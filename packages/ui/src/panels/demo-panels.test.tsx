@@ -269,26 +269,20 @@ describe("Machines", () => {
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });
 
-  it("resets the key of a machine only after a confirm, and shows the rekey command once", async () => {
+  it("connects a machine again: the old computer stays until the command runs, then its apps wait for a deploy", async () => {
     renderApp();
     const panel = await openPanel("Machines");
-    const pi = await within(panel).findByRole("listitem", { name: "pi" });
-    await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
-    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
-    expect(within(pi).getByText("Forget the key of pi and close its connection now?")).toBeTruthy();
-    await userEvent.click(within(pi).getByRole("button", { name: "Cancel" }));
-    expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
-
-    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
-    await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
-    expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe(
-      "kitshn rekey kjr_demo0001",
-    );
-    expect(within(pi).getByText(/cannot accept Jobs until you replace its key/)).toBeTruthy();
+    const studio = await within(panel).findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
+    await userEvent.click(within(studio).getByRole("button", { name: "Connect again…" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Connect studio again" }));
+    expect(dialog.getByText(/studio stays connected until then/)).toBeTruthy();
+    await userEvent.click(dialog.getByRole("button", { name: "Make join command" }));
+    expect((await dialog.findByLabelText("Join command")).textContent).toContain("kjt_demo0001");
+    expect(dialog.getByText("studio stays connected until you run the command.")).toBeTruthy();
+    // The code goes when this tab reloads.
     expect(reloadView().held).toBe(true);
-    expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
-    await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
-    expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
+    await userEvent.click(dialog.getByRole("button", { name: "Close" }));
     expect(reloadView().held).toBe(false);
   });
 });
@@ -324,7 +318,7 @@ describe("one machine view", () => {
     const detail = await within(panel).findByRole("group", { name: "Machine studio" });
     expect(within(detail).getByRole("list", { name: "Sets of studio" })).toBeTruthy();
     expect(await within(detail).findByRole("list", { name: "Loaded plugins" })).toBeTruthy();
-    expect(within(detail).getByRole("button", { name: "Reset key…" })).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "Connect again…" })).toBeTruthy();
     // The Access Matrix of the card stays under its machine view.
     expect(within(panel).getByRole("dialog", { name: "Access for studio" })).toBeTruthy();
     const cards = within(detail).getByRole("region", { name: "Cards configured on studio" });

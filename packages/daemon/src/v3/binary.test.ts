@@ -1,4 +1,5 @@
 import { importDoDraft } from "@kitshn/core/client";
+import { sealJoin } from "@kitshn/core/machine";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pathsFor, type Platform } from "../service.ts";
 import { compileDaemon, releaseDefines } from "../../scripts/compile.ts";
+import { recoveryFiles } from "./connect.ts";
 import { buildCli, invoke, isolatedEnv } from "./binary-fixture.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "k3-"));
@@ -43,6 +45,51 @@ describe("the compiled daemon", () => {
     expect(readFileSync(pending, "utf8") === "pending").toBe(true);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("--server");
+  });
+
+  it("joins a card again on the same computer: new credentials, revisions from the start, the same installation", async () => {
+    const home = mkdtempSync(join(folder, "again-"));
+    const env = isolatedEnv(home);
+    const paths = pathsFor(process.platform as Platform, env, home);
+    let trades = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request): Promise<Response> => {
+        const { code } = (await request.json()) as { code: string };
+        const n = String(++trades);
+        const secrets = {
+          server: server.url.origin,
+          machineId: "mac",
+          tunnelToken: n,
+          clientId: n,
+          clientSecret: n,
+        };
+        return Response.json(await sealJoin(code, secrets));
+      },
+    });
+    const joins = async () => {
+      const args = [binary, "join", "kjt_code", "--server", server.url.origin];
+      const child = Bun.spawn(args, { env, cwd: home, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      expect(await child.exited, await child.stderr.text()).toBe(0);
+      const machine = JSON.parse(readFileSync(paths.config, "utf8")) as { clientId: string };
+      return {
+        clientId: machine.clientId,
+        key: readFileSync(join(dirname(paths.config), "machine.key"), "utf8"),
+      };
+    };
+    try {
+      const identity = { server: server.url.origin, machineId: "mac" };
+      const first = await joins();
+      const before = recoveryFiles(paths.data, identity);
+      before.cursor.write(7);
+      const second = await joins();
+      expect([first.clientId, second.clientId]).toEqual(["1", "2"]);
+      expect(second.key).not.toBe(first.key);
+      const after = recoveryFiles(paths.data, identity);
+      expect([after.installation, after.cursor.read()]).toEqual([before.installation, 0]);
+    } finally {
+      await server.stop(true);
+    }
   });
 
   it("starts: it reaches its machine files instead of hanging on the import of its modules", () => {

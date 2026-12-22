@@ -184,6 +184,8 @@ function blockedByPause(call: KernelCall): boolean {
       return false;
     case "card.move":
       return call.input.toRoomId !== PRIVATE_ROOM_ID;
+    case "machine.join":
+      return call.input.cutOff !== true;
     default:
       return true;
   }

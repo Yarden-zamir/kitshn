@@ -1435,6 +1435,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             { key: input.key },
             {
               memberId: caller.memberId,
+              machineClient: caller.machineClient,
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",

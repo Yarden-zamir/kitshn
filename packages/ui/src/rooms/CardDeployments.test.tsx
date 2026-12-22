@@ -214,6 +214,25 @@ describe("Out of date", () => {
     );
   });
 
+  it("says to deploy again when another computer took over the machine of the app", () => {
+    const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    render(
+      <Placements value={{ riffle: missing }}>
+        <DriftBanner
+          card={cardOf("riffle")}
+          graph={graph}
+          viewer={YOU}
+          now={NOW}
+          gateOptions={{ complete: true, pauseMode: "off" }}
+          source={source()}
+        />
+      </Placements>,
+    );
+    expect(screen.getByText("Not on this computer yet")).toBeTruthy();
+    expect(screen.getByText("Deploy the app again. This machine was set up again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Redeploy" })).toBeTruthy();
+  });
+
   it("shows nothing for an app that is up to date", () => {
     const { container } = banner(source(), cardOf("riffle"));
     expect(container.textContent).toBe("");

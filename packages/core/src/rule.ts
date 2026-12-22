@@ -392,6 +392,9 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "pause.set":
       return [admin()];
     case "machine.join":
+      // Another computer gets everything that this machine holds, so a Wire for this op alone is not enough.
+      if (call.input.placeId !== undefined)
+        return [{ ...cardTarget(call.input.placeId), level: "control", op: null }];
       // The place card lands in roomId; with none it lands in Private, whose only Wires are those of the top Room.
       return [call.input.roomId === undefined ? admin() : room(call.input.roomId)];
   }

@@ -142,6 +142,10 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
       return ["took back an approval"];
     case "machine.join":
       return ["added the machine ", { name: words.slice(1, -1).join(" ") }];
+    case "machine.connect_again":
+      return ["connected ", { name: words.slice(1, -1).join(" ") }, " again"];
+    case "machine.cut_off":
+      return ["cut off the computer of ", { name: words.slice(1, -1).join(" ") }];
     case "machine.rekey":
       return ["connected ", { name: words.slice(1, -1).join(" ") }, " again with a new key"];
     case "address.take_over":

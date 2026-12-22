@@ -2,8 +2,8 @@ name: kitshn v3 retry
 
 # One problem outside kitshn must not stop a release. So when a run on main stops, this starts its failed jobs again,
 # once, if every failed step is one of NETWORK, the steps that talk to an outside service. GitHub's artifact client gives
-# up at once on a timeout, and a release makes dozens of such calls. It never retries a test. Finished jobs keep their
-# results and artifacts.
+# up at once on a timeout, and a release makes dozens of such calls. It never retries a test, or a version that failed
+# its check. Finished jobs keep their results and artifacts.
 on:
   workflow_run:
     workflows: [kitshn v3]
@@ -36,7 +36,7 @@ jobs:
           NETWORK: >-
             ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install
             |Run pnpm .* playwright install
-            |Build the (daemon of this platform|arm64 Mac daemon)|Reuse the original daemon|Publish edge-|Deploy v3 Worker)
+            |Build the (daemon of this platform|arm64 Mac daemon)|Reuse the original daemon|Publish edge-|Deploy v3 Worker|Move edge)
         run: |
           say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/1/jobs?per_page=100" --jq '.jobs[]')
@@ -46,7 +46,7 @@ jobs:
             | [$jobs[] | select(.conclusion == "failure")
                 | {name, steps: [.steps[] | select(.conclusion == "failure").name]}] as $failed
             | [$failed[] | select(.steps == [] or any(.steps[]; test($network) | not)).name] as $other
-            | if any($jobs[]; .name == "deploy" and .conclusion == "success") then "stop, this run deployed its release"
+            | if any($jobs[]; .name == "promote" and .conclusion == "success") then "stop, this run released its version"
               elif $other != [] then "stop, not a network step in " + ($other | join(", "))
               elif $failed != [] then "again, " + ($failed | map(.name + " stopped at " + .steps[0]) | join(", "))
               else "stop, no job failed by itself" end' <<< "$jobs")

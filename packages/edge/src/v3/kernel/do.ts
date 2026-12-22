@@ -64,6 +64,7 @@ import {
   type Requirement,
   REQUEST_HEADER,
   type OpError,
+  type OpInput,
   type RouteOpName,
   type Verifier,
   isPlaceCard,
@@ -382,14 +383,11 @@ import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from
 import {
   DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
-  JOIN_REKEY_PATH,
   cleanJoins,
   exchangeJoin,
   nextJoinDue,
   prewarmJoin,
-  exchangeRekey,
-  machineAdminRoute,
-  resetKey,
+  isJoinTokenPath,
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
@@ -557,6 +555,8 @@ interface OpCaller {
   readonly memberId: MemberId | null;
   readonly labels: Readonly<Record<string, string>> | null;
   readonly plugin: PluginCaller | null;
+  /** The client id of the machine that signed in, when the Member is this machine or an agent that it attests. */
+  readonly machineClient?: string;
 }
 
 /**
@@ -784,6 +784,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * this instance ran one, so a wake after a restart always runs the full alarm.
    */
   private alarmOwed: number | null | "unknown" = "unknown";
+  /** An alarm run is under way. `getAlarm` reads null until it sets the next time. */
+  private alarmRuns = false;
   /** The last usage tick (`flushedAt` of the row), read once. */
   private usageTickAt: number | undefined;
   /** When this instance started: the first usage tick waits a whole tick after it, never a wake at once. */
@@ -2796,6 +2798,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const input = { cardId, slotId, key };
         return bridge.sessionOp(placeId, cardId, loginOp, input, {
           memberId: caller.memberId,
+          machineClient: caller.machineClient,
           ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
           preview: caller.preview,
           passkey: true,
@@ -4572,12 +4575,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       url.pathname === "/op/infrastructure" || (protectedInfrastructure && request.method === "GET");
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
-    const machineRoute = machineAdminRoute(path);
+    const joinToken = isJoinTokenPath(path);
     const takeover = takeoverHost(path);
     const opCall =
       path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
-    const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
+    const postOp = request.method === "POST" && (opCall || joinToken);
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
     const input = !postOp
       ? Option.none()
@@ -4597,7 +4600,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       tag.card = cardOfInput(Option.getOrNull(input));
     }
     if (postOp) {
-      const name = machineRoute?.kind === "join" ? "machine.join" : opName;
+      const name = joinToken ? "machine.join" : opName;
       this.recordOperation(
         name,
         forwarded.value.verifier === "repo"
@@ -4609,8 +4612,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : "cli",
       );
     }
-    // A truncated request may have lost its marker. Machine reset routes take no JSON input.
-    const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
+    // A truncated request may have lost its marker.
+    const incomplete = postOp && Option.isNone(input);
     const parentId = request.headers.get("x-kitshn-request-parent") ?? undefined;
     // Only a machine acting as itself may use the unattended event path.
     const machineEvent =
@@ -4705,7 +4708,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         !runtime?.bindings.dispatch ||
         !postOp ||
         url.pathname !== "/op/" + opName ||
-        machineRoute ||
+        joinToken ||
         infrastructureRead ||
         infrastructureWrite ||
         forwardedCaller.verifier !== "person" ||
@@ -4897,6 +4900,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         !signedOut() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
+      ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
@@ -4914,26 +4918,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const now = Date.now();
 
-    // Before the op dispatch: `/op/passkey/machines/*` is the passkey path of these routes (K-1723), not an op.
-    if (machineRoute !== null) {
+    // Before the op dispatch: `/op/passkey/machines/join-token` is the passkey path of this route (K-1723), not an op.
+    if (joinToken) {
       if (passive) return error(403, "refused", "Machine administration does not support passive discovery.");
       if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
-      if (machineRoute.kind === "join") {
-        // The route of the map and the CLI for the op `machine.join`: the same rule, Asks and Pause.
-        if (Option.isNone(input)) return error(400, "invalid", "Send { name?, roomId? } as JSON.");
-        const outcome = await this.op(caller, "machine.join", input.value);
-        return outcome.result.ok ? Response.json(outcome.result, { status: 201 }) : answer(outcome);
-      }
-      // A new key raises access, so it needs what an owner op needs: a passkey where the Wire asks one.
-      const refused = topRoomRefusal(
-        graph,
-        memberId,
-        "machine.reset" satisfies RouteOpName,
-        caller.passkey,
-        now,
-      );
-      if (refused !== null) return refused;
-      return this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
+      // The route of the map and the CLI for the op `machine.join`: the same rule, Asks and Pause.
+      if (Option.isNone(input))
+        return error(400, "invalid", "Send { name?, roomId? } or { placeId, cutOff? } as JSON.");
+      const outcome = await this.op(caller, "machine.join", input.value);
+      return outcome.result.ok ? Response.json(outcome.result, { status: 201 }) : answer(outcome);
     }
     if (isSignOutPath(path) && request.method === "POST")
       return (
@@ -5163,7 +5156,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * RPC of the Worker: the public join routes (K-602, K-1706). The one-time code is the secret, so no caller is
+   * RPC of the Worker: the public join routes (K-602). The one-time code is the secret, so no caller is
    * verified.
    */
   publicJoin(request: Request): Promise<Response> {
@@ -5172,14 +5165,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async publicJoinServed(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    const context = this.joinContext(loadGraph(this.ctx.storage.sql), Date.now());
+    const context: JoinContext = { storage: this.ctx.storage, now: Date.now(), account: this.accountApi() };
     if (path === JOIN_EXCHANGE_PATH) {
       const response = await this.settle(await exchangeJoin(request, context));
       // A trade can leave the pre-made token of a refused code for the alarm to delete.
       await this.scheduleAlarm(null);
       return response;
     }
-    if (path === JOIN_REKEY_PATH) return this.settle(await exchangeRekey(request, context));
     if (path === DEVICE_JOIN_PATH)
       return this.settle(
         await exchangeDevice(request, {
@@ -5205,13 +5197,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  private joinContext(graph: Graph, now: number): JoinContext {
-    return { storage: this.ctx.storage, graph, now, account: this.accountApi() };
-  }
-
-  /** Pushes the change of a join route, makes the daemon of a rekeyed place sign again, and runs the reconciler. */
+  /** Pushes the change of a join route, closes the connection of a computer that lost its place, and reconciles. */
   private async settle(answer: JoinAnswer): Promise<Response> {
-    if (answer.reconnect !== null) this.bridge()?.reconnect(answer.reconnect);
+    if (answer.reconnect !== null) this.bridge()?.disconnect(answer.reconnect);
     if (answer.changeId !== null) {
       this.publish([{ event: { type: "graph.changed", changeId: answer.changeId }, to: "all" }]);
       // A new machine names its service token in Access policies (K-107) once the reconciler runs.
@@ -5245,7 +5233,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const own = findLeaf(graph, identity.verifier, identity.externalId);
     const client =
       identity.verifier === "token" && own === null ? placeOfClient(graph, identity.externalId) : null;
-    // K-1708: a machine with no key (a reset key that waits for `kitshn rekey`) acts as no one until it has one.
+    // K-1708: a machine with no key acts as no one until a computer joins with one.
     const machine = client?.key === null ? null : client;
     const machinePath = opPath || askRead;
     if (attest !== null || plugin !== null) {
@@ -5282,7 +5270,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const leaf = await this.attestedLeaf(check.payload, path.makesLeaf);
       if (leaf === "paused")
         return error(423, "paused", "kitshn is paused, so it makes no new attested Member.");
-      return { memberId: leaf, labels: check.payload.labels ?? null, plugin: null };
+      return {
+        memberId: leaf,
+        labels: check.payload.labels ?? null,
+        plugin: null,
+        machineClient: identity.externalId,
+      };
     }
     let pluginName: string | null = null;
     if (plugin !== null && machine !== null) {
@@ -5314,6 +5307,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId,
       labels: null,
       plugin: pluginName === null || machine === null ? null : { name: pluginName, placeId: machine.placeId },
+      ...(own === null && machine !== null ? { machineClient: identity.externalId } : {}),
     };
   }
 
@@ -5662,9 +5656,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {
-      // The Access service token propagates while the user copies and runs the join command.
-      const { token } = outcome.result.data as { readonly token: string };
-      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+      const { placeId, cutOff } = input as OpInput<"machine.join">;
+      if (placeId !== undefined && cutOff === true) {
+        this.bridge()?.disconnect(placeId);
+        // A lost computer must not wait for the alarm, which reconciles first. The alarm tries again what fails here.
+        this.ctx.waitUntil(cleanJoins(this.ctx.storage.sql, this.accountApi(), Date.now()));
+      }
     }
     // Subscriptions have audit records, not graph patches. Only their event projection changed.
     if (
@@ -5694,6 +5691,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
       await this.scheduleAlarm(reconcile ? Date.now() : null);
+    }
+    if (name === "machine.join" && outcome.result.ok) {
+      // The Access service token propagates while the user copies and runs the join command. It comes last: nothing that
+      // the change ends, such as a Session of a lost computer, waits for Cloudflare.
+      const { token } = outcome.result.data as { readonly token: string };
+      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+      // A code that ends unused leaves this token for the alarm.
+      await this.scheduleAlarm(null);
     }
     return outcome;
   }
@@ -6151,6 +6156,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return times.length === 0 ? null : Math.min(...times);
   }
 
+  /**
+   * RPC of the Worker for `/deploy/check`: whether this version of the kernel does its work. A throw means that the
+   * map does not load. It writes nothing.
+   */
+  async updateCheck() {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const graph = loadGraph(sql);
+    // The same answer that the map of an owner gets. A new kitshn has no owner before the first visit.
+    const owner = [...graph.members.values()].find(
+      ({ id, kind }) => kind === "leaf" && holdsTopRoom(graph, id, READ_MAP, now),
+    );
+    if (owner) await this.mapResponse(sql, graph, owner.id, now).body?.cancel();
+    const machines = this.bridge()?.machines() ?? { connected: 0, reached: 0 };
+    const pages = sql
+      .exec<{ host: string }>(
+        // A page that is written again still answers.
+        "SELECT host FROM public_pages WHERE host!='' AND state IN ('live','writing') AND until_ms>? ORDER BY host",
+        now,
+      )
+      .toArray()
+      .map(({ host }) => host);
+    const due = this.nextAlarm(sql, now, null, false);
+    const alarm = due === null || this.alarmRuns || (await this.ctx.storage.getAlarm()) !== null;
+    return { version: this.deployment()?.id ?? null, alarm, ...machines, pages };
+  }
+
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
   private async reconcile(now: number, expired: readonly TimedWire[]): Promise<number | null> {
     const config = this.cloudflare();
@@ -6245,7 +6277,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * announces the keys that crossed a stage of their expiry, ends the leases of deliveries that ran out, starts the deliveries that came due, and sets the next due time. It
    * never throws.
    */
-  override alarm(): Promise<void> {
+  override async alarm(): Promise<void> {
     const now = Date.now();
     let usageOnly = false;
     try {
@@ -6253,8 +6285,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (wakeError) {
       console.error("v3 usage wake not checked", wakeError);
     }
-    if (usageOnly) return this.usage.run("alarm.usage", null, () => this.usageAlarm(now));
-    return this.usage.run("alarm", null, () => this.fullAlarm());
+    this.alarmRuns = true;
+    try {
+      if (usageOnly) await this.usage.run("alarm.usage", null, () => this.usageAlarm(now));
+      else await this.usage.run("alarm", null, () => this.fullAlarm());
+    } finally {
+      this.alarmRuns = false;
+    }
   }
 
   /** A wake only for the usage tick: no reconciler run, no sweep. It keeps every retry that the object owes. */

@@ -66,8 +66,11 @@ export interface PlanInput {
   readonly now: number;
   /** The script of the kitshn Worker: it serves R2 files and the offline page (K-1108). */
   readonly edgeScript: string;
-  /** K-402, K-107: the Access service token id of a token leaf (its client id) or a machine (its place card id). */
-  readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
+  /**
+   * K-402, K-107: the Access service token id of a token leaf (its client id) or a machine (its place card id). null:
+   * it is missing, so the Access of its cards stays as it is. undefined: the machine was cut off and gets no access.
+   */
+  readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null | undefined;
   /** `lockdown` drops every Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
   /** `access/signed-in`: the account has seats for strangers. Missing: no Access policy lets in just anyone. */
@@ -166,6 +169,11 @@ function sessionsObjects(sessions: SessionsAccess): DesiredCfObject[] {
 export interface PlacedTunnel {
   readonly placed: ReadonlyMap<string, CardId>;
   readonly applied: readonly CloudflaredRule[] | null;
+  /**
+   * The tunnel replaced another one and has no ingress of its own yet, so `applied` is what the other one served. It
+   * has nothing to protect, so an address with no known rule does not hold it: that would keep every address down.
+   */
+  readonly fresh?: boolean;
 }
 
 /** K-1623: one Access application as Cloudflare lists it, with the fields that the path rules read. */
@@ -454,6 +462,7 @@ function policiesOf(
       throw new Error(`The ${entry.verifier} ${entry.leafId} holds a passkey grant (guardrail 1)`);
     else {
       const tokenId = serviceTokenId({ verifier: entry.verifier, externalId: entry.externalId });
+      if (tokenId === undefined) continue;
       if (tokenId === null) {
         missingTokens.add(`${entry.verifier}:${entry.externalId}`);
         heldCards.set(cardId, "A service token is missing.");
@@ -856,7 +865,8 @@ function planCloudflare(
     const unknown = missing.filter(
       ([hostname]) => !(applied ?? []).some((rule) => rule.hostname.toLowerCase() === hostname),
     );
-    if (unknown.length > 0) {
+    const carriesAll = unknown.length > 0 && placedTunnel?.fresh === true;
+    if (unknown.length > 0 && !carriesAll) {
       hold(
         `no exposure reports ${unknown.map(([hostname]) => hostname).join(", ")}, and the known ingress of the tunnel has no rule for it`,
       );
@@ -873,6 +883,15 @@ function planCloudflare(
           return { ...keptRule(rule), check: access.bypass ? null : { app: appKey(cardId, hostname) } };
         }),
     );
+    // The old tunnel was held, so it also served addresses that no card names. They go along as they were.
+    const placedHosts = new Set(missing.map(([hostname]) => hostname));
+    const carried = !carriesAll
+      ? []
+      : (applied ?? []).filter((rule) => {
+          const hostname = rule.hostname.toLowerCase();
+          return !exposed.has(hostname) && !lanHosts.has(hostname) && !placedHosts.has(hostname);
+        });
+    for (const rule of carried) keptHostnames.add(rule.hostname.toLowerCase());
     // K-1623: cloudflared takes the first rule that matches, so the paths of other applications come first, each with
     // its own check; the host keeps kitshn's. The sort is stable, so each host keeps its paths in front.
     const rules = [
@@ -885,6 +904,7 @@ function planCloudflare(
         rule,
       ]),
       ...kept,
+      ...carried.map(keptRule),
     ].sort((a, b) => byText(a.hostname, b.hostname));
     // #348: the circuit breaker. A place that still holds cards never loses every route of its tunnel, even when no
     // card body names the hostnames (a plugin that has not reconnected yet), and even when `applied` says the tunnel

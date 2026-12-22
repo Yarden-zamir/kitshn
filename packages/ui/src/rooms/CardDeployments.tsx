@@ -13,6 +13,7 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { ActionGate, AskWhyDialog } from "./ActionGate.tsx";
+import { NOT_HERE, howToReturn, usePlacementWarning } from "./placement.ts";
 import { activityTone } from "./activity.ts";
 import { appKindOf, type AppOpsSource, type GateCall, type RedeployOutput } from "./app-ops.ts";
 import {
@@ -26,7 +27,6 @@ import {
 } from "./deployments.ts";
 import { cardFace, memberName } from "./face.ts";
 import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
-import { usePlacementWarning } from "./placement.ts";
 import { hasOutput } from "./jobs.ts";
 import "./deployments.css";
 
@@ -272,14 +272,17 @@ export type Redeployed =
   | { readonly kind: "refused"; readonly text: string; readonly askId: string | null };
 
 /**
- * "Out of date": a store value that the app reads changed after its deploy. Redeploy runs `deploy.redeploy`, which
- * restarts the release on the machine, runs the GitHub workflow, or answers the command to run.
+ * "Out of date": a store value that the app reads changed after its deploy. Also an app that waits for a deploy,
+ * because another computer took over its machine. Redeploy runs `deploy.redeploy`, which restarts the release on the
+ * machine, runs the GitHub workflow, or answers the command to run.
  */
 export function DriftBanner({ card, graph, viewer, now, gateOptions, source }: DriftBannerProps) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Redeployed | null>(null);
+  const missing = usePlacementWarning(card) === NOT_HERE;
   const drift = configDriftOf(card);
-  if (drift === null) return null;
+  const text = missing ? howToReturn(card) : drift === null ? null : driftText(drift);
+  if (text === null) return null;
   const title = cardFace(card).title;
   const gate = cardOpGate(graph, viewer, card, "control", "deploy.redeploy", now, gateOptions);
   const redeploy = async (opts: GateCall) => {
@@ -294,8 +297,8 @@ export function DriftBanner({ card, graph, viewer, now, gateOptions, source }: D
   };
   return (
     <div className="app-drift" role="status">
-      <Tag tone="warning">Out of date</Tag>
-      <span className="app-drift-text">{driftText(drift)}</span>
+      <Tag tone="warning">{missing ? NOT_HERE : "Out of date"}</Tag>
+      <span className="app-drift-text">{text}</span>
       <ActionGate
         size="sm"
         variant="primary"
