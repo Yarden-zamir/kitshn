@@ -13,7 +13,7 @@ import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
-import { useLoad } from "../panels/load.tsx";
+import { Locked, useLoad } from "../panels/load.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import {
   DEFAULT_TOKEN_LIFETIME,
@@ -55,6 +55,7 @@ import {
 import "./active-site.css";
 import "./endpoint.css";
 import "./accounts.css";
+import { useHold } from "../lib/reload.ts";
 
 export interface EndpointEditorProps {
   readonly focusRequest?: number;
@@ -122,6 +123,7 @@ export function EndpointEditor({
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  useHold(touched);
   // A new card body or optimistic save resets an untouched form (keyed on stable `card`/`localConfig`, not the freshly
   // allocated `endpointOf(card)` object).
   useEffect(() => {
@@ -608,7 +610,7 @@ function ProxyTokens({
   ]);
   const revokeGate = cardOpGate(graph, viewer, card, "control", REVOKE_TOKEN_OP, now, gateOptions);
   const list = useLoad<readonly ProxyToken[]>(
-    async () => (listGate.kind === "deny" ? [] : tokens.list(card.id)),
+    async (call) => (listGate.kind === "deny" ? [] : tokens.list(card.id, call)),
     `${card.id} ${listGate.kind}`,
     tick,
   );
@@ -619,6 +621,8 @@ function ProxyTokens({
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<IssuedToken | null>(null);
+  // kitshn shows a new token once.
+  useHold(name !== "" || rules.length > 0 || revealed !== null);
   const rulesWrong = narrow
     ? rules.length === 0
       ? "Add at least one rule."
@@ -679,6 +683,8 @@ function ProxyTokens({
         <p className="muted">{gateSentence(listGate)} Only control on the card lists its tokens.</p>
       ) : list.state.status === "loading" ? (
         <p className="label">Loading tokens…</p>
+      ) : list.locked ? (
+        <Locked what="the tokens" onUnlock={list.unlock} why={list.why} />
       ) : list.state.status === "failed" ? (
         <p className="matrix-alert" role="alert">
           Could not list the tokens: {list.state.message}{" "}

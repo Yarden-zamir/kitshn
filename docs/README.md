@@ -27,7 +27,7 @@ Start with the [repository instructions](../AGENTS.md) and [pillars](v3/pillars.
 
 - **Contracts** define behavior in schemas, code and tests. Regenerate the [operation reference](reference/operations.md) and client types with `pnpm run contracts`.
 - **Decisions** explain why a constraint crosses components. Keep the reason and its test together in the relevant domain below.
-- **Task guides** explain how to use kitshn and recover from errors. Edit the guides first. Run `node scripts/generate-app-skill.ts` to refresh the installed guide.
+- **Task guides** explain how to use kitshn and recover from errors. Edit the guides first. Run `node scripts/generate-app-skill.ts` to regenerate the short entry and task guides.
 
 ### Decisions
 

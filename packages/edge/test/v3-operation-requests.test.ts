@@ -420,3 +420,12 @@ test("legacy verification with approval becomes a single extended request, even 
     code: expect.stringMatching(/^[0-9a-f]{8}$/),
   });
 });
+
+test("an equal edit through identity requests adds no change", async ({ allow, run, count }) => {
+  allow("sam");
+  const rename = () => run("sam", { requestId: undefined });
+  expect(await rename()).toMatchObject({ ok: true });
+  const before = count("changes");
+  expect(await rename()).toMatchObject({ ok: true, data: { changeId: "0" } });
+  expect(count("changes")).toBe(before);
+});

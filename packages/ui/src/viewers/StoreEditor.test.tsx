@@ -275,7 +275,7 @@ describe("The health of each key", () => {
     };
     const actions = { version: 1, config: { hook }, grantedBy: null };
     rerender(view({ ...card, capabilities: { ...rest, actions } }));
-    await waitFor(() => expect(schedules).toHaveBeenCalledWith("notes-secrets"));
+    await waitFor(() => expect(schedules).toHaveBeenCalledWith("notes-secrets", { interactive: false }));
   });
 
   it("updates the own test of a key in place, and keeps every other Action", async () => {

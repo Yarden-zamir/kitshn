@@ -1,4 +1,4 @@
-// K-618: the kitshn skill for coding agents, from the kitshn release that this binary is.
+// K-618: install only the entry guide, from the joined installation.
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -8,12 +8,20 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { SKILL_UPDATE, type SkillScope, skillText, skillVersion, versionedSkill } from "kitshn/skill";
+import {
+  SKILL_UPDATE,
+  type SkillScope,
+  GuidesUnavailable,
+  fetchSkill,
+  skillVersion,
+  versionedSkill,
+} from "kitshn/skill";
 
 const globalDir = join(".local", "share", "kitshn", "skills", "kitshn");
 const claude = join(".claude", "skills", "kitshn");
@@ -45,7 +53,14 @@ function linkRefusal(link: string, dir: string, scope: SkillScope): string | nul
   return `kitshn: ${link} links to ${text}, which is not kitshn's skill, so kitshn leaves it. ${fix}`;
 }
 
-export function globalLinkRefusal(home: string): string | null {
+function copyRefusal(file: string): string | null {
+  const existing = lstatSync(file, { throwIfNoEntry: false });
+  if (existing && (!existing.isFile() || !skillVersion(readFileSync(file, "utf8"))))
+    return `${file} is not a kitshn copy. Move it away before installing.`;
+  return null;
+}
+
+function globalLinkRefusal(home: string): string | null {
   const { dir, links } = globalSkillPaths(home);
   for (const link of links) {
     const refusal = linkRefusal(link, dir, "global");
@@ -57,8 +72,18 @@ export function globalLinkRefusal(home: string): string | null {
 /** Writes `text` to `path` through a temporary file, so a reader never sees half a file. */
 function writeAtomic(path: string, text: string) {
   const temporary = `${path}.tmp-${process.pid}`;
-  writeFileSync(temporary, text, { flag: "wx" });
-  renameSync(temporary, path);
+  writeFileSync(temporary, text, { flag: "wx", mode: 0o644 });
+  replaceTemporary(temporary, path);
+}
+
+function replaceTemporary(temporary: string, path: string, removeExisting = false) {
+  try {
+    // Windows cannot rename over an existing junction.
+    if (removeExisting) unlinkSync(path);
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 function installLink(link: string, target: string, junction: boolean) {
@@ -66,9 +91,7 @@ function installLink(link: string, target: string, junction: boolean) {
   if (junction ? current !== null && pointsTo(link, target) : current === target) return;
   const temporary = `${link}.tmp-${process.pid}`;
   symlinkSync(target, temporary, junction ? "junction" : "dir");
-  // Windows cannot rename over an existing junction.
-  if (junction && current !== null) unlinkSync(link);
-  renameSync(temporary, link);
+  replaceTemporary(temporary, link, junction && current !== null);
 }
 
 /** Check both paths before writing. Resolve each stowed skills folder separately for dotfiles.
@@ -76,20 +99,20 @@ function installLink(link: string, target: string, junction: boolean) {
 export function installGlobalSkill(
   home: string,
   version: string,
-  text = skillText(),
+  text: string,
   os: NodeJS.Platform = process.platform,
 ): string {
   const { dir, links } = globalSkillPaths(home);
-  const refusal = globalLinkRefusal(home);
+  const refusal = copyRefusal(join(dir, "SKILL.md")) ?? globalLinkRefusal(home);
   if (refusal) throw new Error(refusal);
   const copy = versionedSkill(text, version, "global");
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
   writeAtomic(join(dir, "SKILL.md"), copy);
   const windows = os === "win32";
   const target = realpathSync(dir);
   for (const link of links) {
     const skills = dirname(link);
-    mkdirSync(skills, { recursive: true });
+    mkdirSync(skills, { recursive: true, mode: 0o755 });
     installLink(link, windows ? target : relative(realpathSync(skills), target), windows);
   }
   return `kitshn: the skill of edge-${version} is in ${dir}. ${links.join(" and ")} link to it.`;
@@ -109,7 +132,7 @@ function repoRoot(cwd: string): string | null {
 }
 
 /** Keep the repo link relative so Git can carry it to another checkout. */
-export function installRepoSkill(cwd: string, version: string, text = skillText()): string {
+export function installRepoSkill(cwd: string, version: string, text: string): string {
   const root = repoRoot(cwd);
   if (root === null) throw new Error(`${cwd} is in no git repo, so kitshn has no place for the repo copy.`);
   const dir = join(root, claude);
@@ -120,14 +143,11 @@ export function installRepoSkill(cwd: string, version: string, text = skillText(
     if (lstatSync(join(root, path), { throwIfNoEntry: false })?.isSymbolicLink())
       throw new Error(`${join(root, path)} is a link, so kitshn writes no copy there.`);
   }
-  const existing = lstatSync(file, { throwIfNoEntry: false });
-  if (existing && (!existing.isFile() || !skillVersion(readFileSync(file, "utf8"))))
-    throw new Error(`${file} is not a kitshn copy. Move it away before installing.`);
-  const refusal = linkRefusal(link, dir, "repo");
+  const refusal = copyRefusal(file) ?? linkRefusal(link, dir, "repo");
   if (refusal) throw new Error(refusal);
   const copy = versionedSkill(text, version, "repo");
-  mkdirSync(dir, { recursive: true });
-  mkdirSync(dirname(link), { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  mkdirSync(dirname(link), { recursive: true, mode: 0o755 });
   writeAtomic(file, copy);
   installLink(link, repoTarget, false);
   return `kitshn: the skill of edge-${version} is in ${file}. Commit it and ${link} with the repo.`;
@@ -137,6 +157,7 @@ export function checkSkill(
   home: string,
   cwd: string,
   version: string,
+  text: string,
 ): { ok: boolean; lines: Array<string> } {
   const lines: Array<string> = [];
   let ok = true;
@@ -157,12 +178,14 @@ export function checkSkill(
       lines.push(`kitshn: no ${scope} copy of the skill. Install it with: ${SKILL_UPDATE[scope]}`);
       return;
     }
-    const named = skillVersion(readFileSync(path, "utf8"));
-    if (named === version) lines.push(`kitshn: the ${scope} copy is edge-${version}.`);
+    const copy = readFileSync(path, "utf8");
+    const named = skillVersion(copy);
+    if (copy === versionedSkill(text, version, scope))
+      lines.push(`kitshn: the ${scope} copy is edge-${version}.`);
     else {
       ok = false;
       lines.push(
-        `kitshn: the ${scope} copy (${path}) is edge-${named ?? "unknown"}, not edge-${version} (this kitshn). Update it with: ${SKILL_UPDATE[scope]}`,
+        `kitshn: the ${scope} copy (${path}) names edge-${named ?? "unknown"} and differs from the installation (edge-${version}). Update it with: ${SKILL_UPDATE[scope]}`,
       );
     }
   }
@@ -183,16 +206,70 @@ export function checkSkill(
 }
 
 /** Refresh an installed copy and repair missing links. Log a refusal only once per release. */
-export function refreshGlobalSkill(home: string, version: string): string | null {
+export function refreshGlobalSkill(home: string, version: string, text: string): string | null {
   const { dir, links } = globalSkillPaths(home);
   const file = join(dir, "SKILL.md");
   if (!existsSync(file)) return null;
-  if (skillVersion(readFileSync(file, "utf8")) === version && links.every((link) => pointsTo(link, dir)))
+  const blocked = copyRefusal(file);
+  if (blocked) return blocked;
+  if (
+    readFileSync(file, "utf8") === versionedSkill(text, version, "global") &&
+    links.every((link) => pointsTo(link, dir))
+  )
     return null;
   const refusal = globalLinkRefusal(home);
-  if (!refusal) return installGlobalSkill(home, version);
+  if (!refusal) return installGlobalSkill(home, version, text);
   const said = join(dir, "refused");
   if (existsSync(said) && readFileSync(said, "utf8") === version) return null;
   writeAtomic(said, version);
   return refusal;
+}
+
+/** K-618: a Worker deployment normally reconnects the daemon. Recheck long-lived links too,
+ * and retry a failed public read without waiting for another daemon start. */
+export function skillUpdates(
+  home: string,
+  server: string,
+  log: (message: string) => void,
+  load = fetchSkill,
+) {
+  const file = join(globalSkillPaths(home).dir, "SKILL.md");
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function dropped() {
+    generation++;
+    clearTimeout(timer);
+  }
+  let warned = false;
+  const hour = 60 * 60_000;
+  async function refresh(current: number, retry = 5 * 60_000) {
+    // The join script can install the skill after the daemon has already connected.
+    let delay = hour;
+    let nextRetry: number | undefined;
+    if (existsSync(file))
+      try {
+        const { version, text } = await load(server);
+        if (current !== generation) return;
+        warned = false;
+        const result = refreshGlobalSkill(home, version, text);
+        if (result) log(result);
+      } catch (error) {
+        if (current !== generation) return;
+        if (error instanceof GuidesUnavailable) {
+          if (!warned) log(error.message);
+          warned = true;
+          return;
+        }
+        log("Could not refresh the global kitshn skill: " + String(error));
+        delay = retry;
+        nextRetry = Math.min(retry * 2, hour);
+      }
+    timer = setTimeout(() => void refresh(current, nextRetry), delay);
+    timer.unref();
+  }
+  function accepted() {
+    dropped();
+    return refresh(generation);
+  }
+  return { accepted, dropped };
 }

@@ -5,7 +5,7 @@ import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from
 import { useState } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { pluginData, resultNotice } from "../lib/plugin-op.ts";
-import { messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -71,17 +71,22 @@ export interface CardOpsProps {
 /** Problems, Actions, Deploys / Jobs, and the lifecycle action of an app card. */
 export function CardOps(props: CardOpsProps) {
   const { card, source, jobs: jobsSource, refreshKey, onRemoved } = props;
-  const { state, reload } = useLoad(() => source.diagnostics(card.id), `${card.id} ${refreshKey}`);
+  const problems = useLoad((call) => source.diagnostics(card.id, call), `${card.id} ${refreshKey}`);
+  const { state, reload } = problems;
   const jobs = useLoad(
-    async () => pluginData(await jobsSource.list(card.id)) as ExecOpOutput<"jobs.list">,
+    async (call) => pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">,
     `${card.id} ${refreshKey}`,
   );
   /** The Job whose output shows. */
   const [open, setOpen] = useState<JobId | null>(null);
   const app = appKindOf(card);
+  const locked = [problems, jobs].find((each) => each.locked);
   return (
     <>
-      {state.status === "failed" && (
+      {locked && (
+        <Locked what="the problems and Jobs of this card" onUnlock={locked.unlock} why={locked.why} />
+      )}
+      {state.status === "failed" && !state.locked && (
         <p className="muted card-ops-hint">Problems are hidden: {state.message}</p>
       )}
       {state.status === "ready" && <Problems rows={problemsOf(state.data.cloudflare)} />}
@@ -94,7 +99,7 @@ export function CardOps(props: CardOpsProps) {
           jobs.reload();
         }}
       />
-      {jobs.state.status === "failed" && (
+      {jobs.state.status === "failed" && !jobs.locked && (
         <p className="muted card-ops-hint">Jobs are hidden: {jobs.state.message}</p>
       )}
       {jobs.state.status === "ready" && app !== null && (

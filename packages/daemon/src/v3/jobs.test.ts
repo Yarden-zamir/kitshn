@@ -14,8 +14,16 @@ import {
   wireFrame,
   writeJsonFile,
 } from "./job-shim.ts";
-import { type JobEvent, JobHandle, type JobSink, Jobs, utf8Prefix } from "./jobs.ts";
-import { SHIM, tempFolder, until } from "./testkit.ts";
+import {
+  type JobEvent,
+  JobHandle,
+  type JobSink,
+  Jobs,
+  SHIM_EXIT_WAIT_MS,
+  SHIM_START_MS,
+  utf8Prefix,
+} from "./jobs.ts";
+import { holdTimers, SHIM, tempFolder, until } from "./testkit.ts";
 
 const J = (id: string) => id as JobId;
 
@@ -194,8 +202,13 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
   it("keeps a Job running across a daemon restart, and the new daemon hears its end", async () => {
     const data = tempFolder();
     const identity = { server: "https://kit.example", machineId: "m1" };
+    // The program ends only once the new daemon follows it, however long the restart takes.
+    const go = join(tempFolder(), "go");
     const first = jobsIn(recoveryFiles(data, identity).folder);
-    await first.jobs.start(J("long"), sh("echo a; sleep 0.4; echo b; exit 3"));
+    await first.jobs.start(
+      J("long"),
+      sh(`echo a; while [ ! -e "${go}" ]; do sleep 0.02; done; echo b; exit 3`),
+    );
     // The daemon stops: the shim keeps its program running.
     first.jobs.close();
     const foreign = jobsIn(recoveryFiles(data, { ...identity, machineId: "m2" }).folder);
@@ -205,6 +218,7 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await second.jobs.recover();
     const handle = second.jobs.get(J("long"));
     expect(handle).not.toBeNull();
+    writeFileSync(go, "");
     expect(await handle!.ended).toMatchObject({ code: 3 });
     await until(() => second.reports.length === 1, "the exit report");
     expect(second.reports).toEqual([{ jobId: "long", event: { kind: "exit", code: 3, signal: null } }]);
@@ -239,11 +253,12 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       log: () => {},
       report: (jobId, event) => reports.push({ jobId, event }) > 0,
     });
-    const started = Date.now();
+    // Neither limit ever passes, so only the end of the shim itself can fail the start.
+    holdTimers(SHIM_START_MS);
+    holdTimers(SHIM_EXIT_WAIT_MS);
     await expect(jobs.start(J("dead"), sh("true"))).rejects.toThrow(
       "the job-shim did not start: it exited with code 4: boom",
     );
-    expect(Date.now() - started).toBeLessThan(1500);
     expect(JSON.parse(readFileSync(join(jobs.folder("dead"), JOB_FILES.exit), "utf8"))).toMatchObject({
       code: null,
       error: "the job-shim did not start: it exited with code 4: boom",

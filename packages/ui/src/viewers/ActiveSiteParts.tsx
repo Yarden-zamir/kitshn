@@ -10,6 +10,7 @@ import { cardFace } from "../rooms/face.ts";
 import { MenuButton } from "./MenuButton.tsx";
 import { isVault } from "./stores.ts";
 import { SLUG, type ActiveConfig } from "./active-site.ts";
+import { useHold } from "../lib/reload.ts";
 
 /** Saves the whole `active` config: the error text, or null when it saved. */
 export type Save = (next: ActiveConfig) => Promise<string | null>;
@@ -201,6 +202,7 @@ const isProblem = (value: unknown): value is { readonly problem: string } =>
 export function ConfigSection<T, F>(props: ConfigSectionProps<T, F>) {
   const { title, entries, editable, summary } = props;
   const [draft, setDraft] = useState<Draft<F> | null>(null);
+  useHold(draft !== null);
   const [problem, setProblem] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const names = Object.keys(entries ?? {}).sort();

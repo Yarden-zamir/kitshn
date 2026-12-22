@@ -178,9 +178,12 @@ const delivered = (object: string) =>
       .map((row) => [row.subscription_id, (JSON.parse(row.event) as { data: unknown }).data] as const),
   );
 
-/** The push titles since the last call, and to whom; pushes run in waitUntil. */
+/** Waits for the pushes and the retests, which run in `waitUntil`. */
+const settle = (object: string) => runInDurableObject(stub(object), (instance) => instance.backgroundDone());
+
+/** The push titles since the last call, and to whom. */
 async function takePushes(object: string) {
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle(object);
   return runInDurableObject(stub(object), (instance) =>
     instance.pushes
       .splice(0)
@@ -338,8 +341,6 @@ const health = async (object: string) => {
   );
 };
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
-
 describe("the retest after a production write of a key", () => {
   async function failing() {
     const object = await seed();
@@ -349,7 +350,7 @@ describe("the retest after a production write of a key", () => {
     expect((await setKeys(object, { API_TOKEN: { testAction: "verify" } })).ok).toBe(true);
     upstream(401);
     expect((await op(object, "ana", "action.verify", { cardId: "vault" })).ok).toBe(true);
-    await settle();
+    await settle(object);
     expect(await health(object)).toMatchObject({ lastStatus: "failing", consecutiveFailures: 1 });
     return object;
   }
@@ -364,7 +365,7 @@ describe("the retest after a production write of a key", () => {
       preview: false,
     });
     expect(set.ok).toBe(true);
-    await settle();
+    await settle(object);
     expect(calls).toEqual(["Bearer tok-2"]);
     expect(await health(object)).toMatchObject({ lastStatus: "ok", consecutiveFailures: 0, lastError: null });
   });
@@ -379,7 +380,7 @@ describe("the retest after a production write of a key", () => {
       preview: true,
     });
     expect(preview.ok).toBe(true);
-    await settle();
+    await settle(object);
     expect(calls).toEqual([]);
     expect(await health(object)).toMatchObject({ consecutiveFailures: 1 });
 
@@ -391,7 +392,7 @@ describe("the retest after a production write of a key", () => {
       value: "tok-3",
       preview: false,
     });
-    await settle();
+    await settle(object);
     expect(calls).toEqual([]);
     expect(paused.error?.code).toBe("paused");
   });
@@ -406,7 +407,7 @@ describe("the retest after a production write of a key", () => {
       preview: false,
     });
     expect(set.ok).toBe(true);
-    await settle();
+    await settle(object);
     expect(calls).toEqual(["Bearer tok-4"]);
     // The failures in a row started again from 0, so this is the first one.
     expect(await health(object)).toMatchObject({ lastStatus: "failing", consecutiveFailures: 1 });
@@ -431,7 +432,7 @@ describe("the retest, its cause and its failures in a row", () => {
       ),
     );
     expect(outcome.result.ok).toBe(true);
-    await settle();
+    await settle(object);
     expect(calls).toEqual(["Bearer tok-9"]);
     const job = (await health(object))?.["lastJobId"];
     expect(
@@ -451,7 +452,7 @@ describe("the retest, its cause and its failures in a row", () => {
     expect((await setKeys(object, { API_TOKEN: { testAction: "verify" } })).ok).toBe(true);
     upstream(401);
     expect((await op(object, "ana", "action.verify", { cardId: "vault" })).ok).toBe(true);
-    await settle();
+    await settle(object);
     expect(await health(object)).toMatchObject({ consecutiveFailures: 1 });
     await inDb(object, (sql) => deleteWire(sql, "w-dan"));
     upstream();
@@ -465,7 +466,7 @@ describe("the retest, its cause and its failures in a row", () => {
         })
       ).ok,
     ).toBe(true);
-    await settle();
+    await settle(object);
     expect(calls).toEqual([]);
     expect(await health(object)).toMatchObject({
       lastOutcome: "skipped:unauthorized",
@@ -484,7 +485,7 @@ describe("the retest, its cause and its failures in a row", () => {
       (await op(object, "ana", "values.set", { cardId: "vault", key: "ACCOUNT", value: "a", preview: false }))
         .ok,
     ).toBe(true);
-    await settle();
+    await settle(object);
     expect(calls).toEqual([]);
   });
 });

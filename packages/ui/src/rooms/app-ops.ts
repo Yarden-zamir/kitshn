@@ -5,7 +5,7 @@ import type { CardId, BuiltinOutput } from "@kitshn/core/client";
 import type { Diagnostics } from "@kitshn/edge/reads";
 import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
-import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export type CardDiagnostics = Extract<Diagnostics, { readonly scope: "card" }>;
 export type CfObject = CardDiagnostics["cloudflare"][number];
@@ -13,7 +13,7 @@ export type JobRow = CardDiagnostics["jobs"][number];
 
 export interface AppOpsSource {
   /** `diagnostics.read` of one card. A refusal throws `PluginOpRefused` with its text. */
-  readonly diagnostics: (cardId: CardId) => Promise<CardDiagnostics>;
+  readonly diagnostics: (cardId: CardId, call?: ReadCall) => Promise<CardDiagnostics>;
   /** `compose.remove`: `docker compose down` on the machine; `volumes` also deletes the volumes and data folder. */
   readonly remove: (cardId: CardId, volumes: boolean) => Promise<PluginOpResult>;
   /** `cf-app.teardown`: deletes the Worker script and its KV namespaces. */
@@ -53,11 +53,11 @@ export function cardDiagnostics(data: unknown): CardDiagnostics {
   return data as unknown as CardDiagnostics;
 }
 
-const appClient = (opts?: GateCall) =>
-  builtinClient<Blob>((name, input, body) => callPluginOp(name, input, body, { ...opts, interactive: true }));
+const appClient = (opts?: GateCall & ReadCall) =>
+  builtinClient<Blob>((name, input, body) => callPluginOp(name, input, body, opts));
 export const httpAppOps: AppOpsSource = {
-  diagnostics: async (cardId) =>
-    cardDiagnostics(pluginData(await appClient()("diagnostics.read", { cardId }))),
+  diagnostics: async (cardId, call = BACKGROUND) =>
+    cardDiagnostics(pluginData(await appClient(call)("diagnostics.read", { cardId }))),
   remove: (cardId, volumes) => appClient()("compose.remove", { cardId, volumes }),
   teardown: (cardId) => appClient()("cf-app.teardown", { cardId }),
   restart: (cardId, opts) => appClient(opts)("compose.restart", { cardId }),

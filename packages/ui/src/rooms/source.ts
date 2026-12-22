@@ -32,7 +32,6 @@ import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "..
 import { decodeState, graphOf, isCardIssueList } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
@@ -134,7 +133,7 @@ export interface ReviewedWire {
 export interface RoomsSource {
   readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
-  readonly release?: typeof callPluginOpWithPasskey;
+  readonly release?: typeof callPluginOp;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -309,7 +308,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 
 export const httpRoomsSource: RoomsSource = {
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
-  release: callPluginOpWithPasskey,
+  release: callPluginOp,
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);
@@ -367,7 +366,7 @@ export const httpRoomsSource: RoomsSource = {
   endpoints: httpEndpoints,
   accounts: httpAccounts,
   async linkRepo(cardId, repo) {
-    pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
+    pluginData(await callPluginOp("github.link_repo", { cardId, repo }));
   },
   async upload(cardId, file, path) {
     const input = {
@@ -375,6 +374,6 @@ export const httpRoomsSource: RoomsSource = {
       path,
       contentType: path === null ? contentType(file.name, file.type) : "text/html; charset=utf-8",
     };
-    publishData(await callPluginOpWithPasskey("files.publish", input, file));
+    publishData(await callPluginOp("files.publish", input, file));
   },
 };

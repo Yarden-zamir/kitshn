@@ -2,6 +2,7 @@ import type { AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
 import { callOp, resetPasskeySession, SESSION_EXPIRED } from "../lib/op.ts";
@@ -550,6 +551,17 @@ describe("card menu", () => {
     );
     const updated = await dialog("Reading list");
     expect((within(updated).getByLabelText("Name") as HTMLInputElement).value).toBe("Reading list");
+  });
+  it("holds the page while somebody renames a card in its heading", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^config/), { key: "Enter" });
+    const panel = await dialog("config");
+    expect(reloadView().held).toBe(false);
+    fireEvent.doubleClick(within(panel).getByText("config", { selector: "h2 span" }));
+    expect(reloadView().held).toBe(true);
+    fireEvent.keyDown(within(panel).getByRole("textbox", { name: "Rename card" }), { key: "Escape" });
+    expect(reloadView().held).toBe(false);
   });
   it("opens on right-click with Open, Rename, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
     const { call } = renderApp();

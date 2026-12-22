@@ -200,6 +200,7 @@ import {
 import type { AskView } from "../ask/model.ts";
 import { alertsOf, healthOf } from "./health.ts";
 import type { AskSource } from "../ask/source.ts";
+import { useHold } from "../lib/reload.ts";
 
 type Point = { readonly x: number; readonly y: number };
 interface Press {
@@ -850,6 +851,7 @@ export function RoomsMap(props: RoomsMapProps) {
     readonly value: string;
     readonly inline: boolean;
   } | null>(null);
+  useHold(renaming !== null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
   const [landedRooms, setLandedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);

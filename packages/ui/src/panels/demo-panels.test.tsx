@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSource } from "../rooms/source.ts";
 
@@ -286,9 +287,11 @@ describe("Machines", () => {
       "kitshn rekey kjr_demo0001",
     );
     expect(within(pi).getByText(/cannot accept Jobs until you replace its key/)).toBeTruthy();
+    expect(reloadView().held).toBe(true);
     expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
     await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
     expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
+    expect(reloadView().held).toBe(false);
   });
 });
 

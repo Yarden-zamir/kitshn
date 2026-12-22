@@ -42,11 +42,16 @@ import {
   type ReviewedWire,
   type RoomsSource,
 } from "./source.ts";
+import { ASK_HOLD_MS, holdPage, holdWhile, loginExpired, loginWorks } from "../lib/reload.ts";
+import { whenVisible, type VisibleWork } from "../lib/visible.ts";
+
+/** The start of the notice of a failed reload, which offers a retry. */
+export const RELOAD_FAILED = "Could not reload the map";
 
 export type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
-  /** `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
+  /** The last map stays on the screen, with every draft in its panels. `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
   | { readonly status: "failed"; readonly message: string; readonly auth: boolean };
 
 /** What the map says when its read answers 401. */
@@ -378,17 +383,20 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
     if (result.status === "stale") return;
     if (result.status === "error") {
-      if (initial)
-        setLoad(
-          isSessionExpired(result.error)
-            ? { status: "failed", message: MAP_SESSION_EXPIRED, auth: true }
-            : { status: "failed", message: message(result.error), auth: false },
-        );
-      else if (result.error instanceof KernelReadError && result.error.status === 401)
-        return "login" as const;
-      else setNotice("Could not refresh the agent status. Try again when the map reconnects.");
+      const { error } = result;
+      const auth = isSessionExpired(error);
+      const blank = latestSnapshot.current === null;
+      if (!initial) {
+        if (error instanceof KernelReadError && error.status === 401) return "login" as const;
+        setNotice("Could not refresh the agent status. Try again when the map reconnects.");
+        return;
+      }
+      if (auth && mounted.current) loginExpired(blank);
+      setLoad({ status: "failed", message: auth ? MAP_SESSION_EXPIRED : message(error), auth });
+      if (!blank && !auth) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
       return;
     }
+    loginWorks();
     startTransition(() => {
       setSnapshot(mergeLive(result.snapshot, result.startedLiveSeq, liveEvents.current));
       pruneLanded(result.snapshot, result.seq);
@@ -400,7 +408,18 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     await refresh(true);
   };
   // An approval allows one retry of this exact command, including its request id.
-  const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
+  const waiting = useRef(new Map<string, { call: Call; options: BatchOptions; release: () => void }>());
+  /** Ends the wait of the command for `askId`, and sends it when `approved`. */
+  const endWaiting = (askId: string, approved = false) => {
+    const pending = waiting.current.get(askId);
+    if (pending === undefined) return;
+    waiting.current.delete(askId);
+    // The batch holds the page itself, from its start to its answer. A gap before it would lose the approved change.
+    if (approved) void runBatch([pending.call], { ...pending.options, click: false });
+    pending.release();
+  };
+  /** Reads the state again for a change that this tab only heard of. A hidden tab reads once, when it is visible. */
+  const reread = useRef<VisibleWork | null>(null);
   /**
    * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
    * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
@@ -421,6 +440,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       // Still on the stack of the click: a popup opened after the first `await` below would be blocked.
       const login = passkey && options.click === true ? (source.asks.preparePasskey?.() ?? null) : null;
       running.current += 1;
+      const release = holdPage();
       const batch = (batchSeq.current += 1);
       const { within } = options;
       // A batch of a flow draws nothing of its own: the flow shows the whole change from its start.
@@ -453,8 +473,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           running.current -= 1;
           if (running.current === 0 && missed.current) {
             missed.current = false;
-            void reload();
+            reread.current?.run();
           }
+          release();
         };
         const execute = async () => {
           if (hasOptimistic) {
@@ -468,7 +489,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const first = calls[0];
           const answer = results[0];
           if (first?.name === "organize.createRoomAndMove" && answer && !answer.ok && "askId" in answer) {
-            waiting.current.set(answer.askId, { call: first, options });
+            waiting.current.get(answer.askId)?.release();
+            waiting.current.set(answer.askId, { call: first, options, release: holdPage(ASK_HOLD_MS) });
           }
           const batchChangeIds: string[] = [];
           for (const result of results) {
@@ -514,7 +536,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                     next: null,
                     seq: null,
                     startedLiveSeq: 0,
-                    failure: `Could not reload the map: ${message(loaded.error)}`,
+                    failure: `${RELOAD_FAILED}: ${message(loaded.error)}`,
                   }
                 : { next: null, seq: null, startedLiveSeq: 0, failure: null };
           const commit = () => {
@@ -526,7 +548,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             const staleLoad = reloaded.next === null && reloaded.failure === null;
             endAction(staleLoad ? calls.filter((_, index) => results[index]?.ok === true) : [], landedSeq);
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
-            if (reloaded.next !== null) options.onCommit?.(results);
+            if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>
@@ -554,13 +576,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
 
   const handle = useEffectEvent((event: LiveEvent) => {
-    if (event.type === "ask.used") waiting.current.delete(event.askId);
-    if (event.type === "ask.answered") {
-      const pending = waiting.current.get(event.askId);
-      waiting.current.delete(event.askId);
-      if (pending && event.state === "approved")
-        void runBatch([pending.call], { ...pending.options, click: false });
-    }
+    if (event.type === "ask.used") endWaiting(event.askId);
+    if (event.type === "ask.answered") endWaiting(event.askId, event.state === "approved");
     // Live badge updates need no state reload.
     if (event.type === "card.health") {
       setSnapshot((current) =>
@@ -619,9 +636,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       event.type === "card.alerts" ||
       (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
     ) {
-      // A reload in the middle of a run would draw a half-done state between two optimistic ones.
-      if (running.current > 0) missed.current = true;
-      else void reload();
+      reread.current?.run();
     }
     onEvent(event);
   });
@@ -635,19 +650,30 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   useEffect(() => {
     seenChanges.current.clear();
-    waiting.current.clear();
+    const again = whenVisible(() => {
+      // A reload in the middle of a run would draw a half-done state between two optimistic ones.
+      if (running.current > 0) missed.current = true;
+      else void reload();
+    });
+    reread.current = again;
     liveEvents.current.clear();
     liveSeq.current = 0;
     void reload();
     let dropped = false;
-    return source.subscribe(handle, (status) => {
+    const unsubscribe = source.subscribe(handle, (status) => {
       setLive(status);
       if (status === "closed") dropped = true;
       if (status === "open" && dropped) {
         dropped = false;
-        void reload();
+        // Any event can be missing, so everything is due once, as after a change that nobody named.
+        handle({ type: "graph.changed", changeId: null });
       }
     });
+    return () => {
+      again.cancel();
+      unsubscribe();
+      for (const askId of waiting.current.keys()) endWaiting(askId);
+    };
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);
 
@@ -742,7 +768,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     };
     let result: T;
     try {
-      result = await work(tracked);
+      result = await holdWhile(work(tracked));
     } catch (error) {
       end();
       throw error;

@@ -2,6 +2,7 @@ import { type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
+import { askReload, loginExpired, resetReload, watchPage } from "../lib/reload.ts";
 import { httpRoomsSource } from "./source.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { useRooms } from "./store.ts";
@@ -82,6 +83,43 @@ describe("one organization request", () => {
     );
     await waitFor(() => expect(hook.result.current.notice).toContain("Passkey required"));
     expect(spy.mock.calls).toEqual([[name, input, { interactive: false }]]);
+  });
+
+  it("finishes the approved change before the page reloads for a pressed button", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const pending = await act(() => hook.result.current.run(name, input));
+    if (pending.ok || !("askId" in pending)) throw new Error("Missing Ask");
+    const reload = vi.fn();
+    const stop = watchPage(reload);
+    try {
+      loginExpired(false);
+      askReload();
+      expect(reload).not.toHaveBeenCalled();
+      const sent = Promise.withResolvers<void>();
+      const send = source.call;
+      const spy = vi.spyOn(source, "call").mockImplementation(async (op, values, options) => {
+        await sent.promise;
+        return send(op, values, options);
+      });
+      await act(() =>
+        source.asks.answer(
+          { askId: pending.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" },
+          { passkey: false, keepalive: false },
+        ),
+      );
+      expect(spy).toHaveBeenCalledOnce();
+      expect(reload).not.toHaveBeenCalled();
+      // The map load after the change would say that the login works again.
+      vi.spyOn(source, "load").mockRejectedValue(new Error("offline"));
+      await act(async () => sent.resolve());
+      await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+      expect(await spy.mock.results[0]!.value).toMatchObject({ ok: true });
+    } finally {
+      stop();
+      resetReload();
+    }
   });
 
   it.each(["approve", "deny"] as const)(

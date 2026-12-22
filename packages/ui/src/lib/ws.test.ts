@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SETTLE_MS } from "./reload.ts";
 import { connectLive, liveUrl, type LiveStatus } from "./ws.ts";
 
 class FakeSocket {
@@ -31,7 +32,11 @@ function setup() {
   return { sockets, statuses, messages, connection };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("connectLive", () => {
   it("builds the socket URL from the page", () => {
@@ -73,5 +78,46 @@ describe("connectLive", () => {
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.closed).toBe(true);
     expect(statuses.at(-1)).toBe("closed");
+  });
+
+  it("compares the version once after the Worker names another release on a socket that stays", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => Promise.reject(new TypeError("offline")));
+    vi.stubGlobal("fetch", fetcher);
+    const script = document.createElement("script");
+    script.type = "module";
+    script.setAttribute("src", "/assets/index-1.js");
+    vi.spyOn(document, "querySelector").mockReturnValue(script);
+    const { sockets, messages, connection } = setup();
+    sockets[0]!.onopen?.();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(fetcher).not.toHaveBeenCalled();
+    sockets[0]!.onmessage?.(new MessageEvent("message", { data: '{"type":"release.changed"}' }));
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith("/ui.json", expect.anything());
+    expect(sockets).toHaveLength(1);
+    expect(messages).toEqual([]);
+    connection.close();
+  });
+
+  it("stops trying in a hidden tab after the longest wait, and connects at once when the tab returns", () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const { sockets, connection } = setup();
+    // Waits of 100 and 200 ms, then the longest one.
+    for (const wait of [100, 200]) {
+      sockets.at(-1)!.onclose?.();
+      vi.advanceTimersByTime(wait);
+    }
+    expect(sockets).toHaveLength(3);
+    sockets.at(-1)!.onclose?.();
+    vi.advanceTimersByTime(3_600_000);
+    expect(sockets).toHaveLength(3);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sockets).toHaveLength(4);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sockets).toHaveLength(4);
+    connection.close();
   });
 });

@@ -235,7 +235,8 @@ describe("httpRoomsSource.logs", () => {
     opened[0]!.handlers.onEnd({ kind: "closed", why: "network", text: "Dropped." });
     await vi.advanceTimersByTimeAsync(1000);
     expect(prompts).not.toHaveBeenCalled();
-    expect(onEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: "failed" }));
+    // The passkey one leaves a button that asks for the passkey.
+    expect(onEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: passkey ? "passkey" : "failed" }));
     expect(opened).toHaveLength(1);
     expect(fetch.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([path, path]);
     if (passkey) expect(fetch).toHaveBeenCalledTimes(2);
@@ -265,8 +266,10 @@ describe("httpRoomsSource.logs", () => {
     expect(run.end).toMatchObject({ kind: "done", text: expect.stringContaining("No Wire allows it.") });
   });
 
-  it("ends as passkey on a passkey refusal, with no fallback call", async () => {
+  it("ends as passkey on a passkey refusal, with no prompt and no fallback call", async () => {
+    const prompts = observeLogin();
     const fetch = opFetch({
+      "/op/passkey/compose.logs_live": redirect,
       "/op/compose.logs_live": () =>
         Response.json(
           {
@@ -280,8 +283,12 @@ describe("httpRoomsSource.logs", () => {
         ),
     });
     const run = await collect(composeLogs(fakeSessions().sessions));
-    expect(run.end).toEqual({ kind: "passkey", text: "Live logs need a passkey. Confirm it to start." });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(run.end).toEqual({ kind: "passkey", text: "Live logs need a passkey. Confirm it to continue." });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/op/compose.logs_live",
+      "/op/passkey/compose.logs_live",
+    ]);
+    expect(prompts).not.toHaveBeenCalled();
   });
 
   it("asks for the Pass through /op/passkey/<op> with { passkey: true }", async () => {

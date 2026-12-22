@@ -9,6 +9,7 @@ import { capabilityConfig } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
+import { Locked, useLoad } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -47,15 +48,11 @@ import {
   type StoresSource,
 } from "./stores.ts";
 import "./env.css";
+import { useHold } from "../lib/reload.ts";
 
 const MASK = "••••••••";
 const GUARD_DEBOUNCE_MS = 300;
 const UNDO_MS = 7000;
-
-type Load =
-  | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly list: StoreList }
-  | { readonly status: "failed"; readonly message: string };
 
 interface Edit {
   readonly key: string;
@@ -101,8 +98,22 @@ export function StoreEditor({
   runAction,
   now,
 }: StoreEditorProps) {
-  const [load, setLoad] = useState<Load>({ status: "loading" });
-  const [usage, setUsage] = useState<StoreConsumers | null>(null);
+  const keys = useLoad((call) => stores.list(card.id, call));
+  const load = keys.state;
+  // A Worker without the env ops (or a viewer who may not see the apps) shows the keys without their readers.
+  const readBy = useLoad((call) => stores.consumers(card.id, undefined, call));
+  const usage = readBy.state.status === "ready" ? readBy.state.data : null;
+  /** The rows of `actions.schedules`: the health of each test Action. They load again when the Actions change. */
+  const cardActions = actionsOf(card);
+  const health = useLoad<readonly ActionSchedule[]>(
+    async (call) =>
+      schedules && cardActions.some((action) => action.schedule !== null || action.trigger !== null)
+        ? schedules(card.id, call)
+        : [],
+    JSON.stringify(card.capabilities.actions ?? null),
+  );
+  const tests = health.state.status === "ready" ? health.state.data : [];
+  const locked = [keys, readBy, health].find((each) => each.locked);
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map());
   const [edit, setEdit] = useState<Edit | null>(null);
   const [guard, setGuard] = useState<readonly Consumer[] | null>(null);
@@ -117,6 +128,7 @@ export function StoreEditor({
   const [newValue, setNewValue] = useState("");
   /** Whether a new key is sealed: picked in the add form, else as the keys that the card holds now. */
   const [sealNew, setSealNew] = useState<boolean | null>(null);
+  useHold(edit !== null || newKey !== "" || newValue !== "");
   const valueInput = useRef<HTMLDivElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
@@ -131,8 +143,6 @@ export function StoreEditor({
     if (addRequest) keyInput.current?.focus();
   }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);
-  /** The rows of `actions.schedules`: the health of each test Action. */
-  const [tests, setTests] = useState<readonly ActionSchedule[]>([]);
   /** The key whose metadata editor is open. */
   const [details, setDetails] = useState<string | null>(null);
   /** The name that a new one-click test takes, drawn again for each key whose details open. */
@@ -142,43 +152,22 @@ export function StoreEditor({
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Each key is a sealed secret or a plain value. A new key follows the card: plain when every key it holds is plain.
-  const sealedByDefault = load.status !== "ready" || load.list.kind === SECRET_STORE;
+  const sealedByDefault = load.status !== "ready" || load.data.kind === SECRET_STORE;
   const newSecret = sealNew ?? sealedByDefault;
   const data = storeData(card);
   const at = now ?? Date.now();
-  const cardActions = actionsOf(card);
 
-  const reload = async () => {
-    try {
-      setLoad({ status: "ready", list: await stores.list(card.id) });
-    } catch (error) {
-      setLoad({ status: "failed", message: errorText(error) });
-    }
-    // A Worker without the env ops (or a viewer who may not see the apps) shows the keys without their readers.
-    stores.consumers(card.id).then(setUsage, () => setUsage(null));
+  const reload = () => {
+    keys.reload();
+    readBy.reload();
+    health.reload();
   };
-  /** The health of the test Actions, read only when the card has an Action that starts on its own. */
-  const loadTests = () => {
-    if (
-      schedules === undefined ||
-      !cardActions.some((action) => action.schedule !== null || action.trigger !== null)
-    )
-      return;
-    schedules(card.id).then(
-      (rows) => setTests(rows),
-      () => setTests([]),
-    );
-  };
-  useEffect(() => {
-    void reload();
-    return () => {
+  useEffect(
+    () => () => {
       if (undoTimer.current !== null) clearTimeout(undoTimer.current);
-    };
-    // The card panel is keyed by card, so the list loads once per card.
-  }, []);
-  // The health loads again when the Actions change, as after "Save test" adds the first one that runs on its own.
-  const actionsKey = JSON.stringify(card.capabilities.actions ?? null);
-  useEffect(() => loadTests(), [actionsKey]);
+    },
+    [],
+  );
 
   // The guard of an edit: each app that reads the key, checked as if the typed value were saved.
   const editKey = edit?.key ?? null;
@@ -210,8 +199,7 @@ export function StoreEditor({
     } catch (error) {
       setNotice(errorText(error));
     }
-    await reload();
-    loadTests();
+    reload();
   };
   const offerUndo = (text: string, restore: () => Promise<void>) => {
     setUndo({ text, restore });
@@ -240,10 +228,7 @@ export function StoreEditor({
     setBusy(name);
     setNotice(null);
     try {
-      let result = await runAction(card.id, action, {}, { passkey: false });
-      // The Worker may want a passkey that the map did not see: retry once through it (K-1723).
-      if (!result.ok && "error" in result && result.error.code === "passkey")
-        result = await runAction(card.id, action, {}, { passkey: true });
+      const result = await runAction(card.id, action, {}, { passkey: false });
       if (!result.ok)
         setNotice(
           "askId" in result
@@ -262,7 +247,7 @@ export function StoreEditor({
       setNotice(`Could not reach kitshn: ${errorText(error)}`);
     }
     setBusy(null);
-    loadTests();
+    health.reload();
   };
 
   /** The Action that a one-click test of a key writes: its own test, updated in place, else a new name. */
@@ -286,7 +271,7 @@ export function StoreEditor({
     });
   /** Whether a listed key is a sealed secret. */
   const isSecret = (key: string) =>
-    load.status !== "ready" || (load.list.keys.find((each) => each.key === key)?.secret ?? true);
+    load.status !== "ready" || (load.data.keys.find((each) => each.key === key)?.secret ?? true);
 
   const valueOf = (list: StoreList, key: string) =>
     isSecret(key) ? (revealed.get(key) ?? null) : (list.values[key] ?? "");
@@ -323,7 +308,7 @@ export function StoreEditor({
   /** Deletes a key. A plain value offers Undo from the listed value; a secret never pulls plaintext into memory. */
   const deleteKey = (key: string) =>
     void change(async () => {
-      const old = !isSecret(key) && load.status === "ready" ? (load.list.values[key] ?? null) : null;
+      const old = !isSecret(key) && load.status === "ready" ? (load.data.values[key] ?? null) : null;
       setEdit(null);
       setDeleting(null);
       hide(key);
@@ -339,7 +324,7 @@ export function StoreEditor({
       return;
     }
     try {
-      const then = await stores.consumers(card.id, { key, value: null });
+      const then = await stores.consumers(card.id, { key, value: null }, { interactive: true });
       setDeleting({
         key,
         broken: breaks(
@@ -441,16 +426,17 @@ export function StoreEditor({
       </div>
 
       {load.status === "loading" && <p className="muted">Loading the keys…</p>}
-      {load.status === "failed" && (
+      {locked && <Locked what="the keys and their readers" onUnlock={locked.unlock} why={locked.why} />}
+      {load.status === "failed" && !load.locked && (
         <p className="matrix-alert" role="alert">
           Could not list the keys: {load.message}
         </p>
       )}
       {load.status === "ready" && (
         <ul className="store-keys" aria-label="Keys">
-          {load.list.keys.length === 0 && <li className="muted">No keys yet.</li>}
-          {load.list.keys.map(({ key, previewOverride }) => {
-            const list = load.list;
+          {load.data.keys.length === 0 && <li className="muted">No keys yet.</li>}
+          {load.data.keys.map(({ key, previewOverride }) => {
+            const list = load.data;
             const value = valueOf(list, key);
             const secret = isSecret(key);
             const previewValue = secret ? null : (list.previewValues[key] ?? null);

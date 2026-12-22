@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { getJson } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
+import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 import { moveCards, useRooms } from "./store.ts";
@@ -410,6 +411,40 @@ describe("pending actions", () => {
       await flow;
     });
     expect(hook.result.current.actions).toEqual([]);
+  });
+});
+
+describe("a tab that closes or cannot reload the map", () => {
+  it("calls no onCommit once the map unmounted, and still answers the caller", async () => {
+    const { source, hook } = await mountDemo();
+    const gate = held<void>();
+    const send = source.call;
+    vi.spyOn(source, "call").mockImplementationOnce(async (name, input) => {
+      await gate.promise;
+      return send(name, input);
+    });
+    const onCommit = vi.fn();
+    const call = { name: "room.rename", input: { roomId: "games", name: "Play" } } as Parameters<
+      typeof hook.result.current.runBatch
+    >[0][number];
+    let batch: ReturnType<typeof hook.result.current.runBatch> = Promise.resolve([]);
+    act(() => void (batch = hook.result.current.runBatch([call], { onCommit })));
+    expect(reloadView().held).toBe(true);
+    hook.unmount();
+    gate.release();
+    expect((await batch).map((result) => result.ok)).toEqual([true]);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(reloadView().held).toBe(false);
+  });
+
+  it("keeps the map that shows when a later load fails", async () => {
+    const { source, hook } = await mountDemo();
+    const before = hook.result.current.snapshot;
+    vi.spyOn(source, "load").mockRejectedValue(new Error("offline"));
+    await act(() => hook.result.current.reload());
+    expect(hook.result.current.snapshot).toBe(before);
+    expect(hook.result.current.load.status).toBe("failed");
+    expect(hook.result.current.notice).toBe("Could not reload the map: offline");
   });
 });
 

@@ -71,3 +71,59 @@ export async function until(check: () => boolean, what = "the condition", timeou
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+
+type Handle = ReturnType<typeof setInterval>;
+type HeldTimers = Map<Handle | undefined, { readonly run: () => void; readonly repeats: boolean }>;
+const realTimers = { setTimeout, setInterval, clearTimeout, clearInterval };
+const heldTimers = new Map<number, HeldTimers>();
+
+const hold =
+  (real: typeof setTimeout | typeof setInterval, repeats: boolean) =>
+  (run: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    const held = ms === undefined ? undefined : heldTimers.get(ms);
+    if (held === undefined) return real(run, ms, ...args);
+    // A real handle, so `unref` works on it. It never runs `run` itself.
+    const handle = realTimers.setInterval(() => {}, 2 ** 30);
+    held.set(handle, { run: () => run(...args), repeats });
+    return handle;
+  };
+
+const clear = (handle?: Handle) => {
+  for (const held of heldTimers.values()) held.delete(handle);
+  realTimers.clearTimeout(handle);
+};
+
+/**
+ * Holds every `setTimeout` and `setInterval` of exactly `ms` until the end of the test: none comes due until the test
+ * calls `fire`. A test of a deadline then decides what happens before it, instead of racing a short timer against real
+ * work on a busy machine. Every other timer stays real, so give the deadline an `ms` that no other timer uses.
+ */
+export function holdTimers(ms: number) {
+  const held: HeldTimers = heldTimers.get(ms) ?? new Map();
+  heldTimers.set(ms, held);
+  Object.assign(globalThis, {
+    setTimeout: hold(realTimers.setTimeout, false),
+    setInterval: hold(realTimers.setInterval, true),
+    clearTimeout: clear,
+    clearInterval: clear,
+  });
+  onTestFinished(() => {
+    for (const handle of held.keys()) clear(handle);
+    heldTimers.delete(ms);
+    if (heldTimers.size === 0) Object.assign(globalThis, realTimers);
+  });
+  return {
+    /** How many of these timers run now. */
+    armed: () => held.size,
+    /** Makes each of them due once. Fails when none runs, as the test would then prove nothing. */
+    fire() {
+      if (held.size === 0) throw new Error(`no timer of ${ms} ms runs`);
+      // Only those that run now: a timer that `run` starts waits for the next call.
+      const due = Array.from(held);
+      for (const [handle, { run, repeats }] of due) {
+        if (!repeats) clear(handle);
+        run();
+      }
+    },
+  };
+}
