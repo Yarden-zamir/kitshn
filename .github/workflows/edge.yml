@@ -120,8 +120,10 @@ jobs:
       - *node
       - *bun
       - *install
+      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium. It has no
+      # CJK font, so `＋` shows as an empty box in screenshots.
       - &chromium
-        run: pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium
+        run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - run: pnpm --filter @kitshn/ui overflow
 
   plan:
