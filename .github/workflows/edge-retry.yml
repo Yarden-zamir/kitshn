@@ -31,11 +31,11 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          # Step names as GitHub shows them. `Run owner/action@` is any action: checkout, setup, upload and download.
+          # Each line break is a space in the pattern. Step names as GitHub shows them. `Run owner/action@` is any action: checkout, setup, upload and download.
           NETWORK: >-
-            ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install |Run pnpm .* playwright install
-            |Build the daemon of this platform|Build the arm64 Mac daemon here|Reuse the original daemon downloads
-            |Publish edge-|Deploy v3 Worker)
+            ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install
+            |Run pnpm .* playwright install
+            |Build the (daemon of this platform|arm64 Mac daemon)|Reuse the original daemon|Publish edge-|Deploy v3 Worker)
         run: |
           say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/1/jobs?per_page=100" --jq '.jobs[]')

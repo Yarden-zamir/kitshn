@@ -85,7 +85,8 @@ function workflow(name: string) {
         "runs-on"?: string;
         environment?: unknown;
         strategy?: { "fail-fast"?: boolean; matrix: { include: Record<string, string>[] } };
-        concurrency?: { group: string; queue: string };
+        concurrency?: { group: string; queue?: string; "cancel-in-progress"?: boolean };
+        env?: Record<string, string>;
         permissions?: Record<string, string>;
         outputs?: Record<string, string>;
         steps: {
@@ -315,6 +316,7 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     "packaging",
     "plan",
     "daemon",
+    "mac",
     "windows-actions",
     "build-release",
   ]) {
@@ -369,17 +371,29 @@ const buildCommand = 'sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$
 const releaseCondition =
   "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&\ngithub.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
 
-test("each daemon builds natively on its own platform, and Windows falls back to GitHub", () => {
+test("each daemon builds natively on its own platform, Windows falls back to GitHub, and no job needs the arm64 Mac", () => {
   const daemon = edge.jobs.daemon!;
   const matrix = daemon.strategy!.matrix.include;
   expect(daemon["runs-on"]).toBe("${{ matrix.runner }}");
   expect(Object.fromEntries(matrix.map(({ platform, runner }) => [platform, runner]))).toEqual({
     "linux-x64": "ubuntu-24.04",
     "linux-arm64": "ubuntu-24.04-arm",
-    "darwin-arm64": "macos-15",
     "darwin-x64": "macos-15-intel",
   });
-  expect([...matrix.map((leg) => leg.platform!), "windows-x64"].sort()).toEqual(
+  const mac = edge.jobs.mac!;
+  expect([mac["runs-on"], mac.env?.PLATFORM]).toEqual(["macos-15", "darwin-arm64"]);
+  expect(mac.steps).toEqual(daemon.steps);
+  // A job that needs the Mac waits for it. The last job enters its group, which cancels it (one group for each run).
+  for (const job of Object.values(edge.jobs)) expect([job.needs ?? []].flat()).not.toContain("mac");
+  expect(mac.concurrency).toEqual({
+    group: "edge-mac-${{ github.run_id }}",
+    "cancel-in-progress": true,
+  });
+  const stop = edge.jobs["mac-stop"]!;
+  expect(stop.concurrency).toEqual(mac.concurrency);
+  expect(stop.if).toStartWith("always() && needs.plan.outputs.rebuild == 'true'");
+  expect(stop.needs).toEqual(["plan", "deploy"]);
+  expect([...matrix.map((leg) => leg.platform!), "darwin-arm64", "windows-x64"].sort()).toEqual(
     daemonFiles.map(platformOf).sort(),
   );
   expect(daemon.steps.find((step) => step.run?.includes("build-release.sh"))?.run).toBe(buildCommand);
@@ -389,6 +403,7 @@ test("each daemon builds natively on its own platform, and Windows falls back to
   // Every build job uploads a distinct attempt-scoped artifact, and only for the default branch.
   for (const [name, prefix] of [
     ["daemon", "kitshn-daemon-"],
+    ["mac", "kitshn-daemon-"],
     ["windows-kitshn", "kitshn-windows-kitshn-"],
     ["windows-actions", "kitshn-windows-actions-"],
   ] as const) {
@@ -635,6 +650,63 @@ test("the release collects exactly one verified daemon per platform with the oth
       expect(run(attempt).status, fault).not.toBe(0);
     }
   });
+});
+
+test("the release takes the daemon of the arm64 Mac if it is there and otherwise builds the same version", () => {
+  const steps = edge.jobs["build-release"]!.steps;
+  const at = steps.findIndex(
+    (step) => step.name === "Build the arm64 Mac daemon here if no Mac has built it",
+  );
+  const step = steps[at]!;
+  expect(step.if).toBe("needs.plan.outputs.rebuild == 'true'");
+  expect(steps[at - 1]!.with?.pattern).toBe("kitshn-daemon-*");
+  expect(steps[at + 1]!.name).toBe("Collect the release files");
+  /** `present`: the daemons of earlier attempts. `jit`: what the fallback build writes. */
+  const run = (present: Record<number, string>, jit = `jit ${sha.slice(0, 12)} end`) =>
+    sandbox("exit 1", (dir) => {
+      const file = (attempt: number) =>
+        join(dir, "daemons", `kitshn-daemon-darwin-arm64-${attempt}`, "kitshn-darwin-arm64.gz");
+      mkdirSync(join(dir, "daemons"));
+      mkdirSync(join(dir, "packages/daemon/dist/v3"), { recursive: true });
+      for (const [attempt, contents] of Object.entries(present)) {
+        mkdirSync(join(file(Number(attempt)), ".."));
+        writeFileSync(file(Number(attempt)), Bun.gzipSync(contents));
+      }
+      writeFileSync(
+        join(dir, "node"),
+        '#!/bin/bash\necho "$*" >> ../../calls\nprintf %s "$JIT" > dist/v3/kitshn-darwin-arm64\n',
+        { mode: 0o755 },
+      );
+      const result = shell(dir, ["-c", step.run!], {
+        RUNNER_TEMP: dir,
+        KITSHN_SHA: sha,
+        GITHUB_RUN_ATTEMPT: "2",
+        JIT: jit,
+      });
+      const read = (attempt: number) =>
+        existsSync(file(attempt))
+          ? new TextDecoder().decode(Bun.gunzipSync(readFileSync(file(attempt))))
+          : null;
+      return { ...result, notices: result.output.split("::notice::").length - 1, second: read(2) };
+    });
+  const aot = `aot ${sha.slice(0, 12)} end`;
+  for (const attempt of [1, 2]) {
+    const there = run({ [attempt]: aot });
+    expect(there, there.output).toMatchObject({ status: 0, calls: "", notices: 0 });
+    expect(there.second).toBe(attempt === 2 ? aot : null);
+  }
+  // Nothing came, or only the daemon of another commit.
+  for (const present of [{}, { 1: `aot ${other.slice(0, 12)} end` }] as Record<number, string>[]) {
+    const missing = run(present);
+    expect(missing, missing.output).toMatchObject({
+      status: 0,
+      calls: "scripts/build.ts darwin-arm64\n",
+      notices: 1,
+      second: `jit ${sha.slice(0, 12)} end`,
+    });
+  }
+  for (const jit of ["", `jit ${other.slice(0, 12)} end`, "jit dev end"])
+    expect(run({}, jit).status, jit).not.toBe(0);
 });
 
 test("a verified UI-only release reuses all five original downloads and rejects corruption", () => {
@@ -1049,6 +1121,7 @@ test("a stopped release retries network steps and never a test", () => {
   const network = new RegExp(retryStep.env!.NETWORK!);
   const commands = names.filter((name) => network.test(name) && !/^Run [\w-]+\/[\w-]+@/.test(name));
   expect([...new Set(commands)].sort()).toEqual([
+    "Build the arm64 Mac daemon here if no Mac has built it",
     "Build the daemon of this platform (K-601)",
     "Deploy v3 Worker via bootstrap",
     "Publish edge-<version> and the rolling edge release, or pr-<n>-<version>",
@@ -1060,9 +1133,7 @@ test("a stopped release retries network steps and never a test", () => {
 });
 
 describe("the retry of a stopped release", () => {
-  let id = 0;
   const failed = (name: string, ...steps: string[]) => ({
-    id: ++id,
     name,
     conclusion: "failure",
     steps: [
@@ -1070,96 +1141,53 @@ describe("the retry of a stopped release", () => {
       ...steps.map((step) => ({ name: step, conclusion: "failure" })),
     ],
   });
-  /** `why`: the annotation that GitHub puts on a job that never started. */
-  const cancelled = (name: string, why: string) => ({
-    id: ++id,
-    name,
-    conclusion: "cancelled",
-    steps: [],
-    why,
-  });
   const upload = failed("daemon darwin-x64", "Run actions/upload-artifact@v7");
   const gate = failed("kitshn v3 checks", "Require every check");
   const suite = failed("tests", "Run pnpm run test");
-  const noMachine = cancelled(
-    "daemon darwin-arm64",
-    "The job was not acquired by Runner of type hosted even after multiple attempts",
-  );
-  /** `tries`: the jobs of each attempt; after the last one the run ends as `end`. `heads`: main at each look. */
-  const run = (tries: object[][], { end = "success", heads = [sha], state = "" } = {}) =>
+  const stoppedMac = { name: "daemon darwin-arm64", conclusion: "cancelled", steps: [] };
+  const run = (jobs: object[], head = sha) =>
     sandbox(
-      `next() { n=$(cat "$1" 2>/dev/null || echo 0); echo $((n + 1)) > "$1"; echo "$n"; }
-       all="$*"
-       case "$*" in
-         *attempts/*/jobs*) n="\${all#*attempts/}"; jq -c --argjson n "\${n%%/*}" '.[$n - 1][]' <<< "$TRIES" ;;
-         *check-runs/*) n="\${all#*check-runs/}"
-           jq -r --argjson id "\${n%%/*}" '.[][] | select(.id == $id).why' <<< "$TRIES" ;;
-         *commits/main*) jq -r --argjson n "$(next looks)" '.[$n] // .[-1]' <<< "$HEADS" ;;
+      `case "$*" in
+         *attempts/1/jobs*) jq -c '.[]' <<< "$JOBS" ;;
+         *commits/main*) echo "$HEAD" ;;
          "run rerun"*) echo "$*" >> calls ;;
-         *) n=$(($(grep -c rerun calls 2>/dev/null || true) + 1))
-           if [[ -n "$STATE" ]]; then echo "$STATE"
-           elif ((n > $(jq length <<< "$TRIES"))); then echo "$n completed $END"
-           else echo "$n completed failure"; fi ;;
+         *) exit 1 ;;
        esac`,
       (dir) => {
-        writeFileSync(join(dir, "sleep"), '#!/bin/bash\necho "sleep $1" >> calls\n', { mode: 0o755 });
         const result = shell(dir, ["-c", retryStep.run!], {
           ...retryStep.env,
           RUN: "7",
           BRANCH: "main",
           SHA: sha,
-          TRIES: JSON.stringify(tries),
-          HEADS: JSON.stringify(heads),
-          END: end,
-          STATE: state,
+          JOBS: JSON.stringify(jobs),
+          HEAD: head,
           GITHUB_STEP_SUMMARY: join(dir, "summary"),
         });
         expect(result.status, result.output).toBe(0);
-        return { calls: result.calls.trim().split("\n").filter(Boolean), output: result.output };
+        return result;
       },
     );
-  const again = "run rerun 7 --failed";
 
-  test("starts at once after a network step, and only once", () => {
-    for (const jobs of [[upload], [upload, failed("static", "Run pnpm/action-setup@v6"), gate]]) {
-      const result = run([jobs]);
-      expect(result.calls, result.output).toEqual([again]);
+  test("starts once after a network step, also when the Mac job was stopped", () => {
+    expect(workflow("edge-retry").jobs.retry!.if).toContain("workflow_run.run_attempt == 1");
+    for (const jobs of [[upload], [upload, stoppedMac, failed("static", "Run pnpm/action-setup@v6"), gate]]) {
+      const result = run(jobs);
+      expect(result.calls, result.output).toBe("run rerun 7 --failed\n");
       expect(result.output).toContain("daemon darwin-x64 stopped at Run actions/upload-artifact@v7");
-      expect(result.output).toContain("Try 2: ended as success");
     }
-    const twice = run([[upload], [upload]]);
-    expect(twice.calls).toEqual([again]);
-    expect(twice.output).toContain("a network step failed twice");
   });
 
-  test("spreads its tries while GitHub has no free machine, and gives up after the last", () => {
-    expect(run([[noMachine]]).calls).toEqual(["sleep 15m", again]);
-    const busy = run([[noMachine], [noMachine], [noMachine], [noMachine]]);
-    expect(busy.calls).toEqual(["sleep 15m", again, "sleep 30m", again, "sleep 60m", again]);
-    expect(busy.output).toContain("no free machine after 4 tries");
-    // Each cause keeps its own limit.
-    expect(run([[noMachine], [upload]]).calls).toEqual(["sleep 15m", again, again]);
-  });
-
-  test("never retries a test, a job that was cancelled for another reason or a run that deployed", () => {
+  test("never retries a test, a cancelled job, a run that deployed or an older commit", () => {
     for (const jobs of [
       [suite, gate],
       [upload, suite, gate],
-      [noMachine, suite],
       [failed("build-release", "Run node scripts/check-app-skill-package.ts")],
       [failed("daemon linux-x64")],
-      [{ ...upload, conclusion: "cancelled", why: "" }],
-      [cancelled("daemon darwin-arm64", "The run was canceled by @someone.")],
-      [upload, { id: ++id, name: "deploy", conclusion: "success", steps: [] }],
+      [{ ...upload, conclusion: "cancelled" }],
+      [stoppedMac],
+      [upload, { name: "deploy", conclusion: "success", steps: [] }],
     ])
-      expect(run([jobs]).calls, JSON.stringify(jobs)).toEqual([]);
-  });
-
-  test("leaves the release to a newer commit, and a run that somebody continued to them", () => {
-    expect(run([[upload]], { heads: [other] }).calls).toEqual([]);
-    expect(run([[noMachine]], { heads: [sha, other] }).calls).toEqual(["sleep 15m"]);
-    for (const state of ["2 in_progress null", "2 completed cancelled"])
-      expect(run([[noMachine]], { state }).calls).toEqual(["sleep 15m"]);
-    expect(run([[upload]], { end: "cancelled" }).output).toContain("Try 2: ended as cancelled");
+      expect(run(jobs).calls, JSON.stringify(jobs)).toBe("");
+    expect(run([upload], other).calls).toBe("");
   });
 });

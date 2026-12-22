@@ -750,7 +750,10 @@ jobs:
   # The last job of a release. It enters the group of the Mac job, which cancels that job if it still waits or builds.
   # A new try of any release job runs this again, because it needs deploy.
   mac-stop:
-    if: always() && needs.plan.outputs.rebuild == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: >-
+      always() && needs.plan.outputs.rebuild == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: [plan, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
