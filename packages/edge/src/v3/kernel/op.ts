@@ -2316,8 +2316,8 @@ export function createAsk(
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
   ) {
+    // A right to ask is no access that this approval gives, so it stays out of `gained`.
     const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver);
-    if (extra) gained.push(extra);
     lines.push(...creatorEffects(graph, caller, extra, now));
   }
   const { undo, access } = ask.after;

@@ -10335,8 +10335,12 @@ describe("room.create gives its creator the new top-level Room", () => {
     await inDb(object, (sql) => wires.forEach((each) => putWire(sql, each)));
     return object;
   };
-  const effectsOf = async (object: string, approver: Who, askId: string) =>
-    (await op(object, approver, "ask.read", { askId })).body.data?.effects as string[];
+  const effectsOf = async (object: string, approver: Who, askId: string) => {
+    const { data } = (await op(object, approver, "ask.read", { askId })).body;
+    // The right to ask is no access, so the approval page shows no "Access forever" for it.
+    expect(data?.decision).toMatchObject({ access: "none", undo: "history" });
+    return data?.effects as string[];
+  };
   const LONGER =
     "If you approve for longer than once, the creator controls the Rooms that it makes in that time without asking.";
 
