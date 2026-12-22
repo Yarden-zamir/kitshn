@@ -142,6 +142,8 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "site.sql": READ_DATA,
   "site.kv_get": READ_DATA,
   "site.uploads_stats": READ_DATA,
+  "site.upload_add": ["store a file in", "stored a file in"],
+  "site.upload_read": ["read a file of", "read a file of"],
   "site.export": ["export the data of", "exported the data of"],
   "site.import": ["replace the data of", "replaced the data of"],
   "site.rows_mutate": DATA,

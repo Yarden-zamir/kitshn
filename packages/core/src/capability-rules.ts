@@ -79,6 +79,8 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
       "site.configure",
       "site.import",
       "site.export",
+      "site.upload_add",
+      "site.upload_read",
       "site.sql",
       "site.go_back",
       "site.undo_go_back",

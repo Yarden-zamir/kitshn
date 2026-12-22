@@ -1419,6 +1419,7 @@ const uploadBindings = {
   "files.publish": "unbound",
   "cf-app.assets_upload": "unbound",
   "files.drop_offline": "verified-digest",
+  "site.upload_add": "verified-digest",
   "release.upload": "release-manifest",
 } as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
 function unboundUpload(op: string, verifiedFile?: string) {
