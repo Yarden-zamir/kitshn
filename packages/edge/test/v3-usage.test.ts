@@ -1,3 +1,4 @@
+import { publishSeed } from "./kernel.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -71,6 +72,7 @@ async function seed() {
     putWire(sql, wire("w-bob", { who: "bob", level: "view" }));
     putMeta(sql, VAPID_META_KEY, jwk);
     writeDevices(sql, "ana", [device("ana-phone")]);
+    return publishSeed(state.storage);
   });
   return name;
 }
