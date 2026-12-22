@@ -1,3 +1,4 @@
+import { publishedPage } from "../src/v3/public-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
 import { publishSeed } from "./kernel.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
@@ -4706,6 +4707,15 @@ describe("plugin ops", () => {
     const { data } = await response.json<{ data: { key: string; address: string } }>();
     expect(data.address).toBe("https://files.example.com/friendly/app.txt");
     expect(data.key).toEqual(served.keys[0]);
+    const publicKey = async () => {
+      const answer = await publishedPage(
+        (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+        "app.example.com",
+        Date.now,
+      );
+      return answer?.kind === "public-file" ? answer.key : null;
+    };
+    await until(async () => (await publicKey()) === data.key);
     const metadata = () =>
       inDb(current, (sql) =>
         sql.exec("SELECT size,content_type,previous_size,previous_type FROM library WHERE id='app'").one(),
@@ -4732,6 +4742,7 @@ describe("plugin ops", () => {
     expect(second.status).toBe(200);
     const secondData = await second.json<{ data: { key: string; address: string } }>();
     expect(secondData.data).toEqual({ key: "files/app/app.txt.1", address: data.address });
+    await until(async () => (await publicKey()) === secondData.data.key);
     expect(await metadata()).toEqual({
       size: 5,
       content_type: "text/plain",
