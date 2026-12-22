@@ -990,6 +990,19 @@ it("keeps the hourly tick while only machines renew their policy", () =>
     expect(armed()).toBe(due);
   }));
 
+it("serves a deadline that passed together with a usage tick", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.alarm();
+    sql.exec(
+      "INSERT INTO public_pages(host,card,id,until_ms,state,due) VALUES('old.example.com','app','page',0,'draining',?)",
+      Date.now() + 5000,
+    );
+    advance(IDLE_USAGE_MS);
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
+  }));
+
 it("polls analytics when an active tick wakes a hibernated object", () =>
   alarmTest(async ({ wake, advance, sql }) => {
     const app = await wake({ analytics: true });

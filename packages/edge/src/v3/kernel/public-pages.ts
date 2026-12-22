@@ -20,6 +20,7 @@ type Row = {
 type Bucket = Pick<R2Bucket, "get" | "put" | "list">;
 
 export const dirtyPages = (sql: SqlStorage) => getMeta(sql, "pages_dirty") !== null;
+const unscanned = (sql: SqlStorage) => getMeta(sql, "pages_known") === null && holdsMembers(sql);
 export const nextPage = (sql: SqlStorage) =>
   dirtyPages(sql)
     ? 0
@@ -27,7 +28,9 @@ export const nextPage = (sql: SqlStorage) =>
         .at;
 
 // Hold only the Cards this host could still name, including earlier owners of a reused address.
+// Before the first scan nobody knows what the stored answers name, so every Card waits.
 export function pagesPending(sql: SqlStorage, card: string, now: number) {
+  if (unscanned(sql)) return true;
   return !!sql
     .exec(
       `SELECT 1 FROM public_pages WHERE
@@ -41,6 +44,7 @@ export function pagesPending(sql: SqlStorage, card: string, now: number) {
 }
 
 export function pageStatus(sql: SqlStorage, visible?: ReadonlySet<string>, now = Date.now()) {
+  // A change that no plan has seen yet may have opened an address again for a moment, so nothing is Closed until then.
   const dirty = dirtyPages(sql);
   return sql
     .exec<{ host: string; state: string; card: string }>(
@@ -53,7 +57,7 @@ export function pageStatus(sql: SqlStorage, visible?: ReadonlySet<string>, now =
       const answer = resolvePublicHost(sql, host, now);
       return answer.kind !== "public-site" && answer.kind !== "public-file";
     })
-    .map(({ host, state }) => ({ host, closed: state === "closed" }));
+    .map(({ host, state }) => ({ host, closed: state === "closed" && !dirty }));
 }
 
 // A state import does not carry local publication rows. Reconcile unseen live answers
@@ -80,7 +84,7 @@ async function recover(sql: SqlStorage, bucket: Bucket) {
 
 // No await between reading authority and recording the intent, including the first publication.
 // The target never goes back to absent. A delayed create cannot win after a close, even across eviction.
-function plan(sql: SqlStorage, now: number) {
+function plan(sql: SqlStorage, now: number, answered: ReadonlyMap<string, number>) {
   const wanted = publicPages(sql, unattendedGraph(sql), now);
   const rows = new Map(
     sql
@@ -93,18 +97,15 @@ function plan(sql: SqlStorage, now: number) {
   for (const host of new Set([...rows.keys(), ...wanted.keys()])) {
     const page = wanted.get(host);
     const old = rows.get(host);
-    if (!page && old?.state === "closed") {
-      if (old.due !== null && old.due <= now) {
-        sql.exec("DELETE FROM public_pages WHERE host=?", host);
-        changed = true;
-      }
-      continue;
-    }
-    if (!page && old?.state === "draining") {
-      if (old.due !== null && old.due <= now) {
-        sql.exec("UPDATE public_pages SET state='closed',due=? WHERE host=?", now + 60_000, host);
-        changed = true;
-      }
+    if (!page && (old?.state === "draining" || old?.state === "closed")) {
+      const open = (answered.get(host) ?? 0) + HOST_TTL_MS;
+      const due = old.due ?? Infinity;
+      if (open > now && (old.state === "closed" || due < open))
+        sql.exec("UPDATE public_pages SET state='draining',due=? WHERE host=?", open, host);
+      else if (due > now) continue;
+      else if (old.state === "closed") sql.exec("DELETE FROM public_pages WHERE host=?", host);
+      else sql.exec("UPDATE public_pages SET state='closed',due=? WHERE host=?", now + 60_000, host);
+      changed = true;
       continue;
     }
     const stamp = page ? digest(JSON.stringify(page)) : null;
@@ -167,6 +168,8 @@ async function apply(sql: SqlStorage, bucket: Bucket, host: string, page: Public
 
 export class PageWriter {
   private running: Promise<void> | undefined;
+  /** When the kernel itself last answered a host as public. A Worker may repeat that answer for `HOST_TTL_MS`. */
+  readonly answered = new Map<string, number>();
   sync(storage: DurableObjectStorage, bucket: Bucket, notify: () => void) {
     return (this.running ??= this.run(storage, bucket, notify).finally(() => {
       this.running = undefined;
@@ -176,10 +179,11 @@ export class PageWriter {
     const sql = storage.sql;
     // Bound R2 calls per invocation. Unfinished rows keep a deadline.
     let left = 120;
-    if (dirtyPages(sql) && getMeta(sql, "pages_known") === null && holdsMembers(sql))
-      await recover(sql, bucket);
-    while (left > 0 && (nextPage(sql) ?? Infinity) <= Date.now()) {
-      const { work, changed } = storage.transactionSync(() => plan(sql, Date.now()));
+    if (dirtyPages(sql) && unscanned(sql)) await recover(sql, bucket);
+    // Each step of this run is due again after its end. So a step that fails slowly never repeats without a pause.
+    const end = Date.now() + RETRY;
+    while (left > 0 && Date.now() < end && (nextPage(sql) ?? Infinity) <= Date.now()) {
+      const { work, changed } = storage.transactionSync(() => plan(sql, Date.now(), this.answered));
       if (changed) notify();
       const entries = [...work].sort(([, a], [, b]) => Number(!!a.answer) - Number(!!b.answer));
       for (let i = 0; i < entries.length && left > 0 && !dirtyPages(sql); i += 6) {

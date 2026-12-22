@@ -406,7 +406,8 @@ export function readState(
     wires,
     uiLayout,
     pauseMode,
-    pageClosures: pageStatus(sql, new Set(shownCards.map((card) => card.id)), now),
+    // Who reads the whole map also follows an address whose Card is gone.
+    pageClosures: pageStatus(sql, admin ? undefined : new Set(shownCards.map((card) => card.id)), now),
     admin,
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,

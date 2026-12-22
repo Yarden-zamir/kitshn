@@ -2477,7 +2477,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const usage = this.usageDue(sql);
     if (usage === null || usage > now) return false;
-    const regular = this.nextAlarm(sql, now, owed, false);
+    const regular = this.nextAlarm(sql, now, owed, false, now);
     return regular === null || regular > now;
   }
 
@@ -3055,7 +3055,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private publicHostServed(hostname: string) {
-    return sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, Date.now()));
+    const now = Date.now();
+    const answer = sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, now));
+    if (answer.kind === "public-site" || answer.kind === "public-file")
+      this.pages.answered.set(hostname, now);
+    return answer;
   }
 
   /** Library audiences come from Worker bindings. Only the sign-out cutoff needs a lookup there. */
@@ -5734,7 +5738,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  private nextAlarm(sql: SqlStorage, now: number, due: number | null, usage = true): number | null {
+  /** `late` stands for a deadline that passed: the next alarm serves it after a retry time, so it cannot spin. */
+  private nextAlarm(
+    sql: SqlStorage,
+    now: number,
+    due: number | null,
+    usage = true,
+    late = now + ALARM_RETRY_MS,
+  ): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
@@ -5775,26 +5786,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
-      switchDue === null || switchDue > now ? switchDue : now + ALARM_RETRY_MS,
-      syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
-      promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
-      sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
-      requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
+      switchDue === null || switchDue > now ? switchDue : late,
+      syncPending ? (due ?? late) : null,
+      promptDue === null ? null : promptDue <= now ? late : promptDue,
+      sessionDue === null || sessionDue > now ? sessionDue : late,
+      requestDue === null || requestDue > now ? requestDue : late,
       nextReceiptSweep(sql, now),
-      Math.max(now + ALARM_RETRY_MS, store.nextRetention(sql, now)),
-      delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
-      action === null || action > now ? action : now + ALARM_RETRY_MS,
-      keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
-      measure === null || measure > now ? measure : now + ALARM_RETRY_MS,
-      drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
-      purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
-      pages === null || pages > now ? pages : now + ALARM_RETRY_MS,
-      prune === null || prune > now ? prune : now + ALARM_RETRY_MS,
+      Math.max(late, store.nextRetention(sql, now)),
+      delivery === null || delivery > now ? delivery : late,
+      action === null || action > now ? action : late,
+      keys === null || keys > now ? keys : late,
+      measure === null || measure > now ? measure : late,
+      drop === null || drop > now ? drop : late,
+      purge === null || purge > now ? purge : late,
+      pages === null || pages > now ? pages : late,
+      prune === null || prune > now ? prune : late,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
-      offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
-      pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
-      passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
+      offline === null || offline > now ? offline : late,
+      pass === null || pass > now ? pass : late,
+      passkeyCli === null || passkeyCli > now ? passkeyCli : late,
       join,
       usage ? this.usageDue(sql) : null,
     ].filter((time): time is number => time !== null);
