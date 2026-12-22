@@ -36,6 +36,8 @@ function fixture(wires: Wire[] = [], pause = "off") {
     exec(query: string) {
       if (query.startsWith("SELECT value FROM meta")) return { toArray: () => [{ value: pause }] };
       if (query.startsWith("SELECT revision FROM site_heads")) return { toArray: () => heads };
+      if (query.startsWith("SELECT 1 FROM site_heads"))
+        return { toArray: () => heads.filter(({ revision }) => revision === "") };
       throw new Error("Unexpected query");
     },
   } as unknown as SqlStorage;
