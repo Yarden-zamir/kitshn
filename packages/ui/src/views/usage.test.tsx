@@ -155,7 +155,9 @@ describe("Health issues of the free plan", () => {
       ["usage_quota", "critical", "SQL rows written at 91% of the free plan", null],
       ["usage_anomaly", "warning", "Runaway usage: Durable Object requests from trek-site", "trek-site"],
     ]);
-    expect(issues[1]!.detail).toBe("91,000 of 100,000 today (UTC). It resets at 00:00 UTC.");
+    expect(issues[1]!.detail).toBe(
+      "91,000 of 100,000 today (UTC). It resets at 00:00 UTC. Counted by kitshn itself, so the account may use more.",
+    );
     expect(issues[2]!.fixes).toEqual([{ kind: "card" }]);
     expect(healthIssues(input(null)).some((issue) => issue.area === "usage")).toBe(false);
   });
