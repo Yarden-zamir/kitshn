@@ -743,7 +743,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     args: ["file", "machine"],
     flags: [
       { name: "name", value: "file", about: "the file name there" },
-      { name: "offline", about: "queue it in kitshn until the machine connects (at most 100 MiB)" },
+      { name: "offline", about: "queue it in kitshn until the machine connects (at most 100 MB)" },
       { name: "ttl", value: "dur", about: "with --offline: how long it waits (default 7d, 1h to 14d)" },
     ],
     examples: ["kitshn send report.pdf laptop", "kitshn send build.zip my-box --offline --ttl 2d"],

@@ -13,6 +13,7 @@ import type { AskSource } from "./source.ts";
 import { useHold } from "../lib/reload.ts";
 import { onTabVisible, tabHidden } from "../lib/visible.ts";
 
+/** Shorter than the 7 s of an edited value: an approval delays somebody who waits. */
 export const UNDO_MS = 5_000;
 
 type Decision = "undo" | "commit" | "flush";
@@ -130,7 +131,7 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
   useEffect(() => {
     if (embedded === undefined) return reload();
     recheck(undo.current && embedded.find((each) => each.id === undo.current?.askId));
-    dispatch({ type: "embedded", asks: embedded });
+    dispatch({ type: "embedded", asks: embedded, askId });
     setLoad({ status: "ready" });
   }, [askId, source, embedded]);
 

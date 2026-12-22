@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { PlanBoundary } from "./lib/PlanBoundary.tsx";
 import { AskApp } from "./ask/AskApp.tsx";
 import { httpSource, type AskSource } from "./ask/source.ts";
+import { OpenPrompt } from "./primitives/OpenPrompt.tsx";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
@@ -29,6 +30,7 @@ const start = async () => {
       <PlanBoundary>
         <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
           <ReloadPrompt />
+          <OpenPrompt />
           {id ? <ClientConsent connectionId={id} /> : <p className="ask-note">Invalid app access link.</p>}
         </Suspense>
       </PlanBoundary>,
@@ -41,6 +43,7 @@ const start = async () => {
   createRoot(root).render(
     <PlanBoundary>
       <ReloadPrompt />
+      <OpenPrompt />
       {askId === null ? (
         <p className="ask-note">This link has no ask.</p>
       ) : new URLSearchParams(location.search).get("request") === "1" ? (

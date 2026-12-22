@@ -1440,13 +1440,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.matrix-public {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  padding: 8px 10px;
-  border-bottom: var(--bw) solid var(--hairline);
-}
 .matrix-note,
 .matrix-rollup {
   margin: 0;
@@ -1538,24 +1531,14 @@ button.chip:hover .chip-tag {
   background: var(--raised);
   border-top: var(--bw) solid var(--hairline);
 }
-.matrix-add,
-.matrix-wire,
 .matrix-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
-.matrix-wire {
-  padding: 7px;
-  background: var(--raised);
-  border-radius: var(--r-card);
-}
 .matrix-actions {
   margin-left: auto;
-}
-.matrix-ops {
-  font-size: 0.72rem;
 }
 .matrix-alert {
   margin: 0;
@@ -2072,6 +2055,19 @@ body:has(.pick-bar) {
     display: none;
   }
 }
+/* Below 72% a mouse opens the menu of a card or a Room with a right-click. A finger has only the `⋯` for that, so on
+   a touch screen the `⋯` stays wherever names are text. The other buttons of a Room are also in its menu. */
+.map[data-lod~="3"] .world .room-actions .btn:not([aria-haspopup="menu"]) {
+  display: none;
+}
+@media (hover: hover) {
+  .map[data-lod~="3"] .world :is(.tile-more, .room-actions) {
+    display: none;
+  }
+}
+.map[data-overview] .world :is(.tile-more, .room-actions) {
+  display: none;
+}
 /* 60–71%: no status text, no description and no tags on 1×1 tiles. */
 .map[data-lod~="3"] .world {
   & .room-tab-wrap {
@@ -2082,7 +2078,7 @@ body:has(.pick-bar) {
     height: 40px;
     font-size: 24px;
   }
-  & :is(.tile-more, .room-actions, .room-note, .tile-sub, .tile-job, .tile-drift, .kind-tag, .art-desc),
+  & :is(.room-note, .tile-sub, .tile-job, .tile-drift, .kind-tag, .art-desc),
   &
     .tile.s1x1
     :is(
@@ -2570,12 +2566,6 @@ body:has(.pick-bar) {
   background: var(--coral);
   color: #19191b;
   border-radius: var(--r-tag);
-}
-/* Long set names wrap inside their option, so the picker never overflows the dialog. */
-.device-sets button {
-  flex: 0 1 auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 .device-invite-help {
   margin: 0;
@@ -3221,18 +3211,6 @@ body:has(.pick-bar) {
   border: var(--bw) dashed var(--border);
   border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--info) 18%, var(--surface));
-}
-.pending-detail {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-}
-.pending-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
 }
 @media (prefers-reduced-motion: reduce) {
   .pending-line {

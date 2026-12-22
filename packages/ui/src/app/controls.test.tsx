@@ -459,11 +459,11 @@ describe("card menu", () => {
     expect(editor.getByRole("button", { name: "Save icon" }).hasAttribute("disabled")).toBe(true);
   });
 
-  it("stages 100 KiB through the passkey route and reloads the demo map only after applying the icon", async () => {
+  it("stages 100 KB through the passkey route and reloads the demo map only after applying the icon", async () => {
     const { live, call } = renderApp();
     await room("Machines");
     const load = vi.spyOn(live, "load");
-    const bytes = Uint8Array.from({ length: 102400 }, (_, index) => index);
+    const bytes = Uint8Array.from({ length: 100_000 }, (_, index) => index);
     await uploadIcon(new File([bytes], "icon.webp", { type: "image/webp" }), /^studio,/);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
     expect(call.mock.calls).toEqual([

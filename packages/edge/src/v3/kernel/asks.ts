@@ -1390,3 +1390,16 @@ function inheritedAccess(ordinary: Graph, id: RoomId, now: number) {
     (g) => `${showValue(nameOf(graph, g.leafId))} · ${source(graph, g)}`,
   );
 }
+
+/**
+ * When an approval stops covering the draft of a release that started from it. `page` is the request of a draft that
+ * rests on an approval of its page, and null for a draft with an approval of its own.
+ */
+export function approvalEnds(ask: store.Ask | null, page: string | null): number {
+  if (ask?.state !== "approved") return 0;
+  const spec = decodeSpec(ask.spec);
+  if (spec.revoked || spec.superseded) return 0;
+  if (page === null) return spec.usedAt === null ? ask.expiresAt : 0;
+  const first = spec.op === "card.create" && spec.publish?.requestId === page;
+  return Math.max(spec.answer?.until ?? 0, first ? ask.expiresAt : 0);
+}

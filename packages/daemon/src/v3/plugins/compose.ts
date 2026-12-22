@@ -1,7 +1,7 @@
 // The `compose` machine plugin: Docker Compose apps (`compose-app` cards). By default the app listens on a Unix socket
 // at `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), so no host port is taken (K-607); a recipe may name
 // a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
-import { type CardId } from "@kitshn/core/client";
+import { type CardId, MAX_BUNDLE_BYTES, storageText } from "@kitshn/core/client";
 import { createSecretScrubber, expandSecretVariants, scrubSecrets, secretValuesOf } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -246,8 +246,6 @@ function planOf(
 
 const KEEP = () => keepReleases(process.env["KITSHN_KEEP_RELEASES"]);
 
-/** The most bytes of a bundle as it comes over the Session (compressed). */
-export const MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
 /** The most bytes of a bundle after gunzip, so a gzip bomb fails before it fills memory or the disk. */
 export const MAX_BUNDLE_TAR_BYTES = 1024 * 1024 * 1024;
 
@@ -526,7 +524,7 @@ export async function deployComposeSession(
       try {
         const { env, secretKeys, bytes } = await receiveBundle(io.stdin, archiveFile);
         scrubber = createSecretScrubber(secretValuesOf(env, secretKeys));
-        emit(`kitshn: received the source bundle of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
+        emit(`kitshn: received the source bundle of ${cardId} (${storageText(bytes)}).\n`);
         // Known limit: the check reads the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most
         // MAX_BUNDLE_TAR_BYTES) into memory. Revisit if bundles grow past a few hundred MB.
         validateTarGz(readFileSync(archiveFile));

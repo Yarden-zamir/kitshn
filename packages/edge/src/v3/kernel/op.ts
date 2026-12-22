@@ -712,7 +712,7 @@ async function run(
   const call = decode(name, reviewed ? reviewed["input"] : rawInput);
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
-    throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KiB that matches contentType.");
+    throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   // Before the gate, so no one is asked to approve an op that can only fail.

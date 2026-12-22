@@ -265,8 +265,8 @@ describe("demo map and per-viewer state", () => {
     expect((await stage(btoa("\xff\xd8" + comment(50) + "\xff\xd9"))).status).toBe(400);
     const emptyScan = jpeg.slice(0, jpeg.indexOf("\xff\xda") + 14) + "\xff\xd9";
     expect((await stage(btoa(emptyScan))).status).toBe(400);
-    expect((await stage(padded(102401))).status).toBe(400);
-    const base64 = padded(102400);
+    expect((await stage(padded(100001))).status).toBe(400);
+    const base64 = padded(100000);
     const staged = await stage(base64);
     expect(staged.status).toBe(200);
     const { icon } = staged.body.data as { icon: string };
@@ -276,7 +276,7 @@ describe("demo map and per-viewer state", () => {
     expect((await send("partner", path)).status).toBe(404);
     const image = await send("owner", path);
     expect(image.headers.get("content-type")).toBe("image/jpeg");
-    expect((await image.arrayBuffer()).byteLength).toBe(102400);
+    expect((await image.arrayBuffer()).byteLength).toBe(100000);
   });
 
   it("seeds the demo map on localhost and shows the owner the whole graph", async () => {

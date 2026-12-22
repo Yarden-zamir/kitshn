@@ -126,9 +126,7 @@ describe("kitshn send", () => {
     });
     expect(op("beam.send")?.headers["x-kitshn-intent"]).toBe("photo");
     expect(got().equals(bytes)).toBe(true);
-    expect(lines.at(-1)).toBe(
-      "Sent photo-1.jpg (200000 bytes) -> box:/home/u/Downloads/kitshn-inbox/photo-1.jpg",
-    );
+    expect(lines.at(-1)).toBe("Sent photo-1.jpg (200 KB) -> box:/home/u/Downloads/kitshn-inbox/photo-1.jpg");
   });
 
   it("sends under --name, to a machine named by its place card", async () => {
@@ -225,7 +223,7 @@ describe("kitshn send --offline", () => {
     expect(call?.body.equals(bytes)).toBe(true);
     expect(call?.headers["content-type"]).toBe("application/octet-stream");
     expect(op("beam.send")).toBeUndefined();
-    expect(lines.at(-1)).toBe("Queued a.txt (8 bytes) for Pi (expires in 2d, drop drop-1)");
+    expect(lines.at(-1)).toBe("Queued a.txt (8 B) for Pi (expires in 2d, drop drop-1)");
   });
 
   it("keeps a drop 7 days by default, and exits 3 with the /ask link when it waits for approval", async () => {
@@ -239,13 +237,13 @@ describe("kitshn send --offline", () => {
     expect(lines.join("\n")).toContain("/ask/ask-9");
   });
 
-  it("refuses a file over 100 MiB, a --ttl out of 1h to 14d, --ttl without --offline and --offline elsewhere", async () => {
+  it("refuses a file over 100 MB, a --ttl out of 1h to 14d, --ttl without --offline and --offline elsewhere", async () => {
     writeFileSync(join(dir, "a.txt"), "hi");
     const big = openSync(join(dir, "big.bin"), "w");
-    ftruncateSync(big, 100 * 1024 * 1024 + 1);
+    ftruncateSync(big, 100_000_001);
     closeSync(big);
     const cases: Array<[readonly string[], string]> = [
-      [["send", "big.bin", "box", "--offline"], "send --offline takes at most 100 MiB"],
+      [["send", "big.bin", "box", "--offline"], "send --offline takes at most 100 MB"],
       [["send", "a.txt", "box", "--offline", "--ttl", "30m"], "takes 1h to 14d."],
       [["send", "a.txt", "box", "--offline", "--ttl", "15d"], "takes 1h to 14d."],
       [["send", "a.txt", "box", "--offline", "--ttl", "soon"], "--ttl takes a duration"],

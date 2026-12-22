@@ -41,7 +41,7 @@ export const macLogFile = (home: string, service: "daemon" | "tunnel") =>
   join(home, "Library", "Logs", `kitshn-${service}.log`);
 
 /** A log file over this size moves to `<file>.1` when the daemon checks it (`capLogFile`). */
-export const LOG_CAP_BYTES = 5 * 1024 * 1024;
+export const LOG_CAP_BYTES = 5_000_000;
 
 /**
  * Keeps a log file that a service manager appends to under `maxBytes`: it copies the file to `<file>.1` and empties it.

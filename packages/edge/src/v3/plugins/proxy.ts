@@ -6,7 +6,15 @@
 // `/join/proxy/<cardId>/<path>` (kernel/proxy-tokens.ts).
 import {
   EVERYONE_MEMBER_ID,
+  MAX_AUTH_HEADERS,
+  MAX_EXPOSE_HEADERS,
+  MAX_FIXED_HEADERS,
+  MAX_PROXY_RULES,
+  PROXY_CALL_OP,
+  PROXY_METHODS,
   capabilityConfig,
+  exposeDenied,
+  proxyRulePathProblem,
   cardTarget,
   linksOf,
   secretReadOp,
@@ -23,15 +31,11 @@ import { Option, Schema } from "effect";
 import { hookUrlProblem } from "../kernel/hooks.ts";
 import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
 
-/** The op name that the rule checks for a proxied call, so a Wire with an op list can name it. */
-export const PROXY_CALL_OP = "proxy.call";
+export { PROXY_CALL_OP };
 /** The route of the proxy on the admin host: `/proxy/<cardId>` and `/proxy/<cardId>/<path>`. */
 export const PROXY_ROUTE = "/proxy/";
 export const proxyPath = (cardId: string) => `${PROXY_ROUTE}${cardId}`;
 
-export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type ProxyMethod = (typeof PROXY_METHODS)[number];
-export const MAX_FIXED_HEADERS = 16;
 const MAX_BASE_URL_CHARS = 2048;
 /**
  * The base URL in the form that kitshn stores (`https://host/path`, no trailing slash), or why it is not one: https on
@@ -82,14 +86,6 @@ const ProxyAuthSchema = Schema.Struct({
 });
 export type ProxyAuth = typeof ProxyAuthSchema.Type;
 
-/** The most secret headers of one proxy, each read from its vault. */
-export const MAX_AUTH_HEADERS = 4;
-/** The most route rules of one proxy or one token. */
-export const MAX_PROXY_RULES = 32;
-/** The most response headers that a proxy exposes beyond the default allowlist (kernel/proxy.ts). */
-export const MAX_EXPOSE_HEADERS = 32;
-const MAX_RULE_PATH_CHARS = 512;
-
 const ProxyAuthList = Schema.Array(ProxyAuthSchema).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(MAX_AUTH_HEADERS),
@@ -98,30 +94,6 @@ const ProxyAuthList = Schema.Array(ProxyAuthSchema).check(
     return names.size === auths.length || "Two auth entries set the same header.";
   }),
 );
-
-/**
- * Why `path` is no route rule path, or null. A rule names an exact path (`/v1/messages`) or a segment prefix
- * (`/v1/*`): it starts with `/`, holds no query, fragment, `;`, backslash, encoded separator or empty segment, and no
- * segment starts with `.` (so no `.`, `..` or `.env`), as the route check refuses such request paths anyway.
- */
-export function proxyRulePathProblem(path: string): string | null {
-  if (path.length < 1 || path.length > MAX_RULE_PATH_CHARS)
-    return `A rule path has 1 to ${MAX_RULE_PATH_CHARS} characters.`;
-  if (!path.startsWith("/")) return "A rule path starts with /.";
-  if (/[?#;\\\s\p{Cc}]/u.test(path)) return "A rule path has no query, fragment, ;, backslash or space.";
-  if (/%2f|%5c/i.test(path)) return "A rule path has no encoded / or \\.";
-  const prefix = path.endsWith("/*");
-  const body = prefix ? path.slice(0, -1) : path;
-  if (body.includes("*")) return "A rule path is exact, or ends with /* for a segment prefix.";
-  const segments = body.slice(1).split("/");
-  // The last segment of a prefix (`/v1/`) is empty; every other one has text.
-  const named = prefix ? segments.slice(0, -1) : segments;
-  if (body !== "/" && named.some((segment) => segment === ""))
-    return "A rule path has no empty segment (//).";
-  if (segments.some((segment) => segment.startsWith(".") || /^%2e/i.test(segment)))
-    return "A rule path has no segment that starts with a dot.";
-  return null;
-}
 
 const RulePath = Schema.String.check(
   Schema.makeFilter((path: string) => proxyRulePathProblem(path) ?? undefined, {
@@ -146,39 +118,13 @@ export function ruleMatches(rule: ProxyRouteRule, method: string, pathname: stri
   return rule.path.endsWith("/*") ? pathname.startsWith(rule.path.slice(0, -1)) : pathname === rule.path;
 }
 
-/** Response headers that no proxy exposes, whatever its config: they would act on the admin origin. */
-const EXPOSE_DENIED: ReadonlySet<string> = new Set([
-  "set-cookie",
-  "set-cookie2",
-  "location",
-  "refresh",
-  "link",
-  "content-security-policy",
-  "content-security-policy-report-only",
-  "strict-transport-security",
-  "clear-site-data",
-  "www-authenticate",
-  "proxy-authenticate",
-  "nel",
-  "report-to",
-  "reporting-endpoints",
-  "alt-svc",
-  "service-worker-allowed",
-  // kitshn sets these three on every proxied answer itself.
-  "x-frame-options",
-  "x-content-type-options",
-  "cache-control",
-]);
-const EXPOSE_DENIED_PREFIXES = ["access-control-", "x-kitshn-"];
 const RESPONSE_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
 
 /** Why a proxy may not expose this response header, or null. */
 export function exposeHeaderProblem(name: string): string | null {
   if (!RESPONSE_HEADER_NAME.test(name)) return `${JSON.stringify(name)} is no HTTP header name.`;
   const lower = name.toLowerCase();
-  if (EXPOSE_DENIED.has(lower) || EXPOSE_DENIED_PREFIXES.some((prefix) => lower.startsWith(prefix)))
-    return `A proxy never exposes the header ${lower}.`;
-  return null;
+  return exposeDenied(lower) ? `A proxy never exposes the header ${lower}.` : null;
 }
 
 const ExposeHeaders = Schema.Array(

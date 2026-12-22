@@ -1,8 +1,8 @@
 // The metadata of a card's own web address (`GET /api/cards/<cardId>/meta`) and its favicon (`.../favicon`): title,
 // description, preview image, favicon and whether the admin host may show it in a frame. kitshn fetches only the
 // address that the card holds, never a URL of the request, and each hop must pass `urlProblem` (no SSRF).
-import { addressConfigs, urlProblem, type Card, type CardId } from "@kitshn/core";
-import { ICON_LIMIT, iconType } from "kitshn/icon";
+import { CARD_ICON_MAX_BYTES, addressConfigs, urlProblem, type Card, type CardId } from "@kitshn/core";
+import { iconType } from "kitshn/icon";
 import { Option, Schema } from "effect";
 import { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
@@ -17,7 +17,7 @@ export const MAX_REDIRECTS = 3;
 /** kitshn reads the head of a page only; the rest of a larger page is cut off. */
 export const HTML_MAX_BYTES = 256 * 1024;
 /** The `blobs` table holds a favicon like a card icon, so it has the same limit. */
-export const FAVICON_MAX_BYTES = ICON_LIMIT;
+export const FAVICON_MAX_BYTES = CARD_ICON_MAX_BYTES;
 
 const TEXT_MAX_CHARS = 1000;
 /** kitshn tries at most this many favicon addresses of one page, so a page cannot make it fetch without end. */
