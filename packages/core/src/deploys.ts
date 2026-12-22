@@ -60,7 +60,7 @@ export interface SiteRelease {
   readonly page?: PublishedPage;
 }
 
-/** What a publisher reads of a page that is live. `names` only where the publisher controls the page. */
+/** What a publisher reads of a page that is live. */
 export interface PublishedPage {
   readonly name: string;
   readonly room: string;
@@ -69,7 +69,6 @@ export interface PublishedPage {
   readonly viewers: {
     readonly everyone: boolean;
     readonly people: number;
-    readonly names?: readonly string[];
   };
 }
 

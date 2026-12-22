@@ -156,7 +156,7 @@ const AskSpec = Schema.Struct({
       cardId: Schema.NullOr(Schema.String),
       requestId: Schema.String,
       publisher: Schema.String,
-      hostnames: Schema.Array(Schema.String),
+      addresses: Schema.Array(Schema.String),
       viewers: Schema.Array(Schema.String),
     }),
   ),
@@ -230,6 +230,8 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      /** The login of a page's approver, since a day approval outlives the call. */
+      login: Schema.optionalKey(Schema.String),
       passkey: Schema.optionalKey(Schema.Boolean),
       requirements: Schema.optionalKey(Schema.Array(RequirementSchema)),
       review: Schema.optionalKey(Schema.String),
@@ -471,7 +473,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     decision.effects.length > 0
       ? { publicWire: true }
       : {}),
-    oneUse: spec.oneUse === true,
+    // The approver of a page can also allow new versions for a day, so once is not the only choice.
+    oneUse: spec.oneUse === true && spec.publish === undefined,
     newVersions: spec.publish !== undefined,
     id: ask.id,
     caller: ask.caller,

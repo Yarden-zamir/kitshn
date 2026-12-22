@@ -59,7 +59,6 @@ import {
   type RetiredWorker,
 } from "../plugins/cf-app.ts";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
-import { deletePrefix } from "../plugins/files.ts";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
@@ -68,7 +67,7 @@ import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
-import { audienceOf, pageAsk, pageConsent, pageText } from "./page.ts";
+import { audienceOf, loginOfMember, pageAddresses, pageAsk, pageConsent, pageText } from "./page.ts";
 import { libraryAddress } from "./library.ts";
 import {
   askableVerdict,
@@ -84,8 +83,6 @@ import {
   routeEvidence,
   activeSiteRevision,
   hasPendingRetirement,
-  KEEP_VERSIONS,
-  lastVersion,
   revisionPrefix,
   type ReleaseRow,
 } from "./release-store.ts";
@@ -120,6 +117,8 @@ interface Plan {
   page?: boolean;
   version?: number;
   only?: string;
+  /** Where the page answers, as its approval names it. */
+  addresses?: string[];
   /** The Ask of the page that covers this release, so it makes no Ask of its own. */
   consentId?: AskId;
   /** The zone of a new address, which a caller may lack and still ask for. */
@@ -146,7 +145,7 @@ interface Plan {
 interface ReleaseConfig extends DeployPluginConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
-  readonly bucket: Pick<R2Bucket, "put" | "list" | "get" | "delete"> | null;
+  readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
   readonly checkShapes: (
     id: CardId,
@@ -302,27 +301,6 @@ async function predecessor(
   return null;
 }
 
-/**
- * Removes the older versions of a page once its live version is confirmed, and the drafts that can no longer go live.
- * Bytes first: a failure keeps the row, so the next confirmed version tries again.
- */
-async function prunePages(sql: SqlStorage, bucket: Parameters<typeof deletePrefix>[0], cardId: CardId) {
-  const rows = sql
-    .exec<{ revision: string }>(
-      `SELECT r.revision FROM site_releases r JOIN site_releases live ON live.card_id=r.card_id AND live.current=1
-       WHERE r.card_id=? AND r.current=0 AND live.state='confirmed' AND json_extract(r.plan,'$.page')=1
-         AND r.revision NOT IN (
-           SELECT revision FROM site_releases WHERE card_id=r.card_id AND activated IS NOT NULL ORDER BY revision DESC LIMIT ${KEEP_VERSIONS})
-         AND (r.activated IS NOT NULL OR r.revision<live.revision)`,
-      cardId,
-    )
-    .toArray();
-  for (const { revision } of rows) {
-    await deletePrefix(bucket, revisionPrefix(cardId, revision));
-    sql.exec("DELETE FROM site_releases WHERE revision=? AND current=0", revision);
-  }
-}
-
 export const freshReleaseRoute = (at: number | null, now: number) => at !== null && fresh(at, now);
 
 export type InspectRelease = (
@@ -456,6 +434,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       if (
         (!row.current && spec.usedAt !== null) ||
         !spec.answer ||
+        (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
         spec.revoked ||
         spec.superseded ||
         (verdict.verdict === "ask" &&
@@ -492,38 +471,42 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     graph: Graph,
     caller: PluginCaller,
     { card_id: cardId, request_id: requestId }: Pick<ReleaseRow, "card_id" | "request_id">,
-    { hostnames, requirements, askable = [] }: Plan,
+    plan: Plan,
     now = Date.now(),
   ) =>
     pageConsent(
       sql,
       graph,
       { memberId: caller.memberId, passkey: caller.passkey ?? false },
-      { cardId, requestId, hostnames, requirements, askable },
+      { ...plan, cardId, requestId },
       now,
     );
+  const liveRow = (cardId: CardId) => {
+    const revision = activeSiteRevision(sql, cardId);
+    return revision ? findRow(cardId, revision) : undefined;
+  };
+  /** The approval of the version that is live now, whoever published it. */
+  const liveApproval = (cardId: CardId) => {
+    const live = liveRow(cardId);
+    const plan = live && planOf(live);
+    const ask = store.getAsk(sql, plan?.approvalId ?? plan?.consentId ?? "");
+    return ask ? decodeSpec(ask.spec) : undefined;
+  };
   /** What the publisher reads of a live page. */
   function report(caller: PluginCaller, row: ReleaseRow): SiteRelease {
     const plan = planOf(row);
     const graph = loadGraph(sql);
     const card = graph.cards.get(row.card_id);
     if (!plan.page || !plan.version || !card) return outcome(row);
-    const target = cardTarget(card.id);
-    const now = Date.now();
-    const controls = evaluateRule(
-      graph,
-      { caller: caller.memberId, passkey: true, requirements: [{ ...target, level: "control", op: null }] },
-      now,
-    );
     const [host] = plan.hostnames;
     return {
       ...outcome(row),
       page: {
         name: card.name,
         room: graph.rooms.get(card.roomId)?.name ?? card.roomId,
-        address: host ? `https://${host}` : libraryAddress(sql, card.id, config.context?.().zone ?? null),
+        address: host ? `https://${host}` : (plan.addresses?.[0] ?? null),
         version: plan.version,
-        viewers: audienceOf(graph, target, now, controls.verdict === "run"),
+        viewers: audienceOf(graph, cardTarget(card.id), Date.now()),
       },
     };
   }
@@ -615,12 +598,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
       throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
     const body = capabilityConfig(card, "workload");
-    const hostnames = [
-      ...new Set(
-        manifest.hostnames ??
-          configHostnames(Array.isArray(body?.["hostnames"]) ? { hostnames: body["hostnames"] } : body),
-      ),
-    ];
+    const present = configHostnames(
+      Array.isArray(body?.["hostnames"]) ? { hostnames: body["hostnames"] } : body,
+    );
+    const hostnames = [...new Set(manifest.hostnames ?? present)];
     const moving = workloadDriver(card) !== "site";
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
@@ -669,14 +650,39 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
     const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
-    if (page && manifest.files.length > 1 && libraryAddress(sql, cardId, config.context?.().zone ?? null))
+    const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
+    if (library && manifest.files.length > 1)
       throw new PluginError(
         "invalid",
         `${cardId} is one imported file. Publish one file to it, or a new page.`,
       );
+    // The approval of a page covers its files. The addresses that somebody gave it stay as they are.
+    if (
+      page &&
+      !drop &&
+      present.length &&
+      canonicalJson(hostnames.toSorted()) !== canonicalJson([...new Set(present)].sort()) &&
+      askableVerdict(
+        graph,
+        { caller: caller.memberId, passkey: caller.passkey ?? false },
+        requirements,
+        askable,
+        Date.now(),
+      ).verdict === "ask"
+    )
+      throw new PluginError(
+        "refused",
+        "New files keep the addresses that the page has now. Leave hostnames out, and change the addresses on the map.",
+      );
+    const addresses = pageAddresses(hostnames, library);
     const plan: Plan = {
       ...(page
-        ? { page, askable, ...(manifest.files.length === 1 ? { only: manifest.files[0]!.path } : {}) }
+        ? {
+            page,
+            askable,
+            addresses,
+            ...(manifest.files.length === 1 ? { only: manifest.files[0]!.path } : {}),
+          }
         : {}),
       principal: releasePrincipal(graph, caller.memberId, digest),
       ...(fallback ? { fallback } : {}),
@@ -729,8 +735,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       cardId,
       requestId: id ?? digest,
       roomId: card.roomId,
-      hostnames,
+      addresses,
       files: manifest.files,
+      live: liveApproval(cardId),
     };
     const consentId =
       page && id && !caller.noAsk
@@ -771,10 +778,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                 }
               : {}),
             text: page
-              ? pageText(card.name, hostnames, !!head)
+              ? pageText(card.name, addresses, !!head)
               : `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
             bind: { plan, digest, requestId: id ?? null },
-            ...(page ? { askable, page: pageAsk(sql, graph, caller.memberId, pageRequest, Date.now()) } : {}),
+            ...(page ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) } : {}),
             ...(repoRun ? { repoRun } : {}),
             ...(caller.noAsk ? { noAsk: true } : {}),
             ...(transition
@@ -991,7 +998,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.request_id,
         row.card_id,
       );
-      const version = plan.page ? 1 + lastVersion(sql, card.id) : undefined;
+      const live = liveRow(card.id);
+      // A version from before pages had numbers counts as the first.
+      const version = plan.page ? (live ? (planOf(live).version ?? 1) + 1 : 1) : undefined;
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
       sql.exec("UPDATE site_releases SET current=0 WHERE card_id=? AND current=1", card.id);
       sql.exec(
@@ -1384,8 +1393,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           const task = resume(caller, input, input.manifest);
           inFlight.add(input.cardId);
           try {
-            const { state } = await task;
-            if (state === "confirmed" && bucket) await prunePages(sql, bucket, input.cardId);
+            await task;
             return report(caller, rowOf(input));
           } finally {
             inFlight.delete(input.cardId);

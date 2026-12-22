@@ -8,8 +8,8 @@ import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
-import { KEEP_VERSIONS } from "../src/v3/kernel/release-store.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
+import type { UsageSummary } from "@kitshn/core/usage";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
 const testEnv = env as unknown as TestEnv;
@@ -253,10 +253,6 @@ describe("the approval of a page", () => {
     expect((await next(object, second, cardId, { "index.html": "mine" })).reply.askId).toBeDefined();
     const page = await draft({ "index.html": "one" }, "other.example.com");
     expect((await op(object, agent, "card.create", page)).askId).toBeDefined();
-    // Another address is another approval.
-    const manifest = { key: "site", move: false, files: await filesOf({ "index.html": "x" }) };
-    const moved = { cardId, requestId: "moved", manifest: { ...manifest, hostnames: ["new.example.com"] } };
-    expect((await op(object, agent, "release.deploy", moved)).askId).toBeDefined();
     await inDb(object, (sql) =>
       sql.exec(
         "UPDATE asks SET spec=json_set(spec,'$.answer.until',1) WHERE json_extract(spec,'$.answer.until')>0",
@@ -304,24 +300,94 @@ describe("the approval of a page", () => {
       expect(await effects(object, reply.askId)).toEqual(
         expect.arrayContaining([
           "Who can open it: Ana, Cleo.",
-          "Not at the last approval: Cleo. They can open it now.",
+          "New since the live version was approved: Cleo.",
         ]),
       );
       // Someone who only may ask cannot open the page, so nothing changes for the approver.
       await approve(object, reply.askId, "24h");
-      await inDb(object, (sql) => {
-        putMember(sql, {
-          id: "dan",
-          kind: "leaf",
-          verifier: "person",
-          externalId: "dan@example.com",
-          body: { name: "Dan" },
+      const member = (id: string, name: string, more: Partial<Wire>) =>
+        inDb(object, (sql) => {
+          const externalId = id + "@example.com";
+          putMember(sql, { id, kind: "leaf", verifier: "person", externalId, body: { name } });
+          putWire(sql, wire(id, { targetId: "team", who: id, level: "view", ...more }));
         });
-        putWire(sql, wire("dan", { targetId: "team", who: "dan", level: "view", asks: "ana" }));
-      });
-      expect((await next(object, agent, cardId, { "index.html": "three" })).reply.ok).toBe(true);
+      await member("dan", "Dan", { asks: "ana" });
+      const third = await next(object, agent, cardId, { "index.html": "three" });
+      expect(third.reply.ok).toBe(true);
+      expect((await third.finish()).ok).toBe(true);
+      // The live version went out under an approval that already named Cleo.
+      await member("eve", "Eve", {});
+      const fourth = await next(object, agent, cardId, { "index.html": "four" });
+      expect(await effects(object, fourth.reply.askId)).toEqual(
+        expect.arrayContaining(["New since the live version was approved: Eve."]),
+      );
     },
   );
+
+  it("never changes the addresses of a page", async () => {
+    const object = await seed();
+    const { cardId } = await first(object, "24h");
+    const deploy = async (hostnames?: string[]) => {
+      const files = await filesOf({ "index.html": crypto.randomUUID() });
+      const manifest = { key: "site", move: false, files, ...(hostnames ? { hostnames } : {}) };
+      return op(object, agent, "release.deploy", { cardId, requestId: crypto.randomUUID(), manifest });
+    };
+    expect((await deploy([HOST])).ok).toBe(true);
+    await inDb(object, (sql) => {
+      const page = getCard(sql, cardId)!;
+      const { workload } = page.capabilities;
+      const config = { ...workload!.config, hostnames: [HOST, "prod.example.com"] };
+      putCard(sql, { ...page, capabilities: { workload: { ...workload!, version: 9, config } } });
+    });
+    // Without a request, each of these would take an address away or add one.
+    for (const hostnames of [[HOST], [], [HOST, "prod.example.com", "new.example.com"]])
+      expect((await deploy(hostnames)).error).toMatchObject({
+        code: "refused",
+        message: expect.stringContaining("keep the addresses"),
+      });
+    const { askId } = await deploy();
+    expect(await effects(object, askId)).toContain(
+      "Address: https://prod.example.com, https://report.example.com",
+    );
+  });
+
+  it("ends when the approver's Member belongs to another person", async () => {
+    const object = await seed();
+    const { cardId } = await first(object, "24h");
+    const staged = await next(object, agent, cardId, { "index.html": "two" });
+    expect(staged.reply.ok).toBe(true);
+    await inDb(object, (sql) =>
+      sql.exec("UPDATE members SET external_id='successor@example.com' WHERE id='ana'"),
+    );
+    // Only the login changed, and the successor could open the page all along as this Member.
+    await inDb(object, (sql) =>
+      sql.exec(
+        `UPDATE asks SET spec=json_set(spec,'$.publish.viewers',json('["person:successor@example.com"]'))`,
+      ),
+    );
+    const ref = { cardId, revision: staged.reply.data.revision, path: "index.html" };
+    expect((await op(object, agent, "release.upload", ref, "two")).ok).toBe(false);
+    expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
+  });
+
+  it("keeps the day approval in another Room where nobody new can open the page", async () => {
+    const object = await seed();
+    const { cardId } = await first(object, "24h");
+    const move = async (roomId: string, viewer?: string) => {
+      await inDb(object, (sql) => {
+        putRoom(sql, { id: roomId, parentRoomId: null, name: roomId });
+        putWire(sql, wire("ask-" + roomId, { targetId: roomId, who: "agent", asks: "ana" }));
+        if (viewer) putWire(sql, wire("see-" + roomId, { targetId: roomId, who: viewer, level: "view" }));
+      });
+      expect(await op(object, ana, "card.move", { cardId, toRoomId: roomId })).toMatchObject({ ok: true });
+    };
+    await move("quiet");
+    const update = await next(object, agent, cardId, { "index.html": "two" });
+    expect(update.reply.ok).toBe(true);
+    expect((await update.finish()).data.page).toMatchObject({ version: 2, room: "quiet" });
+    await move("busy", "cleo");
+    expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
+  });
 
   it("stops an upload once somebody new can open the page", async () => {
     const object = await seed();
@@ -360,7 +426,7 @@ describe("the versions of a page", () => {
     expect((await update.finish()).data.page).toMatchObject({
       address: "https://" + HOST,
       version: 1,
-      viewers: { everyone: true, names: ["Ana"] },
+      viewers: { everyone: true, people: 1 },
     });
     const workload = await inDb(object, (sql) => getCard(sql, "old")?.capabilities.workload?.config);
     expect(workload).toMatchObject({ hostname: HOST, hostnames: [HOST] });
@@ -372,33 +438,78 @@ describe("the versions of a page", () => {
       });
   });
 
-  it("keeps the last 10 and removes the bytes of older ones", async () => {
+  it.each([
+    ["page", null, "https://pages.example.com/friendly"],
+    ["file", "report.pdf", "https://files.example.com/friendly/report.pdf"],
+  ])("names the library address that a %s of kitshn 2 keeps", async (kind, fileName, address) => {
     const object = await seed();
-    const input = await draft({ "index.html": "v0" }, null);
-    const { cardId } = (await op(object, ana, "card.create", input)).data;
-    const manifest = dropManifest(input.siteDrop);
-    const requestId = input.siteDrop.requestId;
-    const { data } = await op(object, ana, "release.deploy", { cardId, requestId, manifest });
-    await send(object, ana, cardId, data, { "index.html": "v0" }, manifest);
-    // Never went live, so it goes with the next version.
-    await next(object, ana, cardId, { "index.html": "draft" });
-    let version = 0;
-    for (let i = 1; i <= KEEP_VERSIONS + 1; i++)
-      version = (await (await next(object, ana, cardId, { "index.html": "v" + i })).finish()).data.page
-        .version;
-    expect(version).toBe(KEEP_VERSIONS + 2);
-    const kept = await inDb(object, (sql) =>
-      sql
-        .exec<{ v: number | null }>(
-          "SELECT json_extract(plan,'$.version') AS v FROM site_releases WHERE card_id=? ORDER BY revision",
-          cardId,
-        )
-        .toArray()
-        .map((row) => row.v),
+    const id = "abcdefghjkmnpqrstuvw";
+    await inDb(object, (sql) => {
+      sql.exec(
+        "CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT, file_name TEXT, size INTEGER, content_type TEXT, current_slot INTEGER, previous_size INTEGER, previous_type TEXT)",
+      );
+      sql.exec("CREATE TABLE library_addresses (kind TEXT, name TEXT, item_id TEXT)");
+      sql.exec("INSERT INTO library VALUES (?,?,?,1,'text/html',0,NULL,NULL)", id, kind, fileName);
+      sql.exec("INSERT INTO library_addresses VALUES (?,'friendly',?)", kind, id);
+      const workload = { driver: "site", ...(fileName ? { file: fileName } : {}) };
+      putCard(sql, card(id, { roomId: "team", placeId: PLACE_EDGE_ID, capabilities: { workload } }));
+    });
+    const update = await next(object, agent, id, { "index.html": "one" });
+    const ask = (await op(object, ana, "ask.read", { askId: update.reply.askId })).data;
+    expect(ask.text).toContain(` at ${address}`);
+    expect(ask.effects).toContain("Address: " + address);
+    await approve(object, update.reply.askId, "24h");
+    const live = await update.finish((await update.deploy()).data);
+    expect(live.data.page).toMatchObject({ address, version: 1 });
+    expect((await next(object, agent, id, { "index.html": "two" })).reply.ok).toBe(true);
+    // Another library address is another approval.
+    await inDb(object, (sql) => sql.exec("INSERT INTO library_addresses VALUES (?,'renamed',?)", kind, id));
+    expect((await next(object, agent, id, { "index.html": "three" })).reply.askId).toBeDefined();
+  });
+
+  // The free plan reads 5 million rows and writes 100,000 rows a day.
+  it("publishes 100 files without reading the Asks of other calls", async () => {
+    const object = await seed();
+    const { cardId } = await first(object, "24h");
+    await inDb(object, (sql) =>
+      sql.exec(
+        `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000)
+         INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+         SELECT 'old'||i, caller, shape, target, json_remove(spec,'$.publish'), args_hash||i, approver, 'approved', i, i
+         FROM seq, asks WHERE json_extract(spec,'$.publish.cardId')=?`,
+        cardId,
+      ),
     );
-    expect(kept).toEqual(Array.from({ length: KEEP_VERSIONS }, (_, i) => i + 3));
-    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
-    const { objects } = await bucket.list({ prefix: `site-releases/${cardId}/` });
-    expect(objects).toHaveLength(KEEP_VERSIONS);
+    const files = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`f${100 + i}.html`, "x" + i]));
+    const cost = async () => {
+      const response = await worker.fetch(
+        new Request("https://kit.example.com/api/usage", {
+          headers: {
+            [TEST_OBJECT_HEADER]: object,
+            [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...ana }),
+          },
+        }),
+        testEnv,
+      );
+      const { ops } = (await response.json()) as UsageSummary;
+      return Object.fromEntries(
+        ops.map(({ id, hits, rowsRead, rowsWritten }) => [id, { hits, rowsRead, rowsWritten }]),
+      );
+    };
+    const before = await cost();
+    await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
+    const update = await next(object, agent, cardId, files);
+    expect(update.reply.ok).toBe(true);
+    expect((await update.finish()).data.page.version).toBe(2);
+    const after = await cost();
+    const spent = { hits: 0, rowsRead: 0, rowsWritten: 0 };
+    for (const id of ["release.inspect", "release.deploy", "release.upload", "release.activate"]) {
+      for (const key of ["hits", "rowsRead", "rowsWritten"] as const)
+        spent[key] += after[id]![key] - (before[id]?.[key] ?? 0);
+    }
+    expect(spent.hits).toBe(103);
+    // Measured: 814 rows read and 14 written, 7 of them read for each file.
+    expect(spent.rowsRead).toBeLessThanOrEqual(850);
+    expect(spent.rowsWritten).toBeLessThanOrEqual(15);
   });
 });

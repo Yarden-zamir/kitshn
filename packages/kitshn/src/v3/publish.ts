@@ -343,14 +343,19 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       };
   } else if (options.fresh && page && (page.live || page.host === null)) page = null;
   // What became of a request whose answer this machine never got.
+  const inspect = async (requestId: string, cardId: string | null) => {
+    const input = { requestId, ...(cardId ? { cardId } : {}) };
+    return ((await call("release.inspect", input)) as ReleaseProgress[])[0];
+  };
   let row: ReleaseProgress | undefined;
   if (page?.digest && !page.live) {
-    const { requestId, cardId } = page;
-    [row] = (await call("release.inspect", {
-      requestId,
-      ...(cardId ? { cardId } : {}),
-    })) as ReleaseProgress[];
+    row = await inspect(page.requestId, page.cardId);
     if (row?.cardId) page = { ...page, cardId: row.cardId };
+  }
+  // Somebody deleted the page before it was live, so there is nothing left to continue.
+  if (options.fresh && page) {
+    const { cardId, digest } = page;
+    if (cardId ? !state.cards.some((card) => card.id === cardId) : digest && !row) page = null;
   }
   if (page?.cardId) {
     const { cardId, name } = page;
@@ -364,7 +369,10 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       return fail(
         `${nameWithId(name, cardId)} is not public, and --public changes no access. Make a page in a public Room with --new --public.`,
       );
-    page = { ...page, name: card.title, roomId: card.roomId };
+    // An address that somebody gave the page in the meantime wins over the one that this command planned.
+    const hosts = configHostnames(card.configs["workload"]);
+    const host = page.host && hosts.length && !hosts.includes(page.host) ? null : page.host;
+    page = { ...page, name: card.title, roomId: card.roomId, host };
   } else {
     // Nothing is on the map yet, so a changed name or Room is still a change of the request.
     const name = (options.name ?? page?.name ?? defaultName(path)).trim() || "page";
@@ -393,6 +401,19 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     known = true;
     return (page = other ?? next);
   };
+  /**
+   * A workflow remembers nothing, so each of its requests has a number. A rerun has the same run id: it walks past the
+   * requests that can no longer go live, and finds the one that somebody approved.
+   */
+  let number = 0;
+  const numbered = async (cardId: string | null): Promise<string> => {
+    for (;;) {
+      number += 1;
+      const requestId = `publish-${workflow}-${digest.slice(0, 16)}${number > 1 ? "-" + number : ""}`;
+      row = await inspect(requestId, cardId);
+      if (!row || (row.state !== "denied" && !STOPPED.has(row.state))) return requestId;
+    }
+  };
   /** A new request for these files. The old one no longer describes what this command publishes. */
   const restart = async (from: Saved) => {
     const live = from.live || (row !== undefined && LIVE.has(row.state));
@@ -403,7 +424,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       if (!answer?.ok && askId) await client.call("ask.cancel", { askId }).catch(() => null);
     }
     row = undefined;
-    const requestId = workflow === null ? randomUUID() : `publish-${workflow}-${digest.slice(0, 16)}`;
+    const requestId = workflow === null ? randomUUID() : await numbered(from.cardId);
     return save({ ...from, requestId, digest, live: false, host: live ? null : from.host });
   };
   const declined = (from: Saved): never => {
@@ -484,9 +505,10 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     } catch (error) {
       if (error instanceof Changed && !retried) {
         // Somebody else can open the page now, or it moved. The new request shows the current state.
-        retried = true;
         same = false;
         saved = await restart(saved);
+        // Only a request that is new can end this. Each earlier one of a workflow makes way for the next.
+        retried = row === undefined;
         continue;
       }
       if (error instanceof Changed)

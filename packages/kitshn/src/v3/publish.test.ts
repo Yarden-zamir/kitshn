@@ -190,9 +190,12 @@ function answer(call: Recorded): Reply {
         state:
           requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "approved",
       });
-    case "ask.cancel":
-      requests.find((each) => each.askId === input.askId)!.state = "cancelled";
+    case "ask.cancel": {
+      const request = requests.find((each) => each.askId === input.askId)!;
+      if (request.state !== "asked") return refuse("The Ask is no longer pending.");
+      request.state = "cancelled";
       return run({});
+    }
     default:
       return refuse("Unknown op " + name, "not-found");
   }
@@ -480,6 +483,38 @@ describe("kitshn publish", () => {
     expect(requests[1]!.id).toMatch(/^publish-77-[0-9a-f]{16}$/);
   });
 
+  it("gets a workflow run past a request that can no longer go live", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    files({ "report/index.html": "two" });
+    const again = () =>
+      publish(["report", "--to", "card-1"], { GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77" });
+    const states = () => requests.slice(1).map((each) => each.state);
+    asks = true;
+    expect(await again()).toBe(EXIT.asked);
+    // Somebody new can open the page, so this request is over. The rerun makes one more, and only one.
+    decide("changed");
+    expect(await again()).toBe(EXIT.asked);
+    expect(await again()).toBe(EXIT.asked);
+    expect(states()).toEqual(["changed", "asked"]);
+    decide("denied");
+    expect(await again()).toBe(EXIT.asked);
+    decide("staging");
+    // The refusal can also come from a request that still looks fine.
+    refuseNext["release.activate"] = RELEASE_CHANGED;
+    expect(await again()).toBe(EXIT.asked);
+    decide("staging");
+    refuseNext["release.activate"] = RELEASE_CHANGED;
+    expect(await again()).toBe(EXIT.ok);
+    expect(requests.map((each) => each.id.replace(/^publish-77-[0-9a-f]{16}/, "run")).slice(1)).toEqual([
+      "run",
+      "run-2",
+      "run-3",
+      "run-4",
+    ]);
+    expect(live("card-1")).toHaveLength(2);
+  });
+
   it("says when the page is gone, or in another Room", async () => {
     files(REPORT);
     await publish(["report"]);
@@ -489,6 +524,35 @@ describe("kitshn publish", () => {
     expect(await publish(["report"])).toBe(EXIT.failed);
     expect(err.at(-1)).toContain("is gone. Make another one with --new.");
     expect(await publish(["report", "--new"])).toBe(EXIT.ok);
+  });
+
+  it("keeps an address that somebody gave the page before it was live", async () => {
+    files(REPORT);
+    lose = Array.from({ length: 9 }, () => "release.missing");
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    lose = [];
+    cards[0]!.host = "chosen.example.com";
+    // The request named the other address, so kitshn refuses it.
+    requests[0]!.state = "changed";
+    expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+    expect(out).toEqual(["https://chosen.example.com"]);
+  });
+
+  it.each([
+    ["after its answer", "release.deploy"],
+    ["and its answer got lost", "card.create"],
+  ])("--new starts again when the page of an interrupted publish is deleted %s", async (_, lost) => {
+    files(REPORT);
+    // Three tries, as the client repeats a call whose answer got lost.
+    lose = Array.from({ length: 9 }, () => lost);
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    lose = [];
+    cards.length = 0;
+    requests.length = 0;
+    expect(await publish(["report", "--new"]), err.join("\n")).toBe(EXIT.ok);
+    expect(cards).toHaveLength(1);
+    expect(await publish(["report"])).toBe(EXIT.ok);
+    expect(cards).toHaveLength(1);
   });
 
   it("sends nothing when it cannot remember the page", async () => {

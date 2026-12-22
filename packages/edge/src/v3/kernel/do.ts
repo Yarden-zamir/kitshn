@@ -1629,7 +1629,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
-  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get" | "delete"> | null {
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get"> | null {
     return null;
   }
 
@@ -1895,7 +1895,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.validateCardHostname(host, !external, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
-        throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
+        throw new PluginError("refused", `Hostname ${host} is already in use.`);
     }
     if (claimant === undefined) return;
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };

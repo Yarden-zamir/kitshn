@@ -28,8 +28,9 @@ import { askableVerdict } from "./op.ts";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const loginOf = (leaf: { readonly verifier: string; readonly externalId: string }) =>
   leaf.verifier + ":" + leaf.externalId;
-const publisherOf = (graph: Graph, caller: MemberId) => {
-  const leaf = graph.members.get(caller);
+/** The login behind a Member now. A Member can be given to another person, so an approval names the login too. */
+export const loginOfMember = (graph: Graph, id: MemberId) => {
+  const leaf = graph.members.get(id);
   return leaf?.kind === "leaf" ? loginOf(leaf) : null;
 };
 
@@ -63,8 +64,8 @@ const namesOf = (graph: Graph, leaves: Iterable<MemberId>) =>
     20,
   );
 
-/** Who can open a page, for the publisher. Names only where the caller may read them. */
-export function audienceOf(graph: Graph, target: Target, now: number, named: boolean) {
+/** How many can open a page, for the publisher. */
+export function audienceOf(graph: Graph, target: Target, now: number) {
   const leaves = [...viewersOf(graph, target, now).values()];
   const people = membersOf(
     graph,
@@ -76,53 +77,54 @@ export function audienceOf(graph: Graph, target: Target, now: number, named: boo
   return {
     everyone: leaves.includes(EVERYONE_MEMBER_ID),
     people: people.length,
-    ...(named ? { names: people.map((id) => nameOf(graph, id)).sort() } : {}),
   };
 }
+
+/** Where a page answers: its own addresses, and the library address that a page of kitshn 2 keeps. */
+export const pageAddresses = (hostnames: readonly string[], library: string | null = null) => [
+  ...hostnames.map((host) => "https://" + host).toSorted(),
+  ...(library ? [library] : []),
+];
 
 export interface PageRequest {
   readonly name: string;
   readonly cardId: CardId | null;
   readonly requestId: string;
   readonly roomId: RoomId;
-  readonly hostnames: readonly string[];
+  readonly addresses: readonly string[];
   readonly files: readonly SiteArtifactFile[];
+  /** The approval of the version that is live now. */
+  readonly live?: AskSpec | undefined;
 }
 
 /** What the approval of a page binds and what the approver reads. The caller's own words stay in quotes. */
 export function pageAsk(
-  sql: SqlStorage,
   graph: Graph,
   caller: MemberId,
   page: PageRequest,
   now: number,
 ): { readonly publish: NonNullable<AskSpec["publish"]>; readonly effects: string[] } {
   const viewers = viewersOf(graph, page.cardId ? cardTarget(page.cardId) : roomTarget(page.roomId), now);
-  const last = page.cardId
-    ? approvals(sql, caller, page.cardId).find(({ spec }) => spec.usedAt !== null)
-    : null;
-  const added = last ? newViewers(last.spec, viewers) : [];
+  const added = page.live?.publish ? newViewers(page.live, viewers) : [];
   const digest = createHash("sha256").update(canonicalJson(page.files)).digest("hex");
   const room = showValue(graph.rooms.get(page.roomId)?.name ?? page.roomId);
   return {
     publish: {
       cardId: page.cardId,
       requestId: page.requestId,
-      publisher: publisherOf(graph, caller) ?? caller,
-      hostnames: page.hostnames.toSorted(),
+      publisher: loginOfMember(graph, caller) ?? caller,
+      addresses: page.addresses,
       viewers: [...viewers.keys()].sort(),
     },
     effects: [
       `${page.cardId ? "New files for the page" : "New page"} ${showValue(page.name)} in ${room}.`,
-      page.hostnames.length
-        ? `Address: ${page.hostnames.map((host) => "https://" + host).join(", ")}`
-        : "The page has no address.",
+      page.addresses.length ? `Address: ${page.addresses.join(", ")}` : "The page has no address.",
       [...viewers.values()].includes(EVERYONE_MEMBER_ID)
         ? "Anyone on the internet can open it."
         : viewers.size
           ? `Who can open it: ${namesOf(graph, viewers.values())}.`
           : "Nobody can open it yet.",
-      ...(added.length ? [`Not at the last approval: ${namesOf(graph, added)}. They can open it now.`] : []),
+      ...(added.length ? [`New since the live version was approved: ${namesOf(graph, added)}.`] : []),
       `${page.files.length} ${page.files.length === 1 ? "file" : "files"}: ${listed(
         page.files.map((file) => showValue(file.path)),
         20,
@@ -131,9 +133,9 @@ export function pageAsk(
   };
 }
 
-export const pageText = (name: string, hostnames: readonly string[], update: boolean) =>
+export const pageText = (name: string, addresses: readonly string[], update: boolean) =>
   `publish ${update ? "new files to " : ""}the page ${showValue(name)}` +
-  (hostnames.length ? " at " + hostnames.map((host) => "https://" + host).join(", ") : " with no address");
+  (addresses.length ? " at " + addresses.join(", ") : " with no address");
 
 /** The leaves that open the page now and could not at approval. A page that was public hides nobody. */
 function newViewers(spec: AskSpec, viewers: ReadonlyMap<string, MemberId>): MemberId[] {
@@ -142,25 +144,22 @@ function newViewers(spec: AskSpec, viewers: ReadonlyMap<string, MemberId>): Memb
   return [...viewers].filter(([login]) => !before.has(login)).map(([, leaf]) => leaf);
 }
 
-/** The approvals of this publisher for this page that nobody withdrew, newest first. */
-function approvals(sql: SqlStorage, caller: MemberId, cardId: CardId) {
-  return sql
-    .exec<{ id: string }>(
-      `SELECT id FROM asks WHERE caller=? AND state='approved' AND shape IN ('card.create','release.deploy')
-       AND json_extract(spec,'$.publish.cardId')=? ORDER BY created_at DESC, rowid DESC`,
-      caller,
+/** The approvals of this publisher for this page, newest first. The index `asks_page` holds only page Asks. */
+const approvalsOf = (sql: SqlStorage, caller: MemberId, cardId: CardId) =>
+  sql
+    .exec<{ id: AskId }>(
+      `SELECT id FROM asks WHERE json_extract(spec,'$.publish.cardId')=? AND caller=? AND state='approved'
+       ORDER BY created_at DESC, id DESC`,
       cardId,
+      caller,
     )
     .toArray()
-    .flatMap(({ id }) => {
-      const ask = store.getAsk(sql, id);
-      return ask ? [{ ask, spec: decodeSpec(ask.spec) }] : [];
-    });
-}
+    .map(({ id }) => id);
 
 /**
- * The approval that already covers this release: the one of the page itself for its first files, or a day approval for
- * new versions. The caller must still ask the same approver, and the approver must still hold everything.
+ * The approval that covers this release: the one of the page itself for its first files, or a day approval for new
+ * versions. The caller must still ask the same approver, and the approver must still hold everything. A staged release
+ * names its approval in `consentId`, so its uploads read that one row.
  */
 export function pageConsent(
   sql: SqlStorage,
@@ -169,50 +168,53 @@ export function pageConsent(
   release: {
     readonly cardId: CardId;
     readonly requestId: string;
-    readonly hostnames: readonly string[];
+    readonly addresses?: readonly string[];
     readonly requirements: readonly Requirement[];
-    readonly askable: readonly Requirement[];
+    readonly askable?: readonly Requirement[];
+    readonly consentId?: AskId;
   },
   now: number,
 ): AskId | null {
+  const { cardId, requirements } = release;
   const verdict = askableVerdict(
     graph,
     { caller: caller.memberId, passkey: caller.passkey },
-    release.requirements,
-    release.askable,
+    requirements,
+    release.askable ?? [],
     now,
   );
   if (verdict.verdict !== "ask") return null;
-  const viewers = viewersOf(graph, cardTarget(release.cardId), now);
-  for (const { ask, spec } of approvals(sql, caller.memberId, release.cardId)) {
+  const viewers = viewersOf(graph, cardTarget(cardId), now);
+  const covers = (id: AskId) => {
+    const ask = store.getAsk(sql, id);
+    if (ask?.state !== "approved" || ask.caller !== caller.memberId) return false;
+    const spec = decodeSpec(ask.spec);
     const { answer, publish } = spec;
-    if (!answer || !publish || spec.revoked || spec.superseded) continue;
+    if (!answer || publish?.cardId !== cardId || spec.revoked || spec.superseded) return false;
     const first = spec.op === "card.create" && publish.requestId === release.requestId && ask.expiresAt > now;
-    if (!first && !(answer.until !== undefined && now < answer.until)) continue;
-    if (
-      publish.publisher === publisherOf(graph, caller.memberId) &&
-      canonicalJson(publish.hostnames) === canonicalJson(release.hostnames.toSorted()) &&
+    const day = answer.until !== undefined && now < answer.until;
+    const by = answer.by as MemberId;
+    return (
+      (first || day) &&
+      publish.publisher === loginOfMember(graph, caller.memberId) &&
+      answer.login === loginOfMember(graph, by) &&
+      canonicalJson(publish.addresses) === canonicalJson(release.addresses) &&
       !newViewers(spec, viewers).length &&
-      graph.members.has(answer.by as MemberId) &&
       verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)) &&
       evaluateAnswer(
         graph,
         {
-          approver: answer.by as MemberId,
+          approver: by,
           passkey: answer.passkey === true,
-          ask: {
-            caller: caller.memberId,
-            approverId: ask.approver as MemberId,
-            requirements: release.requirements,
-          },
+          ask: { caller: caller.memberId, approverId: ask.approver as MemberId, requirements },
           grant: null,
         },
         now,
       ).verdict === "run"
-    )
-      return ask.id as AskId;
-  }
-  return null;
+    );
+  };
+  const candidates = release.consentId ? [release.consentId] : approvalsOf(sql, caller.memberId, cardId);
+  return candidates.find(covers) ?? null;
 }
 
 /** A page card that another page is about to take the address of, until its Ask ends or a day passes. */

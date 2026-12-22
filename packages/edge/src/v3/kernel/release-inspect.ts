@@ -74,7 +74,7 @@ export function inspectReleases(
           placeId: CardId;
           approvalId: AskId | null;
           consentId?: AskId;
-          hostnames: string[];
+          addresses?: string[];
           requirements: Requirement[];
           askable?: Requirement[];
           cancelled?: boolean;
@@ -141,7 +141,7 @@ export function inspectReleases(
         sql,
         graph,
         { memberId: member, passkey: caller.passkey ?? false },
-        { ...plan, cardId, requestId, askable: plan.askable ?? [] },
+        { ...plan, consentId: plan.consentId, cardId, requestId },
         Date.now(),
       )
     )

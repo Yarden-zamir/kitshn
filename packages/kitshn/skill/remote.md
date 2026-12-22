@@ -56,7 +56,7 @@ A folder with `index.html` becomes a site. A project with `dist/index.html` publ
 
 ### When a page needs an approval
 
-The command prints the request link and exits 3. Run the same command again after the approval, or wait with `--wait-for-approval 300`. One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval. **Revoke now** on the request and Lockdown both end the day.
+The command prints the request link and exits 3. Run the same command again after the approval, or wait with `--wait-for-approval 300`. One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval, or when the page got another address. **Revoke now** on the request and Lockdown both end the day.
 
 ### When something goes wrong
 
@@ -64,8 +64,6 @@ The command prints the request link and exits 3. Run the same command again afte
 - **Declined request.** The same command sends a new request.
 - **The page is gone.** Somebody deleted its Card. Make another one with `--new`.
 - **A workflow run.** It remembers no page, so name one with `--to`.
-
-Kitshn keeps the last 10 versions of a page.
 
 ## Run a build on another machine: `kitshn run --sync`
 

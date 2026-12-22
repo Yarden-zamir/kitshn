@@ -8,7 +8,7 @@ import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } fro
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
-import { endDayApprovals, pageAsk, pageText, reservedAddress } from "./page.ts";
+import { endDayApprovals, loginOfMember, pageAddresses, pageAsk, pageText, reservedAddress } from "./page.ts";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -713,7 +713,7 @@ async function run(
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
   const address = draft?.siteDrop?.hostname ? [draft.siteDrop.hostname] : [];
   const text = draft
-    ? pageText(draft.name, address, false)
+    ? pageText(draft.name, pageAddresses(address), false)
     : planned === null
       ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
           ...kernelAskContext(call.op, call.input),
@@ -939,7 +939,6 @@ async function run(
                   askable,
                   onAsk: (id: string) => save(null, id),
                   ...pageAsk(
-                    sql,
                     graph,
                     caller.memberId,
                     {
@@ -947,7 +946,7 @@ async function run(
                       cardId: null,
                       requestId: draft.siteDrop.requestId,
                       roomId: draft.roomId,
-                      hostnames: address,
+                      addresses: pageAddresses(address),
                       files: draft.siteDrop.files,
                     },
                     now,
@@ -994,8 +993,7 @@ async function run(
   for (const host of claim?.hostnames ?? [])
     plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
-  if (taken !== null)
-    throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);
+  if (taken !== null) throw new OpFailure("refused", `Hostname ${taken.host} is already in use.`);
   const used = gated.approval;
   if (call.op === "card.stage_icon") {
     if (image === null) throw new Error("Missing validated icon.");
@@ -2709,6 +2707,7 @@ async function answer(
         });
     const answer = {
       by: caller.memberId,
+      ...(spec.publish ? { login: loginOfMember(graph, caller.memberId) ?? caller.memberId } : {}),
       passkey: caller.passkey,
       requirements: allRequirements,
       duration: input.duration,
