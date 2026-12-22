@@ -335,7 +335,9 @@ function integrationIssues(input: HealthInput): Issue[] {
       area: "integrations",
       severity: row.state === "error" ? "critical" : "warning",
       title: "Cloudflare " + row.kind + " · " + row.key,
-      detail: [row.error, retry].filter(Boolean).join(" "),
+      detail: [row.error, row.attempts > 1 ? row.attempts + " attempts." : "", retry]
+        .filter(Boolean)
+        .join(" "),
       cardId: null,
       target: null,
       fixes: [{ kind: "settings" }],
