@@ -99,7 +99,7 @@ export function demoKindAsks(now: number): AskView[] {
       room: { id: KITSHN_ROOM_ID, name: "kitshn" },
       op: "room.create",
       review: "demo-room",
-      command: 'create the Room "Garden sensors" in (none)',
+      command: 'create the Room "Garden sensors"',
       intent: "The sensor apps belong together, away from the family photos.",
       decision: {
         headline: null,
