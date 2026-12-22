@@ -23,7 +23,7 @@ import {
 } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker from "../src/v3/worker.ts";
-import type { SiteDO } from "../src/v3/site/do.ts";
+import { SiteDO } from "../src/v3/site/do.ts";
 import type { SiteData } from "../src/v3/shared/site-data.ts";
 import { SDK_SOURCE } from "../src/v3/shared/site-sdk.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -4278,6 +4278,25 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       );
     expect((await add(host, "friend@elsewhere.example")).status).toBe(201);
   }, 30_000);
+
+  it("answers a saved write with success when its count fails", async () => {
+    const { host, cardId } = await board("signed-in-uncounted", active);
+    await share(cardId);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const count = vi.spyOn(SiteDO.prototype, "countSignedInWrite").mockRejectedValue(new Error("restarted"));
+    try {
+      expect((await add(host, eve!)).status).toBe(201);
+      expect(count).toHaveBeenCalledOnce();
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("not counted"), expect.anything());
+    } finally {
+      count.mockRestore();
+      logged.mockRestore();
+    }
+    const rows = await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) =>
+      state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rows").one(),
+    );
+    expect(rows.n).toBe(1);
+  });
 
   it("takes no webhook call from a login with no Member", async () => {
     const { host, cardId } = await board("signed-in-webhook", {

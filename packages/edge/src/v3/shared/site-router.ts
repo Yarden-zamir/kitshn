@@ -1346,7 +1346,11 @@ async function limitSignedIn(
     );
   }
   const answer = await route();
-  if (answer.ok) await data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY);
+  // The write is saved by now. An error here would make the visitor send it again.
+  if (answer.ok)
+    await data
+      .countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY)
+      .catch((error: unknown) => console.error(`v3 write of a visitor on ${site.cardId} not counted`, error));
   return answer;
 }
 

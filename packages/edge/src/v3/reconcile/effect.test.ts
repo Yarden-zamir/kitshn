@@ -1,6 +1,7 @@
 // What a failed Cloudflare object does to people. The engine states it at the end of a run, so these tests fail one
 // call and read the effect that the row keeps.
 import { describe, expect, it } from "vitest";
+import { KERNEL_SETS, type Wire } from "@kitshn/core/client";
 import {
   BACKOFF_BASE_MS,
   BACKOFF_MAX_MS,
@@ -74,6 +75,31 @@ describe("addresses", () => {
 });
 
 describe("access", () => {
+  it.each([
+    ["public", true],
+    ["private", false],
+  ])("tells the seats of a %s Site from the end of its Wire to Anyone who signs in", async (_, isPublic) => {
+    const { cloudflare, effectOf, run } = setup();
+    const named = wire("bob", { card: "site" }, "bob", { level: "use" });
+    const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id, { level: "use" });
+    const site = { kind: "site", body: { hostname: HOST, active: { state: true } } };
+    const objects = (wires: readonly Wire[], signedInOpen: boolean) =>
+      plan(world(wires, { publicSite: isPublic, site }), [r2], T0, "off", {
+        signedInOpen,
+      }).objects;
+    for (const open of [true, false]) {
+      await run(objects([named, anyone], open));
+      cloudflare.fail(isPut("access_policy"), 500);
+      await run(objects([named, anyone], !open));
+      expect(effectOf("access_policy")).toBe("stale");
+      cloudflare.heal();
+      await run(objects([named, anyone], open));
+    }
+    cloudflare.fail(isPut("access_app"), 500);
+    await run(objects([named], false));
+    expect(effectOf("access_app")).toBe("exposed");
+  });
+
   it("is exposed while a person who lost access can still get in", async () => {
     const { cloudflare, effectOf, run } = setup();
     await run(shared("alice", "bob"));
