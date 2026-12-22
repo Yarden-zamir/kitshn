@@ -5,9 +5,10 @@ import { getAsk, getCard, putCard, putRoom, putWire, type Wire } from "../src/v3
 import { withCapability } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { askPushes, writeDevices } from "../src/v3/kernel/parity.ts";
-import { stubAccessCerts } from "./access.ts";
+import worker from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
-import { dev, kernel, op } from "./worker.ts";
+import { dev, kernel, op, v3Env } from "./worker.ts";
 
 /**
  * What a request says about the inputs of its call, through the production Worker and a machine: where a secret of the
@@ -143,7 +144,9 @@ async function places(askId: AskId) {
     push: JSON.stringify(askPushes(sql, loadGraph(sql), getAsk(sql, askId)!, Date.now())),
   }));
   expect(history).toContain(askId);
+  // The new lines belong to the page. A lock screen gets the short text only.
   expect(push).toContain("push.example.com");
+  expect(push).not.toContain("hidden)");
   return { row, page, history, push };
 }
 
@@ -227,7 +230,16 @@ it("shows an approver the id of a card that they may not see, and its name to wh
     return inDb((sql) => getAsk(sql, asked.askId!)!);
   };
   try {
-    expect(JSON.stringify((await of()).spec)).toContain("Payroll keys");
+    const forOwner = await of();
+    expect(JSON.stringify(forOwner.spec)).toContain("Payroll keys");
+    // The partner who asks sees no card outside of Shop, and so learns no name from its own request.
+    const headers = { "cf-access-jwt-assertion": await accessToken("admin-aud", { email: PARTNER }) };
+    const own = await worker.fetch(
+      new Request(`https://kit.example.com/api/asks/${forOwner.id}`, { headers }),
+      v3Env,
+    );
+    expect(own.status).toBe(200);
+    expect(await own.text()).not.toContain("Payroll keys");
     await inDb((sql) => {
       // Now the agent, who controls Shop and nothing else, answers.
       putWire(sql, wire("agent", { who: "groceries-agent" }));
