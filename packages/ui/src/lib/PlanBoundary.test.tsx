@@ -87,3 +87,18 @@ it("checks early on request, and only resumes when the read succeeds", async () 
   expect(await screen.findByRole("textbox")).toBeTruthy();
   expect(screen.queryByText("Daily limit reached")).toBeNull();
 });
+
+it("hands an expired session back to the login prompt after the limit", async () => {
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+  render(
+    <PlanBoundary>
+      <input aria-label="Draft" />
+    </PlanBoundary>,
+  );
+  act(() => {
+    expect(() => checkPlan(limited())).toThrow(PlanLimitError);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Try again now" }));
+  expect(await screen.findByRole("textbox")).toBeTruthy();
+  expect(reloadView()).toMatchObject({ reason: "login", held: false });
+});
