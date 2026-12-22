@@ -8,7 +8,17 @@ import { join } from "node:path";
 import { ASK_RECOVERY_LIMIT, approvalDecision } from "@kitshn/core/client";
 import { askLink } from "./client.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { AskedError, EXIT, callData, dataOf, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
+import {
+  AskedError,
+  EXIT,
+  askStaysOpen,
+  callData,
+  dataOf,
+  isRecord,
+  nameWithId,
+  usage,
+  type CliIo,
+} from "./common.ts";
 import { shareTtlOf } from "./syntax.ts";
 import { findPlace, pollAsk, readState, type Place, type Remote } from "./remote.ts";
 
@@ -160,11 +170,13 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       const { askId } = answer;
       io.err(`kitshn: ${op} needs approval. Choose Once at ${askLink(client.server, askId)}`);
       if (answer.requestRecovery === "unavailable") io.err(ASK_RECOVERY_LIMIT);
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(share.approvalMs)]);
-      const { data } = await pollAsk(remote, askId, share.approvalMs, signal);
+      const { state, data, problem } = await pollAsk(remote, askId, share.approvalMs, stop.signal);
       const decision = approvalDecision(data, askId, op);
-      if (signal.aborted || decision === "pending")
-        throw new AskedError(`Stopped waiting for ${op}. Check the Ask before continuing.`, askId);
+      if (state === "aborted" || state === "pending")
+        throw new AskedError(
+          `Stopped waiting for ${op}. ${problem === undefined ? "" : askStaysOpen(problem) + " "}Check the Ask before continuing.`,
+          askId,
+        );
       if (decision === "denied" || decision === "expired") {
         keep = false;
         return fail(`${op} approval ${decision}.`);

@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { signAttestation } from "@kitshn/core/attest";
+import { ATTEST_DEFAULT_TTL_MS, signAttestation, verifyAttestation } from "@kitshn/core/attest";
 import { type MachinePrivateKey, newMachineKey } from "@kitshn/core/machine";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -810,6 +810,7 @@ async function serveDaemon(
   key: MachinePrivateKey | null = null,
   worker = (async (_url: URL | string, _init?: RequestInit) =>
     Response.json({ ok: true, data: null })) as typeof fetch,
+  now: () => number = Date.now,
 ) {
   const server = await servePlugins(join(folder, "plugins.sock"), {
     host: new PluginHost([]),
@@ -824,6 +825,7 @@ async function serveDaemon(
     identity: { ...machine, attestKey: () => key },
     allowedPlugins: new Set(["t3"]),
     fetch: worker,
+    now,
     log: () => {},
     status: async () => ({
       version: "3.0.0-test",
@@ -850,6 +852,7 @@ async function serveDaemon(
     }),
   });
   onTestFinished(() => server.stop());
+  return server;
 }
 
 /** root reads every file, so a test of an unreadable machine.json runs only as another user. */
@@ -1387,6 +1390,165 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     );
     expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toBe(`kitshn: this user cannot read ${join(m.folder, "machine.json")}.`);
+  });
+});
+
+describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (way) => {
+  /**
+   * An agent whose token lives one hour, with a clock of its own. kitshn checks each token as the Worker does, and
+   * answers from `answers`, the last one again and again. Each entry of `steps` runs in one pause of the command.
+   */
+  async function agent(answers: object[], steps: Array<() => unknown> = []) {
+    const env: Record<string, string> = {};
+    const m = joined(env);
+    const key = await newMachineKey();
+    let now = Date.now();
+    const sign = async () =>
+      (await signAttestation(key, { placeId: "m1", plugin: "t3", subject: "thread-1" }, now)).token;
+    const file = join(m.folder, "attest");
+    const first = await sign();
+    env["KITSHN_ATTEST_FILE"] = file;
+    writeFileSync(file, first);
+    /** The token of each request that reaches kitshn. */
+    const seen: string[] = [];
+    const worker = async (_url: URL | string, init?: RequestInit) => {
+      const token = new Headers(init?.headers).get("x-kitshn-attest") ?? "";
+      seen.push(token);
+      const check = await verifyAttestation(token, () => key.x, now);
+      if (!check.ok) {
+        const message = `The attestation is not valid: ${check.reason}.`;
+        return Response.json({ ok: false, error: { code: "refused", message } }, { status: 403 });
+      }
+      return Response.json(answers.length > 1 ? answers.shift() : answers[0]);
+    };
+    const serve = () => serveDaemon(m.folder, key, worker as typeof fetch, () => now);
+    let daemon = way === "daemon" ? await serve() : null;
+    if (daemon) rmSync(join(m.folder, "machine.json"));
+    let sleeps = 0;
+    const io: MachineIo = {
+      ...m.io,
+      ...(daemon ? {} : { fetch: worker }),
+      sleep: async () => {
+        if (++sleeps > 50) throw new Error("the command never ends");
+        await steps.shift()?.();
+      },
+    };
+    return {
+      ...m,
+      env,
+      file,
+      seen,
+      first,
+      pass: (ms: number) => void (now += ms),
+      renew: async () => {
+        const token = await sign();
+        writeFileSync(file, token);
+        return token;
+      },
+      stopDaemon: () => daemon?.stop(),
+      startDaemon: async () => void (daemon &&= await serve()),
+      run: (...argv: string[]) => runMachineCommand(m.app(argv), io),
+    };
+  }
+  const state = (value: string) => ({
+    ok: true,
+    data: { askId: "a1", state: value, next: `it is ${value}` },
+  });
+
+  it("ends with 0 when the approval comes after the token expired and the plugin renewed it", async () => {
+    const steps: Array<() => unknown> = [];
+    const m = await agent([state("pending"), state("pending"), state("approved")], steps);
+    let renewed = "";
+    steps.push(
+      () => m.pass(ATTEST_DEFAULT_TTL_MS + 1),
+      // The plugin renews late, so one read goes out with the ended token.
+      async () => void (renewed = await m.renew()),
+    );
+    expect(await m.run("asks", "wait", "a1")).toBe(0);
+    expect(m.err).toHaveLength(1);
+    expect(m.err[0]).toMatch(/the token expired.*It stays open.*Still trying/i);
+    expect(m.out).toEqual(["approved: it is approved"]);
+    expect(renewed).not.toBe(m.first);
+    expect(m.seen.at(-1)).toBe(renewed);
+  });
+
+  it("keeps the last good token while the file is empty or missing", async () => {
+    const steps: Array<() => unknown> = [];
+    const m = await agent([state("pending"), state("pending"), state("pending"), state("approved")], steps);
+    let renewed = "";
+    steps.push(
+      () => writeFileSync(m.file, ""),
+      () => rmSync(m.file),
+      async () => {
+        m.pass(1000);
+        renewed = await m.renew();
+      },
+    );
+    expect(await m.run("asks", "wait", "a1")).toBe(0);
+    expect(m.seen).toEqual([m.first, m.first, m.first, renewed]);
+    expect(m.err).toEqual([]);
+  });
+
+  it("gives the renewed token to another command that runs for long", async () => {
+    const steps: Array<() => unknown> = [];
+    const output = (done: boolean) => ({
+      ok: true,
+      data: { out: "", err: "", next: { out: 0, err: 0 }, done },
+    });
+    const map = { ok: true, data: { places: [], cards: [], rooms: [] } };
+    const job = { ok: true, data: { jobId: "j1", state: "succeeded", exitCode: 0 } };
+    const m = await agent([map, output(false), output(true), job], steps);
+    steps.push(async () => {
+      m.pass(ATTEST_DEFAULT_TTL_MS + 1);
+      await m.renew();
+    });
+    expect(await m.run("jobs", "logs", "box", "j1", "--follow"), m.err.join()).toBe(0);
+    expect(new Set(m.seen).size).toBe(2);
+  });
+
+  it("ends with 3 when KITSHN_ATTEST holds the ended token itself", async () => {
+    const steps: Array<() => unknown> = [];
+    const m = await agent([state("pending")], steps);
+    m.env["KITSHN_ATTEST"] = m.first;
+    steps.push(() => m.pass(ATTEST_DEFAULT_TTL_MS + 1));
+    expect(await m.run("asks", "wait", "a1")).toBe(3);
+    expect(m.err).toHaveLength(1);
+    expect(m.err[0]).toMatch(
+      /the token expired.*name its file in KITSHN_ATTEST_FILE.*stays open.*Run the same command again/,
+    );
+    expect(m.err[0]).not.toContain("\n");
+  });
+
+  it("asks nothing with an empty or missing file at the start, and asks wait never calls that a denial", async () => {
+    const m = await agent([state("approved")]);
+    for (const [prepare, reason] of [
+      [() => writeFileSync(m.file, "\n"), "is empty"],
+      [() => rmSync(m.file), "cannot be read"],
+    ] as const) {
+      prepare();
+      expect(await m.run("asks", "wait", "a1")).toBe(3);
+      expect(m.err.at(-1)).toContain(reason);
+      expect(m.err.at(-1)).toContain("It stays open");
+      expect(await m.run("op", "card.move", "{}")).toBe(1);
+      expect(m.err.at(-1)).toContain(reason);
+    }
+    expect(m.seen).toEqual([]);
+  });
+
+  it.runIf(way === "daemon")("goes on after the daemon restarts, and stops when it refuses", async () => {
+    const steps: Array<() => unknown> = [];
+    const m = await agent([state("pending"), state("approved")], steps);
+    steps.push(m.stopDaemon, m.startDaemon);
+    expect(await m.run("asks", "wait", "a1")).toBe(0);
+    expect(m.err).toHaveLength(1);
+    expect(m.err[0]).toContain("cannot be reached");
+    const { token } = await signAttestation(
+      await newMachineKey(),
+      { placeId: "m1", plugin: "t3", subject: "x", aud: "accounts:a" },
+      Date.now(),
+    );
+    m.env["KITSHN_ATTEST"] = token;
+    expect(await m.run("asks", "wait", "a1")).toBe(3);
   });
 });
 

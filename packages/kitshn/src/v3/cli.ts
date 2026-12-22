@@ -44,6 +44,7 @@ import {
 } from "./client.ts";
 import {
   AskedError,
+  askStaysOpen,
   EXIT,
   UsageError,
   callData,
@@ -900,11 +901,10 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
 }
 
 async function waitForExactApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
-  const signal = AbortSignal.timeout(approvalMs);
-  const { state, data } = await remote.pollAsk(target, askId, approvalMs, signal);
-  if (signal.aborted || state === "pending")
+  const { state, data, problem } = await remote.pollAsk(target, askId, approvalMs);
+  if (state === "pending")
     throw new AskedError(
-      `${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`,
+      `${name}: ${problem === undefined ? `timed out after ${approvalMs / 1000} s.` : askStaysOpen(problem)} The CLI did not retry the call.`,
       askId,
     );
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
@@ -2348,9 +2348,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       specsNamed(command, scope).length > 0
         ? `\n${usageHint(command, scope, sub)}`
         : "";
-    io.err(`kitshn: ${error.message}${hint}`);
+    const unread = command === "asks" && sub === "wait" && !(error instanceof UsageError);
+    io.err(`kitshn: ${unread ? askStaysOpen(error.message) : error.message}${hint}`);
     if (error instanceof UsageError) return EXIT.usage;
-    if (error instanceof AskedError) return EXIT.asked;
+    // `asks wait` ends with 1 only when kitshn says so. Without an identity, for example, it could not ask.
+    if (error instanceof AskedError || unread) return EXIT.asked;
     const follows = command === "jobs" && own.includes("--follow");
     return command !== undefined && (REMOTE_EXIT.has(command) || follows) ? EXIT.remote : EXIT.failed;
   }

@@ -37,7 +37,7 @@ describe("the fetch of the CLI through the daemon (forward)", () => {
     const path = await fakeDaemon((line, socket) => {
       if (line["type"] === "forward-end") reply(socket, { type: "forward-end", error: null });
     });
-    const call = daemonFetch(path, "https://kit.example", "a.b");
+    const call = daemonFetch(path, "https://kit.example", () => "a.b");
     await expect(call(new URL("https://kit.example/op/state.read"), post())).rejects.toThrow(
       "ended the answer with no status",
     );
@@ -54,7 +54,7 @@ describe("the fetch of the CLI through the daemon (forward)", () => {
     const path = await fakeDaemon((line, socket) => {
       if (line["type"] === "forward") reply(socket, { type: "forward-end", error: "the token expired." });
     });
-    const call = daemonFetch(path, "https://kit.example", "a.b");
+    const call = daemonFetch(path, "https://kit.example", () => "a.b");
     await expect(call(new URL("https://kit.example/op/files.publish"), post(body))).rejects.toThrow(
       "refused the request: the token expired.",
     );
@@ -64,7 +64,7 @@ describe("the fetch of the CLI through the daemon (forward)", () => {
   it("sends nothing for a signal that is already aborted", async () => {
     const lines: unknown[] = [];
     const path = await fakeDaemon((line) => void lines.push(line));
-    const call = daemonFetch(path, "https://kit.example", "a.b");
+    const call = daemonFetch(path, "https://kit.example", () => "a.b");
     await expect(
       call(new URL("https://kit.example/op/state.read"), post(undefined, AbortSignal.abort())),
     ).rejects.toThrow("aborted");

@@ -787,7 +787,7 @@ kitshn asks wait <askId|link> [--timeout <s>] [--json]
 
 **Daemon only**  `--as-machine`
 
-- `wait` — wait: exit 0 approved, 1 denied, 3 still waiting
+- `wait` — wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting
 
 **Examples**
 

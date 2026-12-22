@@ -1470,7 +1470,7 @@ export type DaemonToPlugin =
   | { readonly type: "forward-head"; readonly status: number; readonly contentType: string | null }
   | { readonly type: "forward-data"; readonly data: string }
   /** The end of a `forward`. An `error` with no `forward-head` before it: the daemon refused or could not send it. */
-  | { readonly type: "forward-end"; readonly error: string | null }
+  | { readonly type: "forward-end"; readonly error: string | null; readonly refused?: boolean }
   | {
       readonly type: "state";
       readonly blob: unknown;

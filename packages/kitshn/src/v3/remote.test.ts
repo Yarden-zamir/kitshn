@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { credentials, type OpClient } from "./client.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
@@ -1297,6 +1297,85 @@ describe("kitshn jobs and asks", () => {
       EXIT.failed,
     );
     expect(sleeps).toEqual([2000, 4000]);
+  });
+
+  const unavailable = (headers = {}): Reply => ({ json: {}, status: 503, headers });
+  const lost: Reply = { json: null, drop: true };
+  const answered = (state: string) => run({ askId: "a1", state, next: "" });
+  /** `asks wait` against these answers in order, with no real pause. */
+  const waitFor = (answers: Reply[], ...flags: string[]) =>
+    cli(["asks", "wait", "a1", ...flags], () => answers.shift() ?? refuse("no answer left"), null, {
+      sleep: async () => {},
+    });
+
+  it.each([
+    ["a lost connection", lost, /./],
+    ["a server error", unavailable(), /503/],
+    [
+      "the daily limit of Cloudflare",
+      unavailable({ "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" }),
+      /daily free-plan limit/,
+    ],
+    ["an op that failed inside kitshn", refuse("storage", "internal"), /storage/],
+    ["a pause", refuse("kitshn is paused", "paused"), /paused/],
+  ])("goes on after %s, and says it once", async (_, failure, reason) => {
+    expect(await waitFor([answered("pending"), failure, failure, failure, answered("approved")])).toBe(
+      EXIT.ok,
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(reason);
+    expect(lines[0]).toMatch(/It stays open.*Still trying\.$/);
+  });
+
+  it.each(["denied", "expired"])("ends with 1 for %s, also after a failure", async (state) => {
+    expect(await waitFor([lost, answered(state)])).toBe(EXIT.failed);
+    expect(lines.at(-1)).toBe(`${state}: `);
+  });
+
+  it("ends with 2 for an unknown Ask", async () => {
+    expect(await waitFor([refuse("No Ask a1.", "not-found")])).toBe(EXIT.usage);
+    expect(lines).toEqual(["kitshn: No Ask a1."]);
+  });
+
+  it.each([
+    ["an op refusal", refuse("no Wire")],
+    ["a refusal in front of kitshn", { json: {}, status: 403 }],
+    ["a sign-in page", { json: {}, status: 302, headers: { location: "/login" } }],
+  ])("ends with 3 on %s, after one read", async (_, refusal) => {
+    expect(await waitFor([refusal], "--json")).toBe(EXIT.asked);
+    expect(server!.calls).toHaveLength(1);
+    expect(lines[0]).toMatch(/Could not read the request: .*It stays open.*Run the same command again/);
+    expect(JSON.parse(lines[1]!)).toEqual({ askId: "a1", state: "pending" });
+  });
+
+  it("ends with 3 and the reason when kitshn cannot be reached until --timeout", async () => {
+    expect(await waitFor([lost], "--timeout", "0")).toBe(EXIT.asked);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("It stays open");
+  });
+
+  it("ends with 3 after a day when no read ever works, because no Ask stays open longer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    let hours = 0;
+    const sleep = async () => {
+      hours++;
+      vi.setSystemTime(Date.now() + 3_600_000);
+    };
+    expect(await cli(["asks", "wait", "a1"], () => lost, null, { sleep })).toBe(EXIT.asked);
+    expect(hours).toBe(24);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/It stays open.*Run the same command again/);
+  });
+
+  it("ends with 3 when the caller has no identity", async () => {
+    const env = { KITSHN_TOKEN: undefined };
+    const login: LoginStore = { read: async () => null, write: async () => "memory" };
+    // A sign-in can still come, so only --timeout ends this.
+    const code = await cli(["asks", "wait", "a1", "--timeout", "0"], () => run({}), null, { env, login });
+    expect(code).toBe(EXIT.asked);
+    expect(lines[0]).toContain("not signed in");
+    expect(server!.calls).toEqual([]);
   });
 });
 
