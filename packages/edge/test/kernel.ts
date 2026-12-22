@@ -1,3 +1,4 @@
+import { PageWriter } from "../src/v3/kernel/public-pages.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
@@ -10,6 +11,10 @@ export const testEnv = env as unknown as TestEnv;
 export const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
 export const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+
+/** Finish the initial publication after a fixture wrote the graph directly, before measuring an idle alarm. */
+export const publishSeed = (storage: DurableObjectStorage) =>
+  new PageWriter().sync(storage, (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, () => {});
 
 /** A Wire of `ana`, who controls all of kitshn, unless `fields` says otherwise. */
 export const wire = (id: string, fields: Partial<Wire>): Wire => ({

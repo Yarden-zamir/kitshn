@@ -1,3 +1,5 @@
+import { nextPage } from "../src/v3/kernel/public-pages.ts";
+import { publishSeed } from "./kernel.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
@@ -242,6 +244,7 @@ async function seed() {
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
     putWire(sql, wire("w-ci", { who: "ci" }));
     putWire(sql, wire("w-lab", { targetId: "lab", who: "bob", needsPasskey: true }));
+    return publishSeed(state.storage);
   });
   return name;
 }
@@ -402,7 +405,11 @@ const cfCalls = (object: string) =>
 const receiptAlarm = (object: string) => inDb(object, (sql) => nextReceiptSweep(sql, Date.now()));
 const maintenanceAlarm = (object: string) =>
   inDb(object, (sql) =>
-    Math.min(nextRetention(sql, Date.now()), nextReceiptSweep(sql, Date.now()) ?? Infinity),
+    Math.min(
+      nextRetention(sql, Date.now()),
+      nextReceiptSweep(sql, Date.now()) ?? Infinity,
+      nextPage(sql) ?? Infinity,
+    ),
   );
 const settled = (object: string) =>
   until(async () => (await alarmAt(object)) === (await maintenanceAlarm(object)));
@@ -5178,6 +5185,7 @@ describe("demo seed and /api/state", () => {
         "members",
         "admin",
         "pauseMode",
+        "pageClosures",
         "pendingAsksCount",
         "placements",
         "recipeCards",
