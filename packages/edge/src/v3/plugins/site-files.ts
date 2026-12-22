@@ -1,6 +1,17 @@
 // The files of an Active Site without a browser: `site.upload_add` stores one and `site.upload_read` gives its bytes.
 // Both reach any upload under any name, so they need `control`, as `site.import` and `site.export` do.
-import { READS, lost, type CardId, type MemberId } from "@kitshn/core";
+import {
+  READS,
+  TARGET,
+  decides,
+  details,
+  lost,
+  said,
+  sizeText,
+  timeText,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import {
   MAX_UPLOAD_BYTES,
   ROW_ID_PATTERN,
@@ -166,7 +177,19 @@ export function siteFileOps(config: SiteFilesConfig) {
       output: Schema.Struct({ ...Upload.fields, url: Schema.String }),
       ...onCard("control"),
       body: "bytes",
-      ask: { text: "store the file {filename} ({sizeBytes} bytes) in {card}[ as a file of {createdBy}]" },
+      ask: { text: "store a file in {card}" },
+      shows: {
+        cardId: TARGET,
+        filename: decides("Name of the file"),
+        sizeBytes: decides("Size", (bytes: number) => sizeText(bytes)),
+        createdBy: decides("Author", (author: string | null | undefined) =>
+          author === undefined ? null : author === null ? said`nobody` : said`${author}`,
+        ),
+        id: details("ID"),
+        contentType: details("Type"),
+        sha256: details("SHA-256"),
+        createdAt: details("Time", (at: number | undefined) => (at === undefined ? null : timeText(at))),
+      },
       after: lost("Undo in History does not take the file back."),
       run: ({ caller, now, body, authorized }, input) =>
         whileOpen(async () => {
@@ -196,6 +219,7 @@ export function siteFileOps(config: SiteFilesConfig) {
       ...onCard("control"),
       read: "rule",
       ask: { text: "read the uploaded file {id} of {card}" },
+      shows: { cardId: TARGET, id: decides("ID of the file"), offset: details("Starts at byte") },
       after: READS,
       run: (_context, { cardId, id, offset = 0 }) =>
         whileOpen(async () => {

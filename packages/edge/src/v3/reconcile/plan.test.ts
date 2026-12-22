@@ -577,6 +577,26 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
   });
 
+  it("never holds a tunnel that replaced another one, and takes every rule of that one along", () => {
+    const applied = [
+      { hostname: "groceries.example.com", service: "unix:/g.sock" },
+      { hostname: "gone.example.com", service: "http://localhost:1" },
+    ];
+    const hosts = { "groceries.example.com": "money", "never.example.com": "money" };
+    const [held] = placed(applied, hosts).values();
+    const result = plan(graph, exposures, T0, "off", {
+      tunnels: new Map([["tun-1", { ...held!, fresh: true }]]),
+    });
+    expect(result.heldTunnels).toEqual([]);
+    const [rules] = ingressOf(result.objects);
+    const served = rules!.body.ingress.map((rule) => rule.hostname);
+    expect(served).toEqual(expect.arrayContaining(["gone.example.com", "groceries.example.com"]));
+    for (const { hostname } of exposures) expect(served).toContain(hostname);
+    expect(served).not.toContain("never.example.com");
+    // The records of all of them stay, and `reconcileCloudflare` points them at this tunnel.
+    expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
+  });
+
   it("gives a kept host rule the check of its card: none while public, its app while private", () => {
     const applied = [
       {

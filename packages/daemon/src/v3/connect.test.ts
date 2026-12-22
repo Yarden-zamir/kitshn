@@ -6,7 +6,7 @@ import {
   type MachinePrivateKey,
 } from "@kitshn/core/machine";
 import type { ServerWebSocket } from "bun";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -15,6 +15,7 @@ import {
   type ExecPort,
   JobHub,
   recoveryFiles,
+  restartRevisions,
   type JobRunner,
   type MachineIdentity,
   DEAD_LINK,
@@ -40,6 +41,7 @@ import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import {
   CONNECT_PING,
   CONNECT_PONG,
+  FIRST_INSTALLATION,
   V3_PROTOCOL,
   decodeDaemonMessage,
   type DaemonV3Message,
@@ -275,7 +277,7 @@ describe("/connect handshake (K-1704)", () => {
     expect(worker.texts).toEqual([]);
   });
 
-  it("signs with a key from kitshn join or rekey once the challenge names it, and makes it machine.key", async () => {
+  it("signs with a key from kitshn join once the challenge names it, and makes it machine.key", async () => {
     const folder = tempFolder();
     const machineFile = join(folder, "machine.json");
     const keyFile = join(folder, "machine.key");
@@ -310,14 +312,11 @@ describe("/connect handshake (K-1704)", () => {
     );
     writeFileSync(keyFile, JSON.stringify(current));
     writeFileSync(`${keyFile}.rekey`, JSON.stringify(refused));
-    writeFileSync(`${keyFile}.next`, JSON.stringify(await newMachineKey()));
     const { worker } = await setup({ identity: (server) => readIdentity({ machineFile, keyFile, server }) });
     worker.send({ type: "challenge", challenge: "c-2", fingerprint: await fingerprintOf(current.x) });
     const answer = await worker.next("answer");
     expect(await verifyText(current.x, connectText(worker.server, "m1", "c-2"), answer.signature)).toBe(true);
     expect(JSON.parse(readFileSync(`${keyFile}.rekey`, "utf8"))).toEqual(refused);
-    // A kitshn 2 rotation that kitshn never took goes (K-1705).
-    expect(existsSync(`${keyFile}.next`)).toBe(false);
   });
 
   it("closes on a message that does not decode", async () => {
@@ -1143,6 +1142,31 @@ it("reports application only once the whole lease lands, and ignores stale or sp
     revision: 9,
     supportsLeaseExtend: true,
   });
+});
+it("names the state folder of a card, and starts its revisions again for a join", async () => {
+  const data = tempFolder();
+  const identity = { server: "https://kit.example", machineId: "m1" };
+  // A join on a computer that never had this card leaves no folder: the first daemon names it.
+  restartRevisions(data, identity);
+  expect(readdirSync(data)).toEqual([]);
+  const first = recoveryFiles(data, identity);
+  expect(first.installation).not.toBe(FIRST_INSTALLATION);
+  first.cursor.write(9);
+  restartRevisions(data, identity);
+  const again = recoveryFiles(data, identity);
+  expect([again.installation, again.cursor.read()]).toEqual([first.installation, 0]);
+  // Another card or a deleted folder is another installation.
+  expect(recoveryFiles(data, { ...identity, machineId: "m2" }).installation).not.toBe(first.installation);
+  rmSync(first.folder, { recursive: true });
+  expect(recoveryFiles(data, identity).installation).not.toBe(first.installation);
+  // A machine that worked before its daemon knew names.
+  rmSync(join(first.folder, "installation"));
+  first.cursor.write(9);
+  expect(recoveryFiles(data, identity).installation).toBe(FIRST_INSTALLATION);
+
+  const { worker } = await setup({ extra: { installation: "here" } });
+  await handshake(worker);
+  expect(await worker.next("status")).toMatchObject({ installation: "here" });
 });
 it("isolates policy revisions and results across joins and recovers the original identity", async () => {
   const data = tempFolder();

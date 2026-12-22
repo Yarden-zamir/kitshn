@@ -169,7 +169,8 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "room.move": ["move", "moved", "move a Folder to"],
   "room.turn_into_room": ["make a Room of its own from", "made a Room of its own from", "add a Room to"],
   "organize.createRoomAndMove": ["create a Room in", "created a Room in", "create a Room with"],
-  "machine.join": ["add a machine to", "added a machine to"],
+  // On the card of a machine it connects that machine again.
+  "machine.join": ["let another computer take over", "let another computer take over", "add a machine to"],
   "member.set": ["add or change a Member of", "added or changed a Member of"],
   "member.delete": ["remove a Member from", "removed a Member from"],
   "device.invite": ["add a device to", "added a device to"],

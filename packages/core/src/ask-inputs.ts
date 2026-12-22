@@ -1,0 +1,286 @@
+// Where each input of an op stands on the page of its request. Every op that can ask says it in `shows`, next to its
+// `ask` text: on the first screen (`decides`), in Details (`details`), or nowhere, with the reason (`leftOut`). The
+// Worker makes the lines when it makes the request (`inputLines`), so a refused call never gets that far.
+//
+// Two rules hold by type. An op that leaves out one of its inputs does not compile (`Shows`). And text of the caller
+// reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
+import {
+  HIDDEN,
+  line,
+  placeholdersOf,
+  showValue,
+  type AskLine,
+  type AskTemplate,
+  type LineKind,
+} from "./ask.ts";
+import { storageText } from "./size.ts";
+
+/** Text that is safe to show: words of kitshn around values that `said` escaped. Only `said` makes one. */
+export class Said {
+  readonly text: string;
+  private constructor(text: string) {
+    this.text = text;
+  }
+  static of(words: readonly string[], values: readonly Sayable[]): Said {
+    return new Said(words.map((word, at) => word + (at < values.length ? show(values[at]!) : "")).join(""));
+  }
+}
+type Word = string | number;
+type Sayable = Word | Said | readonly (Word | Said)[];
+const show = (value: Sayable): string =>
+  value instanceof Said
+    ? value.text
+    : Array.isArray(value)
+      ? value.length === 0
+        ? showValue(null)
+        : value.map(show).join(", ")
+      : showValue(value);
+
+/** Words of kitshn with values of the caller: said`Port ${port}`. A list shows with commas. */
+export const said = (words: TemplateStringsArray, ...values: readonly Sayable[]) => Said.of(words, values);
+/** A command as a shell takes it. It goes last in a line, because its words may be any words. */
+export const command = (argv: readonly string[]): Said =>
+  argv.map((word) => said`${word}`).reduce((before, word) => said`${before} ${word}`);
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** A time for people. Whoever approves can live in another time zone, so it says which one it is. */
+export function utcTime(at: number): string {
+  const [date, time] = new Date(at).toISOString().split("T") as [string, string];
+  const [year, month, day] = date.split("-") as [string, string, string];
+  return `${Number(day)} ${MONTHS[Number(month) - 1]} ${year}, ${time.slice(0, 8)} UTC`;
+}
+const word = (text: string) => Said.of([text], []);
+/** The same call gives the same request, so a line names a time and never how long ago it was. */
+export const timeText = (at: number): Said =>
+  Number.isFinite(new Date(at).getTime()) ? word(utcTime(at)) : said`${at}`;
+export const sizeText = (bytes: number): Said => word(storageText(bytes));
+export function spanText(ms: number): Said {
+  const [size, unit] = (
+    [
+      [86_400_000, "day"],
+      [3_600_000, "hour"],
+      [60_000, "minute"],
+      [1000, "second"],
+    ] as const
+  ).find(([each]) => ms >= each && ms % each === 0) ?? [1, "millisecond"];
+  return word(`${ms / size} ${unit}${ms === size ? "" : "s"}`);
+}
+/** The time in a release tag (`20261221100000-abc1234`), or the tag itself when it holds none. */
+export function releaseText(tag: string): Said {
+  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)-/.exec(tag);
+  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!);
+  return time === null || !Number.isFinite(time) ? said`${tag}` : said`${timeText(time)} (${tag})`;
+}
+
+/** What only the Worker can tell. A name that the approver may not see comes back as the id. */
+export interface AskNames {
+  card(id: string): Said;
+  room(id: string): Said;
+  member(id: string): Said;
+  /** Whether people who did not sign in may open the card. */
+  open(id: string): boolean;
+  /** The config of a capability of a card, or null. For what the call changes about it. */
+  config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
+  /** The release that a rollback starts when the call names none, or null when kitshn cannot tell. */
+  previousRelease(cardId: string): string | null;
+  /** When a backup run started, or null when kitshn keeps no such run. */
+  backupTime(cardId: string, runId: string): number | null;
+}
+
+type Lines = readonly AskLine[];
+/** `lines` uses the method syntax, so a place for a wide value takes a narrow one. */
+interface Shown<V, I> {
+  readonly at: "decides" | "details";
+  lines(value: V, input: I, names: AskNames): Lines;
+  /** The placeholder of `ask` that says this input, when it has another name. */
+  readonly as?: string;
+}
+/** The place of one input. */
+export type Place<V = never, I = never> =
+  | Shown<V, I>
+  /** The card or Room that the request is about, which the page names. */
+  | { readonly at: "target" }
+  | { readonly at: "out"; readonly why: string };
+
+type KeysOf<I> = I extends unknown ? keyof I & string : never;
+type FieldOf<I, K extends string> = I extends unknown ? (K extends keyof I ? I[K] : undefined) : never;
+/** A place for every input of an op, of each of its forms. The order here is the order on the page. */
+export type Shows<I> = { readonly [K in KeysOf<I>]-?: Place<FieldOf<I, K>, I> };
+/** The `shows` of any op. */
+export type AnyShows = Readonly<Record<string, Place>>;
+
+export const TARGET = { at: "target" } as const satisfies Place;
+export const leftOut = (why: string) => ({ at: "out", why }) as const satisfies Place;
+export const PLUMBING = leftOut("It only connects this call to its answer.");
+export const VERSION = leftOut("It only stops the call when the value changed in the meantime.");
+export const MASKS = leftOut("It names the variables whose values kitshn hides in the output.");
+
+/** A value that shows as it is. Anything else needs words of its own, so no JSON and no switch reaches the page. */
+type Plain = string | number | null | undefined | readonly (string | number)[];
+type Show<V, I> = {
+  of(value: V, input: I, names: AskNames): Said | readonly Said[] | null;
+}["of"];
+const plain = (value: Plain): Said | null =>
+  value === undefined ? null : value === null || value === "" ? word(showValue(value)) : said`${value}`;
+
+const listOf = (shown: Said | readonly Said[] | null) =>
+  shown === null ? [] : shown instanceof Said ? [shown] : shown;
+function placed(at: "decides" | "details") {
+  const kind: LineKind = at === "decides" ? "decides" : "detail";
+  /** `Label: value`. The label is kitshn's, so a value never stands alone. */
+  function field(label: string): Shown<Plain, unknown>;
+  function field<V, I>(label: string, show: Show<V, I>): Shown<V, I>;
+  function field(label: string, show: Show<never, never> = plain as Show<never, never>): Shown<never, never> {
+    return {
+      at,
+      lines: (value: never, input: never, names) =>
+        listOf(show(value, input, names)).map((each) => ({ text: `${label}: ${each.text}`, kind })),
+    };
+  }
+  return Object.assign(field, {
+    /** Whole lines, for what a value means. Start them with words of kitshn. */
+    line: <V, I>(show: Show<V, I>): Shown<V, I> => ({
+      at,
+      lines: (value, input, names) => listOf(show(value, input, names)).map(({ text }) => ({ text, kind })),
+    }),
+    /** A switch in words. Off says nothing unless `off` has words for it. */
+    when: (on: string, off?: string): Shown<boolean | undefined, unknown> => ({
+      at,
+      lines: (value) => (value === true ? [{ text: on, kind }] : off ? [{ text: off, kind }] : []),
+    }),
+    /** Free names, such as variables: the names show and the values do not. */
+    names: (label: string): Shown<Readonly<Record<string, unknown>> | null | undefined, unknown> => ({
+      at,
+      lines: (value) => namesOf(label, value).map(({ text }) => ({ text, kind })),
+    }),
+    /** The same for JSON of the caller, with the names at every depth. */
+    fields: (label: string): Shown<unknown, unknown> => ({
+      at,
+      lines: (value) => fieldsOf(label, value).map(({ text }) => ({ text, kind })),
+    }),
+    /** The content of a file: its size, and that it does not show. */
+    content: (label: string): Shown<string | undefined, unknown> => ({
+      at,
+      lines: (value) =>
+        value === undefined
+          ? []
+          : [
+              {
+                text: `${label} (kitshn does not show its content): ${sizeText(new TextEncoder().encode(value).length).text}`,
+                kind,
+              },
+            ],
+    }),
+  });
+}
+/** On the first screen: it never folds, and Approve waits until it was read. */
+export const decides = placed("decides");
+export const details = placed("details");
+/** A secret: Details say that there is one. */
+export const secret = (label: string): Shown<string | undefined, unknown> => ({
+  at: "details",
+  lines: (value) => (value === undefined ? [] : [{ text: `${label}: ${HIDDEN}`, kind: "detail" }]),
+});
+/** `place`, which the placeholder `{name}` of the `ask` text says. */
+export const saidAs = <V, I>(name: string, place: Shown<V, I>): Shown<V, I> => ({ ...place, as: name });
+
+/** `place`, also when the `ask` text says the input, because the line says more: the time of a release tag. */
+export const always = <V, I>(place: Shown<V, I>): Shown<V, I> => ({ ...place, as: "" });
+
+const sorted = (names: Iterable<string>) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+export const namesOf = (
+  label: string,
+  value: Readonly<Record<string, unknown>> | null | undefined,
+): readonly Said[] =>
+  value === undefined || value === null
+    ? []
+    : [said`${word(label)} (values hidden): ${sorted(Object.keys(value))}`];
+
+/** The names at every depth of a JSON value: `user.name`, and `items[].id` for the entries of a list. */
+function fieldPaths(value: unknown, path = ""): readonly string[] {
+  if (Array.isArray(value)) return value.flatMap((each) => fieldPaths(each, `${path}[]`));
+  if (typeof value !== "object" || value === null) return path === "" ? [] : [path];
+  const entries = Object.entries(value);
+  if (entries.length === 0) return path === "" ? [] : [path];
+  return entries.flatMap(([name, each]) => fieldPaths(each, path === "" ? name : `${path}.${name}`));
+}
+export const fieldsOf = (label: string, value: unknown): readonly Said[] =>
+  value === undefined
+    ? []
+    : typeof value === "object" && value !== null
+      ? [said`${word(label)} (values hidden): ${sorted(new Set(fieldPaths(value)))}`]
+      : [said`${word(label)}: ${word(HIDDEN)}`];
+/** Names and values, for a record whose contract says that its values are no secret. */
+export const pairsOf = (label: string, value: Readonly<Record<string, Word>> | undefined): readonly Said[] =>
+  sorted(Object.keys(value ?? {})).map((name) => said`${word(label)} ${name}: ${value![name]!}`);
+
+/** The lines of an object inside the input, from its own `Shows`. Each starts with `of`, unless it is null. */
+export const inside = <V extends object>(
+  of: Said | null,
+  shows: Shows<V>,
+  value: V,
+  names: AskNames,
+): Lines =>
+  linesOf(shows as AnyShows, value, names).map(({ text, kind }) => ({
+    text: of === null ? text : `${of.text} · ${text}`,
+    kind,
+  }));
+/** A place that makes lines of both kinds, for an input whose parts have places of their own. */
+export const parts = <V, I>(
+  lines: { of(value: V, input: I, names: AskNames): Lines }["of"],
+): Shown<V, I> => ({ at: "decides", lines });
+/** A first-screen line, or a line of Details, in `parts`. */
+export const deciding = ({ text }: Said): AskLine => line.decides(text);
+export const detail = ({ text }: Said): AskLine => line.detail(text);
+
+function linesOf(
+  shows: AnyShows,
+  input: object,
+  names: AskNames,
+  saidAlready: ReadonlySet<string> = new Set(),
+) {
+  const values = input as Readonly<Record<string, unknown>>;
+  return [
+    ...Object.entries(shows).flatMap(([key, place]) =>
+      place.at === "target" || place.at === "out" || saidAlready.has(place.as ?? key)
+        ? []
+        : place.lines(values[key] as never, input as never, names),
+    ),
+    // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
+    ...sorted(Object.keys(values).filter((key) => !Object.hasOwn(shows, key) && !saidAlready.has(key))).map(
+      (key) =>
+        line.decides(said`kitshn does not know what this input does (its value is hidden): ${key}`.text),
+    ),
+  ];
+}
+
+/**
+ * What the inputs of a call tell its approver. The `ask` text says some of them itself, unless a title of its own takes
+ * the place of that text (`titled`): what decides never depends on the title.
+ */
+export function inputLines(
+  { shows, ask }: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined },
+  input: unknown,
+  names: AskNames,
+  titled: boolean,
+): Lines {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
+  const hidden = new Set(ask?.secret ?? []);
+  const inText = titled || !ask ? [] : placeholdersOf(ask.text).filter((name) => !hidden.has(name));
+  return linesOf(shows, input, names, new Set(inText));
+}
+
+/** The card of the call, for a place whose own part of the contract does not name it. */
+export const targetOf = (input: unknown): string => (input as { readonly cardId: string }).cardId;
+/** Where an app answers, and whether that is the open internet: who may open it comes from its Wires, not from the call. */
+export const addresses = parts(
+  (hosts: string | readonly string[] | undefined, input: unknown, names): readonly AskLine[] => {
+    const list = hosts === undefined ? [] : typeof hosts === "string" ? [hosts] : hosts;
+    return [
+      deciding(said`Address: ${list}`),
+      ...(list.length > 0 && names.open(targetOf(input))
+        ? [line.open("Anyone on the internet can open this app. Everyone may view it.")]
+        : []),
+    ];
+  },
+);

@@ -263,11 +263,6 @@ const coverage: Record<string, Coverage> = {
     "Check local status and the registered machine in the intended Room.",
     "Registration alone installs no services.",
   ],
-  "daemon:rekey": [
-    "Creates a replacement machine key.",
-    "Check key and connection status after the daemon reconnects.",
-    "An Online indicator alone cannot prove the new key.",
-  ],
   "daemon:service": [
     "Installs, removes or restarts services, or reads their logs.",
     "Check the OS service manager, local status and relevant logs.",

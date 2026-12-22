@@ -1038,6 +1038,7 @@ describe("/connect", () => {
             "service.publish",
             { ...apply, key: "b".repeat(43) },
             {
+              machineClient: undefined,
               memberId: "owner" as never,
               preview: false,
               passkey: false,
@@ -6364,6 +6365,338 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect((await jobRow(detached.jobId))?.state).toBe("running");
     } finally {
       daemon.socket.close();
+    }
+  });
+
+  /** Cloudflare answers with the service token of `machine2`, so `connect("machine2")` is the new computer. */
+  const cloudflareGives = (clientId: string) =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+      const answers: Readonly<Record<string, unknown>> = {
+        "POST /accounts/acct/access/service_tokens": { id: "st-2", client_id: clientId, client_secret: "s" },
+        "POST /accounts/acct/cfd_tunnel": { id: "tun-2" },
+        "GET /accounts/acct/cfd_tunnel/tun-2/token": "tunnel-token",
+      };
+      const account = {
+        accountId: "acct",
+        call: async (method: string, path: string) => answers[`${method} ${path}`] ?? {},
+      };
+      return vi
+        .spyOn(instance as unknown as { accountApi: () => unknown }, "accountApi")
+        .mockReturnValue(account);
+    });
+  const closeOf = (socket: WebSocket) =>
+    new Promise<number>((resolve) => {
+      socket.addEventListener("close", (event) => {
+        resolve(event.code);
+      });
+    });
+  const isConnected = async () =>
+    ((await (await send("owner", "/api/plugins")).json()) as PluginsList).machines.find(
+      (each) => each.placeId === "vps-1",
+    )?.connected;
+
+  it("lets another computer take the place of a machine: the old one is out at once, and its Jobs and apps are not on the new one", async () => {
+    const old = await execDaemon();
+    old.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
+    await inObject((sql) =>
+      sql.exec(
+        "UPDATE card_capabilities SET config=json_set(config,'$.deploy',json('{}')) WHERE card_id='groceries' AND capability='workload'",
+      ),
+    );
+    await inObject((sql) =>
+      putPluginKv(sql, "deploy-place", "groceries", new TextEncoder().encode("vps-1").buffer),
+    );
+    const spy = await cloudflareGives(MACHINE2_CLIENT_ID);
+    let next: Awaited<ReturnType<typeof connect>> | null = null;
+    try {
+      const running = (await op("owner", "exec.run", { cardId: "vps-1", argv: ["sleep", "9"], detach: true }))
+        .body.data as { jobId: string };
+      const joined = await op("owner", "machine.join", { placeId: "vps-1" });
+      const code = (joined.body.data as { token: string }).token;
+      expect(await isConnected()).toBe(true);
+
+      const closed = closeOf(old.socket);
+      const key = await newMachineKey();
+      const traded = await worker.fetch(
+        new Request(`https://${HOST}/join/exchange`, {
+          method: "POST",
+          body: JSON.stringify({ code, publicKey: key.x }),
+        }),
+        v3Env,
+      );
+      expect(traded.status).toBe(200);
+      expect(await closed).toBe(4005);
+      expect(await isConnected()).toBe(false);
+      // The old computer comes back with the credentials that it still has.
+      expect((await send("machine", "/connect", { headers: { upgrade: "websocket" } })).status).toBe(403);
+
+      next = await connect("machine2");
+      await answer(next, key, V3_PROTOCOL);
+      const status = { type: "status", version: "3.0.0", os: "linux", plugins: [], bootId: "new-boot" };
+      next.send({ ...status, installation: "new-computer" });
+      expect((await jobIn(running.jobId, "lost"))?.state).toBe("lost");
+      const placed = async () => (await state("owner")).placements["groceries"];
+      expect(await placed()).toMatchObject({ lastDeploy: null, deployed: false, missing: true });
+      // The releases stayed on the old computer, so a redeploy never asks the new one to start one of them.
+      expect(
+        await inObject((sql) => getCard(sql, "groceries")?.capabilities.workload?.config),
+      ).not.toHaveProperty("deploy");
+      // A restart of the same computer changes nothing, and a report of the app from there finds it.
+      next.send({ ...status, bootId: "next-boot", installation: "new-computer" });
+      await received(next.socket);
+      expect((await placed())?.missing).toBe(true);
+      const exposure = {
+        kind: "tunnel",
+        cardId: "groceries",
+        hostname: "groceries.example.com",
+        service: { kind: "port", port: 3000 },
+      };
+      next.send({ type: "exposures", plugin: "compose", exposures: [exposure] });
+      await next.next("exposure-result");
+      expect(await placed()).toMatchObject({ lastDeploy: "vps-1", deployed: true });
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => {
+        deletePluginKv(sql, "deploy-place", "groceries");
+        sql.exec("DELETE FROM meta WHERE key IN ('daemon-boot:vps-1','daemon-installation:vps-1')");
+      });
+      old.socket.close();
+      next?.socket.close();
+    }
+  });
+
+  it.each([true, false])(
+    "ends what a computer opened on another machine, for itself and for its agents, once it is out (cut off: %s)",
+    async (cutOff) => {
+      const daemon = await execDaemon();
+      const key2 = await addSecondMachine();
+      const spy = await cloudflareGives("third.access");
+      const agent = async (name: string, input: unknown) => {
+        const claim = { placeId: "vps-2", plugin: "t3", subject: "helper" };
+        const response = await send("machine2", `/op/${name}`, {
+          method: "POST",
+          headers: { "x-kitshn-attest": (await signAttestation(key2, claim, Date.now())).token },
+          body: JSON.stringify(input),
+        });
+        return (await response.json()) as { data: Grant };
+      };
+      try {
+        // The first call makes the Member of the agent.
+        await agent("ask.cancel", { askId: "none" });
+        await inObject((sql) => {
+          const helper = findLeaf(loadGraph(sql), "place", "vps-2/t3:helper")!;
+          for (const who of ["vps-2", helper])
+            putWire(sql, { ...shareWire("vps-1"), id: `w-${who}`, who, level: "control" });
+        });
+        const { pair, thumbprint } = await sessionKey();
+        const input = { cardId: "vps-1", argv: ["top"], key: thumbprint };
+        const own = (await op("machine2", "exec.run", input)).body.data as Grant;
+        const opened = (await agent("exec.run", input)).data;
+        const unused = (await agent("exec.run", input)).data;
+        const other = (await op("owner", "exec.run", input)).body.data as Grant;
+        for (const [index, grant] of [own, opened, other].entries()) {
+          expect((await redeem(daemon, grant, pair, `n${index}`)).ok).toBe(true);
+          daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+          expect((await jobIn(grant.jobId, "running"))?.state).toBe("running");
+        }
+        const seen = daemon.messages.length;
+        const joined = await op("owner", "machine.join", { placeId: "vps-2", ...(cutOff ? { cutOff } : {}) });
+        if (!cutOff) {
+          // A code alone ends nothing.
+          expect((await redeem(daemon, own, pair, "n0")).ok).toBe(true);
+          const body = {
+            code: (joined.body.data as { token: string }).token,
+            publicKey: (await newMachineKey()).x,
+          };
+          const traded = await worker.fetch(
+            new Request(`https://${HOST}/join/exchange`, { method: "POST", body: JSON.stringify(body) }),
+            v3Env,
+          );
+          expect(traded.status).toBe(200);
+        }
+        const closed = (await daemon.next("sessions-close", seen)) as unknown as { jobIds: string[] };
+        expect(closed.jobIds.toSorted()).toEqual([own.jobId, opened.jobId].toSorted());
+        expect((await redeem(daemon, unused, pair, "late")).ok).toBe(false);
+      } finally {
+        spy.mockRestore();
+        await inObject((sql) => sql.exec("DELETE FROM wires WHERE id LIKE 'w-%vps-2%'"));
+        daemon.socket.close();
+      }
+    },
+  );
+
+  it.each([
+    ["machine", "exec.run"],
+    ["agent", "exec.run"],
+    ["machine", "compose.logs_live"],
+  ])(
+    "gives a request of the old computer (%s, %s) no Pass when another one took its place meanwhile",
+    async (who, name) => {
+      const daemon = await execDaemon([
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+        },
+      ]);
+      await waitDaemonStatus("vps-1");
+      const key2 = await addSecondMachine();
+      const spy = await cloudflareGives("third.access");
+      const { thumbprint } = await sessionKey();
+      const run = async () => {
+        const claim = { placeId: "vps-2", plugin: "t3", subject: "helper" };
+        const attest = { "x-kitshn-attest": (await signAttestation(key2, claim, Date.now())).token };
+        return send("machine2", `/op/${name}`, {
+          method: "POST",
+          headers: who === "agent" ? attest : {},
+          body: JSON.stringify(
+            name === "exec.run"
+              ? { cardId: "vps-1", argv: ["top"], key: thumbprint }
+              : { cardId: "groceries", key: thumbprint },
+          ),
+        });
+      };
+      const counts = () =>
+        inObject((sql) =>
+          sql
+            .exec("SELECT (SELECT count(*) FROM passes) AS passes, (SELECT count(*) FROM jobs) AS jobs")
+            .one(),
+        );
+      const traded = Promise.withResolvers<void>();
+      let hold: { mockRestore: () => void } | null = null;
+      try {
+        await run();
+        await inObject((sql) => {
+          const member = findLeaf(loadGraph(sql), "place", who === "agent" ? "vps-2/t3:helper" : "vps-2")!;
+          for (const cardId of ["vps-1", "groceries"])
+            putWire(sql, { ...shareWire(cardId), id: `w-old-${cardId}`, who: member, level: "control" });
+        });
+        expect((await run()).status).toBe(200);
+        const joined = await op("owner", "machine.join", { placeId: "vps-2" });
+        const before = await counts();
+        let signedIn = false;
+        // The request signed in, and waits before the rule.
+        hold = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+          const object = instance as unknown as { askKey: () => Promise<unknown> };
+          const askKey = object.askKey.bind(instance);
+          return vi.spyOn(object, "askKey").mockImplementationOnce(async () => {
+            signedIn = true;
+            await traded.promise;
+            return askKey();
+          });
+        });
+        const late = run();
+        await until(() => signedIn, "the request");
+        const body = {
+          code: (joined.body.data as { token: string }).token,
+          publicKey: (await newMachineKey()).x,
+        };
+        const trade = await worker.fetch(
+          new Request(`https://${HOST}/join/exchange`, { method: "POST", body: JSON.stringify(body) }),
+          v3Env,
+        );
+        expect(trade.status).toBe(200);
+        traded.resolve();
+        const answer = await late;
+        expect(answer.status).toBe(403);
+        expect(await answer.text()).toContain("Another computer took the place of this machine");
+        expect(await counts()).toEqual(before);
+      } finally {
+        traded.resolve();
+        hold?.mockRestore();
+        spy.mockRestore();
+        await inObject((sql) => sql.exec("DELETE FROM wires WHERE id LIKE 'w-old-%'"));
+        daemon.socket.close();
+      }
+    },
+  );
+
+  it("closes the Sessions of a lost computer while Cloudflare still makes the next token", async () => {
+    const daemon = await execDaemon();
+    await addSecondMachine();
+    const made = Promise.withResolvers<void>();
+    let asked = false;
+    const spy = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) =>
+      vi.spyOn(instance as unknown as { accountApi: () => unknown }, "accountApi").mockReturnValue({
+        accountId: "acct",
+        call: async (method: string, path: string) => {
+          if (method !== "POST" || !path.endsWith("/access/service_tokens")) return {};
+          asked = true;
+          await made.promise;
+          return { id: "st-3", client_id: "third.access", client_secret: "test" };
+        },
+      }),
+    );
+    try {
+      await inObject((sql) =>
+        putWire(sql, { ...shareWire("vps-1"), id: "w-lost", who: "vps-2", level: "control" }),
+      );
+      const { pair, thumbprint } = await sessionKey();
+      const input = { cardId: "vps-1", argv: ["top"], key: thumbprint };
+      const grant = (await op("machine2", "exec.run", input)).body.data as Grant;
+      expect((await redeem(daemon, grant, pair, "n")).ok).toBe(true);
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+      expect((await jobIn(grant.jobId, "running"))?.state).toBe("running");
+      const seen = daemon.messages.length;
+      let answered = false;
+      const cut = op("owner", "machine.join", { placeId: "vps-2", cutOff: true }).finally(
+        () => (answered = true),
+      );
+      await until(() => asked, "the call to Cloudflare");
+      expect((await daemon.next("sessions-close", seen)) as unknown).toMatchObject({ jobIds: [grant.jobId] });
+      expect(answered).toBe(false);
+      made.resolve();
+      expect((await cut).status).toBe(200);
+    } finally {
+      made.resolve();
+      spy.mockRestore();
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-lost'"));
+      daemon.socket.close();
+    }
+  });
+
+  it("hears nothing about the computer from a daemon that names no installation", async () => {
+    const daemon = await execDaemon();
+    const status = { type: "status", version: "3.0.0", os: "linux", plugins: [] };
+    try {
+      daemon.send({ ...status, bootId: "boot-1", installation: "same-folder" });
+      await received(daemon.socket);
+      await inObject((sql) => {
+        deletePluginKv(sql, "missing-app", "groceries");
+        putPluginKv(sql, "deploy-place", "groceries", new TextEncoder().encode("vps-1").buffer);
+      });
+      const placed = async () => (await state("owner")).placements["groceries"];
+      for (const next of [{ bootId: "older-daemon" }, { bootId: "boot-3", installation: "same-folder" }]) {
+        daemon.send({ ...status, ...next });
+        await received(daemon.socket);
+        expect(await placed()).toMatchObject({ lastDeploy: "vps-1", deployed: true });
+      }
+      daemon.send({ ...status, bootId: "boot-4", installation: "other-folder" });
+      await received(daemon.socket);
+      expect(await placed()).toMatchObject({ deployed: false, missing: true });
+    } finally {
+      await inObject((sql) => {
+        for (const kind of ["deploy-place", "missing-app"]) deletePluginKv(sql, kind, "groceries");
+        sql.exec("DELETE FROM meta WHERE key IN ('daemon-boot:vps-1','daemon-installation:vps-1')");
+      });
+      daemon.socket.close();
+    }
+  });
+
+  it("cuts a lost computer off before another one joins", async () => {
+    const old = await execDaemon();
+    const spy = await cloudflareGives(MACHINE2_CLIENT_ID);
+    try {
+      const closed = closeOf(old.socket);
+      expect((await op("owner", "machine.join", { placeId: "vps-1", cutOff: true })).status).toBe(200);
+      expect(await closed).toBe(4005);
+      expect(await isConnected()).toBe(false);
+      expect((await send("machine", "/connect", { headers: { upgrade: "websocket" } })).status).toBe(403);
+    } finally {
+      spy.mockRestore();
+      old.socket.close();
     }
   });
 

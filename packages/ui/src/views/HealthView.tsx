@@ -7,8 +7,7 @@ import { plural } from "../lib/format.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import type { PluginOpResult } from "../lib/op.ts";
 import { messageOf, when } from "../panels/load.tsx";
-import { RekeyCommand } from "../panels/MachineDetail.tsx";
-import type { PanelsSource, RekeyCode } from "../panels/source.ts";
+import type { PanelsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -42,6 +41,8 @@ interface HealthViewProps {
   readonly onOpenActivity: (cardId: CardId) => void;
   readonly onOpenSettings: () => void;
   readonly onResume: () => void;
+  /** Offers Connect again on a machine when it answers. */
+  readonly onConnectAgain: (placeId: CardId) => (() => void) | undefined;
   /** Back to the map, at the Room. */
   readonly onOpenRoom: (roomId: RoomId) => void;
   readonly nav: EntityNav;
@@ -52,7 +53,6 @@ const LATER_ROWS = 5;
 
 /** The dialog that a button of the list opened. */
 type Opened =
-  | { readonly kind: "reset-key"; readonly card: Card }
   | { readonly kind: "take-over"; readonly takeover: Takeover }
   | { readonly kind: "sign-in"; readonly card: Card; readonly slot: AccountSlot };
 
@@ -144,9 +144,6 @@ export function HealthView(props: HealthViewProps) {
         {showIgnored && hidden > 0 && <Ignored {...list} />}
         {health.usage !== null && <UsageSection usage={health.usage} graph={graph} nav={nav} />}
       </div>
-      {opened?.kind === "reset-key" && (
-        <ResetKey card={opened.card} graph={graph} panels={panels} onClose={close} />
-      )}
       {opened?.kind === "take-over" && (
         <TakeOver takeover={opened.takeover} graph={graph} panels={panels} onClose={close} />
       )}
@@ -200,6 +197,8 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
     card !== undefined &&
     cardOpGate(graph, viewer, card, "control", op, now, strict).kind !== "deny";
   const mine = may || (who === null ? admin : who.viewerCan);
+  const connectAgain =
+    issue.kind === "machine_offline" && card !== undefined ? props.onConnectAgain(card.id) : undefined;
   const ignore = (cardId: CardId | null) => void muting(props, [[issue.kind, cardId]], "forever");
   return (
     <Row
@@ -222,11 +221,11 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
     >
       {issue.detail !== null && <p>{issue.detail}</p>}
       {issue.since !== null && <p className="muted">Since {when(issue.since)}</p>}
-      {issue.kind === "machine_offline" && admin && card && (
+      {connectAgain && (
         <div className="row-buttons">
-          <span>Is it on, and still offline?</span>
-          <Button size="sm" onClick={() => props.onOpen({ kind: "reset-key", card })}>
-            Reset key…
+          <span>Set up again, replaced or lost?</span>
+          <Button size="sm" onClick={connectAgain}>
+            Connect again…
           </Button>
         </div>
       )}
@@ -351,72 +350,6 @@ const outcome = (result: PluginOpResult, done: string): ReactNode =>
   ) : (
     (resultNotice(result) ?? done)
   );
-
-/** The review before a machine loses its key, then the one command that gives it a new one. */
-function ResetKey(props: {
-  readonly card: Card;
-  readonly graph: Graph;
-  readonly panels: PanelsSource;
-  readonly onClose: () => void;
-}) {
-  const { card, graph, panels, onClose } = props;
-  const [rekey, setRekey] = useState<RekeyCode | null>(null);
-  const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const name = cardFace(card).title;
-  const hosted = [...graph.cards.values()].filter((each) => each.placeId === card.id);
-  const reset = async () => {
-    setSending(true);
-    setProblem(null);
-    try {
-      setRekey(await panels.resetKey(card.id));
-    } catch (error) {
-      setProblem(messageOf(error));
-    }
-    setSending(false);
-  };
-  if (rekey !== null)
-    return (
-      <Dialog open onClose={onClose} heading={`New key for ${name}`}>
-        <RekeyCommand name={name} rekey={rekey} onDone={onClose} />
-      </Dialog>
-    );
-  return (
-    <Dialog
-      open
-      busy={sending}
-      onClose={onClose}
-      heading={`Reset the key of ${name}?`}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="danger" disabled={sending} onClick={() => void reset()}>
-            Reset key
-          </Button>
-        </>
-      }
-    >
-      <p>
-        <strong>The key that {name} holds now stops working.</strong> It stays offline until you run one
-        command on it.
-      </p>
-      {hosted.length > 0 && (
-        <div className="row-buttons">
-          <span>Down until then:</span>
-          {hosted.map((each) => (
-            <CardChip key={each.id} card={each} />
-          ))}
-        </div>
-      )}
-      <p className="muted">Is it only asleep? Turn it on. It connects by itself.</p>
-      {problem !== null && (
-        <p className="panel-note" role="alert">
-          Could not reset the key: {problem}
-        </p>
-      )}
-    </Dialog>
-  );
-}
 
 /** The review before a Worker outside kitshn loses an address: which one, and what visitors notice. */
 function TakeOver(props: {

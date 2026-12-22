@@ -182,7 +182,12 @@ const outcome = (row: ReleaseRow): SiteRelease => {
   const { placeId, hostnames } = planOf(row);
   return { ...identity(row), state: row.state, placeId, hostnames };
 };
-const gate = { level: "control" as const, gate: "handler" as const, requires: () => [] };
+const gate = {
+  level: "control" as const,
+  gate: "handler" as const,
+  ownScreen: "A release has a screen of its own.",
+  requires: () => [],
+};
 const OP = "release.deploy";
 
 /** The manifest of a page: only files, and its addresses or none to keep them. Anything else is a recipe. */
@@ -1430,6 +1435,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             { key: input.key },
             {
               memberId: caller.memberId,
+              machineClient: caller.machineClient,
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",

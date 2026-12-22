@@ -10,12 +10,14 @@ import {
   type CardLook,
   type WorkloadDriver,
   type After,
+  type AnyShows,
   type AskLine,
   type AskTemplate,
   type CardId,
   type Level,
   type MemberId,
   type OpError,
+  type Shows,
   type Target,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -139,6 +141,8 @@ export interface PluginCaller {
   readonly approvalId?: import("@kitshn/core").AskId;
   readonly commandId?: string;
   readonly memberId: MemberId;
+  /** The client id with which the machine of the caller signed in this request (`Caller.machineClient`). */
+  readonly machineClient?: string;
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
   readonly passkey?: boolean;
@@ -232,6 +236,12 @@ interface OpBase<I extends Schema.Top> {
   readonly ask?: AskTemplate;
   /** What an approval of a call leaves behind (`Aftermath`). `callOp` requires it of every op that the gate can ask for. */
   readonly after?: After<I["Type"]>;
+  /** Where each input stands on the page of the request. `callOp` requires it of every op that the gate can ask for. */
+  readonly shows?: Shows<I["Type"]>;
+  /** The same for an op that passes on more than its `input` reads, as a machine op does: with what the call sent. */
+  readonly passesOn?: { readonly shows: AnyShows; readonly input: unknown };
+  /** Why a `gate: "handler"` op needs no `shows`: which screen its handler makes. */
+  readonly ownScreen?: string;
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
   headline?(input: I["Type"]): string;
   /**
@@ -287,12 +297,18 @@ export const onCard = (level: Level) => ({
 });
 
 /**
- * An op says what an approval of it leaves behind. Only an op that never raises an Ask by itself leaves it out: a
- * `caller` read, and one whose handler says it at its own gate (`gateDeployEnsure`).
+ * An op says what an approval of it leaves behind (`after`) and where each input stands on the page of the request
+ * (`shows`). Only an op that never raises an Ask by itself leaves both out: a `caller` read, and one whose handler asks
+ * at its own gate, which then says why its request has a screen of its own (`ownScreen`).
  */
 export const callOp = <I extends Schema.Top, O extends Schema.Top>(
-  op: Omit<CallOp<I, O>, "mode" | "after"> &
-    ({ readonly after: After<I["Type"]> } | { readonly read: "caller" } | { readonly gate: "handler" }),
+  op: Omit<CallOp<I, O>, "mode" | "after" | "shows" | "passesOn" | "ownScreen"> &
+    (
+      | { readonly after: After<I["Type"]>; readonly shows: Shows<I["Type"]> }
+      | { readonly after: After<I["Type"]>; readonly passesOn: NonNullable<CallOp<I, O>["passesOn"]> }
+      | { readonly read: "caller" }
+      | { readonly gate: "handler"; readonly ownScreen: string }
+    ),
 ) => ({ mode: "call", ...op }) as CallOp<I, O>;
 
 // ── Exposures ─────────────────────────────────────────────────────────────

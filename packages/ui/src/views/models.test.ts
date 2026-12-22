@@ -172,6 +172,14 @@ describe("sentenceOf", () => {
     [change({ undoneBy: "c2" }), "you moved riffle to Games [Undone]"],
     [change({ op: "card.set_data", summary: "card.set_data riffle env,icon" }), "you edited riffle"],
     [
+      change({ op: "machine.connect_again", summary: "machine.connect_again My Mac mac" }),
+      "you connected My Mac again",
+    ],
+    [
+      change({ op: "machine.cut_off", summary: "machine.cut_off My Mac mac" }),
+      "you cut off the computer of My Mac",
+    ],
+    [
       change({ op: "machine.rekey", summary: "machine.rekey My Mac ab:cd" }),
       "you connected My Mac again with a new key",
     ],

@@ -1176,17 +1176,6 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
   },
   {
-    name: "rekey",
-    scope: "daemon",
-    group: "Daemon & setup",
-    summary: "make a new machine key with the key code of its panel",
-    server: false,
-    arity: 1,
-    usage: ["rekey <code>"],
-    flags: [],
-    examples: ["kitshn rekey <code>"],
-  },
-  {
     name: "service",
     scope: "daemon",
     group: "Daemon & setup",

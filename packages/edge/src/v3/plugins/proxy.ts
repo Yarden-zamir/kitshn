@@ -25,7 +25,17 @@ import {
   headerValueProblem,
   BY_CALL,
   READS,
+  TARGET,
+  deciding,
+  decides,
+  details,
+  inside,
+  leftOut,
   lost,
+  parts,
+  said,
+  spanText,
+  type Shows,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { hookUrlProblem } from "../kernel/hooks.ts";
@@ -314,6 +324,18 @@ const ConfigureInput = Schema.Struct({
 });
 type ConfigureInput = typeof ConfigureInput.Type;
 
+const ruleText = ({ methods, path }: ProxyRouteRule) => said`${methods} ${path}`;
+const proxyShows: Shows<ProxyConfig> = {
+  baseUrl: decides("Calls"),
+  rules: decides("Allows", (rules: ProxyConfig["rules"]) => (rules ?? []).map(ruleText)),
+  methods: decides("Allows", (methods: ProxyConfig["methods"], { rules }: ProxyConfig) =>
+    rules !== undefined ? null : methods === undefined ? said`every call` : said`${methods} on every path`,
+  ),
+  auth: leftOut("The line of each key says it."),
+  headers: details.names("Fixed headers"),
+  exposeHeaders: details("Headers that the caller gets back"),
+};
+
 /** `control` on the proxy card, and the read of every auth key on the vault, which the proxy borrows. */
 function configureNeeds(input: ConfigureInput): Need[] {
   const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
@@ -334,6 +356,7 @@ const IssueInput = Schema.Struct({
   /** Narrower routes for this token: a call must match one of them and the proxy's own routes too. */
   rules: Schema.optionalKey(ProxyRouteRules),
 });
+type IssueInput = typeof IssueInput.Type;
 
 const off = () =>
   new PluginError("refused", "This kitshn has no KITSHN_STORES_KEY, so it issues no proxy token.");
@@ -377,6 +400,18 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         requires: configureNeeds,
         requirementOps: ["secrets.read"],
         ask: { text: "configure the proxy {card}" },
+        shows: {
+          cardId: TARGET,
+          proxy: parts((proxy: ProxyConfig, input: ConfigureInput, names) => [
+            ...inside(null, proxyShows, proxy, names),
+            ...proxyAuthsOf(proxy).map(({ key, header, prefix }) =>
+              deciding(
+                said`Each call sends the key ${key} of ${names.card(input.vaultId ?? input.cardId)} in the header ${header}${prefix === undefined ? said`` : said` after ${prefix}`}`,
+              ),
+            ),
+          ]),
+          vaultId: leftOut("The line of each key names the card that holds it."),
+        },
         after: BY_CALL,
         async run(context, input) {
           // The proxy sends the key as `grantedBy` on every call, so it must name one signed-in Member, and a pull
@@ -423,6 +458,18 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         ],
         requirementOps: [PROXY_CALL_OP],
         ask: { text: "issue the proxy token {name} for {card}" },
+        shows: {
+          cardId: TARGET,
+          name: decides("Token"),
+          rules: decides.line((rules: IssueInput["rules"]) =>
+            rules === undefined
+              ? said`Whoever holds the token can make every call that the proxy allows.`
+              : rules.map((rule) => said`Whoever holds the token can call: ${ruleText(rule)}`),
+          ),
+          expiresInDays: decides("The token works for", (days: number | undefined) =>
+            spanText((days ?? PROXY_TOKEN_DEFAULT_DAYS) * DAY_MS),
+          ),
+        },
         after: ({ expiresInDays = PROXY_TOKEN_DEFAULT_DAYS }) => ({
           undo: "call",
           access: { ms: expiresInDays * DAY_MS },
@@ -461,6 +508,10 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
         lowersAccess: true,
         ask: { text: "revoke a proxy token of {card}" },
+        shows: {
+          cardId: TARGET,
+          memberId: decides("Token", (id: string, _input: unknown, names) => names.member(id)),
+        },
         after: lost("The token stops for good."),
         async run(context, input) {
           if (config.revokeToken === undefined) throw off();
@@ -481,6 +532,7 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         level: "control",
         requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
         read: "rule",
+        shows: { cardId: TARGET },
         after: READS,
         async run(context, input) {
           if (config.cards.get(input.cardId) === null)

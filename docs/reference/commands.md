@@ -54,7 +54,6 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`status`](#status-daemon) | daemon | Reads local machine and daemon status. | Check registration, key and connection status. | A connection alone cannot prove the remote Session route works. |
 | [`mesh`](#mesh-daemon) | daemon | Lists local mesh addresses. | Check the expected card and loopback address. | A listed URL cannot prove application health. |
 | [`join`](#join-daemon) | daemon | Registers this machine and saves its identity locally. | Check local status and the registered machine in the intended Room. | Registration alone installs no services. |
-| [`rekey`](#rekey-daemon) | daemon | Creates a replacement machine key. | Check key and connection status after the daemon reconnects. | An Online indicator alone cannot prove the new key. |
 | [`service`](#service-daemon) | daemon | Installs, removes or restarts services, or reads their logs. | Check the OS service manager, local status and relevant logs. | Uninstall keeps configuration and data. |
 | [`skill`](#skill-npm-and-daemon) | npm and daemon | Reads the installation guide or one task guide. | Check stderr for a fallback to an offline copy. | Showing the guide installs no files. |
 | [`skill`](#skill-daemon) | daemon | Installs or checks the agent guide. | Check the reported global and repository copies against the installation. | Installing the guide does not update the binary. |
@@ -896,20 +895,6 @@ kitshn join <code> --server <address>
 
 ~~~text
 kitshn join <code> --server https://kitshn.example.com
-~~~
-
-### `rekey` (daemon)
-
-~~~text
-kitshn rekey <code>
-~~~
-
-**Flags**  `-h, --help`
-
-**Examples**
-
-~~~text
-kitshn rekey <code>
 ~~~
 
 ### `service` (daemon)

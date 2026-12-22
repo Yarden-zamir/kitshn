@@ -186,6 +186,8 @@ export interface Placement {
   readonly lastDeploy: string | null;
   readonly tunnelReported?: boolean;
   readonly unconfirmed?: boolean;
+  /** Another computer took over the machine, and this app is not on it yet. */
+  readonly missing?: boolean;
   readonly busy: boolean;
   readonly deployed: boolean;
 }

@@ -26,7 +26,7 @@ import type { TagTone } from "../primitives/Tag.tsx";
 import { configDriftOf, deployStateOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
 import { healthOf } from "../rooms/health.ts";
-import { placementWarning, type PlacementRecords } from "../rooms/placement.ts";
+import { NOT_HERE, howToReturn, placementWarning, type PlacementRecords } from "../rooms/placement.ts";
 import { APP_DOWN, APP_TEXT } from "./health.ts";
 
 const APP_DRIVERS: ReadonlySet<WorkloadDriver | null> = new Set(["compose", "cf-worker", "service"]);
@@ -112,6 +112,7 @@ function offOf(
     return { tone: "info", label: "Deploying", text: "Until it ends, people reach the version before." };
   if (waiting !== null)
     return { tone: "warning", label: "Waits for approval", text: "A new version waits for an answer." };
+  if (placement === NOT_HERE) return { tone: "warning", label: placement, text: howToReturn(card) };
   if (site === null && job !== undefined && FAILED_JOB_STATES.has(job.state))
     return job.state === "lost"
       ? {

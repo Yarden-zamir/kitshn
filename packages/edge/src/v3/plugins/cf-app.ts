@@ -11,6 +11,17 @@ import {
   BY_CALL,
   READS,
   lost,
+  type Shows,
+  TARGET,
+  addresses,
+  decides,
+  details,
+  inside,
+  leftOut,
+  parts,
+  said,
+  secret,
+  timeText,
 } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
 import { MAX_MODULE_CHARS } from "@kitshn/core/client";
@@ -83,7 +94,11 @@ const CfAppBody = Schema.Struct({
 /** The Cloudflare API. Each call is one subrequest. Tests pass a fake. */
 export interface CloudflareApi {
   /** A JSON call; a path starts after `/client/v4`. Throws a `CloudflareError`. */
-  readonly call: <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
+  readonly call: <T>(
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown,
+  ) => Promise<T>;
   /** A multipart upload, such as a Worker script. */
   readonly upload: (path: string, form: FormData) => Promise<void | string>;
   /**
@@ -226,6 +241,44 @@ const DeployInput = Schema.Struct({
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
 });
 
+const assetShows: Shows<typeof AssetsInput.Type> = {
+  jwt: secret("Token of the uploaded files"),
+  runWorkerFirst: details(
+    "The code answers before the files",
+    (first: (typeof AssetsInput.Type)["runWorkerFirst"]) =>
+      first === undefined
+        ? null
+        : typeof first === "boolean"
+          ? first
+            ? said`on every path`
+            : said`on no path`
+          : said`on ${first}`,
+  ),
+  headers: details.content("File of headers"),
+  redirects: details.content("File of redirects"),
+};
+const cfDeployShows: Shows<typeof DeployInput.Type> = {
+  cardId: TARGET,
+  module: decides.content("Code"),
+  hostnames: addresses,
+  crons: decides("Starts by itself (UTC)", (crons: readonly string[] | undefined) =>
+    (crons ?? []).map((cron) => said`${cron}`),
+  ),
+  vars: decides.names("Variables"),
+  secrets: decides.names("Secrets"),
+  assets: parts((assets: typeof AssetsInput.Type | undefined, _input: unknown, names) =>
+    assets === undefined ? [] : inside(said`Files`, assetShows, assets, names),
+  ),
+  kv: details("KV stores"),
+  durableObjects: details("Durable Objects", (objects: Readonly<Record<string, string>> | undefined) =>
+    Object.keys(objects ?? {})
+      .sort()
+      .map((name) => said`${name} of the class ${objects![name]!}`),
+  ),
+  compatibilityDate: details("Compatibility date"),
+  compatibilityFlags: details("Compatibility flags"),
+};
+
 /** Default Cloudflare Worker script name for a card id (63 chars max). */
 export function defaultScriptName(cardId: CardId): string {
   const name = `kitshn-${cardId.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`.slice(0, 63).replace(/-+$/, "");
@@ -332,6 +385,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         output: Schema.Struct({ created: Schema.Array(Schema.String) }),
         ...onCard("control"),
+        shows: { cardId: TARGET, kv: decides("Makes the KV stores") },
         after: BY_CALL,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
@@ -363,6 +417,14 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           uploadUrl: Schema.String,
         }),
         ...onCard("control"),
+        shows: {
+          cardId: TARGET,
+          manifest: decides(
+            "Files to upload",
+            (manifest: unknown) =>
+              said`${typeof manifest === "object" && manifest !== null ? Object.keys(manifest).length : 0}`,
+          ),
+        },
         after: BY_CALL,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
@@ -398,6 +460,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ jwt: Schema.NullOr(Schema.String) }),
         ...onCard("control"),
         body: "bytes",
+        shows: {
+          cardId: TARGET,
+          jwt: secret("Token of the upload"),
+          contentType: leftOut("It only says how the files are packed."),
+        },
         after: BY_CALL,
         async run(context, input) {
           scriptOf(input.cardId);
@@ -428,6 +495,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ script: Script, observedVersion: Schema.optionalKey(Schema.String) }),
         ...onCard("control"),
         job: "deploy",
+        shows: cfDeployShows,
         after: BY_CALL,
         async run(context, input) {
           const current = scriptOf(input.cardId);
@@ -539,6 +607,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("control"),
         job: "teardown",
         lowersAccess: true,
+        shows: { cardId: TARGET },
         after: lost("The Worker script and its KV namespaces go for good."),
         async run(_context, input) {
           await retireWorker(
@@ -562,6 +631,12 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         output: LogAnswerSchema,
         ...onCard("use"),
+        shows: {
+          cardId: TARGET,
+          text: details("Only lines with"),
+          from: details("From", (at: number) => timeText(at)),
+          to: details("To", (at: number) => timeText(at)),
+        },
         after: READS,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
@@ -579,6 +654,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("use"),
         // The CLI sends a Session key to every live-logs op (`compose.logs_live` answers a Pass); this one ignores it.
         unbound: ["key"],
+        shows: { cardId: TARGET },
         after: READS,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);

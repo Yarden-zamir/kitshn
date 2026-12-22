@@ -31,6 +31,8 @@ import { dev, made, op, person, v3Env, wire } from "./worker.ts";
 
 /** `site.upload_add` and `site.upload_read` through the production Worker, its kernel, the object of a Site and R2. */
 
+type AskView = { text: string; decision: { lines: { kind: string; text: string }[] } };
+
 beforeEach(() => stubAccessCerts());
 afterEach(() => vi.restoreAllMocks());
 
@@ -108,14 +110,17 @@ describe("site.upload_add", () => {
     const input = file(cardId, "good", { filename: name });
     const asked = await add(input, "good", email);
     expect(asked.askId).toEqual(expect.any(String));
-    const view = (await (await dev(`/api/asks/${asked.askId}`)).json()) as { text: string };
-    expect(view.text).toContain(`store the file ${JSON.stringify(name)} (4 bytes) in `);
-    expect(view.text).toContain(cardId);
-    expect(view.text).toMatch(/ as a file of ana$/);
+    const shown = async ({ askId }: Answer) => {
+      const view = (await (await dev(`/api/asks/${askId}`)).json()) as AskView;
+      expect(view.text).toContain(cardId);
+      return view.decision.lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
+    };
+    const what = [`Name of the file: ${JSON.stringify(name)}`, "Size: 4 B"];
+    expect(await shown(asked)).toEqual([...what, "Author: ana"]);
     const { createdBy: _, ...own } = input;
-    const unnamed = await add(own as File, "good", email);
-    const other = (await (await dev(`/api/asks/${unnamed.askId}`)).json()) as { text: string };
-    expect(other.text).not.toContain("as a file of");
+    expect(await shown(await add(own as File, "good", email))).toEqual(what);
+    const nobody = await add({ ...input, createdBy: null }, "good", email);
+    expect(await shown(nobody)).toEqual([...what, "Author: nobody"]);
 
     const approve = (askId: string, duration: string) =>
       op("ask.answer", { askId, answer: "approve", duration, targetScope: "card", opScope: "op" });

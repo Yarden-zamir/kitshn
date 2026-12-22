@@ -15,6 +15,7 @@ import {
   STATS_MIN_POINTS,
   STATS_WINDOW_NAMES,
 } from "./health.ts";
+import { TARGET, decides, details, type Shows } from "./ask-inputs.ts";
 import { ACCOUNT_SLOT_ID } from "./card.ts";
 import { JOB_STATES } from "./jobs.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
@@ -127,6 +128,12 @@ const StatsInput = Schema.Struct({
   maxPoints: defaultTo(MaxPoints, STATS_DEFAULT_POINTS),
 });
 
+const STATS_SHOWS = {
+  cardId: TARGET,
+  window: decides("Of the last"),
+  maxPoints: details("Points at most"),
+} satisfies Shows<typeof StatsInput.Type>;
+
 /** A stats op: `view` on a card of the `target` kind. Every stats op reads only. */
 export interface StatsOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
@@ -135,6 +142,8 @@ export interface StatsOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly target: "place" | "compose";
   readonly description: string;
   readonly read: true;
+  /** Where each input stands on the page of the request. */
+  readonly shows: Shows<I["Type"]>;
 }
 
 const defineStatsOp = <I extends Schema.Top, O extends Schema.Top>(def: StatsOpDef<I, O>) => def;
@@ -154,6 +163,7 @@ export const statsOps = {
     description:
       "Read the CPU and memory of a Compose app over 1h, 6h or 24h (default 6h), its containers, its health, its preview cap and its deploys in the window.",
     read: true,
+    shows: STATS_SHOWS,
   }),
   "place.stats": defineStatsOp({
     input: StatsInput,
@@ -168,6 +178,7 @@ export const statsOps = {
     description:
       "Read the CPU, memory and disk of a machine over 1h, 6h or 24h (default 6h), and the deploys on it in the window.",
     read: true,
+    shows: STATS_SHOWS,
   }),
 };
 

@@ -94,10 +94,23 @@ Route results stay in the current tab or CLI process. After 60 seconds, a reconn
 ## If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.
-- **You reset the machine key.** The map can show **Legacy agent** while `kitshn status` says `not connected`. Until the daemon proves its new key, it sends no status updates and receives no Jobs. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
-- **Registered but offline.** Check `kitshn status` and `kitshn service logs` locally. If registration succeeded but service installation failed, run `kitshn service install` as the original user. Reuse the saved registration. A new join creates another machine.
+- **A computer that worked says `not connected`.** Check its network first. Another computer may have taken its card, somebody may have cut it off, or an older version of kitshn reset its key. `kitshn service logs` shows what kitshn answers. Use [Connect again](#connect-a-machine-again) on its card.
+- **Registered but offline.** Check `kitshn status` and `kitshn service logs` locally. If registration succeeded but service installation failed, run `kitshn service install` as the original user. Reuse the saved registration. **Add machine** creates another machine. **Connect again…** keeps the card.
 - **Agent connected but commands fail.** Check the caller’s Wire, the Session details in `kitshn status` and the output of `kitshn service logs`. On Linux and macOS, also check `kitshn service logs --tunnel`. Windows keeps no tunnel log. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
-- **The code expired or the reply was lost.** Check the map and local status before you request a new code. A machine card can exist even if the installer never received its credentials. Resolve any incomplete registration before you retry.
+- **The code expired or the reply was lost.** Check the map and local status before you request a new code. If the machine has a card, open it and use [Connect again](#connect-a-machine-again). A card can exist even if the installer never received its credentials.
+
+## Connect a machine again
+
+Use this after you set up the computer again, bought a new one or moved kitshn to another OS account. The machine keeps its card with its name, Room, apps, Wires, Actions, schedules and History. The old computer loses its access. You need `control` of the machine card.
+
+1. Open the machine on the map and select **Connect again…**.
+2. Is the old computer lost or stolen? Turn on **Lost or stolen? Cut the old computer off now**. kitshn then refuses it at once. Its public addresses close as soon as Cloudflare confirms, normally within seconds. This also works during a Pause. Without this switch, the old computer stays connected until you run the command.
+3. Select **Make join command**, copy it and run it on the computer, as for a new machine. The code works once for one hour. A newer code ends an older one. During a Pause, resume kitshn before you run the command.
+4. Look at the list under the command.
+   - **The same computer.** Its apps keep running. Their public addresses can fail for a short time while the new tunnel connects.
+   - **Another computer, or a deleted data folder.** Each app shows **Not on this computer yet**. Deploy it again. For a shared port, start the app and connect the port again. Data of an app does not move. Restore it from your own copy.
+
+An old computer that you keep still has the kitshn services, but kitshn refuses them. Run `kitshn service uninstall` there. Sessions that the old computer or its agents opened on other machines end too. Connect again cannot be undone.
 
 ## Retire a machine
 

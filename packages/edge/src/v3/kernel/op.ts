@@ -20,6 +20,8 @@ import {
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   everyoneViews,
+  isInputLine,
+  type AnyShows,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -194,6 +196,7 @@ import {
   undoMoves,
   type RowPatch,
 } from "./changes.ts";
+import { inputsOf, type Inputs } from "./ask-names.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -261,7 +264,7 @@ import {
   type FirstDeploy,
   type RepoApp,
 } from "./first-deploy.ts";
-import { newJoinCode, storeJoin } from "./join.ts";
+import { connectAgainLines, cutOffComputer, newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
@@ -286,6 +289,11 @@ export interface Caller {
    * it commits, because an owner can give the Member to another login meanwhile. Missing for kitshn's own calls.
    */
   readonly current?: () => boolean;
+  /**
+   * The client id with which a machine, or an agent that it attests, signed in this request. A Pass of the request
+   * names it (`storePass`). Missing for every other login and for kitshn's own calls.
+   */
+  readonly machineClient?: string;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -608,6 +616,8 @@ const allowedWhilePaused = (call: AnyCall) =>
   call.op === "wire.delete" ||
   call.op === "member.delete" ||
   call.op === "ask.cancel" ||
+  // The code of a cut off waits for Resume (join.ts).
+  (call.op === "machine.join" && call.input.cutOff === true) ||
   (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
@@ -786,6 +796,15 @@ async function run(
     );
   if (call.op === "machine.join" && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
+  if (
+    call.op === "machine.join" &&
+    (call.input.placeId === undefined
+      ? call.input.cutOff !== undefined
+      : call.input.name !== undefined || call.input.roomId !== undefined)
+  )
+    throw invalid(
+      "Send placeId with cutOff only: a machine that connects again keeps its name and its Room.",
+    );
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
   if (
@@ -1048,6 +1067,12 @@ async function run(
       }
     }
   }
+  const { shows, ask }: { readonly shows?: AnyShows | undefined; readonly ask?: AskTemplate | undefined } =
+    kernelOps[call.op];
+  // `bindDrop` lets a page name nothing but its Room, address and files, and its request says these in its own lines.
+  const inputs: Inputs = draft?.siteDrop
+    ? () => []
+    : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input);
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -1061,6 +1086,7 @@ async function run(
             hash,
             requirements,
             after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+            inputs,
             ...(call.op === "routes.configure" && route
               ? {
                   onAsk: route.remember,
@@ -1126,6 +1152,14 @@ async function run(
                 }
               : {}),
             ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
+            ...(call.op === "machine.join" && call.input.placeId !== undefined
+              ? {
+                  // One approval lets one computer in, never later ones.
+                  oneUse: true,
+                  lines: connectAgainLines(call.input.cutOff === true),
+                  beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
+                }
+              : {}),
           },
           paused,
           now,
@@ -1181,6 +1215,7 @@ async function run(
           hash,
           requirements,
           after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+          inputs,
           recheckOnly: true,
         },
         false,
@@ -1223,12 +1258,16 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
-      plugins.command?.confirm(result, used?.id);
+      const result = joinMachine(sql, graph, caller, call.input, joinCode, used !== null, now);
+      plugins.command?.confirm(result.data, used?.id);
       return result;
     });
-    // A join code changes no row of the map until a machine trades it.
-    return { result: { ok: true, data: joined }, events: [] } satisfies OpOutcome;
+    // A join code changes no row of the map until a machine trades it, unless the present computer is cut off now.
+    const { data, changeId } = joined;
+    return {
+      result: { ok: true, data },
+      events: changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }],
+    } satisfies OpOutcome;
   }
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
@@ -1491,6 +1530,8 @@ export function gate(
     verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
+    /** What the call sends, in the words of its contract. The op may not leave it out. */
+    inputs: Inputs;
     oneTimeReview?: () => readonly AskLine[];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
@@ -1642,7 +1683,8 @@ export function gate(
     reusable(graph, approval, call.requirements, now, {
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
-    })
+    }) &&
+    saysTheSame(approval, call.inputs)
   ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
@@ -1882,6 +1924,11 @@ async function runPlugin(
     }
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
+  // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
+  const { shows, input = call.input } = call.op.passesOn ?? {
+    shows: (call.op.shows as AnyShows | undefined) ?? {},
+  };
+  const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
     : gate(
@@ -1894,6 +1941,7 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           after,
+          inputs,
           ...(call.op.oneTimeReview
             ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
             : {}),
@@ -1951,7 +1999,15 @@ async function runPlugin(
               storage,
               loadGraph(sql),
               caller,
-              { op: name, text: reviewText, hash, requirements: call.requirements, after, recheckOnly: true },
+              {
+                op: name,
+                text: reviewText,
+                hash,
+                requirements: call.requirements,
+                after,
+                inputs,
+                recheckOnly: true,
+              },
               false,
               at,
             );
@@ -1975,6 +2031,7 @@ async function runPlugin(
     caller: {
       ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
+      ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
       preview: caller.preview,
       passkey: caller.passkey,
       ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
@@ -2106,6 +2163,9 @@ async function withJob(
     endedAt: Date.now(),
     ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
     ...(removedRelease === undefined ? {} : { progress: { ...context, removedRelease } }),
+    ...(call.name === "site.rollback" && isRecord(output) && typeof output["releaseTag"] === "string"
+      ? { progress: { ...context, release: output["releaseTag"] } }
+      : {}),
   };
   save(done);
   await onJobDone?.(done);
@@ -2287,6 +2347,8 @@ export function createAsk(
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
+    /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
+    inputs?: Inputs;
     /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
     lead?: readonly AskLine[];
     headline?: string;
@@ -2361,10 +2423,13 @@ export function createAsk(
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
   const { undo, access } = ask.after;
-  const review = classified(lines, {
+  const headline = ask.headline ?? proposal.headline;
+  const known = new Set(lines.map(({ text }) => text));
+  const inputs = ask.inputs?.(approver, headline !== undefined) ?? [];
+  const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
-    headline: ask.headline ?? proposal.headline,
+    headline,
   });
   const spec: AskSpec = {
     ...base,
@@ -2766,6 +2831,23 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
       })),
     ) === canonicalJson(spec.pending)
   );
+}
+
+/**
+ * An approval covers what its page said. The same call can come to mean something else before it runs, such as a
+ * rollback to the release before this one after another deploy. A request from before this rule said nothing.
+ */
+function saysTheSame(approval: store.Ask, inputs: Inputs): boolean {
+  const { effects = [], kinds = [], headline } = decodeSpec(approval.spec);
+  const said = effects.filter((_, at) => isInputLine(kinds[at]));
+  if (said.length === 0) return true;
+  const now = new Set(
+    inputs(approval.approver as MemberId, headline !== undefined)
+      .filter(({ kind }) => isInputLine(kind))
+      .map(({ text }) => text),
+  );
+  // `createAsk` leaves out an input that another line says already.
+  return said.every((text) => now.has(text)) && [...now].every((text) => effects.includes(text));
 }
 
 /** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */
@@ -3865,27 +3947,66 @@ function changesTopRoom(call: AnyCall): boolean {
   }
 }
 
-/** `machine.join` after the one rule: a code for a machine whose place card lands in `roomId` (default Private). */
+function knownMachine(graph: Graph, placeId: CardId) {
+  if (!placeMachines(graph).has(placeId)) throw new OpFailure("not-found", `No machine ${placeId}.`);
+}
+
+/**
+ * `machine.join` after the one rule: a code for a machine whose place card lands in `roomId` (default Private), or for
+ * the card of the machine `placeId`.
+ */
 function joinMachine(
   sql: SqlStorage,
   graph: Graph,
   caller: Caller,
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
+  approved: boolean,
   now: number,
-): OpOutput<"machine.join"> {
+): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;
   if (roomId !== null) getRoom(graph, roomId);
+  if (input.placeId !== undefined) {
+    const { placeId } = input;
+    knownMachine(graph, placeId);
+    const changeId = input.cutOff ? cutOffComputer(sql, graph, placeId, caller.memberId, now) : null;
+    const clientId = input.cutOff ? null : (placeMachines(graph).get(placeId)?.clientId ?? null);
+    const expiresAt = storeJoin(
+      sql,
+      code,
+      placeId,
+      {
+        name: null,
+        roomId: null,
+        createdBy: caller.memberId,
+        createdPasskey: caller.passkey,
+        approved,
+        again: { clientId },
+      },
+      now,
+    );
+    const { roomId } = getCard(graph, placeId);
+    return { data: { token: code.token, expiresAt, roomId, placeId }, changeId };
+  }
   // Known before the machine trades the code, so the map can follow the new place card as it lands.
   const placeId = crypto.randomUUID() as CardId;
   const expiresAt = storeJoin(
     sql,
     code,
     placeId,
-    { name: input.name ?? null, roomId, createdBy: caller.memberId, createdPasskey: caller.passkey },
+    {
+      name: input.name ?? null,
+      roomId,
+      createdBy: caller.memberId,
+      createdPasskey: caller.passkey,
+      approved,
+    },
     now,
   );
-  return { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID, placeId };
+  return {
+    data: { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID, placeId },
+    changeId: null,
+  };
 }
 
 /** The grants of the creator that reach a new top-level Room. `everyone` has none here, so no Room turns public. */

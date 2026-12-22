@@ -29,6 +29,7 @@ import {
 } from "@kitshn/core";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { RequirementSchema, decodeSpec } from "./asks.ts";
+import { placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { OpFailure, pauseModeOf } from "./op.ts";
@@ -41,6 +42,11 @@ const SessionGate = Schema.Struct({
   caller: Schema.String,
   requirements: Schema.Array(RequirementSchema),
   passkey: Schema.Boolean,
+  /**
+   * The client id that the machine of the caller had: the caller is this machine, or an agent that it attests. So
+   * nothing that a computer opened stays open after another one takes its place, or after it was cut off (`machines/one-computer`).
+   */
+  machineClient: Schema.optionalKey(Schema.NullOr(Schema.String)),
   approval: Schema.optionalKey(
     Schema.Struct({
       by: Schema.String,
@@ -51,6 +57,15 @@ const SessionGate = Schema.Struct({
   ),
 });
 type SessionGate = typeof SessionGate.Type;
+
+/** The client id of the computer that proves this Member now, null: none does. undefined: no machine proves it. */
+function machineClientOf(graph: Graph, memberId: string): string | null | undefined {
+  const member = graph.members.get(memberId as MemberId);
+  if (member?.kind !== "leaf" || member.verifier !== "place") return undefined;
+  // `<placeId>`, or `<placeId>/<plugin>:<subject>` for an attested Member (`attestedExternalId`).
+  const placeId = member.externalId.split("/")[0] as CardId;
+  return placeMachines(graph).get(placeId)?.clientId ?? null;
+}
 
 /** What a Pass keeps beside its spec: its gate, the stores whose values the redeem injects, and the preview flag. */
 const PassContext = Schema.Struct({
@@ -162,13 +177,19 @@ export function storePass(
     readonly placeId: CardId;
     readonly op: string;
     readonly keyThumbprint: string;
+    /** The client id with which the machine of the caller signed in this request, undefined for kitshn's own calls. */
+    readonly machineClient: string | undefined;
     readonly context: PassContext;
     readonly approvalId?: AskId;
   },
   urls: { readonly direct: string; readonly relay: string },
   now: number,
 ): { readonly grant: SessionGrant; readonly ended: readonly store.Job[] } {
-  let context = claims.context;
+  const machineClient = machineClientOf(loadGraph(sql), claims.context.caller);
+  // The request came from the old computer, and another one took its place while the request ran, or it was cut off.
+  if (claims.machineClient !== undefined && claims.machineClient !== machineClient)
+    throw new OpFailure("refused", "Another computer took the place of this machine, so it gets no Session.");
+  let context = { ...claims.context, ...(machineClient === undefined ? {} : { machineClient }) };
   if (claims.approvalId) {
     const ask = store.getAsk(sql, claims.approvalId);
     if (!ask || ask.caller !== context.caller || ask.state !== "approved")
@@ -299,6 +320,7 @@ export async function redeemPass(
       caller: context.caller,
       requirements: context.requirements,
       passkey: context.passkey,
+      ...(context.machineClient === undefined ? {} : { machineClient: context.machineClient }),
       ...(context.approval ? { approval: context.approval } : {}),
     };
     const sessions = sessionsOf(job.progress);
@@ -324,10 +346,12 @@ export async function redeemPass(
 
 /**
  * Whether the rule still lets the caller of a Session through: an Ask approved at the call counts, a refusal not. A
- * caller, card or Room of the gate that is gone counts as a refusal, so this never throws.
+ * caller, card or Room of the gate that is gone counts as a refusal, so this never throws. So does another computer.
  */
 export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolean {
   if (!graph.members.has(gate.caller as MemberId)) return false;
+  if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
+    return false;
   if (gate.requirements.length === 0) return true;
   try {
     const request = {

@@ -1,5 +1,5 @@
 // Machines (admin): the `place` cards with their daemon LED, version and cards, `+ Add machine` (JoinDialog.tsx, which
-// the app owns), and per machine its details (MachineDetail.tsx): labels, plugins, cards, Reset key and Remove.
+// the app owns), and per machine its details (MachineDetail.tsx): labels, plugins, cards, Connect again and Remove.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useConnection, useConnections } from "./Connection.tsx";
 import { useState } from "react";
@@ -21,6 +21,8 @@ export interface MachinesPanelProps {
   readonly nav?: EntityNav;
   /** Offers Remove on each machine when given. */
   readonly onRemove?: RemoveMachine;
+  /** Offers Connect again on a machine when it answers. */
+  readonly onConnectAgain?: (placeId: CardId) => (() => void) | undefined;
   /** How `place.stats` of a machine reads when its details open (`statsRead`). */
   readonly statsRead: (placeId: CardId) => StatsRead;
   readonly onClose: () => void;
@@ -32,6 +34,7 @@ export function MachinesPanel({
   graph,
   nav,
   onRemove,
+  onConnectAgain,
   statsRead,
   onClose,
 }: MachinesPanelProps) {
@@ -70,6 +73,7 @@ export function MachinesPanel({
                     graph={graph}
                     statsRead={statsRead(machine.id)}
                     nav={nav}
+                    onConnectAgain={onConnectAgain?.(machine.id)}
                     onRemove={
                       onRemove &&
                       (async (placeId: CardId) => {
@@ -98,6 +102,7 @@ function MachineItem({
   statsRead,
   nav,
   onRemove,
+  onConnectAgain,
 }: {
   readonly source: PanelsSource;
   readonly machine: Machine;
@@ -106,6 +111,7 @@ function MachineItem({
   readonly statsRead: StatsRead;
   readonly nav: EntityNav | undefined;
   readonly onRemove: RemoveMachine | undefined;
+  readonly onConnectAgain: (() => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const card = graph?.cards.get(machine.id);
@@ -142,6 +148,7 @@ function MachineItem({
           plugins={pluginsOf(plugins, machine.id)}
           graph={graph}
           nav={nav}
+          onConnectAgain={onConnectAgain}
           onRemove={onRemove}
         />
       )}
