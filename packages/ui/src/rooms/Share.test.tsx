@@ -977,3 +977,144 @@ it("lets another view replace a sent change although an op name was typed and no
   await screen.findByText("Check approval");
   expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
 });
+
+const guestAnswer = (invitation: string) => ({
+  ok: true as const,
+  data: {
+    changeId: "1" as ChangeId,
+    wires: [
+      { wireId: "w" as WireId, memberId: M("guest"), address: "dana@example.com", created: true, invitation },
+    ],
+    endsAt: null,
+    timeZone: null,
+    link: "https://app.example.com/",
+  } satisfies OpOutput<"wire.share">,
+});
+const typeAddress = async (text: string) =>
+  userEvent.type(await screen.findByLabelText("Name or email address"), text);
+
+it("invites an address that nobody has as a guest, in the review of the same change", async () => {
+  const { open, click, runCall, read } = fixture();
+  open();
+  await click("Invite someone");
+  await typeAddress(" Dana@Example.com{Enter}");
+  expect(screen.getByRole("button", { name: /New guest/ }).textContent).toBe("dana@example.comNew guest");
+  const reads = read.mock.calls.length;
+  await click("Review access");
+  expect(screen.getByText("Review access", { selector: "h3" })).toBeTruthy();
+  expect(document.querySelector(".share-guest .email-address strong")?.textContent).toBe("example.com");
+  expect(screen.getByText("Nobody from example.com is on this kitshn yet.")).toBeTruthy();
+  expect(runCall).not.toHaveBeenCalled();
+  // Back keeps the draft.
+  await click("Back");
+  await click("Review access");
+  runCall.mockResolvedValueOnce(guestAnswer("app is shared with you: https://app.example.com/"));
+  await click(/^(Share|Request approval)$/);
+  expect(runCall).toHaveBeenCalledExactlyOnceWith(
+    {
+      name: "wire.share",
+      input: {
+        ...target,
+        who: [{ create: { verifier: "person", externalId: "dana@example.com" } }],
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: expect.any(Number),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
+    },
+    { click: true },
+  );
+  expect(await screen.findByText("dana@example.com")).toBeTruthy();
+  await click("Copy invitation");
+  // The text of the Worker holds the link, so nothing adds another one.
+  expect(await navigator.clipboard.readText()).toBe("app is shared with you: https://app.example.com/");
+  expect(read.mock.calls.slice(reads).some(([query]) => "call" in query)).toBe(false);
+});
+
+it("finds a person by address, and offers no second one", async () => {
+  const people = [
+    { ...leaf("dana", "person"), name: "Dana", externalId: "dana@example.com" },
+    ...Array.from({ length: 9 }, (_, i) => leaf("p" + i, "person")),
+  ];
+  const { open, click, read } = fixture();
+  open(buildGraph({ ...input, members: [...input.members, ...people] }));
+  await click("Invite someone");
+  await typeAddress("DANA@example.com");
+  expect(screen.queryByText("New guest")).toBeNull();
+  await click("Dana");
+  await click("Review access");
+  expect(read.mock.calls.at(-1)?.[0]).toMatchObject({ call: { op: "wire.set", input: { who: "dana" } } });
+});
+
+it("keeps a guest that waits for approval, and sends it again only once it is approved", async () => {
+  const { open, click, runCall } = fixture();
+  const first = open();
+  await click("Invite someone");
+  await typeAddress("dana@example.com{Enter}");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+  await click(/^(Share|Request approval)$/);
+  expect((await screen.findByText("Open approval")).getAttribute("href")).toBe("/ask/guest-ask");
+  first.unmount();
+  open();
+  await click("Resume approval");
+  const read = (state: string, kind: string) => ({
+    ok: true as const,
+    data: { state, next: `It is ${state}.`, nextAction: { kind } } as OpOutput<"ask.read">,
+  });
+  runCall
+    .mockResolvedValueOnce(read("pending", "wait"))
+    .mockResolvedValueOnce(read("approved", "retryExact"))
+    .mockResolvedValueOnce(guestAnswer("Hello"));
+  await click("Finish sharing");
+  expect(await screen.findByText("It is pending.")).toBeTruthy();
+  await click("Finish sharing");
+  await screen.findByText(/Map updated/);
+  expect(runCall.mock.calls.map(([call]) => call.name)).toEqual([
+    "wire.share",
+    "ask.read",
+    "ask.read",
+    "wire.share",
+  ]);
+  expect(runCall.mock.calls[3]).toEqual(runCall.mock.calls[0]);
+  expect(screen.queryByText("Resume approval")).toBeNull();
+});
+
+it("does not ask again after a refusal, unless the person sends it", async () => {
+  const { open, click, runCall } = fixture();
+  open();
+  await click("Invite someone");
+  await typeAddress("dana@example.com{Enter}");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId }).mockResolvedValueOnce({
+    ok: true,
+    data: { state: "denied", next: "Denied.", nextAction: { kind: "stop" } } as OpOutput<"ask.read">,
+  });
+  await click(/^(Share|Request approval)$/);
+  await click("Finish sharing");
+  expect(await screen.findByText("Denied.")).toBeTruthy();
+  expect(screen.queryByText("Finish sharing")).toBeNull();
+  expect(sessionStorage.getItem(Object.keys(sessionStorage).find((key) => key.endsWith(".guests"))!)).toBe(
+    "[]",
+  );
+});
+
+it("invites a guest with combined approvals on, but not with requirements in the same change", async () => {
+  const identity = identityFixture();
+  const { open, click, runCall } = fixture();
+  open(graph, identity);
+  await click("Invite someone");
+  await typeAddress("dana@example.com{Enter}");
+  await click("+ Add requirement");
+  await click("Verify caller");
+  expect(screen.getByText(/Invite this person without requirements/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Review access/ })).toHaveProperty("disabled", true);
+  await click(/^Remove/);
+  await click("Review access");
+  runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+  await click(/^(Share|Request approval)$/);
+  expect(runCall.mock.calls[0]?.[0].name).toBe("wire.share");
+  expect(identity.review).not.toHaveBeenCalled();
+});

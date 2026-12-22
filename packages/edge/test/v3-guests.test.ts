@@ -272,6 +272,7 @@ describe("who approves a share", () => {
       oneUse: true,
       share: {
         endsAt,
+        level: "view",
         timeZone: "Asia/Tokyo",
         people: [{ address: "dana@example.com", name: null, state: "new-guest" }],
       },

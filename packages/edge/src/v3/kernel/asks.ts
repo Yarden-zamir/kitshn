@@ -584,6 +584,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
     share: spec.share
       ? {
+          level: spec.share.level,
           endsAt: spec.share.endsAt,
           timeZone: spec.share.timeZone ?? null,
           // Only who sees every Member learns which addresses kitshn knows.

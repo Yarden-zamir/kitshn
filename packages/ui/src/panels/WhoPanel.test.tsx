@@ -531,4 +531,37 @@ describe("WhoPanel", () => {
     fireEvent.keyDown(list, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("marks a guest, keeps them out of groups and approvals, and makes them a full Member", async () => {
+    const demo = demoGraph(NOW);
+    const guest = {
+      kind: "leaf",
+      id: M("visitor"),
+      name: "Visitor",
+      verifier: "person",
+      externalId: "visitor@example.com",
+      guest: true,
+    } as const;
+    const { list, inspector, open, store } = setup({}, { ...demo, members: [...demo.members, guest] });
+    expect(within(list).getByRole("option", { name: /^Visitor/ }).textContent).toContain("Guest");
+    await open("you");
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Grant access" }));
+    expect(within(inspector).queryByRole("button", { name: "Visitor" })).toBeNull();
+    await open("Visitor");
+    expect(within(inspector).queryByRole("region", { name: "Groups" })).toBeNull();
+    await userEvent.click(within(inspector).getByRole("button", { name: "Make a full Member" }));
+    expect(store.runBatch).toHaveBeenCalledExactlyOnceWith([
+      {
+        name: "member.set",
+        input: {
+          memberId: "visitor",
+          name: "Visitor",
+          kind: "leaf",
+          verifier: "person",
+          externalId: "visitor@example.com",
+          guest: false,
+        },
+      },
+    ]);
+  });
 });

@@ -21,7 +21,7 @@ import { localRefusal } from "./apply.ts";
 import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
-import { canAssignMember } from "./model.ts";
+import { canJoin } from "./model.ts";
 import { holds, signInCandidates } from "./who-model.ts";
 
 /** The kinds a Member can take here. Built-in and connection identities are managed separately. */
@@ -98,7 +98,7 @@ export function MemberEditor({
 
   // A `place:*` set sits in no other set.
   const others = [...graph.members.values()]
-    .filter((each) => each.id !== member.id && canAssignMember(each))
+    .filter((each) => each.id !== member.id && canJoin(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   /** A Member that holds the edited set would close a cycle. */
   const cycles = (id: MemberId) => holds(graph, id, member.id);

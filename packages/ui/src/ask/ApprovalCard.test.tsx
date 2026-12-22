@@ -1,5 +1,5 @@
 import { KITSHN_ROOM_ID, line } from "@kitshn/core/client";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
@@ -501,5 +501,74 @@ describe("caller and target links", () => {
     renderCard(makeAsk({ card: null }), { nav });
     expect(routeLinks()).toEqual([]);
     expect(nav.onOpenMember).not.toHaveBeenCalled();
+  });
+});
+
+describe("a share with people", () => {
+  const typed = "dana@examp1e.com";
+  const headline = `${typed} gains full view on Journal until Friday 4 December 2026, 23:59 (Europe/Berlin).`;
+  const share = (people: NonNullable<AskView["share"]>["people"]) =>
+    makeAsk({
+      op: "wire.share",
+      level: "control",
+      oneUse: true,
+      card: { id: "journal" as never, name: "Journal" },
+      share: { level: "view", endsAt: Date.UTC(2026, 11, 4, 22, 59), timeZone: "Europe/Berlin", people },
+      decision: {
+        headline,
+        lines: [
+          line.change(headline),
+          line.change("Check the address: dana@example.com already exists, this is dana@examp1e.com."),
+          line.change("Approval permits this share once."),
+        ],
+        undo: "history",
+        access: { until: Date.UTC(2026, 11, 4, 22, 59) },
+      },
+    });
+  const newGuest = {
+    address: typed,
+    name: null,
+    state: "new-guest",
+    notes: [{ kind: "lookalike", address: "dana@example.com" }],
+  } as const;
+
+  it("shows the whole address with its domain in bold, who typed it, and what may be wrong", async () => {
+    renderCard(share([newGuest]));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Share Journal with a new guest");
+    const who = screen.getByRole("region", { name: "Who gets access" });
+    expect(who.querySelector(".email-address")?.textContent).toBe(typed);
+    expect(who.querySelector(".email-address strong")?.textContent).toBe("examp1e.com");
+    // The call needs control. Nobody may read that as what the guest gets.
+    const pills = document.querySelector(".decision-pills")?.textContent;
+    expect(pills).toContain("Can view");
+    expect(pills).not.toContain("control");
+    expect(who.textContent).toContain("New guest");
+    expect(who.textContent).toContain("Typed by claude-laptop");
+    expect(screen.getByRole("region", { name: "Check the address" }).textContent).toContain(
+      "dana@example.com already exists, this is dana@examp1e.com.",
+    );
+    expect(screen.getByText("Access until Friday 4 December 2026, 23:59 (Europe/Berlin)")).toBeTruthy();
+    // The conditions stay, the warning does not come twice, and this approval has no longer window to pick.
+    const changes = screen.getAllByRole("list", { name: "What changes" })[0]!.textContent;
+    expect(changes).toContain(headline);
+    expect(changes).not.toContain("Check the address");
+    expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
+    await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
+  });
+
+  it("holds Approve until each address was on screen", async () => {
+    screenOf.shows = (target) => !target.textContent!.includes("sam@example.com");
+    renderCard(share([newGuest, { address: "sam@example.com", name: "Sam", state: "member", notes: [] }]));
+    await waitFor(() => expect(screen.getByText(/Read it all to approve/)).toBeTruthy());
+    expect(approveButton()).toHaveProperty("disabled", true);
+    const who = screen.getByRole("region", { name: "Who gets access" });
+    // A name never stands in for the address.
+    expect(within(who).getAllByRole("listitem")[1]!.textContent).toBe("sam@example.comSam");
+  });
+
+  it("says only what the call says to an approver who may not see who is on the map", () => {
+    renderCard(share(null));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(headline);
+    expect(screen.queryByRole("region", { name: "Who gets access" })).toBeNull();
   });
 });
