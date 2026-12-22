@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
+import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import { App } from "./App.tsx";
 
@@ -95,5 +96,62 @@ describe("Arrange Rooms", () => {
     await userEvent.click(screen.getAllByRole("button", { name: "Undo" }).at(-1)!);
     expect(places()).toEqual(before);
     expect(screen.queryByText(/^Arranged/)).toBeNull();
+  });
+});
+
+describe("the first layout", () => {
+  const sized = async (width: number, height: number) => {
+    cleanup();
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+    await start();
+    const flow = places();
+    vi.unstubAllGlobals();
+    return flow;
+  };
+
+  it("uses the size of the screen in a background tab that reports a window of 0 × 0", async () => {
+    vi.spyOn(window.screen, "availWidth", "get").mockReturnValue(1440);
+    vi.spyOn(window.screen, "availHeight", "get").mockReturnValue(900);
+    const seen = await sized(1440, 900);
+    expect(await sized(400, 900)).not.toEqual(seen);
+    expect(await sized(0, 0)).toEqual(seen);
+  });
+});
+
+describe("Overview mode", () => {
+  const zoomedOut = async (overviewBelow?: number) => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    if (overviewBelow !== undefined) localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ overviewBelow }));
+    await start();
+    const map = screen.getByRole("application", { name: "Rooms map" });
+    const zoom = () => Number.parseInt(document.querySelector(".zoom")!.textContent!, 10);
+    for (let i = 0; i < 12 && zoom() < 66; i++)
+      fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const near = map.hasAttribute("data-overview");
+    for (let i = 0; i < 12 && zoom() > 44; i++)
+      fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    return { near, far: map.hasAttribute("data-overview") };
+  };
+
+  it("turns names into lines below 65% by default, and the name stays in the accessibility tree", async () => {
+    expect(await zoomedOut()).toEqual({ near: false, far: true });
+    expect(screen.getByRole("button", { name: /^riffle, / }).textContent).toContain("riffle");
+  });
+
+  it("never does when it is Off, or on a phone", async () => {
+    expect(await zoomedOut(0)).toEqual({ near: false, far: false });
+    cleanup();
+    localStorage.clear();
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query.includes("max-width"),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }) as unknown as MediaQueryList,
+    );
+    expect((await zoomedOut()).far).toBe(false);
   });
 });

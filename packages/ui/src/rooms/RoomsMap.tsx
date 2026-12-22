@@ -89,7 +89,7 @@ import {
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
-import { lodStep, lodText, lodWords, resolveLiveZoom } from "./lod.ts";
+import { lodStep, lodText, lodWords, resolveLiveZoom, resolveOverview } from "./lod.ts";
 import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
   aimFromRect,
@@ -548,8 +548,14 @@ const ghostFit = (span: Span) => Math.min(1, GHOST_MAX_W / spanPx(span.w, CELL_W
 /** The pointer that holds the ghost of a tile of `span`, which is lifted a little above its fitted size. */
 const liftAim = (pointer: Point, span: Span): Aim => ({ ...pointer, scale: ghostFit(span) * 1.05 });
 
-/** The size of the map in this window before it renders: the window without the topbar and the page margins. */
-const mapSize = () => ({ width: window.innerWidth - 16, height: window.innerHeight - 85 });
+/**
+ * The size of the map in this window before it renders: the window without the topbar and the page margins. A tab that
+ * opens in the background can report a window of 0 × 0; the screen stands in for it.
+ */
+const mapSize = () => ({
+  width: (window.innerWidth || window.screen.availWidth) - 16,
+  height: (window.innerHeight || window.screen.availHeight) - 85,
+});
 
 const freezeRooms = (layout: Layout, boxes: readonly RoomBox[]): Layout => ({
   ...layout,
@@ -868,7 +874,9 @@ export function RoomsMap(props: RoomsMapProps) {
   const uiPrefs = useUiPrefs();
   const snapRoomsRef = useRef(uiPrefs.snapRoomsToGrid);
   const liveAboveRef = useRef(uiPrefs.livePreviewsAbove);
-  const lodRef = useRef(-1);
+  const overviewBelowRef = useRef(0);
+  const overviewRef = useRef(false);
+  const lodRef = useRef("");
   const liveZoomRef = useRef(false);
   const [liveZoom, setLiveZoom] = useState(false);
   /** Space is held: a left drag pans from anywhere. */
@@ -1273,14 +1281,20 @@ export function RoomsMap(props: RoomsMapProps) {
   );
 
   /**
-   * Sizes the text and drops the parts of the tiles for the zoom (lod.ts). This restyles every tile, so a wheel or pinch
+   * Sizes the text, drops the parts of the tiles and turns names into lines for the zoom (lod.ts). This restyles every tile, so a wheel or pinch
    * zoom does it once, when it ends and the map repaints sharp anyway.
    */
   const syncLod = useCallback(() => {
     const step = lodStep(viewRef.current.s);
-    if (step === lodRef.current || !viewport.current || !worldRef.current) return;
-    lodRef.current = step;
+    const key = `${step} ${overviewRef.current && overviewBelowRef.current}`;
+    if (key === lodRef.current || !viewport.current || !worldRef.current) return;
+    lodRef.current = key;
     viewport.current.dataset.lod = lodWords(step);
+    viewport.current.toggleAttribute("data-overview", overviewRef.current);
+    // A line needs no room of its own, so in Overview mode a tile keeps the layout of the threshold and only scales.
+    const tileStep = overviewRef.current ? Math.min(step, lodStep(overviewBelowRef.current)) : step;
+    viewport.current.dataset.tileLod = lodWords(tileStep);
+    worldRef.current.style.setProperty("--tile-text", lodText(tileStep));
     worldRef.current.style.setProperty("--text-min", lodText(step));
   }, []);
 
@@ -1295,6 +1309,7 @@ export function RoomsMap(props: RoomsMapProps) {
         lastZoomPctRef.current = pct;
         zoomRef.current.textContent = `${pct}%`;
       }
+      overviewRef.current = resolveOverview(next.s, overviewBelowRef.current, overviewRef.current);
       if (wheelTimer.current === null && dragRef.current?.kind !== "pinch") syncLod();
       if (viewport.current) {
         if (snapRoomsRef.current) {
@@ -1309,7 +1324,7 @@ export function RoomsMap(props: RoomsMapProps) {
           viewport.current.style.backgroundPosition = "";
         }
       }
-      const live = resolveLiveZoom(next.s, liveAboveRef.current, liveZoomRef.current);
+      const live = !overviewRef.current && resolveLiveZoom(next.s, liveAboveRef.current, liveZoomRef.current);
       if (live !== liveZoomRef.current) {
         liveZoomRef.current = live;
         setLiveZoom(live);
@@ -1439,6 +1454,8 @@ export function RoomsMap(props: RoomsMapProps) {
     matrixAnchorRef.current = matrixAnchor;
     snapRoomsRef.current = uiPrefs.snapRoomsToGrid;
     liveAboveRef.current = uiPrefs.livePreviewsAbove;
+    // A phone snaps to one Room, often below the threshold of a desktop, so it always shows the names.
+    overviewBelowRef.current = phone ? 0 : uiPrefs.overviewBelow;
     if (!fitted.current) openView();
     syncViewDom(viewRef.current);
   }, [
@@ -1447,6 +1464,7 @@ export function RoomsMap(props: RoomsMapProps) {
     matrixAnchor,
     matrixKey,
     uiPrefs.livePreviewsAbove,
+    uiPrefs.overviewBelow,
     uiPrefs.snapRoomsToGrid,
     openView,
     syncViewDom,

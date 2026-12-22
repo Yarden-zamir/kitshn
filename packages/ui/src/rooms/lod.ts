@@ -26,9 +26,13 @@ export const lodWords = (step: number): string =>
 /** The world size of `TEXT_PX` on the screen at the lowest zoom of `step`. */
 export const lodText = (step: number): string => `${(TEXT_PX / LOD_STEPS[step]!).toFixed(2)}px`;
 
-/** Deadband around the live-preview zoom, so hovering near it never loads and unloads the frames. */
-export const LIVE_HYSTERESIS = 0.03;
+/** Deadband around the zooms of the two preferences, so hovering near one never flips the tiles back and forth. */
+export const LOD_HYSTERESIS = 0.03;
+
+/** Overview mode: whether the names of cards show as lines at zoom `scale` (`below` 0: never). */
+export const resolveOverview = (scale: number, below: number, overview: boolean): boolean =>
+  below > 0 && scale < (overview ? below + LOD_HYSTERESIS : below);
 
 /** Whether large tiles mount live `<iframe>` previews at zoom `scale` (`above` 0: always). */
 export const resolveLiveZoom = (scale: number, above: number, live: boolean): boolean =>
-  above === 0 || scale >= (live ? above - LIVE_HYSTERESIS : above);
+  above === 0 || scale >= (live ? above - LOD_HYSTERESIS : above);

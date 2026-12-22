@@ -60,6 +60,8 @@ interface OpenOptions {
   readonly url?: string;
   /** A saved layout, as the demo map keeps it. */
   readonly layout?: string;
+  /** "Overview mode below"; the default of the setting when absent. */
+  readonly overviewBelow?: number;
 }
 
 async function open(browser: Browser, view: ViewName, theme: Theme, options: OpenOptions = {}) {
@@ -71,7 +73,8 @@ async function open(browser: Browser, view: ViewName, theme: Theme, options: Ope
     isMobile: view === "phone",
   });
   await context.addInitScript(
-    ([lensId, shown, layout]) => {
+    ([lensId, shown, layout, prefs]) => {
+      if (prefs) localStorage.setItem("kitshn.ui.prefs", prefs);
       localStorage.setItem("kitshn-theme", shown);
       if (layout) localStorage.setItem("kitshn-layout-demo-map", layout);
       if (lensId)
@@ -80,7 +83,12 @@ async function open(browser: Browser, view: ViewName, theme: Theme, options: Ope
           JSON.stringify({ id: lensId, kinds: { store: true, needs: true, peer: true } }),
         );
     },
-    [options.lens ?? "", theme, options.layout ?? ""] as const,
+    [
+      options.lens ?? "",
+      theme,
+      options.layout ?? "",
+      options.overviewBelow === undefined ? "" : JSON.stringify({ overviewBelow: options.overviewBelow }),
+    ] as const,
   );
   const page = await context.newPage();
   await page.goto(options.url ?? url);
@@ -122,7 +130,14 @@ async function shots(browser: Browser, view: ViewName, theme: Theme) {
   await page.waitForTimeout(700);
   await shot("fit");
   const fit = await zoomNow(page);
-  for (const zoom of [45, 65, 100]) {
+  if (view === "laptop") {
+    await page.locator('.world [data-card="home-assistant"]').hover();
+    await page.waitForTimeout(300);
+    await shot("hover");
+    await page.mouse.move(0, 0);
+  }
+  // Either side of the zoom where names turn into lines, which a phone never does.
+  for (const zoom of view === "laptop" ? [60, 66, 100] : [45, 65, 100]) {
     await zoomTo(page, zoom);
     await shot(String(zoom));
   }
@@ -131,6 +146,13 @@ async function shots(browser: Browser, view: ViewName, theme: Theme) {
   await zoomTo(links, 65);
   await links.screenshot({ path: join(out, `${view}-links-${theme}.png`) });
   await links.context().close();
+  if (view === "laptop") {
+    const text = await open(browser, view, theme, { overviewBelow: 0 });
+    await text.getByRole("button", { name: "Fit", exact: true }).click();
+    await text.waitForTimeout(700);
+    await text.screenshot({ path: join(out, `${view}-off-${theme}.png`) });
+    await text.context().close();
+  }
   console.log(`${view} ${theme}: Fit is ${fit}%`);
 }
 

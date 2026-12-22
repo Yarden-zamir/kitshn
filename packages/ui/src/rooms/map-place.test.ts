@@ -62,7 +62,7 @@ describe("the view of a first visit", () => {
   it("is Fit while the names stay readable there, and else the first Room at a readable zoom", () => {
     expect(firstView([HOME, box("games", 600, 20)], SCREEN, false).s).toBeGreaterThan(0.6);
     const far = firstView([HOME, box("games", 9000, 9000)], SCREEN, false);
-    expect(far.s).toBe(0.6);
+    expect(far.s).toBe(0.66);
     expect(far.x).toBeGreaterThan(0);
     expect(far.y).toBeGreaterThan(0);
   });

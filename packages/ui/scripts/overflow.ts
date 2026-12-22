@@ -243,16 +243,19 @@ async function tilesApart(page: Page) {
 
 /**
  * Runs in the page. The text of the map that shows smaller than 11px on the screen. The world is scaled, so the size of
- * a font is not the size that a person sees.
+ * a font is not the size that a person sees. A name that shows as a line is no text.
  */
 function smallText(): string[] {
   const world = document.querySelector<HTMLElement>(".world")!;
   const scale = new DOMMatrix(getComputedStyle(world).transform).a;
+  const asLine = (el: Element) =>
+    getComputedStyle(el).getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)";
   const found = new Set<string>();
   const walker = document.createTreeWalker(world, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     const el = node.parentElement!;
-    if (node.textContent?.trim() === "" || el.closest(".sr-only") || !el.checkVisibility()) continue;
+    if (node.textContent?.trim() === "" || el.closest(".sr-only") || !el.checkVisibility() || asLine(el))
+      continue;
     const size = Number.parseFloat(getComputedStyle(el).fontSize) * scale;
     if (size > 0 && size < 10.9) found.add(`.${[...el.classList].join(".")} shows at ${size.toFixed(1)}px`);
   }
@@ -264,7 +267,7 @@ function folderLabels(): string[] {
   const found: string[] = [];
   for (const label of document.querySelectorAll<HTMLElement>(".world .folder-slot-name")) {
     // Far out a label is a line with no text.
-    if (getComputedStyle(label).color === "rgba(0, 0, 0, 0)") continue;
+    if (getComputedStyle(label).getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)") continue;
     const bar = label.closest(".tile")!.querySelector(".tile-titlebar")!;
     if (
       label.clientHeight < Math.floor(Number.parseFloat(getComputedStyle(label).lineHeight)) ||
@@ -275,8 +278,57 @@ function folderLabels(): string[] {
   return found;
 }
 
+/**
+ * Runs in the page. The parts of the tiles that move when the names turn into lines. Folder tiles are left out: a name in
+ * them that does not fit is cut at a letter as text, and at the edge as a line.
+ */
+function movedByLines(): string[] {
+  const map = document.querySelector<HTMLElement>(".map")!;
+  const parts = [
+    ...document.querySelectorAll<HTMLElement>(
+      ".world .tile:not(.folder) :is(.tile-icon, .art-icon, .word, .dot)",
+    ),
+  ];
+  const places = () => parts.map((el) => el.getBoundingClientRect());
+  const lines = places();
+  map.removeAttribute("data-overview");
+  const text = places();
+  map.setAttribute("data-overview", "");
+  return parts.flatMap((el, i) =>
+    (["left", "top", "width", "height"] as const).some(
+      (side) => Math.abs(lines[i]![side] - text[i]![side]) > 0.1,
+    )
+      ? [`${el.className} "${el.textContent}" moves when names turn into lines`]
+      : [],
+  );
+}
+
+/** Sets "Overview mode below", as a reload of the page reads it. */
+async function overviewBelow(page: Page, zoom: number) {
+  await page.evaluate(
+    (below) => localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ overviewBelow: below })),
+    zoom,
+  );
+  await page.reload();
+}
+
+/** Names show as lines below 65% on a desktop and never on a phone, and the tiles keep their layout at the threshold. */
+async function linesBelowThreshold(page: Page) {
+  const phone = page.viewportSize()!.width < 700;
+  const map = page.locator(".map");
+  let entered = false;
+  await readableAtEveryZoom(page, async (zoom) => {
+    const lines = (await map.getAttribute("data-overview")) !== null;
+    if (lines !== (!phone && zoom < 65)) return [`names ${lines ? "are" : "are not"} lines`];
+    if (!lines || entered) return [];
+    entered = true;
+    return page.evaluate(movedByLines);
+  });
+  if (!phone && !entered) throw new Error("The map never showed the names as lines.");
+}
+
 /** Zooms the map out step by step. Fails when a text is too small to read, or when a part of a tile covers another. */
-async function readableAtEveryZoom(page: Page) {
+async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<string[]>) {
   const out = page.getByRole("button", { name: "Zoom out" });
   await page.locator(".world .tile").first().waitFor();
   const zoom = async () => Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
@@ -287,6 +339,7 @@ async function readableAtEveryZoom(page: Page) {
       ...(await page.evaluate(smallText)),
       ...(await page.evaluate(folderLabels)),
       ...(await page.evaluate(tileOverlaps)),
+      ...((await also?.(now)) ?? []),
     ];
     if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
     await out.click();
@@ -298,8 +351,17 @@ const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=
 
 const CHECKS: readonly Check[] = [
   map("map", tilesApart),
-  map("map-zoom", readableAtEveryZoom),
-  { name: "map-zoom-large", path: "?demo=large", open: readableAtEveryZoom },
+  ...["1", "large"].flatMap((demo): Check[] => [
+    { name: `map-overview-${demo}`, path: `?demo=${demo}`, open: linesBelowThreshold },
+    {
+      name: `map-zoom-${demo}`,
+      path: `?demo=${demo}`,
+      async open(page) {
+        await overviewBelow(page, 0);
+        await readableAtEveryZoom(page);
+      },
+    },
+  ]),
   map("folder-preview", async (page) => {
     await page.evaluate(() => {
       localStorage.setItem(

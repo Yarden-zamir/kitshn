@@ -439,6 +439,11 @@ describe("Settings", () => {
     await userEvent.click(snap);
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
     await userEvent.click(
+      within(within(display).getByRole("group", { name: "Overview mode below" })).getByRole("button", {
+        name: "55%",
+      }),
+    );
+    await userEvent.click(
       within(within(display).getByRole("group", { name: "Live previews above" })).getByRole("button", {
         name: "100%",
       }),
@@ -449,12 +454,13 @@ describe("Settings", () => {
       tooltips: true,
       snapRoomsToGrid: true,
       defaultPanMode: "hand",
+      overviewBelow: 0.55,
       livePreviewsAbove: 1,
       pendingOnMap: true,
       envAlerts: true,
     };
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toEqual(stored);
-    expect(events).toBe(4);
+    expect(events).toBe(5);
     window.removeEventListener("kitshn-ui-prefs", listen);
 
     await userEvent.click(within(display).getByRole("button", { name: "Reset defaults" }));
@@ -462,6 +468,7 @@ describe("Settings", () => {
       favicons: true,
       snapRoomsToGrid: false,
       defaultPanMode: "select",
+      overviewBelow: 0.65,
       livePreviewsAbove: 0.65,
     });
     expect(snap.checked).toBe(false);

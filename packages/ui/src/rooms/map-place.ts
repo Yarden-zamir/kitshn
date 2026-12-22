@@ -28,8 +28,8 @@ export interface MapPlace {
 }
 
 const PLACE = "map";
-/** The zoom of a first visit to a map whose Fit is too small to read. */
-const OPEN_ZOOM = 0.6;
+/** The zoom of a first visit to a map whose Fit is too small. Names show as text here with every Overview setting. */
+const OPEN_ZOOM = 0.66;
 /** Screen pixels between the edge of the screen and the first Room there. */
 const OPEN_MARGIN = 40;
 /** On a phone, and on a first visit, the title of the first Room sits this far down: below the zoom tools. */
@@ -90,7 +90,7 @@ export function restoredView(
     : null;
 }
 
-/** The view of a first visit: a phone opens on the first Room, a desktop on Fit while the names stay readable there. */
+/** The view of a first visit: a phone opens on the first Room, a desktop on Fit unless the tiles get too small there. */
 export function firstView(boxes: readonly RoomBox[], { width, height }: Size, phone: boolean): View {
   const [first] = boxes;
   if (first && phone) return mobileSnapView(first, width, VIEW_TOP);

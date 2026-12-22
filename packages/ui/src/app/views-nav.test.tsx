@@ -28,7 +28,7 @@ describe("view nav", () => {
     window.history.replaceState(null, "", "/#card/riffle");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const snapshot = await source.load();
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ livePreviewsAbove: 0 }));
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ livePreviewsAbove: 0, overviewBelow: 0 }));
     vi.spyOn(source, "load").mockResolvedValue({
       ...snapshot,
       layout: {

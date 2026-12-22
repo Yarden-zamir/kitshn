@@ -825,7 +825,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
                 <Dot state={placementWarning(card, placements) ? "unknown" : tileStatus(card, face)} />
               )}
               <span className="folder-slot-name clip" data-rename-card={card.id}>
-                {face.title}
+                {words(face.title)}
               </span>
             </span>
           );
@@ -841,7 +841,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
       <span className="tile-titlebar">
         <Icon name="folder" />
         <span className="tile-name clip" data-rename-room={room.id}>
-          {room.name}
+          {words(room.name)}
         </span>
         {marks}
         {count}
