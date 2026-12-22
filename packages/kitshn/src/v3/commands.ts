@@ -1071,7 +1071,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: 0,
     usage: ["asks [--json]", "asks wait <askId|link> [--timeout <s>] [--json]"],
     subcommands: [
-      { name: "wait", arity: 1, about: "wait: exit 0 approved, 1 denied, 3 still waiting", args: ["ask"] },
+      {
+        name: "wait",
+        arity: 1,
+        about: "wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting",
+        args: ["ask"],
+      },
     ],
     flags: [
       JSON_FLAG,

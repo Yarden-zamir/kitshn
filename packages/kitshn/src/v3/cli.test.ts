@@ -1653,9 +1653,10 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
           if (call.path === "/op/ask.read") return refuse("access changed");
           return call.path === "/op/" + session ? ask(session) : answer(call);
         });
-        expect(code).toBe(EXIT.failed);
-        expect(err.join("\n")).toContain(kind === "malformed" ? "not an op result" : "access changed");
-        expect(reads).toBe(kind === "malformed" ? 1 : 2);
+        // A read that kitshn refuses is no denial of the Ask, so this never ends with 1.
+        expect(code).toBe(EXIT.asked);
+        expect(err.join("\n")).toContain("access changed (refused). It stays open");
+        expect(reads).toBe(2);
         expect(calls(session)).toHaveLength(1);
         expect(op("cf-app.deploy")).toBeUndefined();
       },
