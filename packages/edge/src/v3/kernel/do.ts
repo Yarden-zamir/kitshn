@@ -132,6 +132,7 @@ import { RegistryError, createRegistry, type Registry } from "../plugins/registr
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { pendingSiteRoutes } from "./release-store.ts";
+import { nextPrune, pruneSites } from "./site-prune.ts";
 import {
   answerableAsks,
   answersAsk,
@@ -1654,7 +1655,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
-  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get"> | null {
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get" | "delete"> | null {
     return null;
   }
 
@@ -2515,6 +2516,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
+      uploads: this.siteUploads,
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
         await this.installSiteIndexes(cardId);
@@ -5164,6 +5166,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return purged;
   }
 
+  private readonly siteUploads = new Map<string, number>();
+
+  /** Removes the older versions of the Sites that are due at `now`. The alarm calls it; tests choose the time. */
+  async pruneReleases(now: number, calls?: number): Promise<void> {
+    const bucket = this.releaseBucket();
+    if (bucket) await pruneSites(this.ctx.storage.sql, bucket, this.siteUploads, now, calls);
+  }
+
   /** Subclasses with a `SITE_DO` binding override this to close live sockets on Lockdown or grant changes. */
   protected closeSiteSockets(_cardId: CardId, _onlyAnonymous: boolean): Promise<void> {
     return Promise.resolve();
@@ -5241,6 +5251,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Skip join-orphan wakeups when no Cloudflare account API is configured, so missing credentials never spin alarms.
     const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
     const purge = nextSitePurge(sql);
+    const prune = this.releaseBucket() === null ? null : nextPrune(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
     syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
@@ -5273,6 +5284,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
+      prune === null || prune > now ? prune : now + ALARM_RETRY_MS,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
       offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
@@ -5495,6 +5507,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.purgeDeletedSites(now);
       } catch (purgeError) {
         console.error("v3 deleted sites not purged", purgeError);
+      }
+      try {
+        await this.pruneReleases(now);
+      } catch (pruneError) {
+        console.error("v3 older Site versions not removed", pruneError);
       }
       try {
         await this.sweepDrops(now);

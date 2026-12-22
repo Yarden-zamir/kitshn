@@ -2,12 +2,24 @@
 // who can open it. A day approval covers new versions for the same people, and ends with Revoke and Lockdown.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, dropManifest, type SiteDrop } from "@kitshn/core";
-import { ADDRESS_IN_USE } from "@kitshn/core/publish";
+import { KITSHN_ROOM_ID, PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
+import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import {
+  PRUNE_KIND,
+  observeSiteRoutes,
+  pendingSiteRoutes,
+  pruneAt,
+  revisionPrefix,
+} from "../src/v3/kernel/release-store.ts";
+import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
+import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
@@ -106,6 +118,10 @@ const approve = async (object: string, askId: string | undefined, duration = "on
 const effects = async (object: string, askId: string | undefined) =>
   (await op(object, ana, "ask.read", { askId })).data.effects as string[];
 
+const ref = (cardId: string, staged: { readonly revision: string }) => ({
+  cardId,
+  revision: staged.revision,
+});
 async function send(
   object: string,
   who: Identity,
@@ -517,8 +533,365 @@ describe("the versions of a page", () => {
         spent[key] += after[id]![key] - (before[id]?.[key] ?? 0);
     }
     expect(spent.hits).toBe(103);
-    // Measured: 814 rows read and 14 written, 7 of them read for each file.
+    // Measured: 817 rows read and 15 written, 7 of them read for each file.
     expect(spent.rowsRead).toBeLessThanOrEqual(850);
     expect(spent.rowsWritten).toBeLessThanOrEqual(15);
+  });
+});
+
+describe("what R2 keeps of a Site", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+  const prune = (object: string, now = Date.now(), calls?: number) =>
+    runInDurableObject(stub(object), (instance) => instance.pruneReleases(now, calls));
+  /** The files that are left, as "<version>/<path>". A version is the first letter of its texts. */
+  const stored = async (cardId: string) => {
+    const { objects } = await bucket.list({ prefix: `site-releases/${cardId}/` });
+    const names = objects.map(async ({ key }) => {
+      const text = await (await bucket.get(key))!.text();
+      return text + "/" + key.split("/").slice(3).join("/");
+    });
+    return (await Promise.all(names)).sort();
+  };
+  const rows = (object: string, cardId: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec("SELECT revision FROM site_releases WHERE card_id=? ORDER BY revision", cardId)
+        .toArray()
+        .map((row) => row.revision as string),
+    );
+  const site = (text: string) => ({ "index.html": text, "a/b.css": text });
+  /** A Site without an address, at version `v0`. No alarm runs beside the passes of a test. */
+  async function start() {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const input = await draft(site("v0"), null);
+    const { cardId } = (await op(object, ana, "card.create", input)).data;
+    const manifest = dropManifest(input.siteDrop);
+    const { requestId } = input.siteDrop;
+    const staged = await op(object, ana, "release.deploy", { cardId, requestId, manifest });
+    await send(object, ana, cardId, staged.data, site("v0"), manifest);
+    return { object, cardId: cardId as string };
+  }
+  const release = async (object: string, cardId: string, text: string) =>
+    (await next(object, ana, cardId, site(text))).finish();
+
+  it("keeps the live version and the one before, for a page and for a recipe", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2"]) await release(object, cardId, text);
+    // A recipe adds a fallback, so this is no page.
+    const files = await filesOf(site("v3"));
+    const manifest = { key: "docs", move: false, spa: true, files };
+    const deploy = { cardId, requestId: "recipe", manifest };
+    const staged = await op(object, ana, "release.deploy", deploy);
+    expect((await send(object, ana, cardId, staged.data, site("v3"), manifest)).data.state).toBe("confirmed");
+    await prune(object);
+    expect(await stored(cardId)).toEqual(["v2/a/b.css", "v2/index.html", "v3/a/b.css", "v3/index.html"]);
+    expect(await inDb(object, nextPrune)).toBeNull();
+  });
+
+  it("runs in the alarm that a release owes", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2"]) await release(object, cardId, text);
+    const alarmAt = () => runInDurableObject(stub(object), (_, state) => state.storage.getAlarm());
+    expect(await alarmAt()).toBeLessThanOrEqual(Date.now() + 60_000);
+    await runInDurableObject(stub(object), (instance) => instance.alarm());
+    expect(await stored(cardId)).toHaveLength(4);
+    expect(await inDb(object, nextPrune)).toBeNull();
+  });
+
+  it("goes on after a failure at any step, with the live version and the one before complete", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2", "v3"]) await release(object, cardId, text);
+    const kept = ["v2/a/b.css", "v2/index.html", "v3/a/b.css", "v3/index.html"];
+    let failures = 0;
+    for (let step = 1; ; step++) {
+      let call = 0;
+      const fail = (after: boolean) => {
+        if (after === (step % 2 === 0) && ++call === Math.ceil(step / 2)) throw new Error("R2 is away");
+      };
+      // Odd steps lose the call, even steps lose its answer.
+      const flaky = {
+        list: async (options: R2ListOptions) => (fail(false), bucket.list(options)),
+        delete: async (keys: string[]) => {
+          fail(false);
+          await bucket.delete(keys);
+          fail(true);
+        },
+      } as unknown as R2Bucket;
+      const now = Date.now() + step * 120_000;
+      await runInDurableObject(stub(object), (_, state) =>
+        pruneSites(state.storage.sql, flaky, new Map(), now),
+      );
+      expect(await stored(cardId)).toEqual(expect.arrayContaining(kept));
+      const due = await inDb(object, nextPrune);
+      if (due === null) break;
+      expect(due).toBeGreaterThan(now);
+      failures++;
+    }
+    expect(failures).toBeGreaterThan(1);
+    expect(await stored(cardId)).toEqual(kept);
+  });
+
+  it("waits until an address is confirmed, however long that takes", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const { cardId } = await first(object, "24h", site("v0"));
+    for (const text of ["v1", "v2"]) {
+      const update = await next(object, agent, cardId, site(text));
+      expect((await update.finish()).data.state).toBe("routing");
+    }
+    await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+    await prune(object, Date.now() + DAY);
+    expect(await stored(cardId)).toHaveLength(6);
+    // The reconciler sees the address work, with no command waiting any more.
+    const confirmed = await inDb(object, (sql) => {
+      const plan = {
+        objects: [
+          { kind: "access_app", key: appKey(cardId as CardId, HOST), body: { domain: HOST } },
+          { kind: "dns", key: HOST, body: { proxied: true, type: "AAAA" } },
+          { kind: "worker_route", key: HOST, body: { script: "edge", pattern: HOST + "/*" } },
+        ],
+        heldCards: new Map(),
+        missingTokens: [],
+        heldTunnels: [],
+        keptHostnames: [],
+        conflicts: [],
+      } as unknown as Plan;
+      const pending = pendingSiteRoutes(sql);
+      return observeSiteRoutes(sql, pending, [], loadGraph(sql), plan, "edge", Date.now(), () => true);
+    });
+    expect(confirmed).toBe(true);
+    await prune(object);
+    expect(await stored(cardId)).toEqual(["v1/a/b.css", "v1/index.html", "v2/a/b.css", "v2/index.html"]);
+  });
+
+  it("keeps a draft while it can still go live", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const input = await draft(site("v0"), null);
+    const { cardId } = (await op(object, ana, "card.create", input)).data;
+    const manifest = dropManifest(input.siteDrop);
+    const requestId = input.siteDrop.requestId;
+    const staged = await op(object, ana, "release.deploy", { cardId, requestId, manifest });
+    await send(object, ana, cardId, staged.data, site("v0"), manifest);
+    // One request still waits, and one is approved and has a file.
+    const waiting = await next(object, agent, cardId, site("w"));
+    const approved = await next(object, second, cardId, site("a"));
+    await approve(object, approved.reply.askId);
+    const { data } = await approved.deploy();
+    await op(object, second, "release.upload", { ...ref(cardId, data), path: "index.html" }, "a");
+    const { expires_at: ends } = await inDb(object, (sql) =>
+      sql.exec<{ expires_at: number }>("SELECT expires_at FROM asks WHERE id=?", approved.reply.askId!).one(),
+    );
+    expect(await inDb(object, nextPrune)).toBeLessThanOrEqual(ends);
+    await prune(object, ends - 1);
+    expect(await stored(cardId)).toEqual(["a/index.html", "v0/a/b.css", "v0/index.html"]);
+    expect(await inDb(object, nextPrune)).toBe(ends);
+    await prune(object, ends);
+    expect(await stored(cardId)).toEqual(["v0/a/b.css", "v0/index.html"]);
+    expect((await op(object, second, "release.missing", ref(cardId, data))).ok).toBe(false);
+    // The request that waited is no worse for it.
+    await approve(object, waiting.reply.askId);
+    expect((await waiting.finish((await waiting.deploy()).data)).data.page.version).toBe(2);
+  });
+
+  it("gives an upload that a newer version overtook a day, and never cuts one off", async () => {
+    const { object, cardId } = await start();
+    const old = (await next(object, ana, cardId, site("old"))).reply.data;
+    await release(object, cardId, "v1");
+    const liveAt = await inDb(object, (sql) =>
+      Number(
+        sql.exec("SELECT json_extract(plan,'$.liveAt') AS at FROM site_releases WHERE current=1").one().at,
+      ),
+    );
+    await prune(object, liveAt + DAY - 1);
+    const upload = (path: string) => op(object, ana, "release.upload", { ...ref(cardId, old), path }, "old");
+    expect((await upload("index.html")).ok).toBe(true);
+    expect(await inDb(object, nextPrune)).toBe(liveAt + DAY);
+    // A file that is still on its way.
+    const uploads = (count: number) =>
+      runInDurableObject(stub(object), (instance) => {
+        const running = instance["siteUploads"];
+        if (count) running.set(old.revision, count);
+        else running.delete(old.revision);
+      });
+    await uploads(1);
+    await prune(object, liveAt + DAY);
+    expect(await stored(cardId)).toContain("old/index.html");
+    expect((await upload("a/b.css")).ok).toBe(true);
+    await uploads(0);
+    await prune(object, liveAt + DAY + 60_000);
+    expect(await stored(cardId)).toEqual(["v0/a/b.css", "v0/index.html", "v1/a/b.css", "v1/index.html"]);
+    expect((await upload("a/b.css")).ok).toBe(false);
+  });
+
+  it("removes a cancelled draft and files without a row, but no draft of the same millisecond", async () => {
+    const { object, cardId } = await start();
+    await release(object, cardId, "v1");
+    const live = (await rows(object, cardId)).at(-1)!;
+    const twin = live.slice(0, 17) + "-" + "0".repeat(22);
+    await inDb(object, (sql) => {
+      const copy = (revision: string, plan: string) =>
+        sql.exec(
+          `INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan)
+           SELECT ?,card_id,caller,?,manifest,'staging',${plan} FROM site_releases WHERE revision=?`,
+          revision,
+          revision,
+          live,
+        );
+      copy(twin, "json_remove(plan,'$.liveAt')");
+      copy("30000101000000000-gone", "json_set(plan,'$.cancelled',1)");
+      copy("30000101000000000-odd", "'not json'");
+      pruneAt(sql, cardId, 0);
+    });
+    for (const revision of [
+      twin,
+      "30000101000000000-gone",
+      "30000101000000000-odd",
+      "20000101000000000-crash",
+    ])
+      await bucket.put(revisionPrefix(cardId, revision) + "x", revision.slice(-5));
+    await prune(object);
+    const left = await stored(cardId);
+    expect(left).toHaveLength(6);
+    expect(left).toEqual(expect.arrayContaining(["00000/x", "0-odd/x", "v0/index.html", "v1/index.html"]));
+  });
+
+  it("refuses the request of an older run for as long as GitHub can rerun it", async () => {
+    const { object, cardId } = await start();
+    const files = await filesOf(site("run"));
+    const run = { cardId, requestId: "github-1", manifest: { key: "site", move: false, files } };
+    const staged = await op(object, ana, "release.deploy", run);
+    await send(object, ana, cardId, staged.data, site("run"), run.manifest);
+    for (const text of ["v2", "v3"]) await release(object, cardId, text);
+    await prune(object);
+    expect(await stored(cardId)).toHaveLength(4);
+    const rerun = () => op(object, ana, "release.deploy", run);
+    expect((await rerun()).error?.message).toBe(RELEASE_CHANGED);
+    await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+    await prune(object, Date.now() + 30 * DAY);
+    expect((await rerun()).error?.message).toBe(RELEASE_CHANGED);
+    await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+    await prune(object, Date.now() + 32 * DAY);
+    expect(await rows(object, cardId)).toHaveLength(2);
+    expect(await stored(cardId)).toHaveLength(4);
+  });
+
+  it("keeps the end of a draft that somebody stages while a pass runs", async () => {
+    const { object, cardId } = await start();
+    await release(object, cardId, "v1");
+    const { reply, deploy } = await next(object, agent, cardId, site("a"));
+    await approve(object, reply.askId, "24h");
+    let staged = false;
+    const slow = {
+      list: async (options: R2ListOptions) => {
+        const page = await bucket.list(options);
+        return page;
+      },
+      delete: async (keys: string[]) => {
+        if (!staged) staged = (await deploy()).ok;
+        await bucket.delete(keys);
+      },
+    } as unknown as R2Bucket;
+    await release(object, cardId, "v2");
+    await runInDurableObject(stub(object), (_, state) =>
+      pruneSites(state.storage.sql, slow, new Map(), Date.now()),
+    );
+    expect(staged).toBe(true);
+    const until = await inDb(object, (sql) =>
+      Number(
+        sql.exec("SELECT json_extract(spec,'$.answer.until') AS t FROM asks WHERE id=?", reply.askId!).one()
+          .t,
+      ),
+    );
+    expect(await inDb(object, nextPrune)).toBeGreaterThan(Date.now());
+    expect(await inDb(object, nextPrune)).toBeLessThanOrEqual(until);
+  });
+
+  it("tells the publisher that its draft ended, so the next request can start", async () => {
+    const { object, cardId } = await start();
+    const requestId = "publish-7-abc";
+    const manifest = { key: "site", move: false, files: await filesOf(site("a")) };
+    const input = { cardId, requestId, manifest };
+    const { askId } = await op(object, agent, "release.deploy", input);
+    await approve(object, askId);
+    expect((await op(object, agent, "release.deploy", input)).ok).toBe(true);
+    await prune(object, Date.now() + 30 * DAY);
+    const inspect = async (query: object) => (await op(object, agent, "release.inspect", query)).data;
+    expect(await inspect({ cardId, requestId })).toMatchObject([{ requestId, state: "changed" }]);
+    expect(await inspect({ cardId })).toEqual([]);
+  });
+
+  it("keeps the version from before an Undo", async () => {
+    const { object, cardId } = await start();
+    await release(object, cardId, "v1");
+    const { changeId } = (await op(object, ana, "card.delete", { cardId })).data;
+    expect((await op(object, ana, "change.undo", { changeId })).ok).toBe(true);
+    await release(object, cardId, "v2");
+    await prune(object);
+    expect(await stored(cardId)).toEqual(["v1/a/b.css", "v1/index.html", "v2/a/b.css", "v2/index.html"]);
+  });
+
+  it("leaves a deleted Card complete for Undo", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2"]) await release(object, cardId, text);
+    await op(object, ana, "card.delete", { cardId });
+    await prune(object, Date.now() + DAY);
+    expect(await stored(cardId)).toHaveLength(6);
+  });
+
+  it("catches up after the update, in steps that fit one alarm", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2", "v3", "v4"]) await release(object, cardId, text);
+    // As an installation from before: no version has a time, and nothing is due.
+    await runInDurableObject(stub(object), (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("UPDATE site_releases SET plan=json_remove(plan,'$.liveAt')");
+      sql.exec("DELETE FROM plugin_kv WHERE plugin_kind=?", PRUNE_KIND);
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      migrateV3(state.storage);
+    });
+    expect(await inDb(object, nextPrune)).toBe(0);
+    const sizes: number[] = [];
+    // Three calls: the list of versions, then the files of one version.
+    for (let pass = 0; (await inDb(object, nextPrune)) !== null; pass++) {
+      await prune(object, Date.now() + pass * 60_000, 3);
+      sizes.push((await stored(cardId)).length);
+    }
+    expect(sizes).toEqual([8, 6, 4]);
+    expect(await stored(cardId)).toEqual(["v3/a/b.css", "v3/index.html", "v4/a/b.css", "v4/index.html"]);
+  });
+
+  it("removes a version of 3,000 files with 7 calls of R2 and few rows", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2"]) await release(object, cardId, text);
+    const [oldest] = await rows(object, cardId);
+    const keys = new Set(Array.from({ length: 3000 }, (_, i) => revisionPrefix(cardId, oldest!) + i));
+    let calls = 0;
+    const large = {
+      async list({ prefix, delimiter }: R2ListOptions) {
+        calls++;
+        if (delimiter)
+          return { objects: [], delimitedPrefixes: [revisionPrefix(cardId, oldest!)], truncated: false };
+        const all = [...keys].filter((key) => key.startsWith(prefix!));
+        return { objects: all.slice(0, 1000).map((key) => ({ key })), truncated: all.length > 1000 };
+      },
+      async delete(some: string[]) {
+        calls++;
+        expect(some.length).toBeLessThanOrEqual(1000);
+        for (const key of some) keys.delete(key);
+      },
+    } as unknown as R2Bucket;
+    const { rowsRead, rowsWritten } = await runInDurableObject(stub(object), async (_, state) => {
+      const meter = trackSql(state.storage.sql);
+      await pruneSites(meter.sql, large, new Map(), Date.now());
+      return meter.cost();
+    });
+    expect(keys.size).toBe(0);
+    expect(calls).toBe(7);
+    // Measured: 24 read and 2 written, for a Site with three versions.
+    expect(rowsRead).toBeLessThanOrEqual(26);
+    expect(rowsWritten).toBeLessThanOrEqual(3);
   });
 });

@@ -77,13 +77,16 @@ export function inspectReleases(
           addresses?: string[];
           requirements: Requirement[];
           askable?: Requirement[];
-          cancelled?: boolean;
+          /** `ended`: by the clean-up (site-prune.ts), else by its caller. */
+          cancelled?: boolean | number | "ended";
           roomId: string;
         })
       : null;
     if (
       plan &&
-      (plan.preview !== caller.preview || plan.repoId !== (caller.oidcRepoId ?? null) || plan.cancelled)
+      (plan.preview !== caller.preview ||
+        plan.repoId !== (caller.oidcRepoId ?? null) ||
+        (plan.cancelled && !(plan.cancelled === "ended" && input.requestId)))
     )
       return;
     if (plan?.principal && row && plan.principal !== releasePrincipal(graph, member, row.manifest)) return;
@@ -120,7 +123,9 @@ export function inspectReleases(
     }
     let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
     const askId = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
-    if (row && !row.current && row.state !== "staging" && row.state !== "activating") state = "superseded";
+    if (plan?.cancelled) state = "changed";
+    else if (row && !row.current && row.state !== "staging" && row.state !== "activating")
+      state = "superseded";
     else if (
       row?.current &&
       card &&
@@ -200,12 +205,13 @@ export function inspectReleases(
     add(row, drop);
   }
   for (const row of sql.exec<ReleaseRow>(
-    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
+    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND (? IS NOT NULL OR json_extract(plan,'$.cancelled') IS NULL) ORDER BY revision DESC LIMIT 50",
     member,
     input.requestId ?? null,
     input.requestId ?? null,
     input.cardId ?? null,
     input.cardId ?? null,
+    input.requestId ?? null,
     input.requestId ?? null,
   ))
     add(row, undefined);

@@ -883,7 +883,7 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Separate from the minimum reader version. Advance this stamp with each compatible addition.
-const ADDITIONS = "sql-budget-5";
+const ADDITIONS = "sql-budget-6";
 
 // Reuse the schema checks from this wake only for the revision observed with them.
 // Graph writes and changes to either schema stamp invalidate that observation together.
@@ -933,6 +933,8 @@ function installBudgetIndexes(sql: SqlStorage) {
     "passes_job ON passes(job_id)",
     // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).
     "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
+    // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
+    "site_card ON site_releases(card_id)",
     "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
   ])
     sql.exec("CREATE INDEX IF NOT EXISTS " + index);
@@ -1146,6 +1148,9 @@ export function migrateV3(
       );
       installBudgetIndexes(sql);
       installPolicyEpoch(sql);
+      // The first pass removes the versions that piled up while kitshn kept them all (kernel/site-prune.ts).
+      sql.exec(`INSERT OR IGNORE INTO plugin_kv(plugin_kind,scope_key,blob)
+        SELECT 'site-prune', card_id, CAST('0' AS BLOB) FROM site_releases GROUP BY card_id`);
       // ALTER TABLE does not fire graph row triggers. Invalidate both caches on a schema change.
       for (const action of ["INSERT", "UPDATE", "DELETE"]) {
         const side = action === "DELETE" ? "OLD" : "NEW";
