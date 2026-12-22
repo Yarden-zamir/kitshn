@@ -74,7 +74,7 @@ export const shellArgv = (run: string, platform: NodeJS.Platform = process.platf
 
 /**
  * The variables of one handler run: the secrets of its subscription, then the event (`KITSHN_EVENT_JSON`, the
- * delivery, the attempt and the checkpoint as JSON, empty when none). A secret never replaces a `KITSHN_*` variable.
+ * delivery, the attempt, the checkpoint as JSON and the path of its file, each empty when none). A secret never replaces a `KITSHN_*` variable.
  * A key that is no variable name fails, which a vault card never holds (`SECRET_KEY_PATTERN`).
  */
 export function eventVars(
@@ -84,6 +84,7 @@ export function eventVars(
     readonly deliveryId: string;
     readonly attempt: number;
     readonly checkpoint: unknown;
+    readonly file?: string | null;
   },
 ): Record<string, string> {
   for (const key of Object.keys(secrets))
@@ -96,6 +97,8 @@ export function eventVars(
     KITSHN_ATTEMPT: String(run.attempt),
     KITSHN_CHECKPOINT:
       run.checkpoint === null || run.checkpoint === undefined ? "" : JSON.stringify(run.checkpoint),
+    // A visitor named the file. The command gets the path only as this variable, never as text inside the command.
+    KITSHN_FILE: run.file ?? "",
   };
 }
 
@@ -129,7 +132,7 @@ export async function runCommandLine(
 
 /** The `command` handler of a delivery: exit 0 acks, any other end retries. Only the exit reaches the log. */
 export function commandHandler(log: (text: string) => void, spawn: Spawn = spawnGroup): DeliveryHandler {
-  return async ({ lease, credentials, signal }) => {
+  return async ({ lease, credentials, file, signal }) => {
     if (lease.handler.kind !== "command")
       throw new Error(`the command runner got a ${lease.handler.kind} handler`);
     const vars = eventVars(credentials.secrets, {
@@ -137,6 +140,7 @@ export function commandHandler(log: (text: string) => void, spawn: Spawn = spawn
       deliveryId: lease.deliveryId,
       attempt: lease.attempt,
       checkpoint: lease.checkpoint,
+      file,
     });
     const code = await runCommandLine(lease.handler.run, vars, signal, spawn);
     log(`delivery ${lease.deliveryId} (attempt ${lease.attempt}): exit ${code ?? "by a signal"}`);

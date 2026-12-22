@@ -1,19 +1,36 @@
 // The site database owns pending submissions. The kernel owns subscription matching and delivery.
-import type { ActiveSiteBackend, RowWrite, RowWriteResult, SiteRow } from "@kitshn/core/active-site";
+import type { EventPayload } from "@kitshn/core";
+import {
+  uploadCard,
+  type ActiveSiteBackend,
+  type RowWrite,
+  type RowWriteResult,
+  type SiteRow,
+  type SiteUpload,
+} from "@kitshn/core/active-site";
 import type { JobCause } from "../db/store.ts";
 
 export interface EdgeSiteBackend extends ActiveSiteBackend {
   writeRow(write: RowWrite, cause?: JobCause | null): Promise<RowWriteResult>;
 }
 
-export interface SiteSubmission {
+interface Entry {
   readonly id: string;
   readonly time: number;
   readonly siteId: string;
-  readonly collection: string;
-  readonly rowId: string;
   readonly cause: JobCause | null;
 }
+
+/** What a visitor sent: a new row or a finished upload. An entry of an older version has no `upload`, so it is a row. */
+export type SiteSubmission = Entry &
+  (
+    | { readonly collection: string; readonly rowId: string; readonly upload?: undefined }
+    | {
+        readonly upload: EventPayload<"site.uploaded">;
+        readonly collection?: undefined;
+        readonly rowId?: undefined;
+      }
+  );
 
 export type SubmissionReply = "ack" | "budget";
 
@@ -33,14 +50,24 @@ export function recordSubmission(
   row: SiteRow,
   cause: JobCause | null,
 ): void {
-  const event: SiteSubmission = {
+  const { createdAt: time, collection, id: rowId } = row;
+  add(sql, { id: crypto.randomUUID(), time, siteId, collection, rowId, cause });
+}
+
+/** The key of the file names the site, so an older Worker that finishes an upload needs to send nothing new. */
+export function recordUploadEvent(sql: SqlStorage, file: SiteUpload): void {
+  const { id: uploadId, filename, contentType, sizeBytes } = file;
+  add(sql, {
     id: crypto.randomUUID(),
-    time: row.createdAt,
-    siteId,
-    collection: row.collection,
-    rowId: row.id,
-    cause,
-  };
+    // `createdAt` is the start of the upload.
+    time: Date.now(),
+    siteId: uploadCard(file.r2Key),
+    upload: { uploadId, filename, contentType, sizeBytes },
+    cause: null,
+  });
+}
+
+function add(sql: SqlStorage, event: SiteSubmission): void {
   // The row of a burst can be dated slightly ahead of the clock. Its event is still due now.
   sql.exec("INSERT INTO site_outbox (event, due) VALUES (?, ?)", JSON.stringify(event), Date.now());
 }

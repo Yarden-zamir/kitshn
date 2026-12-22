@@ -312,6 +312,7 @@ import {
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
+import type { FileAnswer, FileLease } from "../delivery-file.ts";
 import { SitePublications, cardPrefix, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
 import {
@@ -362,6 +363,7 @@ import {
   NO_CHANGE,
   unchanged,
   commit,
+  PAUSED_MESSAGE,
   pauseModeOf,
   retainedSiteHosts,
   requestsPassive,
@@ -862,7 +864,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Publishes an event that kitshn itself publishes (`publishedBy: "kernel"`): a GitHub webhook, the end of a Job, a
-   * new row of an Active Site. `cause` is the delivery of an `op` handler behind it, so the event carries that delivery
+   * new row or upload of an Active Site. `cause` is the delivery of an `op` handler behind it, so the event carries that delivery
    * at `depth + 1` and the loop guard stops a chain (K-2106). Site submissions propagate failures to the outbox for retry.
    * Other publishers only log a failed attempt. Returns the number of deliveries,
    * or `"budget"` when the day's row budget refused the fan-out (K-2102), so a webhook asks GitHub to send it again.
@@ -915,7 +917,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (publishError) {
       console.error(`v3 event ${type} of ${subject} not published`, publishError);
       if (publishError instanceof EventError && publishError.code === "refused") return "budget";
-      if (type === "site.submitted") throw publishError;
+      if (type === "site.submitted" || type === "site.uploaded") throw publishError;
       return 0;
     }
   }
@@ -1010,18 +1012,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private publishSiteSubmissionServed(event: SiteSubmission): SubmissionReply {
-    if (!this.events().subscribed("site.submitted")) return "ack";
-    const { siteId, id, time, collection, rowId, cause } = event;
-    if (!unattendedGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
-    const result = this.publishKernelEvent(
-      "site.submitted",
-      siteId as CardId,
-      id,
-      { collection, rowId },
-      cause,
-      undefined,
-      time,
-    );
+    const type = event.upload === undefined ? "site.submitted" : "site.uploaded";
+    if (!this.events().subscribed(type)) return "ack";
+    const siteId = event.siteId as CardId;
+    if (!unattendedGraph(this.ctx.storage.sql).cards.has(siteId)) return "ack";
+    const data = event.upload ?? { collection: event.collection, rowId: event.rowId };
+    const result = this.publishKernelEvent(type, siteId, event.id, data, event.cause, undefined, event.time);
     return result === "budget" ? "budget" : "ack";
   }
 
@@ -4325,6 +4321,38 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * RPC of the Worker (`delivery-file.ts`): the upload that the machine of `clientId` may download for the attempt that
+   * it holds now. The Worker asks before it reads the file and again right before it sends the first byte.
+   */
+  deliveryFile(clientId: string, lease: FileLease): FileAnswer {
+    return this.usage.run("deliveries.file", null, () => {
+      const sql = this.ctx.storage.sql;
+      if (pauseModeOf(sql) !== "off") return { kind: "later", reason: PAUSED_MESSAGE };
+      const placeId = this.dropPlace(clientId);
+      const file =
+        placeId === null ? null : this.events().file(unattendedGraph(sql), placeId, lease, Date.now());
+      if (file === null) return { kind: "fenced" };
+      if ("problem" in file) return { kind: "refused", reason: file.problem };
+      // The page can be on its way to a time before or after the upload: only an open page knows what it has.
+      return this.goBacks.closed(file.siteId)
+        ? { kind: "later", reason: "The page goes back in time now." }
+        : { kind: "file", ...file };
+    });
+  }
+
+  /** RPC of the Worker: the page itself said that it has no such upload, so the run of this attempt ends as `dropped`. */
+  async dropDeliveryFile(
+    clientId: string,
+    lease: FileLease,
+  ): Promise<FileAnswer | { readonly kind: "dropped" }> {
+    const answer = this.deliveryFile(clientId, lease);
+    if (answer.kind !== "file") return answer;
+    const dropped = this.events().dropFile(this.dropPlace(clientId)!, lease, Date.now());
+    if (dropped) await this.scheduleAlarm(null);
+    return { kind: dropped ? "dropped" : "fenced" };
+  }
+
   /** The alarm step of offline drops: expired drops, stale uploads and the drops of deleted machines go. */
   async sweepDrops(now: number): Promise<void> {
     await this.deleteDrops(staleDrops(this.ctx.storage.sql, now));
@@ -5597,6 +5625,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         isOnline: (placeId) => this.machineStatus(placeId).online,
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
+        takesFiles: (placeId) => bridge?.takesFiles(placeId) ?? false,
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },

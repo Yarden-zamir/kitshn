@@ -1703,6 +1703,9 @@ export type UploadDeleteResult =
 export const uploadKey = (cardId: string, id: string, filename: string) =>
   `files/${cardId}/${UPLOADS_DIR}${id}/${filename}`;
 
+/** The card of an `uploadKey`. */
+export const uploadCard = (r2Key: string) => r2Key.split("/")[1]!;
+
 /** The prefix of every upload of a card, which the retention purge deletes. */
 export const uploadsPrefix = (cardId: string) => `files/${cardId}/${UPLOADS_DIR}`;
 

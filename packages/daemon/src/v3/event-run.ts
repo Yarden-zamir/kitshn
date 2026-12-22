@@ -16,6 +16,8 @@ export interface ChildStart {
   readonly event: unknown;
   readonly attempt: number;
   readonly checkpoint: unknown;
+  /** The copy of the file that the event is about. Missing for an event without one. */
+  readonly file?: { readonly path: string };
 }
 
 export type ToChild =

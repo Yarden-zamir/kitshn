@@ -57,6 +57,7 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
       secretKeys: ["API_KEY"],
       repo: { fullName: "acme/app", token: "t0k", expiresAt: "x" },
     },
+    file: null,
     signal: new AbortController().signal,
     heartbeat: async () => "ok",
   }) as HandlerRun;
@@ -97,6 +98,7 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       inputs: { zone: "example.com", repo: { owner: "acme", slug: "app" } },
     });
     expect(seen[0]!.env).toMatchObject({ API_KEY: "s3cret", KITSHN_DELIVERY_ID: "d1", KITSHN_ATTEMPT: "1" });
+    expect(seen[0]!.start).not.toHaveProperty("file");
     // The token never reaches the callback.
     expect(JSON.stringify(seen[0]!.env)).not.toContain("t0k");
 
@@ -128,6 +130,19 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       reason: "the callback has no immutable revision",
     });
     expect(seen).toHaveLength(2);
+    const uploaded = run(repo.main, { type: "site.uploaded", data: {} });
+    expect(await handler({ ...uploaded, file: "/copy/scan.pdf" })).toEqual({ _tag: "ack" });
+    expect(seen.pop()).toMatchObject({
+      start: { file: { path: "/copy/scan.pdf" } },
+      env: { KITSHN_FILE: "/copy/scan.pdf" },
+    });
+    // The lease can go during the fetch and the checkout. Only a run with a file asks again.
+    const lost = { ...uploaded, heartbeat: async () => "fenced" as const };
+    expect(await handler({ ...lost, file: "/copy/scan.pdf" })).toEqual({ _tag: "retry" });
+    expect(seen).toHaveLength(2);
+    expect(readdirSync(join(data, "event-runs"))).toEqual([]);
+    expect(await handler(lost)).toEqual({ _tag: "ack" });
+    expect(seen.pop()!.start).not.toHaveProperty("file");
     failure = `the API refused s3cret (${btoa("s3cret")}) in production`;
     expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({
       _tag: "term",
@@ -140,7 +155,7 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
   }, 30_000);
 
-  const RECIPE = `import { ack, defineApp, service, snooze, subscribe } from "kitshn";
+  const RECIPE = `import { ack, defineApp, service, snooze, subscribe, term } from "kitshn";
 import { tag } from "./lib.ts";
 export default defineApp(service({
   command: ["sleep", "1d"],
@@ -155,6 +170,7 @@ export default defineApp(service({
     }),
     nothing: subscribe({ on: "github.pushed", runOn: "mac-1", run: async () => { setInterval(() => {}, 60000); } }),
     throws: subscribe({ on: "github.pushed", runOn: "mac-1", run: async () => { throw new Error("s3cret"); } }),
+    file: subscribe({ on: "site.uploaded", runOn: "mac-1", run: (event, ctx) => term(ctx.file.path) }),
     shell: subscribe({ on: "github.pushed", runOn: "mac-1", run: "make" }),
   },
 }));
@@ -176,10 +192,10 @@ export default defineApp(service({
         writeFileSync(join(folder, "lib.ts"), 'export const tag = (): string => "lib";\n');
         const beats: unknown[] = [];
         const child = spawnEventRun(spawnGroup, () => ({ kind, path: path! }));
-        const call = (name: string, attempt: number) =>
+        const call = (name: string, attempt: number, extra: Partial<ChildStart> = {}) =>
           child(
             folder,
-            START(name, attempt),
+            { ...START(name, attempt), ...extra },
             { PATH: process.env["PATH"] ?? "" },
             {
               signal: new AbortController().signal,
@@ -191,6 +207,10 @@ export default defineApp(service({
           );
         expect(await call("ci", 1)).toEqual({ _tag: "snooze", delay: 10_000 });
         expect(await call("ci", 2)).toEqual({ _tag: "ack" });
+        expect(await call("file", 1, { file: { path: "/copy/scan.pdf" } })).toEqual({
+          _tag: "term",
+          reason: "/copy/scan.pdf",
+        });
         expect(await call("nothing", 1)).toEqual({ _tag: "ack" });
         // A throw and a function that the recipe lacks both retry, with no message that could hold a secret.
         expect(await call("throws", 1)).toEqual({ _tag: "retry" });

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type DeliveryHandler, DeliveryWorker, type Lease } from "./deliveries.ts";
 import { commandHandler } from "./event-command.ts";
+import type { EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
 import { holdTimers, tempFolder } from "./testkit.ts";
 
@@ -53,6 +54,7 @@ function fakeOps(leases: Lease[], answers: Partial<Record<string, Answer>> = {})
   return { ops, calls, callsOf: (name: string) => calls.filter((call) => call.op === name) };
 }
 
+const noFiles: EventFiles = { take: async () => null };
 const noRecipe: DeliveryHandler = async () => ({ _tag: "term", reason: "no recipe in this test" });
 /** A handler that runs until its signal aborts, then answers `ack` (which a killed run never reports). */
 const untilKilled: DeliveryHandler = ({ signal }) =>
@@ -84,6 +86,7 @@ describe("delivery worker", () => {
       const logs: string[] = [];
       const worker = new DeliveryWorker({
         ops,
+        files: noFiles,
         handlers: { command: commandHandler((text) => logs.push(text)), recipe: noRecipe },
         log: (text) => logs.push(text),
       });
@@ -115,6 +118,7 @@ describe("delivery worker", () => {
         });
         const worker = new DeliveryWorker({
           ops,
+          files: noFiles,
           handlers: { command: commandHandler(() => {}), recipe: noRecipe },
           log: () => {},
           keepaliveMs: 50,
@@ -148,6 +152,7 @@ describe("delivery worker", () => {
     const logs: string[] = [];
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: { command: untilKilled, recipe: noRecipe },
       log: (text) => logs.push(text),
       keepaliveMs: 20,
@@ -169,6 +174,7 @@ describe("delivery worker", () => {
     const { ops, callsOf } = fakeOps([lease("d1", "x", { timeoutMs: 30 })]);
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: { command: untilKilled, recipe: noRecipe },
       log: () => {},
     });
@@ -182,6 +188,7 @@ describe("delivery worker", () => {
     let release = () => {};
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: {
         command: () => new Promise((resolve) => (release = () => resolve({ _tag: "ack" }))),
         recipe: noRecipe,
@@ -214,6 +221,7 @@ describe("delivery worker", () => {
     });
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: { command: untilKilled, recipe: noRecipe },
       log: () => {},
     });
@@ -228,6 +236,7 @@ describe("delivery worker", () => {
     });
     const again = new DeliveryWorker({
       ops: down.ops,
+      files: noFiles,
       handlers: { command: untilKilled, recipe: noRecipe },
       log: () => {},
     });
@@ -251,6 +260,7 @@ describe("delivery worker", () => {
     });
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: {
         command: async ({ heartbeat }) => {
           await heartbeat({ step: 1 }).catch(() => "lost");
@@ -285,6 +295,7 @@ describe("delivery worker", () => {
     });
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: { command: async () => ({ _tag: "ack" }), recipe: noRecipe },
       log: () => {},
       claimRetryMs: [10],
@@ -300,6 +311,7 @@ describe("delivery worker", () => {
     const { ops, callsOf } = fakeOps([]);
     const worker = new DeliveryWorker({
       ops,
+      files: noFiles,
       handlers: { command: async () => ({ _tag: "ack" }), recipe: noRecipe },
       canRunRecipes: () => available,
       log: () => {},
