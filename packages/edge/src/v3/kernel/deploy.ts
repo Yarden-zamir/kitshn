@@ -53,6 +53,11 @@ import {
   type CapabilityKey,
   type JsonObject,
   COMPOSE_HOST_ACCESS_MAX,
+  BY_CALL,
+  READS,
+  lost,
+  line,
+  type Aftermath,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -487,6 +492,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       throw new PluginError("refused", `This pull request run (#${tokenPr}) cannot touch preview pr-${pr}.`);
   }
 
+  /** The deployer keeps control of the new card, which goes again when somebody deletes it. */
+  const FIRST_DEPLOY: Aftermath = { undo: "call", access: "forever" };
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
   function requireFreeId(id: CardId) {
     if (reservedSiteId(sql, id))
@@ -654,6 +661,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       text,
       bind: { ingress: "lan", placeId, ...(releaseDigest ? { releaseDigest } : {}) },
       requirements: needs,
+      after: lost(
+        "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.",
+      ),
+      ...(card.capabilities.workload?.config["lanPort"]
+        ? {
+            lines: [
+              line.open(
+                "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
+              ),
+            ],
+          }
+        : {}),
       ...(repoRun === undefined ? {} : { repoRun }),
       deferUse: true,
       ...(caller.noAsk ? { noAsk: true } : {}),
@@ -834,6 +853,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 text: `${ENSURE_OP} ${cardId}`,
                 ...(input.releaseDigest ? { bind: { releaseDigest: input.releaseDigest } } : {}),
                 requirements: [need],
+                after: BY_CALL,
                 ...(repoRun === undefined ? {} : { repoRun }),
                 ...(caller.noAsk ? { noAsk: true } : {}),
                 now,
@@ -941,6 +961,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               text,
               requirements: [roomNeed, ...zoneNeeds],
+              after: FIRST_DEPLOY,
               askable: zoneNeeds,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
@@ -983,6 +1004,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               text,
               requirements,
+              after: FIRST_DEPLOY,
               askable: zoneNeeds,
               placeCriteria: runsOn === undefined ? {} : { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
@@ -1192,6 +1214,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ cardId: CardIdSchema, skipped: Schema.Array(Schema.String) }),
         ...onCard("control"),
+        after: BY_CALL,
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);
           const parent = store.getCard(sql, input.cardId);
@@ -1395,6 +1418,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ removed: Schema.Boolean, cardId: CardIdSchema }),
         ...onCard("control"),
+        after: lost("The preview goes for good. A new run can make another one."),
         async run(context, input) {
           const previewId = previewCardId(input.cardId, input.pr);
           const existing = store.getCard(sql, previewId);
@@ -1471,6 +1495,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],
+        after: BY_CALL,
         async run(context, input) {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
           const { caller } = context;
@@ -1628,6 +1653,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: composeOps["deploy.redeploy"].output,
         ...onCard("control"),
         ask: composeOps["deploy.redeploy"].ask,
+        after: composeOps["deploy.redeploy"].after,
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview cannot redeploy an app.");
@@ -1694,6 +1720,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           offset: Schema.Int,
         }),
         ...onCard("use"),
+        after: READS,
         async run(_context, input) {
           const job = store.getJob(sql, input.jobId);
           if (job === null || job.cardId !== input.cardId)
@@ -1798,6 +1825,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             level: "control" as const,
           }));
         },
+        after: BY_CALL,
         async run(context, input) {
           // A preview runs code of a pull request, so it never replaces what production declares.
           if (context.caller.preview)

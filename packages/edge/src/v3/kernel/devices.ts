@@ -18,6 +18,7 @@ import {
   type MemberId,
   type SetMember,
   machinePlace,
+  lost,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -211,6 +212,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         }),
         level: "control",
         requires: onTopRoom,
+        after: { undo: "call", access: { ms: 365 * 24 * 60 * 60_000 } },
         async run(context, input) {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
@@ -253,6 +255,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         level: "control",
         requires: onTopRoom,
         lowersAccess: true,
+        after: lost("The token stops for good. The device must pair again."),
         async run(context, input) {
           const graph = loadGraph(sql);
           const leafId = input.memberId as MemberId;

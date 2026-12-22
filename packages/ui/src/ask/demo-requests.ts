@@ -1,0 +1,93 @@
+// The account requests of `?demo=1`: the same list that an installation with sign-in serves, with a fake authority.
+import { line, type RequestResponse, type RequestView } from "@kitshn/core/client";
+import type { RequestSource } from "./RequestInbox.tsx";
+
+const MINUTE = 60_000;
+const account = { origin: "https://home.example.com", member: "you@example.com", installation: "home" };
+
+const seeded = (now: number): RequestView[] => [
+  {
+    id: "request-share",
+    installation: "home",
+    caller: "dana@example.com",
+    originDevice: "Dana's Pixel",
+    op: "wire.set",
+    target: "Journal",
+    text: "give family use on the card journal: ops (none), asks (none), passkey false, until (none)",
+    effects: ["Family gains full use on Journal permanently.", "Current recipients (3) · dana, sam, you."],
+    decision: {
+      headline: "Family gains full use on Journal permanently.",
+      lines: [
+        "Family gains full use on Journal permanently.",
+        "Current recipients (3) · dana, sam, you.",
+      ].map(line.change),
+      undo: "history",
+      access: "forever",
+    },
+    expiresAt: now + 25 * MINUTE,
+    state: "pending",
+    rows: [
+      {
+        id: "dana",
+        kind: "approval",
+        label: "Dana, who shares Journal",
+        answered: true,
+        validUntil: null,
+        actions: [],
+        nonce: null,
+      },
+      {
+        id: "you",
+        kind: "approval",
+        label: "A second owner of Journal",
+        answered: false,
+        validUntil: null,
+        actions: ["approve", "deny"],
+        nonce: "demo",
+      },
+    ],
+  },
+  {
+    id: "request-verify",
+    installation: "home",
+    caller: "you@example.com",
+    originDevice: "MacBook",
+    op: "release.deploy",
+    target: "Trek planning",
+    text: "release.deploy trek-planning in Room sites. Publish Site on edge. 48 files, keep Active Site config.",
+    effects: [],
+    decision: { headline: null, lines: [], undo: "call", access: "none" },
+    expiresAt: now + 8 * MINUTE,
+    state: "pending",
+    rows: [
+      {
+        id: "verify",
+        kind: "verification",
+        label: "Your passkey",
+        answered: false,
+        validUntil: null,
+        actions: ["verify"],
+        nonce: "demo",
+      },
+    ],
+  },
+];
+
+export function demoRequests(): RequestSource {
+  let requests = seeded(Date.now());
+  const answer = async (response: RequestResponse) => {
+    requests = requests.map((request) =>
+      request.id === response.requestId
+        ? { ...request, state: response.action === "deny" ? ("denied" as const) : ("ready" as const) }
+        : request,
+    );
+  };
+  return {
+    ...account,
+    load: async () => ({ ...account, requests }),
+    subscribe: () => () => {},
+    respond: answer,
+    verify: answer,
+    reconnect: async () => {},
+  };
+}

@@ -7,10 +7,17 @@
 // version, which older Workers refuse, so there is no way back below it. Turning off afterwards keeps the version and
 // every Wire: the ordinary kernel enforces the Wires that it can and grants nothing from the others.
 import {
+  BY_CALL,
+  READS,
   checkK105,
+  isActive,
   isMachineCard,
   KITSHN_ROOM_ID,
+  line,
+  lost,
   roomTarget,
+  type Aftermath,
+  type AskLine,
   type CardId,
   type MemberId,
 } from "@kitshn/core";
@@ -19,8 +26,9 @@ import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migrat
 import { migrateV3 } from "../db/schema.ts";
 import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
+import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
-import { cardTitle, loadGraph, omittedWires } from "./graph.ts";
+import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
@@ -222,23 +230,55 @@ async function stop(source: IdentitySwitchSource, member: MemberId, now: number)
   if (stopped) await source.changed();
 }
 
+const ONE_WAY =
+  "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
+
+/** The shares that give access again once this is on, because the ordinary rules cannot enforce them. */
+function sharesToResume(sql: SqlStorage) {
+  const graph = loadGraph(sql);
+  return [...reviewGraph(graph).wires.values()].filter(
+    (wire) => !graph.wires.has(wire.id) && isActive(wire, Date.now()),
+  );
+}
+
+/** Only the first start raises the storage version. Every other change has a call that sets it back. */
+function aftermath(sql: SqlStorage, enabled: boolean): Aftermath {
+  if (!enabled) return BY_CALL;
+  return identityEnabled(sql) ? { undo: "call", access: accessOf(sharesToResume(sql)) } : lost(ONE_WAY);
+}
+
 /** What an approver of a change must know, besides the change itself. */
-function consequences(source: IdentitySwitchSource, enabled: boolean, acceptOffline: readonly string[]) {
+function consequences(
+  source: IdentitySwitchSource,
+  enabled: boolean,
+  acceptOffline: readonly string[],
+): AskLine[] {
   const { sql } = source.storage;
   const { cards } = loadGraph(sql);
-  if (!enabled) return ["Shares that need combined approvals give no access until this is on again"];
+  if (!enabled)
+    return [line.change("Shares that need combined approvals give no access until this is on again.")];
+  const resumed = sharesToResume(sql).length;
   const titles = acceptOffline.map((id) => {
     const card = cards.get(id as CardId);
     return card === undefined ? id : cardTitle(card);
   });
   return [
-    ...(identityEnabled(sql)
+    ...(identityEnabled(sql) ? [] : [line.final(ONE_WAY)]),
+    ...(resumed === 0
       ? []
-      : ["This kitshn can never go back to a release from before combined approvals, even after a turn off"]),
+      : [
+          line.change(
+            resumed === 1
+              ? "1 share that needs combined approvals gives access again."
+              : `${resumed} shares that need combined approvals give access again.`,
+          ),
+        ]),
     ...(titles.length === 0
       ? []
       : [
-          `These machines may stay offline and keep their current rules until they reconnect: ${list(titles)}`,
+          line.change(
+            `These machines may stay offline and keep their current rules until they reconnect: ${list(titles)}.`,
+          ),
         ]),
   ];
 }
@@ -299,6 +339,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         output: Status,
         level: "view",
         read: "rule",
+        after: READS,
         requires: () => onTopRoom("view"),
         run: (context) => identityStatus(source, context.now),
       }),
@@ -317,6 +358,8 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         ask: {
           text: "set combined approvals and trusted devices to {enabled}[, even with the offline machines {acceptOffline}]",
         },
+        headline: ({ enabled }) => `Turn ${enabled ? "on" : "off"} combined approvals and trusted devices`,
+        after: ({ enabled }) => aftermath(source.storage.sql, enabled),
         oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
         // The start proves that the passkey login works for a person, before anything depends on it.
         personPasskey: ({ enabled }) => enabled,

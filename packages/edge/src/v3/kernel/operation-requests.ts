@@ -11,10 +11,13 @@ import {
   type AskId,
   type MemberId,
   type VerificationMethod,
+  line,
+  type AskLine,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { IdentityUnavailable, type Sessions } from "../identity/session.ts";
+import { classified } from "./asks.ts";
 import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import { LegacyApproval, type Operation, type Source } from "../requests/planning.ts";
@@ -156,11 +159,12 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         return null;
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
-      const effects: string[] = [];
+      const lines: AskLine[] = [];
+      const add = (text: string) => lines.push(line.change(text));
       if (review.op === "room.rename") {
         const { roomId } = review.input;
         if (roomId === PRIVATE_ROOM_ID || roomId === KITSHN_ROOM_ID || !scope.rooms.has(roomId)) return null;
-        effects.push("Current Room name " + showValue(scope.rooms.get(roomId)!.name));
+        add("Current Room name " + showValue(scope.rooms.get(roomId)!.name));
       } else {
         const card = scope.cards.get(review.input.cardId);
         if (!card) return null;
@@ -169,11 +173,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           const choice = parseCardIcon(icon ?? null);
           if (choice?.kind === "cap" && !suppliedIcon(card, choice.key)) return null;
           if (icon?.startsWith("image:") && !hasCardIcon(s.sql, card.id, icon)) return null;
-          if (notes !== undefined) effects.push("Replace existing notes. The contents are hidden.");
+          if (notes !== undefined) add("Replace existing notes. The contents are hidden.");
         }
-        if (review.op === "card.stage_icon")
-          effects.push("Store this image without changing the displayed icon.");
-        if (review.op === "card.set_tags") effects.push("Replace tags " + showValue(card.tags));
+        if (review.op === "card.stage_icon") add("Store this image without changing the displayed icon.");
+        if (review.op === "card.set_tags") add("Replace tags " + showValue(card.tags));
       }
       const requirements = scope.requirements(review);
       const floors = hooks.floors?.(review.op) ?? [];
@@ -191,7 +194,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         spec: {
           op,
           text,
-          effects,
+          // Each of these ops changes metadata only, so none of them gives access.
+          ...classified(lines, {
+            undo: review.op === "card.stage_icon" ? "call" : "history",
+            access: "none",
+          }),
           requirements,
           pending: [],
           usedAt: null,

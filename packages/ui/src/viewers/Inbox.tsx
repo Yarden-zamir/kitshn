@@ -1,6 +1,6 @@
 import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
-// window, auto-advance, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
+// window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { Graph, GraphInput } from "@kitshn/core/client";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -13,6 +13,7 @@ import DeployAsk from "../ask/DeployAsk.tsx";
 import { targetName, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { Segmented } from "../primitives/Segmented.tsx";
 import { Toast } from "../primitives/Toast.tsx";
 
 export interface InboxPanelProps {
@@ -40,29 +41,51 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav }: Inbo
   };
   const [initial] = useState(asks[0]?.id);
   const first = initial ?? asks[0]?.id;
+  // Requests of the account have a proof and an answer of their own, so each list keeps its own screen.
+  const account = Boolean(identity || source.requests);
+  // The tab of the opening stays. A request that arrives later shows only as a number, never under a finger.
+  const [picked, pick] = useState<"asks" | "account">(initial || !account ? "asks" : "account");
+  const tab = account ? picked : "asks";
+  const waiting = asks.filter((ask) => ask.state.status === "pending").length;
+  const count = (label: string, n: number) => (n ? `${label} (${n})` : label);
 
   return (
-    <OverlayPanel heading="Inbox" onClose={onClose}>
-      <SharingReceipts />
-      {identity ? (
-        <WebInbox connection={identity} />
-      ) : (
-        source.requests && <RequestInbox source={source.requests} />
+    <OverlayPanel heading="Inbox" className="inbox-overlay" onClose={onClose}>
+      {account && (
+        <Segmented
+          className="inbox-tabs"
+          label="Requests"
+          options={[
+            { value: "asks", label: count("Approvals", waiting) },
+            { value: "account", label: count("Account", identity?.count ?? 0) },
+          ]}
+          value={tab}
+          onChange={pick}
+        />
       )}
-      {first ? (
-        <div className="inbox">
+      <div className="inbox-pane inbox-account" hidden={tab !== "account"}>
+        <SharingReceipts />
+        {identity ? (
+          <WebInbox connection={identity} />
+        ) : (
+          source.requests && <RequestInbox source={source.requests} />
+        )}
+      </div>
+      <div className="inbox-pane" hidden={tab !== "asks"}>
+        {first ? (
           <AskApp
             askId={first}
+            arriving={initial === undefined}
             source={source}
             embedded={asks}
             nav={links}
             // The same Room, Wires, access diff and env review as `/ask/<askId>`.
             deployOf={(props) => <DeployAsk {...props} />}
           />
-        </div>
-      ) : identity || source.requests ? null : (
-        <p className="muted">No asks wait for you.</p>
-      )}
+        ) : (
+          <p className="muted ask-note">No asks wait for you.</p>
+        )}
+      </div>
     </OverlayPanel>
   );
 }

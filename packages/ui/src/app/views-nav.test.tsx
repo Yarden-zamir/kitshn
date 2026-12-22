@@ -205,7 +205,7 @@ describe("Inbox links", () => {
     renderApp();
     await ready();
     const inbox = await openInbox();
-    const route = within(inbox.querySelector(".ask-route") as HTMLElement);
+    const route = within(inbox.querySelector(".decision") as HTMLElement);
     await userEvent.click(route.getByRole("button", { name: "claude-laptop" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
     const who = await screen.findByRole("dialog", { name: /^Who/ });
@@ -219,7 +219,7 @@ describe("Inbox links", () => {
 
     const again = await openInbox();
     await userEvent.click(
-      within(again.querySelector(".ask-route") as HTMLElement).getByRole("button", { name: "riffle" }),
+      within(again.querySelector(".decision") as HTMLElement).getByRole("button", { name: "riffle" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
     expect(await screen.findByRole("dialog", { name: "riffle" })).toBeTruthy();

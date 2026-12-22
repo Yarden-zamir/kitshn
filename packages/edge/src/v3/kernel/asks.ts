@@ -4,8 +4,17 @@ import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
+  line,
+  DecisionSchema,
+  LineKindSchema,
+  workloadDriver,
+  type Access,
+  type AskDecision,
+  type AskLine,
+  type Undo,
   kernelOps,
   receivesWire,
+  type WireRequirement,
   getLeaf,
   childrenOf,
   type OpInput,
@@ -63,6 +72,7 @@ import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } fr
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { isOAuth } from "./oauth-members.ts";
+import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
 
@@ -147,6 +157,12 @@ const AskSpec = Schema.Struct({
   askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
   review: Schema.optionalKey(Schema.String),
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
+  kinds: Schema.optionalKey(Schema.Array(LineKindSchema)),
+  headline: Schema.optionalKey(Schema.String),
+  /** Missing: nobody said, so the screen must not look harmless. */
+  undo: Schema.optionalKey(DecisionSchema.fields.undo),
+  access: Schema.optionalKey(DecisionSchema.fields.access),
   // References only. Never copy a raw input or capability config to the approval.
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
@@ -164,7 +180,6 @@ const AskSpec = Schema.Struct({
       viewers: Schema.Array(Schema.String),
     }),
   ),
-  publicWire: Schema.optionalKey(Schema.Boolean),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
   jobId: Schema.optionalKey(Schema.String),
@@ -266,6 +281,48 @@ const AskSpec = Schema.Struct({
   ),
 });
 export type AskSpec = typeof AskSpec.Type;
+
+/**
+ * The effect lines of an Ask as it stores them. The texts stay apart from their kinds, because the CLI, MCP, History
+ * and the review key read them as plain texts.
+ */
+export function classified(
+  lines: readonly AskLine[],
+  after: {
+    readonly undo: Undo | null;
+    readonly access: Access | null;
+    readonly headline?: string | undefined;
+  },
+) {
+  const texts = new Map(lines.map((each) => [each.text, each.kind]));
+  return {
+    effects: [...texts.keys()],
+    kinds: [...texts.values()],
+    ...(after.headline === undefined ? {} : { headline: after.headline }),
+    ...(after.undo === null ? {} : { undo: after.undo }),
+    ...(after.access === null ? {} : { access: after.access }),
+  };
+}
+export type Classified = ReturnType<typeof classified>;
+
+/** What the decision screen shows. A line that nobody classified, such as one of an older Ask, counts as final. */
+export const decisionOf = (spec: Pick<AskSpec, "effects" | "kinds" | "headline" | "undo" | "access">) =>
+  ({
+    headline: spec.headline ?? null,
+    lines: (spec.effects ?? []).map((text, index) => ({ text, kind: spec.kinds?.[index] ?? "final" })),
+    undo: spec.undo ?? null,
+    access: spec.access ?? null,
+  }) satisfies AskDecision;
+
+/** How long access lasts that these Wires give: as long as the longest of them. */
+export const accessOf = (gained: readonly { readonly endsAt: number | null }[]): Access => {
+  const ends = gained.flatMap((grant) => grant.endsAt ?? []);
+  return gained.length === 0
+    ? "none"
+    : ends.length < gained.length
+      ? "forever"
+      : { until: Math.max(...ends) };
+};
 
 /** The `owner/name` of the repo leaf that calls, or null for any other caller. */
 export function callerRepo(graph: Graph, memberId: MemberId): string | null {
@@ -474,10 +531,6 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
         ? displayReview(graph, ask, spec, now)
         : null,
-    ...((spec.publicWire || spec.publish?.viewers.some((login) => login.startsWith("everyone:"))) &&
-    decision.effects.length > 0
-      ? { publicWire: true }
-      : {}),
     // The approver of a page can also allow new versions for a day, so once is not the only choice.
     oneUse: spec.oneUse === true && spec.publish === undefined,
     newVersions: spec.publish !== undefined,
@@ -616,6 +669,7 @@ function deployView(
     approvedWires: approver && ask.state === "approved" ? (spec.answer?.wires ?? null) : null,
     approvedRoom: ask.state === "pending" ? null : (spec.answer?.room ?? null),
     inherited: approver && controls(KITSHN_ROOM_ID) ? inheritedAccess(graph, KITSHN_ROOM_ID, now) : [],
+    open: approver && isOpen(graph, KITSHN_ROOM_ID, now),
     rooms: approver
       ? cardRooms(graph).map((room) => {
           const canPlace = controls(room.id);
@@ -625,6 +679,7 @@ function deployView(
             parentRoomId: room.parentRoomId,
             canPlace,
             inherited: canPlace ? inheritedAccess(graph, room.id, now) : [],
+            open: isOpen(graph, room.id, now),
           };
         })
       : [],
@@ -639,6 +694,7 @@ function deployView(
             name: nameOf(graph, member.id),
             kind: member.kind,
             verifier: member.kind === "leaf" ? member.verifier : null,
+            open: leavesOf(graph, member.id).has(EVERYONE_MEMBER_ID),
           }))
       : [],
   };
@@ -731,8 +787,10 @@ const label = (graph: Graph, target: Target) => showValue(title(graph, target));
 type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];
+  readonly requirements?: readonly WireRequirement[] | undefined;
 };
 const requirementsOf = (graph: Graph, grant: Permission) => {
+  if (grant.requirements) return grant.requirements;
   const id = grant.source?.wireId ?? grant.id;
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
@@ -810,7 +868,9 @@ export function memberReview(
   const id = input.memberId ?? (crypto.randomUUID() as MemberId);
   const before = graph.members.get(id);
   const next = "kind" in input ? input : null;
-  const effects: string[] = [];
+  const lines: AskLine[] = [];
+  const gained: Wire[] = [];
+  const add = (text: string) => lines.push(line.change(text));
   const children = next?.kind === "identity" ? next.leafIds : next?.kind === "set" ? next.memberIds : [];
   const previous = before ? childrenOf(before) : [];
   const auto = new Set(
@@ -821,24 +881,26 @@ export function memberReview(
   // Say what the Member becomes first, so a new empty group still shows a change. Only a null memberId creates one,
   // as the Ask text says (`kernelAskContext`).
   if (next !== null && input.memberId === null)
-    effects.push(
+    add(
       next.kind === "set"
         ? (children.length ? "Create group " : "Create empty group ") + showValue(next.name)
         : "Create " + (next.kind === "identity" ? "account " : "Member ") + showValue(next.name),
     );
   if (next !== null && before !== undefined && before.name !== next.name)
-    effects.push("Rename " + showValue(before.name) + " → " + showValue(next.name));
+    add("Rename " + showValue(before.name) + " → " + showValue(next.name));
   for (const child of previous)
-    if (!children.includes(child)) effects.push("Remove " + name(child) + " from " + name(id));
+    if (!children.includes(child)) add("Remove " + name(child) + " from " + name(id));
   for (const child of children)
-    if (!previous.includes(child)) effects.push("Add " + name(child) + " to " + showValue(next!.name));
+    if (!previous.includes(child)) add("Add " + name(child) + " to " + showValue(next!.name));
   const login = (leaf: Pick<Extract<Member, { kind: "leaf" }>, "verifier" | "externalId">) =>
     leaf.verifier + " " + showValue(leaf.externalId);
   const oldLogin = before?.kind === "leaf" ? login(before) : null;
   const newLogin = next?.kind === "leaf" ? login(next) : null;
-  if (oldLogin !== newLogin) effects.push("Sign-in · " + (oldLogin ?? "none") + " → " + (newLogin ?? "none"));
+  if (oldLogin !== newLogin) add("Sign-in · " + (oldLogin ?? "none") + " → " + (newLogin ?? "none"));
   if (next === null)
-    effects.push("Delete " + name(id) + " and its direct Wires and requests. Undo cannot restore requests.");
+    lines.push(
+      line.final("Delete " + name(id) + " and its direct Wires and requests. Undo cannot restore requests."),
+    );
   const members = new Map(graph.members);
   members.delete(id);
   if (next?.kind === "leaf")
@@ -859,11 +921,11 @@ export function memberReview(
     members.set(group.id, { ...group, memberIds });
   }
   const logins = (all: ReadonlyMap<MemberId, Member>, root: MemberId) => {
-    const result = new Set<string>();
+    const result = new Map<string, boolean>();
     const visit = new Set([root]);
     for (const key of visit) {
       const member = all.get(key);
-      if (member?.kind === "leaf") result.add(login(member));
+      if (member?.kind === "leaf") result.set(login(member), member.verifier === "everyone");
       else if (member) for (const child of childrenOf(member)) visit.add(child);
     }
     return result;
@@ -879,13 +941,17 @@ export function memberReview(
         label(graph, wire) +
         " via " +
         name(key);
-      for (const who of prior) if (!after.has(who)) effects.push(who + " loses " + detail);
-      for (const who of after) if (!prior.has(who)) effects.push(who + " gains " + detail);
+      for (const who of prior.keys()) if (!after.has(who)) add(who + " loses " + detail);
+      for (const [who, everyone] of after) {
+        if (prior.has(who)) continue;
+        lines.push(line[everyone && !duty ? "open" : "change"](who + " gains " + detail));
+        if (!duty) gained.push(wire);
+      }
     };
     describe(wire.who, false);
     for (const approver of approversOf(graph, wire)) describe(approver, true);
   }
-  return { subjects, effects };
+  return { subjects, lines, gained };
 }
 
 /** Include the identities and conditions of access that changes, and the actual content revision of each target.
@@ -996,47 +1062,111 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
   ]);
 }
 
-export function previousWireEffect(
-  graph: Graph,
-  wire: Wire,
-  verb: "Replace" | "Remove" | "Replace or remove",
-) {
+export function previousWireEffect(graph: Graph, wire: Wire, verb: "Replace" | "Remove") {
   return `${verb} ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`;
 }
 
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
-export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">, publicWire: boolean) {
-  const effects: string[] = [];
+export function requestedWireEffects(
+  graph: Graph,
+  wire: OpInput<"wire.set">,
+  /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
+  requirements?: readonly WireRequirement[],
+) {
+  const grant = { ...wire, requirements };
+  const lines: AskLine[] = [];
   const scope = grant.ops === null ? "full " : "";
   const lifetime = grant.endsAt === null ? " permanently" : "";
-  effects.push(
-    `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
-  );
-  if (publicWire) effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
+  const headline = `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`;
+  lines.push(line.change(headline));
+  if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
+    lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
   if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
       receivesWire(grant, getLeaf(graph, id).verifier),
     );
     const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
-    effects.push(
-      `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
+    lines.push(
+      line.change(
+        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
+      ),
     );
   }
-  return effects;
+  return { headline, lines };
+}
+
+/** Whether `grant` gives its leaf more than it held: another way to the same access is no new access. */
+const widens = (graph: Graph, held: readonly Grant[], grant: Grant) =>
+  !held.some(
+    (each) =>
+      each.leafId === grant.leafId &&
+      LEVELS.indexOf(each.level) >= LEVELS.indexOf(grant.level) &&
+      (each.ops === null || canonicalJson(each.ops) === canonicalJson(grant.ops)) &&
+      asksNoMore(graph, each, grant) &&
+      (each.endsAt === null || (grant.endsAt !== null && each.endsAt >= grant.endsAt)),
+  );
+/** `asks` and `needsPasskey` only describe a combined Wire, so its exact requirements decide here. */
+function asksNoMore(graph: Graph, held: Grant, grant: Grant) {
+  const requirements = requirementsOf(graph, held);
+  return requirements
+    ? canonicalJson(requirements) === canonicalJson(requirementsOf(graph, grant) ?? null)
+    : (held.asks === null || approversOf(graph, grant).includes(held.asks)) &&
+        (!held.needsPasskey || grant.needsPasskey);
+}
+
+/** The Wires that go with this change. History restores each of them, except the Wire of a connected app. */
+function droppedWires(graph: Graph, spec: AskSpec): readonly Wire[] {
+  const [from, to] = spec.requirements;
+  if (spec.op === "wire.delete") {
+    const wire = graph.wires.get(spec.wire as WireId);
+    return wire ? [wire] : [];
+  }
+  return from && (spec.op.endsWith(".delete") || (spec.op === "card.move" && !to))
+    ? (graph.wiresOn.get(targetKey(from)) ?? [])
+    : [];
+}
+
+/** What a change of the map does, as lines, and the access that it adds. */
+export interface Proposal {
+  readonly headline?: string;
+  readonly lines: readonly AskLine[];
+  readonly gained: readonly { readonly endsAt: number | null }[];
 }
 
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
-export function proposedEffects(ordinary: Graph, spec: AskSpec, now: number): string[] {
+export function proposedEffects(
+  ordinary: Graph,
+  spec: AskSpec,
+  now: number,
+  /** The Wire of a `wire.set`, also when the approval does not end with it. */
+  wireChange = spec.requestedWire,
+): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
-  if (spec.publish) return [];
+  if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
-  const effects: string[] = [];
-  const diff = (a: readonly Grant[], b: readonly Grant[], action: string, suffix = "") => {
-    const same = new Set(b.map(canonicalJson));
-    for (const grant of a)
+  const lines: AskLine[] = [];
+  const gained: Grant[] = [];
+  let headline: string | undefined;
+  const add = (...texts: string[]) => lines.push(...texts.map(line.change));
+  const lose = (before: readonly Grant[], after: readonly Grant[], suffix = "") => {
+    const same = new Set(after.map(canonicalJson));
+    for (const grant of before)
       if (!same.has(canonicalJson(grant)))
-        effects.push(`${showValue(nameOf(graph, grant.leafId))} ${action} ${source(graph, grant)}${suffix}`);
+        add(`${showValue(nameOf(graph, grant.leafId))} loses ${source(graph, grant)}${suffix}`);
+  };
+  const gain = (before: readonly Grant[], after: readonly Grant[], verb: string, suffix = "") => {
+    const same = new Set(before.map(canonicalJson));
+    for (const grant of after) {
+      if (same.has(canonicalJson(grant))) continue;
+      const more = widens(graph, before, grant);
+      if (more) gained.push(grant);
+      lines.push(
+        line[more && grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
+          `${showValue(nameOf(graph, grant.leafId))} ${verb} ${source(graph, grant)}${suffix}`,
+        ),
+      );
+    }
   };
   const [from, to] = spec.requirements;
   if (from && moves.has(spec.op)) {
@@ -1044,15 +1174,15 @@ export function proposedEffects(ordinary: Graph, spec: AskSpec, now: number): st
     const before = effectiveAudience(graph, from, now).grants;
     const direct = before.filter((g) => targetKey(g.source.on) === targetKey(from));
     const after = [...(to ? direct : []), ...effectiveAudience(graph, destination, now).grants];
-    effects.push(
-      `${label(graph, from)} → ${spec.op === "room.turn_into_room" ? "top level" : label(graph, destination)}`,
-    );
-    if (!to) effects.push("Remove all direct Wires on this card.");
-    diff(before, after, "loses");
-    diff(after, before, "gains");
+    const move = `${label(graph, from)} → ${spec.op === "room.turn_into_room" ? "top level" : label(graph, destination)}`;
+    headline = `Move ${move}`;
+    add(headline);
+    if (!to) add("Remove all direct Wires on this card.");
+    lose(before, after);
+    gain(before, after, "gains");
     if (from.targetKind === "room")
       for (const card of graph.cards.values())
-        if (card.roomId === from.targetId) effects.push(`Also affects ${showValue(cardTitle(card))}`);
+        if (card.roomId === from.targetId) add(`Also affects ${showValue(cardTitle(card))}`);
   } else if (spec.op === "organize.createRoomAndMove") {
     const parent =
       spec.requirements.find((need) => need.targetKind === "room" && need.op === "room.create") ??
@@ -1063,52 +1193,66 @@ export function proposedEffects(ordinary: Graph, spec: AskSpec, now: number): st
       const inherited = effectiveAudience(graph, need, now).grants.filter(
         (g) => g.source.on.targetKind === "room",
       );
-      effects.push(`Move ${label(graph, need)} into the new Room. Keep direct Wires.`);
+      add(`Move ${label(graph, need)} into the new Room. Keep direct Wires.`);
       const suffix = ` on ${label(graph, need)}`;
-      diff(inherited, next, "loses", suffix);
-      diff(next, inherited, "gains", suffix);
+      lose(inherited, next, suffix);
+      gain(inherited, next, "gains", suffix);
     }
   } else if (spec.deploy?.transition) {
     const move = spec.deploy.transition;
-    effects.push(
+    add(
       `${move.from} → site on ${showValue(placeTitle(graph, move.toPlaceId))}. Keep the Room and its Wires.`,
-      `Retire ${showValue(move.retire)}`,
-      ...move.deletes.map((item) => `Permanently delete ${showValue(item)}`),
     );
-    if (move.from === "compose") effects.push("Keep the volumes.");
+    lines.push(
+      line.final(`Retire ${showValue(move.retire)}`),
+      ...move.deletes.map((item) => line.final(`Permanently delete ${showValue(item)}`)),
+    );
+    if (move.from === "compose") add("Keep the volumes.");
   } else if (spec.deploy) {
-    effects.push("Give the deployer permanent control of the new card.");
-  } else if (spec.run) effects.push("Start a detached Job immediately. Approval cannot undo its effects.");
+    add("Give the deployer permanent control of the new card.");
+  } else if (spec.run)
+    lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
   else if (spec.op === "card.delete" || spec.op === "room.delete") {
-    effects.push("Remove the resource and its direct Wires.");
+    add("Remove the resource and its direct Wires.");
+    const card = from?.targetKind === "card" ? graph.cards.get(from.targetId) : undefined;
+    if (card && workloadDriver(card) === "site")
+      lines.push(
+        line.final(
+          `Undo restores this Site for ${SITE_RETENTION_MS / 86_400_000} days. Then its data goes for good.`,
+        ),
+      );
     if (from)
       for (const g of effectiveAudience(graph, from, now).grants)
         if (targetKey(g.source.on) === targetKey(from))
-          effects.push(`${showValue(nameOf(graph, g.leafId))} loses ${source(graph, g)}`);
+          add(`${showValue(nameOf(graph, g.leafId))} loses ${source(graph, g)}`);
   } else if (spec.op === "card.create" && from) {
-    effects.push(
-      ...effectiveAudience(graph, from, now).grants.map(
-        (g) => `${showValue(nameOf(graph, g.leafId))} inherits ${source(graph, g)}`,
-      ),
-    );
+    gain([], effectiveAudience(graph, from, now).grants, "inherits");
   } else if (spec.op === "card.set_place" && from?.targetKind === "card" && to) {
     const place = graph.cards.get(from.targetId)?.placeId;
-    effects.push(
+    add(
       `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)}. Routing changes immediately. No release or data is copied.`,
     );
   }
-  if (spec.requestedWire) {
-    effects.push(...requestedWireEffects(graph, spec.requestedWire, spec.publicWire === true));
-    effects.push("Approval permits one creation of this Wire.");
+  if (wireChange) {
+    const wire = requestedWireEffects(graph, wireChange);
+    headline = wire.headline;
+    lines.push(...wire.lines);
   }
+  if (spec.requestedWire) add("Approval permits one creation of this Wire.");
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);
-    if (wire) effects.push(previousWireEffect(graph, wire, "Replace or remove"));
+    if (wire) {
+      const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
+      if (spec.op === "wire.delete") headline = text;
+      add(text);
+    }
   }
+  if (droppedWires(graph, spec).some((wire) => isOAuth(graph.members.get(wire.who))))
+    lines.push(line.final("Undo cannot give a connected app its access back."));
   if (spec.requirements.length > 1 && !moves.has(spec.op))
     for (const need of spec.requirements)
-      effects.push(`${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`);
-  return [...new Set(effects)];
+      add(`${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`);
+  return { ...(headline === undefined ? {} : { headline }), lines, gained };
 }
 
 export const UNCONFIRMED_JOB = "Start unconfirmed. Check Jobs before retrying.";
@@ -1220,8 +1364,11 @@ export function decisionDetails(
         throw error;
       }
     });
+  const decision = decisionOf(spec);
   return {
     effects: privileged ? (spec.effects ?? []) : [],
+    /** Who may not see the effects still learns that nothing brings them back. */
+    decision: privileged ? decision : { ...decision, headline: null, lines: [], access: null },
     grants: mine || privileged ? grantStatus(graph, spec, now) : null,
     job: spec.run && ask.state === "approved" ? (spec.job ?? UNCONFIRMED_JOB) : null,
     byYou: mine,
@@ -1230,6 +1377,12 @@ export function decisionDetails(
       : null,
   };
 }
+
+/** Whether a card in this Room opens to people who did not sign in. */
+const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
+  effectiveAudience(reviewGraph(ordinary), roomTarget(id), now).grants.some(
+    (grant) => grant.leafId === EVERYONE_MEMBER_ID,
+  );
 
 function inheritedAccess(ordinary: Graph, id: RoomId, now: number) {
   const graph = reviewGraph(ordinary);

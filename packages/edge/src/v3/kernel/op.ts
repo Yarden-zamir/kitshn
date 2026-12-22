@@ -58,9 +58,9 @@ import {
   cardTarget,
   checkK105,
   covers,
+  parseWireRequirements,
   decodeOpInput,
   effectiveAudience,
-  receivesWire,
   evaluateRule,
   evaluateWireSet,
   getCard,
@@ -106,7 +106,12 @@ import {
   askBinding,
   renderAsk,
   showValue,
+  type Aftermath,
+  type AskLine,
   type AskTemplate,
+  UNSTATED,
+  afterOf,
+  line,
   isPlaceCard,
   defaultPlaceOf,
   isZoneCard,
@@ -133,7 +138,11 @@ import {
   reviewKey,
   grantOrigin,
   grantStatus,
+  accessOf,
+  classified,
   proposedEffects,
+  requestedWireEffects,
+  type Proposal,
   memberReview,
   fingerprint,
   answersAsk,
@@ -161,6 +170,7 @@ import {
   touchedLater,
   undoProblem,
   undoMoves,
+  type RowPatch,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -174,6 +184,7 @@ import {
   madeByInvite,
   nameOf,
   serviceTokenIdOf,
+  toWire,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
@@ -941,15 +952,22 @@ async function run(
             text,
             hash,
             requirements,
+            after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
             ...(call.op === "routes.configure" && route
               ? {
                   onAsk: route.remember,
                   oneTimeReview: () => {
-                    const effects = routeReview(sql, graph, call.input);
-                    if (typeof effects === "string") throw invalid(effects);
-                    return effects;
+                    const lines = routeReview(sql, graph, call.input);
+                    if (typeof lines === "string") throw invalid(lines);
+                    return lines;
                   },
                 }
+              : {}),
+            ...(call.op === "change.undo"
+              ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
+              : {}),
+            ...(call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
+              ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
               : {}),
             ...(save && draft?.siteDrop
               ? {
@@ -972,8 +990,8 @@ async function run(
                 }
               : call.op === "card.create"
                 ? {
-                    effects: Object.keys(call.input.capabilities).map(
-                      (key) => "Add capability " + showValue(key),
+                    lines: Object.keys(call.input.capabilities).map((key) =>
+                      line.change("Add capability " + showValue(key)),
                     ),
                   }
                 : {}),
@@ -1284,20 +1302,23 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
+    after: Aftermath;
     /** As in `gateDeployEnsure`: what the caller may lack and still ask for. */
     askable?: readonly Requirement[];
     publish?: AskSpec["publish"];
     verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
-    oneTimeReview?: () => readonly string[];
+    oneTimeReview?: () => readonly AskLine[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: () => void;
     oneUse?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
-    effects?: readonly string[];
+    lines?: readonly AskLine[];
+    headline?: string;
+    gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
     wireChange?: OpInput<"wire.set">;
@@ -1384,7 +1405,7 @@ export function gate(
     !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
-  const effects = call.oneTimeReview?.();
+  const lines = call.oneTimeReview?.();
   const needsPerson = call.personPasskey === true && !(caller.passkey && isPerson(graph, caller.memberId));
   if (verdict.verdict === "run") {
     if (needsPerson) throw personNeeded(call.op);
@@ -1485,7 +1506,7 @@ export function gate(
       {
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
-        ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
+        ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
         personPasskey: needsPerson,
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
@@ -1575,7 +1596,7 @@ async function runPlugin(
   }
   let graph = loadGraph(sql);
   let verifiedFile: string | undefined;
-  let uploadEffects: string[] | undefined;
+  let uploadLines: AskLine[] | undefined;
   if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
     if (
       !isRecord(call.input) ||
@@ -1625,11 +1646,11 @@ async function runPlugin(
     const hostnames = hosts.length
       ? "Hostnames: " + hosts.map(showValue).join(", ")
       : "No hostname serves it yet.";
-    uploadEffects = [
-      "Served content type: " + showValue(call.input["contentType"]),
+    uploadLines = [
+      line.change("Served content type: " + showValue(call.input["contentType"])),
       everyoneViews(effectiveAudience(graph, target, now))
-        ? "Everyone can view this file."
-        : "The file keeps its existing access.",
+        ? line.open("Everyone can view this file.")
+        : line.change("The file keeps its existing access."),
       ...(view["kind"] === "imported"
         ? [
             "All library links keep serving this file." + (hosts.length ? " " + hostnames : ""),
@@ -1638,7 +1659,8 @@ async function runPlugin(
         : [
             hostnames,
             `Publish the first version${address === undefined ? "" : " at " + address} with ${bytes}`,
-          ]),
+          ]
+      ).map(line.change),
     ];
   }
   const replay = plugins.command?.replay();
@@ -1661,6 +1683,7 @@ async function runPlugin(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
+  const after = afterOf(call.op.after ?? UNSTATED, call.input);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
     : gate(
@@ -1672,10 +1695,12 @@ async function runPlugin(
           text: reviewText,
           hash,
           requirements: call.requirements,
+          after,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
           ...(call.op.personPasskey?.(call.input) ? { personPasskey: true } : {}),
+          ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
-          ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
+          ...(verifiedFile ? { verifiedFile, oneUse: true, lines: uploadLines! } : {}),
         },
         paused,
         now,
@@ -1725,7 +1750,7 @@ async function runPlugin(
               storage,
               loadGraph(sql),
               caller,
-              { op: name, text: reviewText, hash, requirements: call.requirements, recheckOnly: true },
+              { op: name, text: reviewText, hash, requirements: call.requirements, after, recheckOnly: true },
               false,
               at,
             );
@@ -1992,10 +2017,15 @@ export function createAsk(
     publish?: AskSpec["publish"];
     oneUse?: boolean;
     personPasskey?: boolean;
+    after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
-    effects?: readonly string[];
+    lines?: readonly AskLine[];
+    headline?: string;
+    /** The access that the caller of this function computed. null: it cannot tell. */
+    gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
+    wireChange?: OpInput<"wire.set">;
     subjects?: readonly string[];
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
@@ -2022,14 +2052,7 @@ export function createAsk(
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
-    ...(ask.requestedWire
-      ? {
-          requestedWire: ask.requestedWire,
-          publicWire:
-            receivesWire(ask.requestedWire, "everyone") &&
-            leavesOf(graph, ask.requestedWire.who).has(EVERYONE_MEMBER_ID),
-        }
-      : {}),
+    ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
@@ -2050,21 +2073,33 @@ export function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  const effects = [...(member?.effects ?? proposedEffects(graph, base, now)), ...(ask.effects ?? [])];
+  const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
+  const lines = [...proposal.lines, ...(ask.lines ?? [])];
+  const gained = [...proposal.gained, ...(ask.gained ?? [])];
   if (
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
   ) {
     const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now);
-    if (extra)
-      effects.push(
-        `Give the creator control of the new Room${extra.needsPasskey ? " with a passkey" : ""}${extra.endsAt === null ? " permanently" : " until " + new Date(extra.endsAt).toISOString()}.`,
+    if (extra) {
+      gained.push(extra);
+      lines.push(
+        line.change(
+          `Give the creator control of the new Room${extra.needsPasskey ? " with a passkey" : ""}${extra.endsAt === null ? " permanently" : " until " + new Date(extra.endsAt).toISOString()}.`,
+        ),
       );
+    }
   }
+  const { undo, access } = ask.after;
+  const review = classified(lines, {
+    undo,
+    access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
+    headline: ask.headline ?? proposal.headline,
+  });
   const spec: AskSpec = {
     ...base,
-    effects,
-    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, effects }, now),
+    ...review,
+    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, ...review }, now),
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
@@ -2182,6 +2217,8 @@ export async function gateDeployEnsure(
     readonly op: string;
     readonly text: string;
     readonly requirements: readonly Requirement[];
+    readonly after: Aftermath;
+    readonly lines?: readonly AskLine[];
     readonly placeCriteria?: PlaceCriteria;
     readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
@@ -2202,10 +2239,7 @@ export async function gateDeployEnsure(
      */
     onAsk?: (id: string) => void;
     /** The release of a page: what the Ask binds and shows (page.ts). */
-    readonly page?: {
-      readonly publish: NonNullable<AskSpec["publish"]>;
-      readonly effects: readonly string[];
-    };
+    readonly page?: ReturnType<typeof pageAsk>;
     readonly deferUse?: boolean;
     readonly now: number;
   },
@@ -2265,6 +2299,8 @@ export async function gateDeployEnsure(
       hash,
       requirements: options.requirements,
       pending: verdict.pending,
+      after: options.after,
+      ...(options.lines ? { lines: options.lines } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
       ...options.page,
@@ -3134,6 +3170,36 @@ const changeNumber = (changeId: ChangeId): number => {
   if (!Number.isSafeInteger(id) || id <= 0) throw new OpFailure("not-found", `No change ${changeId}.`);
   return id;
 };
+
+/**
+ * The access that an Undo gives back: the Wires that return. A change of Members, Rooms or the Room of a card moves
+ * access in ways that only the finished graph shows, so those leave it unstated.
+ */
+function undoReview(
+  graph: Graph,
+  patch: readonly RowPatch[],
+): Pick<Proposal, "lines"> & { gained: Proposal["gained"] | null } {
+  const wires = patch.flatMap((entry) =>
+    entry.table === "wires" && entry.before !== null ? [entry.before] : [],
+  );
+  const lines = wires.flatMap((wire) =>
+    graph.members.has(wire.who as MemberId)
+      ? requestedWireEffects(
+          graph,
+          { ...toWire(wire), wireId: null },
+          wire.requirements && parseWireRequirements(wire.requirements),
+        ).lines
+      : [],
+  );
+  const known = patch.every(
+    (entry) =>
+      entry.before === null ||
+      entry.table === "wires" ||
+      entry.table === "card_capabilities" ||
+      (entry.table === "cards" && graph.cards.get(entry.id as CardId)?.roomId === entry.before.roomId),
+  );
+  return { lines, gained: known ? wires : null };
+}
 
 /**
  * Undo needs `control` on every Room, card and Wire target that it writes back, and on the top Room for Members. A

@@ -3,6 +3,8 @@ import {
   LEASE_MS,
   PRIVATE_ROOM_ID,
   dropManifest,
+  line,
+  type AskDecision,
   type MemberId,
   type SiteDrop,
 } from "@kitshn/core";
@@ -1027,6 +1029,47 @@ scenario("an approver reads what a change does to combined access, and approves 
     });
 });
 
+scenario("an approver reads how long combined access lasts, and all of what Undo gives back", async (f) => {
+  await f.turnOn();
+  for (const id of ["garden", "yard", "pond"]) putRoom(f.sql, { id, name: id, parentRoomId: null });
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "bob",
+    verifier: "person",
+    externalId: "bob@example.com",
+    body: {},
+  });
+  putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, asks: "owner" as MemberId });
+  const endsAt = Date.now() + 60 * MINUTE;
+  f.share(
+    combined(["owner", "sam"], { id: "yard", who: "bob", targetId: "yard" }),
+    combined(["owner"], { id: "garden", who: "bob", endsAt }, true),
+    combined(["owner", "sam"], { id: "pond", who: "bob", targetId: "pond" }),
+  );
+  const decisionOf = async (name: string, input: object) => {
+    const { askId } = approve(await f.op(name, input, { person: "sam", passkey: false }));
+    const view = await f.fetchAs("owner", `/api/asks/${askId}`);
+    return (await view.json<{ decision: AskDecision }>()).decision;
+  };
+  // Both shares name the owner first. The one of the garden still asks for less than the one that Bob holds.
+  expect(await decisionOf("room.move", { roomId: "yard", toParentRoomId: "garden" })).toMatchObject({
+    access: { until: endsAt },
+    undo: "history",
+  });
+  // The same terms on the way back give nothing new.
+  expect(await decisionOf("room.move", { roomId: "yard", toParentRoomId: "pond" })).toMatchObject({
+    access: "none",
+  });
+  const deleted = (await f.op("room.delete", { roomId: "pond" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(await decisionOf("change.undo", { changeId: deleted.data.changeId })).toMatchObject({
+    lines: expect.arrayContaining([
+      line.change("bob gains full view with approval from owner and sam on pond permanently."),
+    ]),
+  });
+});
+
 scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {
   putCard(f.sql, place("place-old"));
   putCard(f.sql, place("place-gone"));
@@ -1090,7 +1133,7 @@ scenario(
       if (asked.ok || !("askId" in asked)) throw new Error(JSON.stringify(asked));
       const ask = await (
         await f.fetchAs("owner", `/api/asks/${asked.askId}`)
-      ).json<{ text: string; effects: string[] }>();
+      ).json<{ text: string; effects: string[]; decision: AskDecision; needsPasskey: boolean }>();
       const answer = {
         askId: asked.askId,
         answer: "approve",
@@ -1105,14 +1148,48 @@ scenario(
     expect(on.ask.text).toBe(
       "set combined approvals and trusted devices to true, even with the offline machines place-gone",
     );
-    expect(on.ask.effects).toEqual([
-      expect.stringMatching(/never go back to a release/),
-      expect.stringMatching(/may stay offline and keep their current rules.*place-gone/),
-    ]);
+    const oneWay =
+      "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
+    const machines =
+      "These machines may stay offline and keep their current rules until they reconnect: place-gone.";
+    expect(on.ask.effects).toEqual([oneWay, machines]);
+    expect(on.ask.decision).toEqual({
+      headline: "Turn on combined approvals and trusted devices",
+      lines: [line.final(oneWay), line.change(machines)],
+      undo: { lost: oneWay },
+      access: "none",
+    });
+    expect(on.ask.needsPasskey).toBe(true);
     expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
     const off = await change({ enabled: false });
-    expect(off.ask.effects).toEqual([expect.stringMatching(/give no access/)]);
+    const paused = "Shares that need combined approvals give no access until this is on again.";
+    expect(off.ask.decision).toEqual({
+      headline: "Turn off combined approvals and trusted devices",
+      lines: [line.change(paused)],
+      undo: "call",
+      access: "none",
+    });
+    expect(off.ask.needsPasskey).toBe(false);
     expect(off.result).toMatchObject({ ok: true, data: { state: "off" } });
+    // After the first time nothing is lost, but the shares that waited give access again.
+    f.machines.set("place-gone", true);
+    await f.turnOn();
+    f.machines.set("place-gone", null);
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const endsAt = Date.now() + 60 * MINUTE;
+    f.share(combined(["owner", "sam"], { endsAt }), combined(["owner"], { id: "one" }));
+    expect(await f.set(false)).toMatchObject({ ok: true });
+    const again = await change({ enabled: true, acceptOffline: ["place-gone"] });
+    expect(again.ask.decision).toEqual({
+      headline: "Turn on combined approvals and trusted devices",
+      lines: [
+        line.change("1 share that needs combined approvals gives access again."),
+        line.change(machines),
+      ],
+      undo: "call",
+      access: { until: endsAt },
+    });
+    expect(again.result).toMatchObject({ ok: true, data: { state: "on" } });
   },
 );
 

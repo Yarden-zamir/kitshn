@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
@@ -14,6 +14,7 @@ import {
   type StreamSource,
 } from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
+import { demoRequests } from "../ask/demo-requests.ts";
 import { InboxPanel } from "./Inbox.tsx";
 import { SessionViewer } from "./SessionViewer.tsx";
 
@@ -292,7 +293,8 @@ const EMPTY_GRAPH = buildGraph(EMPTY_INPUT);
 
 describe("Inbox", () => {
   it("embeds the Approval card for the queue", async () => {
-    const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
+    const expiresAt = Date.now() + 600_000;
+    const asks = [makeAsk({ expiresAt }), makeAsk({ id: "ask-2" as AskId, expiresAt })];
     const { source } = fakeSource(asks);
     render(
       <InboxPanel
@@ -305,7 +307,7 @@ describe("Inbox", () => {
       />,
     );
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
-    expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
+    expect(await screen.findByText("1 of 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });
 
@@ -325,12 +327,12 @@ describe("Inbox", () => {
           nav={nav}
         />,
       );
-      await screen.findByText("ASK 1 OF 2");
+      await screen.findByText("1 of 2");
       const names = () =>
-        [...document.querySelectorAll(".ask-route .ask-entity-link")].map((each) => each.textContent);
+        [...document.querySelectorAll(".decision .ask-entity-link")].map((each) => each.textContent);
       const first = names();
       await userEvent.click(screen.getByRole("button", { name: "Next ask" }));
-      await screen.findByText("ASK 2 OF 2");
+      await screen.findByText("2 of 2");
       const second = names();
       view.unmount();
       return [first, second];
@@ -341,6 +343,43 @@ describe("Inbox", () => {
     ]);
     // A caller, card or Room missing from the viewer's map stays plain text, so a click never opens the wrong thing.
     expect(await links(EMPTY_INPUT)).toEqual([[], []]);
+  });
+
+  it("keeps approvals and requests of the account apart, one decision screen at a time", async () => {
+    const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
+    const source = { ...fakeSource(asks).source, requests: demoRequests() };
+    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
+    const { unmount } = render(<InboxPanel asks={asks} {...props} />);
+    const shown = () =>
+      [...document.querySelectorAll<HTMLElement>(".inbox-pane")].filter((pane) => !pane.hidden);
+    expect(await screen.findByRole("heading", { name: /riffle/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Account" }));
+    expect(shown()).toHaveLength(1);
+    await userEvent.click(await screen.findByRole("button", { name: /^Change access to Journal/ }));
+    expect(shown()[0]!.textContent).toContain("1 of 2 approved");
+    expect(shown()[0]!.textContent).not.toContain("riffle");
+    unmount();
+    // With no approval that waits, the account shows at once. An approval that arrives is a number, not a new screen.
+    const { rerender } = render(<InboxPanel asks={[]} {...props} />);
+    expect(await screen.findByRole("button", { name: /^Change access to Journal/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approvals" })).toBeTruthy();
+    rerender(<InboxPanel asks={asks} {...props} />);
+    expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-pressed")).toBe("true");
+    expect(shown()).toHaveLength(1);
+    expect(shown()[0]!.textContent).toContain("Change access to Journal");
+    await userEvent.click(screen.getByRole("button", { name: "Approvals (1)" }));
+    expect(shown()[0]!.textContent).toContain("riffle");
+  });
+
+  it("rests the buttons of an approval that arrives while the empty Inbox is open", async () => {
+    const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
+    const { source } = fakeSource(asks);
+    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
+    const { rerender } = render(<InboxPanel asks={[]} {...props} />);
+    rerender(<InboxPanel asks={asks} {...props} />);
+    const deny = await screen.findByRole("button", { name: "Deny" });
+    expect(deny).toHaveProperty("disabled", true);
+    await waitFor(() => expect(deny).toHaveProperty("disabled", false));
   });
 
   it("says when no Ask waits", () => {

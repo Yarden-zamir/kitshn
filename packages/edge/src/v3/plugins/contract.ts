@@ -9,6 +9,8 @@ import {
   type Card,
   type CardLook,
   type WorkloadDriver,
+  type After,
+  type AskLine,
   type AskTemplate,
   type CardId,
   type Level,
@@ -224,6 +226,10 @@ interface OpBase<I extends Schema.Top> {
    * its targets. Either way the approval binds the whole input (`askBinding`).
    */
   readonly ask?: AskTemplate;
+  /** What an approval of a call leaves behind (`Aftermath`). `callOp` requires it of every op that the gate can ask for. */
+  readonly after?: After<I["Type"]>;
+  /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
+  headline?(input: I["Type"]): string;
   /**
    * When the one rule would make an Ask, spend an approval or send the caller to a passkey step-up for this call, throw a `PluginError` first for what no
    * approval of this call can grant, such as a borrowed grant that must be held outright. Never called when the rule
@@ -231,7 +237,7 @@ interface OpBase<I extends Schema.Top> {
    */
   beforeAsk?(input: I["Type"], memberId: MemberId): void;
   /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
-  oneTimeReview?(input: I["Type"], binding: string): readonly string[];
+  oneTimeReview?(input: I["Type"], binding: string): readonly AskLine[];
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
@@ -267,8 +273,14 @@ export const onCard = (level: Level) => ({
   requires: (input: { readonly cardId: CardId }): readonly Need[] => [{ ...cardTarget(input.cardId), level }],
 });
 
-export const callOp = <I extends Schema.Top, O extends Schema.Top>(op: Omit<CallOp<I, O>, "mode">) =>
-  ({ mode: "call", ...op }) as CallOp<I, O>;
+/**
+ * An op says what an approval of it leaves behind. Only an op that never raises an Ask by itself leaves it out: a
+ * `caller` read, and one whose handler says it at its own gate (`gateDeployEnsure`).
+ */
+export const callOp = <I extends Schema.Top, O extends Schema.Top>(
+  op: Omit<CallOp<I, O>, "mode" | "after"> &
+    ({ readonly after: After<I["Type"]> } | { readonly read: "caller" } | { readonly gate: "handler" }),
+) => ({ mode: "call", ...op }) as CallOp<I, O>;
 
 // ── Exposures ─────────────────────────────────────────────────────────────
 

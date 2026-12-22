@@ -1258,7 +1258,6 @@ export function App({
                 myAsks={myAsks}
                 askSource={source.asks}
                 onAsksChanged={() => void loadInbox(null)}
-                onOpenInbox={openInbox}
                 onNewRoom={() => setNewRoom(true)}
                 onOpenHistory={openHistory}
                 onHighlightChange={setMapWho}
