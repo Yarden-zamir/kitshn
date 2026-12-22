@@ -78,7 +78,7 @@ function backupState(
   const variables = [["KITSHN_V3_BACKUP and KITSHN_BACKUP_KEY", flag(on)]] as const;
   const base = { id: "backups", icon: "database", facts: variables } as const;
   if (!on)
-    return { ...base, tone: "warning", name: "No backups", text: "Apps on your machines have no copy." };
+    return { ...base, tone: "stone", name: "Backups are off", text: "Apps on your machines have no copy." };
   if (read.status === "loading") return { ...base, tone: "stone", name: "Checking the backups…" };
   if (read.status === "failed")
     return { ...base, tone: "stone", name: "Could not check the backups", text: read.message };
@@ -157,7 +157,7 @@ function states(
     {
       id: "machines",
       icon: "machine",
-      tone: !runtime.daemonUpgradeEnabled ? "stone" : connected < machines ? "warning" : "green",
+      tone: runtime.daemonUpgradeEnabled ? "green" : "stone",
       name: runtime.daemonUpgradeEnabled ? "Machines update themselves" : "Machines do not update themselves",
       text: machines === 0 ? "No machine yet" : `${connected} of ${machines} connected`,
       facts: [["KITSHN_V3_DAEMON_UPGRADE", flag(runtime.daemonUpgradeEnabled)]],

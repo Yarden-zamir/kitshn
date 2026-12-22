@@ -105,8 +105,16 @@ describe("This installation", () => {
     expect(section.queryByText(/Last good backup/)).toBeNull();
   });
 
-  it("says No backups when they are off", async () => {
-    const { section } = await show({}, { backupConfigured: false });
-    expect(section.getByRole("button", { name: /^No backups/ })).toBeTruthy();
+  it("states that backups are off, and that a machine is away, without a warning", async () => {
+    const { section } = await show(
+      {},
+      { backupConfigured: false, githubAppConfigured: false, connectedMachines: 1, totalMachines: 3 },
+    );
+    expect(section.getByRole("button", { name: /^Backups are off/ })).toBeTruthy();
+    expect(
+      section.getByRole("button", { name: /^Machines update themselves 1 of 3 connected/ }),
+    ).toBeTruthy();
+    expect(document.querySelector(".tone-warning, .tone-coral")).toBeNull();
+    expect(section.queryByRole("button", { name: "Backups →" })).toBeNull();
   });
 });
