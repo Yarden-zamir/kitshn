@@ -74,7 +74,7 @@ export const JOB_OUTPUT_MAX_BYTES = 256 * 1024;
  * How a command runs. `stdin`: the client sends stdin over the Session; without it the process gets none. `detach`:
  * the Job starts without a Session and outlives the caller, so an approval of its Ask starts it at once (no re-send).
  * `wait`: the Worker waits for the end and answers the output, with no Session (`timeoutMs`, `WAIT_OUTPUT_MAX_BYTES`).
- * `notify`: push the caller when the Job ends. `key`: the thumbprint of the Session key; a Session needs it.
+ * `notify`: push the caller, or the person who joined the machine of an agent, when the Job ends. `key`: the thumbprint of the Session key; a Session needs it.
  */
 const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
@@ -89,12 +89,16 @@ const runOptions = {
   key: Schema.optionalKey(KeyThumbprint),
 };
 
+/** For a run with `notify`: whether its push reaches a device as things are now. Missing: no `notify`, or an older kitshn. */
+const Notifies = { notifies: Schema.optionalKey(Schema.Boolean) };
+
 /**
  * A Pass for one Session of `jobId` on `placeId`, and where to open it: `direct` (the session host of the machine, for
  * CLIs, machines and agents) or `relay` (the Worker proxy on the kitshn host, for browsers). Both are `wss:` URLs that
  * end in `/session?pass=<pass>`.
  */
 const SessionGrant = Schema.Struct({
+  ...Notifies,
   kind: Schema.Literal("session"),
   jobId: JobId,
   placeId: CardId,
@@ -114,7 +118,7 @@ const Done = Schema.Struct({
   truncated: Schema.Boolean,
 });
 /** `detach: true`: the Job runs. Read it with `jobs.output`, or attach with `jobs.attach`. */
-const Started = Schema.Struct({ kind: Schema.Literal("started"), jobId: JobId });
+const Started = Schema.Struct({ ...Notifies, kind: Schema.Literal("started"), jobId: JobId });
 const RunOutput = Schema.Union([SessionGrant, Done, Started]);
 
 /** One `jobs` row as a reader sees it. Never the argv, the environment or the output. */
@@ -142,7 +146,7 @@ const Offsets = Schema.Struct({ out: Offset, err: Offset });
 
 /**
  * Who may call an op: `level` on a card of the `target` kind. `job-caller`: the caller of the Job may call it too,
- * with no Wire (`jobs.output`, `jobs.stop`), so the handler checks the caller itself.
+ * with no Wire (`jobs.get`, `jobs.output`, `jobs.stop`), so the handler checks the caller itself.
  */
 export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
@@ -255,6 +259,7 @@ export const execOps = {
     description: "Read one Job of a card: its state, exit code and times.",
     read: true,
     after: READS,
+    jobCaller: true,
   }),
   "jobs.output": defineExecOp({
     input: Schema.Struct({ cardId: CardId, jobId: JobId, from: defaultTo(Offsets, { out: 0, err: 0 }) }),

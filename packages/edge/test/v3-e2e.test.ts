@@ -71,7 +71,7 @@ import worker, { ProductionKitshnV3, type V3Env, relaySession, v3Verifier } from
 import { BUCKET_MEASURED_KEY, LAST_REPORTS_KEY, getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
-import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
+import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, BUCKET_BYTES_KEY, backupAccess } from "../src/v3/kernel/backup.ts";
@@ -4751,7 +4751,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       if (machine?.connected && machine.version === "3.0.0") break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    return { ...daemon, accepted, onRequest: (next: Reply) => (reply = next) };
+    return { ...daemon, key, accepted, onRequest: (next: Reply) => (reply = next) };
   }
   type ExecDaemon = Awaited<ReturnType<typeof execDaemon>>;
 
@@ -5352,8 +5352,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(await read("owner")).toMatchObject({
         nextAction: { kind: "followJob", cardId: "vps-1", jobId: started.jobId },
       });
+      // The Wire of partner names no jobs.get, but the caller of a Job always reads its end.
       expect(await read("partner")).toMatchObject({
-        nextAction: { kind: "verify", reason: "jobUnavailable" },
+        nextAction: { kind: "followJob", cardId: "vps-1", jobId: started.jobId },
       });
       await inObject((sql) =>
         sql.exec("UPDATE asks SET spec=json_remove(spec, '$.jobId') WHERE id=?", askId),
@@ -5491,7 +5492,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         detach: true,
         notify: true,
       });
-      expect(started.body).toEqual({ ok: true, data: { kind: "started", jobId: expect.any(String) } });
+      expect(started.body).toEqual({
+        ok: true,
+        data: { kind: "started", jobId: expect.any(String), notifies: false },
+      });
       const jobId = (started.body.data as { jobId: string }).jobId;
       expect(await jobRow(jobId)).toMatchObject({ state: "running", notify: true });
       // partner did not start it and holds no control on vps-1.
@@ -5511,6 +5515,80 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // A lost Job of another machine stays as it is.
       daemon.send({ type: "job-report", jobId: "not-a-job", event: { kind: "lost" } });
     } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("lets an agent follow a Job that one approval started, and says whether --notify reaches a device", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) =>
+      message.type === "job-start" ? {} : { out: "", err: "", next: { out: 0, err: 0 }, done: true },
+    );
+    const { key } = daemon;
+    const token = async (subject: string) =>
+      (await signAttestation(key, { placeId: "vps-1", plugin: "t3", subject }, Date.now())).token;
+    const as = async (subject: string, name: string, input: object) => {
+      const response = await send("machine", `/op/${name}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-kitshn-attest": await token(subject) },
+        body: JSON.stringify(input),
+      });
+      return (await response.json()) as { ok: boolean; askId?: string; data?: Record<string, unknown> };
+    };
+    const leafOf = (subject: string) =>
+      inObject((sql) => findLeaf(loadGraph(sql), "place", `vps-1/t3:${subject}`));
+    try {
+      const run = { cardId: "vps-1", argv: ["make"], detach: true, notify: true };
+      for (const subject of ["builder", "other"]) await as(subject, "exec.run", run);
+      const builder = (await leafOf("builder"))!;
+      await inObject((sql) => {
+        putWire(sql, {
+          id: "w-builder",
+          targetKind: "card",
+          targetId: "vps-1",
+          who: builder,
+          level: "control",
+          ops: ["exec.run"],
+          needsPasskey: false,
+          asks: "owner",
+          endsAt: null,
+        });
+      });
+      const { askId } = await as("builder", "exec.run", run);
+      expect((await approveOnce(askId)).status).toBe(200);
+      const { nextAction } = (await as("builder", "ask.read", { askId })).data as {
+        nextAction: { kind: string; jobId: string };
+      };
+      expect(nextAction).toMatchObject({ kind: "followJob", cardId: "vps-1" });
+      // The Wire of the agent names only exec.run. It still reads the output and the end of its own Job.
+      const job = { cardId: "vps-1", jobId: nextAction.jobId };
+      expect((await as("builder", "jobs.output", job)).data).toMatchObject({ done: true });
+      expect((await as("builder", "jobs.get", job)).data).toMatchObject({ state: "running" });
+      expect((await as("other", "jobs.get", job)).ok).toBe(false);
+      expect((await as("builder", "jobs.get", { ...job, cardId: "groceries" })).ok).toBe(false);
+      expect((await as("builder", "jobs.list", { cardId: "vps-1" })).ok).toBe(false);
+      daemon.send({ type: "job-report", jobId: job.jobId, event: { kind: "exit", code: 2, signal: null } });
+      for (let i = 0; i < 50 && (await jobRow(job.jobId))?.state === "running"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect((await as("builder", "jobs.get", job)).data).toMatchObject({ state: "failed", exitCode: 2 });
+
+      // Nobody recorded joined vps-1, so nobody gets the push, and the answer says so.
+      await inObject((sql) => sql.exec("UPDATE wires SET asks = NULL WHERE id = 'w-builder'"));
+      const started = { kind: "started", jobId: expect.any(String) };
+      expect((await as("builder", "exec.run", run)).data).toEqual({ ...started, notifies: false });
+      expect((await as("builder", "exec.run", { ...run, notify: false })).data).toEqual(started);
+      const machine = { clientId: MACHINE_CLIENT_ID, joinedBy: "owner" };
+      await inObject((sql) => {
+        const place = getCard(sql, "vps-1")!;
+        const { key } = place.capabilities.place!.config["machine"] as { key: Json };
+        putCard(sql, withCapability(place, "place", { machine: { ...machine, key } }));
+        const device = { id: "phone", endpoint: "https://push.example.com/phone", label: null, createdAt: 1 };
+        writeDevices(sql, "owner", [{ ...device, keys: { p256dh: "p", auth: "a" } }]);
+      });
+      expect((await as("builder", "exec.run", run)).data).toEqual({ ...started, notifies: true });
+    } finally {
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-builder'"));
+      await inObject((sql) => writeDevices(sql, "owner", []));
       daemon.socket.close();
     }
   });

@@ -151,6 +151,7 @@ export type AdapterOperations = {
       readonly key: string;
     };
     readonly output: {
+      readonly notifies?: boolean;
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
@@ -335,6 +336,7 @@ export type AdapterOperations = {
   readonly "compose.logs_live": {
     readonly input: { readonly cardId: string; readonly key: string };
     readonly output: {
+      readonly notifies?: boolean;
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
@@ -554,6 +556,7 @@ export type AdapterOperations = {
       readonly hostAccess?: globalThis.ReadonlyArray<string>;
     };
     readonly output: {
+      readonly notifies?: boolean;
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
@@ -1778,6 +1781,7 @@ export type AdapterOperations = {
       readonly key: string;
     };
     readonly output: {
+      readonly notifies?: boolean;
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;

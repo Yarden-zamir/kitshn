@@ -2306,7 +2306,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes the end of a Job to its caller, when the run asked for it (`notify`, `jobEndPush`). */
+  /** Pushes the end of a Job to its caller or the person behind it, when the run asked for it (`jobEndPush`). */
   private async pushJobEnd(jobId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);

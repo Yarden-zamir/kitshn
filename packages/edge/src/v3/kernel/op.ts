@@ -3345,15 +3345,17 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           job.caller === ask.caller &&
           cardId &&
           graph.cards.has(cardId) &&
-          evaluateRule(
-            graph,
-            {
-              caller: caller.memberId,
-              passkey: caller.passkey,
-              requirements: [{ ...cardTarget(cardId), level: "view", op: "jobs.get" }],
-            },
-            now,
-          ).verdict === "run"
+          // The caller of a Job reads it with no Wire (`jobs.get`).
+          ((caller.memberId === job.caller && caller.memberId !== EVERYONE_MEMBER_ID) ||
+            evaluateRule(
+              graph,
+              {
+                caller: caller.memberId,
+                passkey: caller.passkey,
+                requirements: [{ ...cardTarget(cardId), level: "view", op: "jobs.get" }],
+              },
+              now,
+            ).verdict === "run")
         )
           return step(spec.job, { kind: "followJob", cardId, jobId: job.id });
         return step("A Job started. Verify the outcome with someone who can read its status.", {
