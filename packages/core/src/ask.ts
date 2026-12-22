@@ -45,9 +45,11 @@ export const lost = (what: string) => ({ undo: { lost: what }, access: "none" })
 
 /**
  * What one effect line of an Ask tells the approver. `final`: something goes or happens for good. `public`: something
- * opens to people who did not sign in. `change`: anything else.
+ * opens to people who did not sign in. `decides`: an input of the call that the decision depends on, such as a command.
+ * `detail`: any other input, which only Details show. `change`: anything else.
  */
-export type LineKind = "change" | "public" | "final";
+export const LINE_KINDS = ["change", "public", "final", "decides", "detail"] as const;
+export type LineKind = (typeof LINE_KINDS)[number];
 export interface AskLine {
   readonly text: string;
   readonly kind: LineKind;
@@ -57,6 +59,8 @@ export const line = {
   change: (text: string): AskLine => ({ text, kind: "change" }),
   open: (text: string): AskLine => ({ text, kind: "public" }),
   final: (text: string): AskLine => ({ text, kind: "final" }),
+  decides: (text: string): AskLine => ({ text, kind: "decides" }),
+  detail: (text: string): AskLine => ({ text, kind: "detail" }),
 };
 
 /** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */

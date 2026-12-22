@@ -5,6 +5,18 @@
 import { ExecutionSchema } from "./event-ops.ts";
 import { Effect, Schema } from "effect";
 import { READS, lost, type After, type AskTemplate } from "./ask.ts";
+import {
+  PLUMBING,
+  TARGET,
+  command,
+  decides,
+  details,
+  leftOut,
+  said,
+  saidAs,
+  spanText,
+  type Shows,
+} from "./ask-inputs.ts";
 import { ACTION_NAME } from "./card.ts";
 import { DeployMetaSchema } from "./compose-ops.ts";
 import { JOB_KINDS, JOB_STATES } from "./jobs.ts";
@@ -162,6 +174,8 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
    * the text shows it and the approval binds it.
    */
   readonly ask?: AskTemplate;
+  /** Where each input stands on the page of the request. */
+  readonly shows: Shows<I["Type"]>;
   /** What an approval leaves behind. A read can raise an Ask too. */
   readonly after: After<I["Type"]>;
   readonly read?: true;
@@ -182,6 +196,34 @@ const ACTION_ASK = {
   text: "run the Action {action} ({argv})[ with {params}][ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
 } satisfies AskTemplate;
 
+const runShows = {
+  cwd: decides("Folder"),
+  secrets: decides("Reads every key of", (ids: readonly string[], _input: unknown, names) =>
+    ids.length === 0 ? null : said`${ids.map((id) => names.card(id))}`,
+  ),
+  stdin: decides.when("The caller sends its input."),
+  wait: details.when("The caller waits for the end and gets the output."),
+  timeoutMs: details("Stops after", (ms: number | undefined, _input: unknown) =>
+    ms === undefined ? null : spanText(ms),
+  ),
+  detach: details.when("It goes on when the caller is gone."),
+  notify: details.when("kitshn tells the caller when it ends."),
+  key: PLUMBING,
+} satisfies Omit<Shows<(typeof actionRunInput)["Type"]>, "cardId" | "params">;
+/** The `shows` of `action.<name>`. The command of the Action stands in the text, with its params filled in. */
+export const actionShows = {
+  cardId: TARGET,
+  params: decides("Params", (params: Readonly<Record<string, string | number>>) =>
+    Object.keys(params).length === 0 ? null : said`${paramWords(params)}`,
+  ),
+  ...runShows,
+} satisfies Shows<(typeof actionRunInput)["Type"]>;
+/** The params of an Action as an Ask names them. */
+export const paramWords = (params: Readonly<Record<string, string | number>>) =>
+  Object.keys(params)
+    .sort()
+    .map((name) => said`${name} ${params[name]!}`);
+
 /** What a command or a Session did on the machine stays done. */
 const COMMAND = lost("Undo cannot take back what a command did.");
 const SESSION = lost("Undo cannot take back what the caller does over this connection.");
@@ -195,6 +237,12 @@ export const execOps = {
     description:
       "Run a command as the machine daemon’s OS user. Answers a Pass for a Session, or with wait: true the exit code and output, or with detach: true the started Job.",
     ask: RUN_ASK,
+    shows: {
+      cardId: TARGET,
+      argv: decides("Command", command),
+      env: saidAs("envNames", decides.names("Variables")),
+      ...runShows,
+    },
     after: COMMAND,
   }),
   "exec.ssh": defineExecOp({
@@ -210,6 +258,12 @@ export const execOps = {
     description:
       "Open an SSH shell with a Session Pass and a short-lived certificate for sshPublicKey. Omit user to use the daemon’s OS account. An explicit user must match that account. Root is never allowed.",
     ask: { text: "open an SSH shell as {user} on {card}" },
+    shows: {
+      cardId: TARGET,
+      user: decides("As the user"),
+      sshPublicKey: details("Public key"),
+      key: PLUMBING,
+    },
     after: SESSION,
   }),
   "exec.forward": defineExecOp({
@@ -219,6 +273,7 @@ export const execOps = {
     target: "place",
     description: "Forward a TCP port of a machine (on its loopback) through a Session. Needs no sshd.",
     ask: { text: "forward the port {port} of {card}" },
+    shows: { cardId: TARGET, port: decides("Port"), key: PLUMBING },
     after: SESSION,
   }),
   /** The static MCP form of `action.<name>`; the rule checks `action.<name>`, never `action.run`. */
@@ -230,6 +285,7 @@ export const execOps = {
     description:
       "Run a named Action of a card with typed params. The Action sets the command and the level that it needs.",
     ask: ACTION_ASK,
+    shows: { action: decides("Action"), ...actionShows },
     after: COMMAND,
   }),
   "ports.connect": defineExecOp({
@@ -240,6 +296,7 @@ export const execOps = {
     description:
       "Connect to a port card: a Pass for one Session whose TCP streams each start with a dial frame.",
     ask: { text: "connect to the port {card}" },
+    shows: { cardId: TARGET, key: PLUMBING },
     after: SESSION,
   }),
   "jobs.list": defineExecOp({
@@ -249,6 +306,7 @@ export const execOps = {
     target: "any",
     description: "List the recent Jobs of a card, newest first.",
     read: true,
+    shows: { cardId: TARGET },
     after: READS,
   }),
   "jobs.get": defineExecOp({
@@ -258,6 +316,7 @@ export const execOps = {
     target: "any",
     description: "Read one Job of a card: its state, exit code and times.",
     read: true,
+    shows: { cardId: TARGET, jobId: decides("Job") },
     after: READS,
     jobCaller: true,
   }),
@@ -269,6 +328,11 @@ export const execOps = {
     description:
       "Read the output of a Job from the machine's spool, from byte offsets. done: the Job ended and nothing is left to read.",
     read: true,
+    shows: {
+      cardId: TARGET,
+      jobId: decides("Job"),
+      from: leftOut("It only says where the last answer ended."),
+    },
     after: READS,
     jobCaller: true,
   }),
@@ -280,6 +344,7 @@ export const execOps = {
     description:
       "Attach to a running Job: a Pass for a Session that carries its output, and stdin if it takes stdin.",
     ask: { text: "attach to the Job {jobId} on {card}" },
+    shows: { cardId: TARGET, jobId: decides("Job"), key: PLUMBING },
     after: SESSION,
     jobCaller: true,
   }),
@@ -290,6 +355,7 @@ export const execOps = {
     target: "any",
     description: "Stop a running Job and its process group.",
     ask: { text: "stop the Job {jobId} on {card}" },
+    shows: { cardId: TARGET, jobId: decides("Job") },
     after: lost("A stopped Job does not go on. It can only start again."),
     lowersAccess: true,
     jobCaller: true,
