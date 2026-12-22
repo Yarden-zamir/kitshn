@@ -25,6 +25,8 @@ const HOT_FILES = [
   "src/views/ActivityView.tsx",
   "src/views/ReleasesView.tsx",
   "src/views/HealthView.tsx",
+  "src/views/UsageSection.tsx",
+  "src/rooms/CardUsage.tsx",
 ] as const;
 
 interface CompilerEvent {

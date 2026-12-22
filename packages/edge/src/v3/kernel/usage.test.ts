@@ -12,7 +12,9 @@ import {
   alertMessage,
   alertUrgency,
   analyticsDue,
+  applyAnalytics,
   cardOfInput,
+  cloudMask,
   decodeUsage,
   emptyUsage,
   mergePending,
@@ -22,6 +24,7 @@ import {
   routeOp,
   usageSummary,
   usageTick,
+  zonesDue,
   type AnalyticsResult,
   type PendingUsage,
   type UsageState,
@@ -32,12 +35,12 @@ const DAY0 = Date.parse("2026-12-21T00:00:00Z");
 const none: PendingUsage = { total: [0, 0, 0, 0], cards: new Map(), hosts: new Map(), ops: new Map() };
 const noHosts = new Map<string, string>();
 
-/** A state of `day` with these samples and `days` of quiet history. */
-const withHistory = (history: UsageTotals, days = 7): UsageState => ({
+/** A state of `day` with `days` of quiet history, measured by the analytics unless `source` says otherwise. */
+const withHistory = (history: UsageTotals, days = 7, source = cloudMask(history)): UsageState => ({
   ...emptyUsage(DAY0),
   history: Array.from(
     { length: days },
-    (_, i) => [`2026-12-${String(13 + i).padStart(2, "0")}`, history] as const,
+    (_, i) => [`2026-12-${String(13 + i).padStart(2, "0")}`, history, source] as const,
   ),
 });
 
@@ -162,17 +165,35 @@ describe("the stored row", () => {
     expect(JSON.stringify(state).length).toBeLessThan(8_000);
   });
 
-  it("rolls a new UTC day: yesterday joins the 7-day history and tiers start again", () => {
-    let state: UsageState = { ...emptyUsage(DAY0), local: [500, 1_000, 10, 0], tiers: { doRequests: 90 } };
+  it("rolls a new UTC day: yesterday joins the 7-day history and daily tiers start again", () => {
+    let state: UsageState = {
+      ...emptyUsage(DAY0),
+      local: [500, 1_000, 10, 0],
+      tiers: { doRequests: 90, r2Bytes: 80 },
+    };
     for (let day = 1; day <= 9; day++)
       state = rollDay({ ...state, local: [500, 1_000, 10, 0] }, DAY0 + day * 24 * HOUR);
     expect(state.history).toHaveLength(HISTORY_DAYS);
     expect(state.history.at(-1)).toEqual([
       "2026-12-29",
       { doRequests: 500, sqlRowsRead: 1_000, sqlRowsWritten: 10 },
+      0,
     ]);
-    expect(state.tiers).toEqual({});
+    // R2 storage is a level: its tier stays across midnight.
+    expect(state.tiers).toEqual({ r2Bytes: 80 });
     expect(state.local).toEqual([0, 0, 0, 0]);
+  });
+
+  it("reads a row from before the sources were kept: its samples and days compare with nothing", () => {
+    const legacy = {
+      ...emptyUsage(DAY0),
+      samples: [[DAY0, { doRequests: 5 }]],
+      history: [["2026-12-20", { doRequests: 24_000 }]],
+    };
+    const state = decodeUsage(JSON.stringify(legacy))!;
+    expect(state.samples).toEqual([[DAY0, { doRequests: 5 }, null]]);
+    expect(state.history).toEqual([["2026-12-20", { doRequests: 24_000 }, null]]);
+    expect(state.analytics.zonesPolledAt).toBeNull();
   });
 });
 
@@ -246,6 +267,54 @@ describe("thresholds", () => {
     expect(alerts).toEqual([expect.objectContaining({ metric: "r2Bytes", tier: 90 })]);
     expect(alertMessage(alerts[0]!, () => null).body).toBe("9.20 GB of 10.00 GB, 92%.");
   });
+
+  it("notifies an R2 tier once while storage stays in it, also across midnight, and again after it fell below", () => {
+    const tickAt = (state: UsageState, now: number, r2Bytes: number) =>
+      usageTick({ state, pending: none, hostCards: noHosts, now, r2Bytes });
+    const first = tickAt(emptyUsage(DAY0), DAY0 + HOUR, 9.2e9);
+    expect(first.alerts).toEqual([expect.objectContaining({ metric: "r2Bytes", tier: 90 })]);
+    // The next days at the same size: no push at 00:00 UTC.
+    const day2 = tickAt(first.state, DAY0 + 24 * HOUR, 9.2e9);
+    const day3 = tickAt(day2.state, DAY0 + 48 * HOUR + 1, 9.3e9);
+    expect([...day2.alerts, ...day3.alerts]).toEqual([]);
+    // A prune takes it to 85%: still the 80% tier, so nothing; back to 90% notifies 90% again.
+    const pruned = tickAt(day3.state, DAY0 + 49 * HOUR, 8.5e9);
+    expect(pruned.alerts).toEqual([]);
+    expect(pruned.state.tiers.r2Bytes).toBe(80);
+    expect(tickAt(pruned.state, DAY0 + 50 * HOUR, 9.1e9).alerts).toEqual([
+      expect.objectContaining({ metric: "r2Bytes", tier: 90 }),
+    ]);
+    // Below 80%, it notifies 80% again when it climbs back.
+    const low = tickAt(pruned.state, DAY0 + 51 * HOUR, 5e9);
+    expect(low.state.tiers.r2Bytes).toBe(0);
+    expect(tickAt(low.state, DAY0 + 52 * HOUR, 8.1e9).alerts).toEqual([
+      expect.objectContaining({ metric: "r2Bytes", tier: 80 }),
+    ]);
+  });
+
+  it("keeps the account R2 figure across midnight: a failed first poll of the day does not push the tier again", () => {
+    const poll = (status: "ok" | "error", r2Bytes?: number): AnalyticsResult => ({
+      status,
+      message: status === "ok" ? null : "Cloudflare analytics failed: HTTP 500",
+      totals: r2Bytes === undefined ? {} : { r2Bytes },
+      zones: "unconfigured",
+      zonesMessage: null,
+      hosts: new Map(),
+    });
+    // The account holds 9.2 GB; the daily backup run measured only its own 6 GB.
+    const tickAt = (state: UsageState, now: number, analytics: AnalyticsResult) =>
+      usageTick({ state, pending: none, hostCards: noHosts, now, r2Bytes: 6e9, analytics });
+    const evening = tickAt(emptyUsage(DAY0), DAY0 + 23 * HOUR + 45 * 60_000, poll("ok", 9.2e9));
+    expect(evening.alerts).toEqual([expect.objectContaining({ metric: "r2Bytes", tier: 90 })]);
+    const midnight = tickAt(evening.state, DAY0 + 24 * HOUR, poll("error"));
+    expect(midnight.state.cloud).toEqual({ r2Bytes: 9.2e9 });
+    expect(midnight.state.tiers).toEqual({ r2Bytes: 90 });
+    const later = tickAt(midnight.state, DAY0 + 24 * HOUR + USAGE_TICK_MS, poll("ok", 9.2e9));
+    expect([...midnight.alerts, ...later.alerts]).toEqual([]);
+    expect(usageSummary(later.state, null, noHosts, DAY0 + 25 * HOUR, 6e9, true).quotas).toContainEqual(
+      expect.objectContaining({ key: "r2Bytes", used: 9.2e9, source: "cloudflare", tier: 90 }),
+    );
+  });
 });
 
 describe("anomalies", () => {
@@ -302,16 +371,16 @@ describe("anomalies", () => {
     ).toEqual([]);
   });
 
-  it("flags a runaway card and operation above the floor, and repeats it only after its cooldown", () => {
+  it("flags a runaway card and operation once the total matters, and repeats it only after its cooldown", () => {
     const pending: PendingUsage = {
-      total: [5_000, 300_000, 0, 0],
+      total: [50_000, 3_000_000, 0, 0],
       cards: new Map([
-        ["blog", [3_000, 250_000, 0, 0]],
-        ["notes", [200, 1_000, 0, 0]],
+        ["blog", [30_000, 2_500_000, 0, 0]],
+        ["notes", [2_000, 10_000, 0, 0]],
       ]),
       ops: new Map([
-        ["content", [3_200, 260_000, 0, 0]],
-        ["state.read", [1_800, 40_000, 0, 0]],
+        ["content", [32_000, 2_600_000, 0, 0]],
+        ["state.read", [18_000, 400_000, 0, 0]],
       ]),
       hosts: new Map(),
     };
@@ -334,7 +403,7 @@ describe("anomalies", () => {
       (id) => (id === "blog" ? "Blog" : null),
     );
     expect(message.title).toBe("Runaway usage: Durable Object requests from the card Blog");
-    expect(message.body).toBe("60% of today's durable object requests (3,000 of 5,000).");
+    expect(message.body).toBe("60% of today's durable object requests (30,000 of 50,000).");
     // Still running away an hour later: no push within 6 hours, one after.
     const later = usageTick({
       state: first.state,
@@ -354,6 +423,69 @@ describe("anomalies", () => {
     expect(after.alerts.filter((a) => a.kind === "anomaly")).toHaveLength(4);
   });
 
+  it("flags no runaway on a steady one-site install at 5.8% of the quota, over days of ticks", () => {
+    // One site holds nearly every request and row, every day: 5,800 DO and Worker requests a day, evenly.
+    let state = withHistory({ doRequests: 5_800, workerRequests: 5_800 });
+    const anomalies = [];
+    const perTick = 5_800 / 96;
+    for (let i = 0; i < 3 * 96; i++) {
+      const now = DAY0 + i * USAGE_TICK_MS;
+      const elapsed = ((now - DAY0) % (24 * HOUR)) / USAGE_TICK_MS + 1;
+      const result = usageTick({
+        state,
+        pending: {
+          total: [perTick, perTick * 40, perTick * 0.1, 0],
+          cards: new Map([["site", [perTick * 0.9, perTick * 36, perTick * 0.09, 0]]]),
+          ops: new Map([["content", [perTick * 0.9, perTick * 36, 0, 0]]]),
+          hosts: new Map(),
+        },
+        hostCards: noHosts,
+        now,
+        r2Bytes: null,
+        analytics: {
+          status: "ok",
+          message: null,
+          totals: {
+            workerRequests: Math.round(perTick * elapsed),
+            doRequests: Math.round(perTick * elapsed),
+          },
+          zones: "ok",
+          zonesMessage: null,
+          hosts: new Map([["site.example.com", Math.round(perTick * elapsed * 0.95)]]),
+        },
+      });
+      state = result.state;
+      anomalies.push(...result.alerts.filter((a) => a.kind === "anomaly"));
+    }
+    expect(anomalies).toEqual([]);
+  });
+
+  it("flags a runaway that paces to half the quota early in the day, before the total is large", () => {
+    // 01:00 UTC: 4,000 requests so far, 3,000 of them in the last hour from one card.
+    const counts = [1_000, 1_750, 2_500, 3_250, 4_000];
+    let state = emptyUsage(DAY0);
+    const alerts = [];
+    for (const [i, count] of counts.entries()) {
+      const result = usageTick({
+        state,
+        pending: {
+          total: [i === 0 ? count : count - counts[i - 1]!, 0, 0, 0],
+          cards: new Map([["loop", [i === 0 ? 0 : 750, 0, 0, 0]]]),
+          ops: new Map(),
+          hosts: new Map(),
+        },
+        hostCards: noHosts,
+        now: DAY0 + i * USAGE_TICK_MS,
+        r2Bytes: null,
+      });
+      state = result.state;
+      alerts.push(...result.alerts);
+    }
+    expect(alerts.flatMap((a) => (a.kind === "anomaly" ? [a.anomaly.id] : []))).toEqual([
+      "runaway:doRequests:card:loop",
+    ]);
+  });
+
   it("flags nothing below the floor, however large the share", () => {
     const pending: PendingUsage = {
       total: [1_000, 0, 0, 0],
@@ -364,6 +496,91 @@ describe("anomalies", () => {
     expect(
       usageTick({ state: emptyUsage(DAY0), pending, hostCards: noHosts, now: DAY0, r2Bytes: null }).alerts,
     ).toEqual([]);
+  });
+});
+
+describe("a change of source", () => {
+  const denied: AnalyticsResult = {
+    status: "missing-permission",
+    message: "The Cloudflare API token lacks Account Analytics: Read.",
+    totals: {},
+    zones: "missing-permission",
+    zonesMessage: null,
+    hosts: new Map(),
+  };
+  const granted = (doRequests: number): AnalyticsResult => ({
+    status: "ok",
+    message: null,
+    totals: { doRequests, workerRequests: doRequests },
+    zones: "unconfigured",
+    zonesMessage: null,
+    hosts: new Map(),
+  });
+
+  it("flags no spike when the owner adds Account Analytics: Read at 10:00", () => {
+    // A week of kitshn's own count: 1,000 a day in its one Durable Object.
+    let state = withHistory({ doRequests: 1_000, sqlRowsRead: 50_000, sqlRowsWritten: 500 }, 7, 0);
+    const spikes = [];
+    // 08:00 to 13:00 every 15 minutes; the account totals (72,000 so far today, every object) arrive from 10:00.
+    for (let i = 0; i <= 20; i++) {
+      const now = DAY0 + 8 * HOUR + i * USAGE_TICK_MS;
+      const result = usageTick({
+        state,
+        pending: { ...none, total: [10, 500, 5, 0] },
+        hostCards: noHosts,
+        now,
+        r2Bytes: null,
+        analytics: now < DAY0 + 10 * HOUR ? denied : granted(72_000 + (i - 8) * 250),
+      });
+      state = result.state;
+      spikes.push(...result.alerts.filter((a) => a.kind === "anomaly"));
+      expect(usageSummary(state, null, noHosts, now, null, true).anomalies).toEqual([]);
+    }
+    expect(spikes).toEqual([]);
+    // The samples say which metrics the analytics measured: none before 10:00, DO and Worker requests after.
+    expect(state.samples.at(-1)?.[2]).toBe(cloudMask({ doRequests: 1, workerRequests: 1 }));
+  });
+
+  it("flags no spike when the analytics answer again after failing since midnight", () => {
+    let state = withHistory({ doRequests: 30_000 }, 7);
+    const failed: AnalyticsResult = {
+      ...denied,
+      status: "error",
+      message: "Cloudflare analytics failed: HTTP 500",
+    };
+    const alerts = [];
+    for (let i = 0; i <= 12; i++) {
+      const now = DAY0 + 9 * HOUR + i * USAGE_TICK_MS;
+      const result = usageTick({
+        state,
+        pending: { ...none, total: [20, 0, 0, 0] },
+        hostCards: noHosts,
+        now,
+        r2Bytes: null,
+        analytics: i < 4 ? failed : granted(12_000 + i * 300),
+      });
+      state = result.state;
+      alerts.push(...result.alerts.filter((a) => a.kind === "anomaly"));
+    }
+    expect(alerts).toEqual([]);
+  });
+
+  it("still flags a spike of one source against days of the same source", () => {
+    const quiet = withHistory({ doRequests: 24_000 }, 7, 0);
+    let state = quiet;
+    const alerts = [];
+    for (const [i, count] of [5_000, 3_000, 3_000, 3_000, 3_000].entries()) {
+      const result = usageTick({
+        state,
+        pending: { ...none, total: [count, 0, 0, 0] },
+        hostCards: noHosts,
+        now: DAY0 + 10 * HOUR + i * USAGE_TICK_MS,
+        r2Bytes: null,
+      });
+      state = result.state;
+      alerts.push(...result.alerts.filter((a) => a.kind === "anomaly" && a.anomaly.kind === "spike"));
+    }
+    expect(alerts).toHaveLength(1);
   });
 });
 
@@ -460,7 +677,7 @@ describe("Cloudflare analytics", () => {
   it("orders R2 storage by a selected datetime over the last 6 hours, with room for every bucket", async () => {
     // Cloudflare refuses `orderBy: [datetime_DESC]` unless the query selects `datetime` as a dimension.
     expect(ACCOUNT_QUERY).toMatch(
-      /orderBy: \[datetime_DESC\]\) \{\s*max \{ payloadSize metadataSize \} dimensions \{ bucketName datetime \}/,
+      /orderBy: \[datetime_DESC\]\) \{\s*max \{ payloadSize metadataSize \} dimensions \{ bucketName storageClass datetime \}/,
     );
     expect(ACCOUNT_QUERY).toContain("r2StorageAdaptiveGroups(limit: 200,");
     const sent: Record<string, unknown>[] = [];
@@ -474,6 +691,83 @@ describe("Cloudflare analytics", () => {
       r2start: "2026-12-21T06:00:00Z",
     });
     expect(R2_WINDOW_MS).toBe(6 * HOUR);
+  });
+
+  it("adds up the newest row of each bucket and storage class: an empty InfrequentAccess row never reads as 0", async () => {
+    // As Cloudflare answers: one row per (bucket, storage class, datetime), newest first, and within one datetime the
+    // InfrequentAccess row may come first.
+    const row = (bucketName: string, storageClass: string, datetime: string, payloadSize: number) => ({
+      max: { payloadSize, metadataSize: payloadSize === 0 ? 0 : 1_000 },
+      dimensions: { bucketName, storageClass, datetime },
+    });
+    const r2 = [
+      row("kitshn", "InfrequentAccess", "2026-12-21T11:50:00Z", 0),
+      row("kitshn", "Standard", "2026-12-21T11:50:00Z", 3_200_000_000),
+      row("kitshn-drops", "Standard", "2026-12-21T11:50:00Z", 40_000_000),
+      row("kitshn-drops", "InfrequentAccess", "2026-12-21T11:50:00Z", 600_000_000),
+      row("kitshn", "InfrequentAccess", "2026-12-21T11:40:00Z", 0),
+      row("kitshn", "Standard", "2026-12-21T11:40:00Z", 3_100_000_000),
+      row("kitshn-drops", "Standard", "2026-12-21T11:40:00Z", 30_000_000),
+      row("kitshn-drops", "InfrequentAccess", "2026-12-21T11:40:00Z", 500_000_000),
+    ];
+    const poll = (rows: unknown[]) =>
+      pollAnalytics(
+        { ...config, zoneIds: [] },
+        DAY0 + 12 * HOUR,
+        answer({
+          KitshnUsage: () =>
+            Response.json({
+              data: {
+                viewer: {
+                  accounts: [{ workers: [], objects: [], periodic: [], r2: rows }],
+                },
+              },
+            }),
+          KitshnUsageRows: () => Response.json({ data: null }),
+        }),
+      );
+    const expected = 3_200_001_000 + 0 + 40_001_000 + 600_001_000;
+    expect((await poll(r2)).totals.r2Bytes).toBe(expected);
+    // The Standard row first within its datetime: the same sum.
+    const standardFirst = [r2[1], r2[0], ...r2.slice(2)];
+    expect((await poll(standardFirst)).totals.r2Bytes).toBe(expected);
+    // Only the empty class reported in the newest window of a bucket: the older Standard row still counts.
+    expect((await poll([r2[0], ...r2.slice(4)])).totals.r2Bytes).toBe(
+      3_100_001_000 + 30_001_000 + 500_001_000,
+    );
+  });
+
+  it("asks the zones again only hours after the token showed that it may not read them", async () => {
+    const calls: string[] = [];
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      const { query } = JSON.parse(init.body as string) as { query: string };
+      const name = /query (\w+)/.exec(query)![1]!;
+      calls.push(name);
+      if (name === "KitshnUsageHosts")
+        return Response.json({ errors: [{ message: "not authorized", extensions: { code: "authz" } }] });
+      return account();
+    }) as unknown as typeof fetch;
+    const first = await pollAnalytics(config, DAY0, fetcher);
+    expect(first).toMatchObject({ status: "ok", zones: "missing-permission" });
+    let state = applyAnalytics(emptyUsage(DAY0), first, DAY0, noHosts);
+    expect(state.analytics.zonesPolledAt).toBe(DAY0);
+    const at = DAY0 + USAGE_TICK_MS;
+    expect(analyticsDue(state, at)).toBe(true);
+    expect(zonesDue(state, at)).toBe(false);
+    calls.length = 0;
+    const next = await pollAnalytics(config, at, fetcher, { zones: zonesDue(state, at) });
+    expect(calls).not.toContain("KitshnUsageHosts");
+    expect(next.zones).toBeNull();
+    state = applyAnalytics(state, next, at, noHosts);
+    // The last answer of the zones stands, with its time.
+    expect(state.analytics).toMatchObject({
+      status: "ok",
+      polledAt: at,
+      zones: "missing-permission",
+      zonesPolledAt: DAY0,
+    });
+    expect(state.analytics.zonesMessage).toContain("Zone Analytics: Read");
+    expect(zonesDue(state, DAY0 + 6 * HOUR)).toBe(true);
   });
 
   it("reports a network failure as an error and polls again next tick", async () => {

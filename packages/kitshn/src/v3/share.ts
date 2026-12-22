@@ -165,7 +165,7 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       const { data } = await pollAsk(remote, askId, share.approvalMs, signal);
       const decision = approvalDecision(data, askId, op);
       if (signal.aborted || decision === "pending")
-        throw new AskedError(`Stopped waiting for ${op}. Check the Ask before continuing.`);
+        throw new AskedError(`Stopped waiting for ${op}. Check the Ask before continuing.`, askId);
       if (decision === "denied" || decision === "expired") {
         keep = false;
         return fail(`${op} approval ${decision}.`);

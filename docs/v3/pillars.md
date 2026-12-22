@@ -6,7 +6,7 @@ These are design requirements. Check the [task guides](../README.md) for current
 
 ## 1. Own your infrastructure
 
-A complete personal installation must fit the Cloudflare free plan. Keep work and data where the owner chooses. Test cost, backup, restore and local operation on a representative installation. Keep the choice of providers in the [architecture](architecture.md).
+A complete personal installation must fit the Cloudflare free plan, with half of each daily limit left on a busy day. Keep work and data where the owner chooses. Test cost, backup, restore and local operation on a representative installation. Keep the choice of providers in the [architecture](architecture.md).
 
 ## 2. Know who can do what
 
@@ -24,10 +24,18 @@ Show feedback immediately. Distinguish requests, committed decisions and observe
 
 Provide equivalent workflows for people and agents. Use the map to explain relationships. Give decisions, progress and recovery a clear place of their own.
 
+## 6. Stay quiet and readable
+
+Interrupt a person only for a decision or a failure. An update, a background task or another agent must not restart their work. Show the few facts that matter at a readable size, as names, icons and links. Fold the rest.
+
 ## Design test
 
 Which ordinary task gets easier? Exercise it from start to finish, including refusal, interruption and recovery. Check that it needs no extra infrastructure or copied credential.
 
+- Let an agent publish a page: one approval, one address.
+- Decide on a request from a phone notification, on one screen.
+- Release a new version while people and machines work, without interrupting them.
+- Reach a daily limit of the free plan and keep public pages up.
 - Deploy an application from GitHub with a recipe, workflow and short-lived identity.
 - Share a local server, stop it and reconnect.
 - Expose a game server to selected people and withdraw access.

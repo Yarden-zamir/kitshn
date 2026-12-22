@@ -3,14 +3,15 @@
 //
 //   pnpm --filter @kitshn/ui overflow [--port <n>] [--only <check>,…] [--out <dir>] [--themes light,dark]
 //
-// It runs the `?demo=1` UI on `vite dev` (as capture.ts does) with longer Member, repo and host names than the demo has,
+// It runs the `?demo=1` UI from one static build with longer Member, repo and host names than the demo has,
 // opens every view and fails with the elements that stick out. With --out it also saves a PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { type BrowserContext, type Page, chromium } from "playwright";
-import { devServer } from "./dev-server.ts";
+import { type Page, chromium } from "playwright";
+import { build, preview } from "vite";
 
 type Theme = "light" | "dark";
 interface Viewport {
@@ -21,7 +22,7 @@ interface Viewport {
 }
 interface Check {
   readonly name: string;
-  /** The path below the dev server, with its query. */
+  /** The path below the static server, with its query. */
   readonly path: string;
   /** Opens the view; the map paths wait for the map first. */
   readonly open: (page: Page) => Promise<unknown>;
@@ -670,67 +671,105 @@ const out = values.out === undefined ? null : resolve(here, values.out);
 if (out !== null) mkdirSync(out, { recursive: true });
 
 const matchedNames = new Set<string>();
-async function lengthenNames(context: BrowserContext) {
-  await context.route(/\/src\/(rooms|panels|ask)\/demo[^/]*\.ts(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    let body = await response.text();
-    for (const [short, long] of LONG_NAMES) {
-      if (body.includes(short)) matchedNames.add(short);
-      body = body.replaceAll(short, long);
-    }
-    await route.fulfill({ response, body });
-  });
-}
-
-const server = await devServer(port);
-const browser = await chromium.launch();
+// Transform fixtures before bundling. Keep stress data out of the release and performance builds.
+const outDir = mkdtempSync(resolve(tmpdir(), "kitshn-overflow-"));
 const failures: string[] = [];
 let checked = 0;
 try {
-  for (const viewport of VIEWPORTS) {
-    for (const theme of themes) {
-      const context = await browser.newContext({
-        viewport: { width: viewport.width, height: viewport.height },
-        deviceScaleFactor: out === null ? 1 : 2,
-        colorScheme: theme,
-        ...(viewport.mobile ? { isMobile: true, hasTouch: true } : {}),
-      });
-      await context.addInitScript((value) => {
-        if (window === window.top) localStorage.setItem("kitshn-theme", value);
-      }, theme);
-      await lengthenNames(context);
-      for (const check of CHECKS) {
-        if (only !== null && !only.some((name) => check.name.startsWith(name))) continue;
-        const page = await context.newPage();
-        const label = `${viewport.name} ${theme} ${check.name}`;
-        try {
-          await page.goto(`${server.url}${check.path}`);
-          if (check.path.startsWith("?"))
-            await page.getByRole("application", { name: "Rooms map" }).waitFor();
-          await check.open(page);
-          // Panels and pan ease in; let the last frame settle.
-          await page.waitForTimeout(350);
-          const found = await page.evaluate(measure);
-          checked += 1;
-          if (found.length > 0) failures.push(`${label}\n  ${found.join("\n  ")}`);
-          if (out !== null)
-            await page.screenshot({ path: resolve(out, `${viewport.name}-${check.name}-${theme}.png`) });
-        } catch (error) {
-          failures.push(`${label}\n  could not open: ${(error as Error).message.split("\n")[0]}`);
-          if (out !== null)
-            await page.screenshot({
-              path: resolve(out, `${viewport.name}-${check.name}-${theme}-failed.png`),
-            });
-        } finally {
-          await page.close();
+  await build({
+    build: { outDir, emptyOutDir: true },
+    plugins: [
+      {
+        name: "long-demo-names",
+        enforce: "pre",
+        transform(code, id) {
+          if (!/\/src\/(rooms|panels|ask)\/demo[^/]*\.ts$/.test(id)) return;
+          for (const [short, long] of LONG_NAMES) {
+            if (code.includes(short)) matchedNames.add(short);
+            code = code.replaceAll(short, long);
+          }
+          return code;
+        },
+      },
+    ],
+  });
+  await build({ configFile: "vite.join.config.ts", build: { outDir: resolve(outDir, "join") } });
+  const server = await preview({
+    configFile: false,
+    build: { outDir },
+    appType: "mpa",
+    preview: { host: "127.0.0.1", port, strictPort: true },
+    plugins: [
+      {
+        name: "worker-routes",
+        configurePreviewServer(server) {
+          server.middlewares.use((request, _response, next) => {
+            request.url = request.url
+              ?.replace(/^\/ask\/[^?]+/, "/ask.html")
+              .replace(/^\/join\/device$/, "/join/join.html");
+            next();
+          });
+        },
+      },
+    ],
+  });
+  try {
+    const url = server.resolvedUrls!.local[0]!;
+    const browser = await chromium.launch();
+    try {
+      const jobs = VIEWPORTS.flatMap((viewport) =>
+        themes.flatMap((theme) =>
+          CHECKS.filter((check) => only === null || only.some((name) => check.name.startsWith(name))).map(
+            (check) => ({ viewport, theme, check }),
+          ),
+        ),
+      );
+      async function run() {
+        for (let job = jobs.shift(); job; job = jobs.shift()) {
+          const { viewport, theme, check } = job;
+          const context = await browser.newContext({
+            viewport: { width: viewport.width, height: viewport.height },
+            deviceScaleFactor: out === null ? 1 : 2,
+            colorScheme: theme,
+            ...(viewport.mobile ? { isMobile: true, hasTouch: true } : {}),
+          });
+          await context.addInitScript((value) => {
+            if (window === window.top) localStorage.setItem("kitshn-theme", value);
+          }, theme);
+          const page = await context.newPage();
+          const label = `${viewport.name} ${theme} ${check.name}`;
+          try {
+            await page.goto(`${url}${check.path}`);
+            if (check.path.startsWith("?"))
+              await page.getByRole("application", { name: "Rooms map" }).waitFor();
+            await check.open(page);
+            // Panels and pan ease in; let the last frame settle.
+            await page.waitForTimeout(350);
+            const found = await page.evaluate(measure);
+            checked += 1;
+            if (found.length > 0) failures.push(`${label}\n  ${found.join("\n  ")}`);
+            if (out !== null)
+              await page.screenshot({ path: resolve(out, `${viewport.name}-${check.name}-${theme}.png`) });
+          } catch (error) {
+            failures.push(`${label}\n  could not open: ${(error as Error).message.split("\n")[0]}`);
+            if (out !== null)
+              await page.screenshot({
+                path: resolve(out, `${viewport.name}-${check.name}-${theme}-failed.png`),
+              });
+          } finally {
+            await context.close();
+          }
         }
       }
-      await context.close();
+      await Promise.all(Array.from({ length: 6 }, run));
+    } finally {
+      await browser.close();
     }
+  } finally {
+    await server.close();
   }
 } finally {
-  await browser.close();
-  await server.stop();
+  rmSync(outDir, { recursive: true, force: true });
 }
 if (only === null) {
   for (const [short] of LONG_NAMES) {

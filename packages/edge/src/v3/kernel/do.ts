@@ -108,6 +108,7 @@ import {
   routeOp,
   usageSummary,
   usageTick,
+  zonesDue,
   type AnalyticsResult,
   type UsageAnalyticsConfig,
   type UsageTag,
@@ -2241,7 +2242,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
       config !== null && analyticsDue(stored, now)
-        ? await pollAnalytics(config, now, this.usageFetch())
+        ? await pollAnalytics(config, now, this.usageFetch(), { zones: zonesDue(stored, now) })
         : null;
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 || analytics?.zones === "ok" ? claimedHostnames(sql, graph) : new Map();
@@ -2264,8 +2265,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const targets = new Map<string, readonly PushDeviceTarget[]>();
     for (const alert of alerts) {
       const kind = alertKind(alert);
-      if (!targets.has(kind)) targets.set(kind, ownerIssueTargets(sql, graph, kind, now));
-      const to = targets.get(kind)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
+      // An anomaly of a card is the Health issue of that card, so an Ignore on that card silences its push too.
+      const culprit = alert.kind === "anomaly" ? alert.anomaly.culprit : null;
+      const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? culprit.id : null;
+      const key = `${kind}:${cardId ?? ""}`;
+      if (!targets.has(key)) targets.set(key, ownerIssueTargets(sql, graph, kind, now, cardId));
+      const to = targets.get(key)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
       if (to.length === 0) continue;
       const message = alertMessage(alert, title);
       try {
@@ -4284,7 +4289,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { labels, plugin } = resolved;
     if (resolved.memberId === null) {
       if (incomplete) return error(400, "invalid", "The op needs JSON input.");
-      if (passive) return error(403, "refused", "Passive discovery requires an existing Member.");
+      if (passive)
+        return error(
+          403,
+          "refused",
+          "Run kitshn op state.read with this same identity to register it as a Member, then repeat your search. Discovery alone cannot register you.",
+        );
       // An attested subject with no leaf never called an op: it made no Ask, and it runs no MCP tool.
       if (path !== "/mcp") return error(404, "not-found", "No such Ask.");
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
