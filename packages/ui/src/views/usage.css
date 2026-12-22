@@ -95,38 +95,6 @@
   font-size: 0.74rem;
 }
 
-/* The anomalies: a warning, since nothing stops yet. Each names its culprit. */
-.usage-anomalies {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.usage-anomaly {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 6px 8px;
-  padding: 8px 10px;
-  background: var(--tint);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  box-shadow: inset 4px 0 0 var(--warning);
-}
-.usage-anomaly-what {
-  flex: 1 1 14rem;
-  min-width: 0;
-  font-size: 0.86rem;
-  overflow-wrap: anywhere;
-}
-.usage-anomaly-reason {
-  display: block;
-  margin-top: 2px;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
 .usage-tops-bar {
   display: flex;
 }

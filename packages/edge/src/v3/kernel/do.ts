@@ -1,4 +1,4 @@
-import { PLAN_LIMIT_CLOSE, type OperationSource } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
@@ -187,8 +187,10 @@ import {
 import {
   BACKUP_PLUGIN,
   BUCKET_BYTES_KEY,
+  BUCKET_PARTS_KEY,
   backupAccess,
   backups,
+  measureBucket,
   hasDailyBackupCards,
   type BackupAccess,
   type Backups,
@@ -251,6 +253,7 @@ import {
   type Json,
   type SecretRef,
   type SiteOpAnswer,
+  nextCronTime,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
@@ -284,6 +287,7 @@ import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
   actionKindOf,
+  BACKUP_SCHEDULE,
   hasScheduleRow,
   nextScheduleAt,
   recordHealth,
@@ -1728,7 +1732,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
+  /** K-1818: the R2 bucket that kitshn measures once a day. null: nothing to measure. */
   protected backupBucket(): BucketLister | null {
     return null;
   }
@@ -2344,7 +2348,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return fetch;
   }
 
-  /** The size of the R2 bucket that the daily backup run measured (K-1818), or null. */
+  /** The size of the R2 bucket that the last daily measure found (K-1818), or null. */
   private measuredR2Bytes(sql: SqlStorage): number | null {
     const raw = store.getMeta(sql, BUCKET_BYTES_KEY);
     const bytes = raw === null ? NaN : Number(raw);
@@ -2372,6 +2376,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now,
       this.measuredR2Bytes(sql),
       this.usageAnalytics() !== null,
+      JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "null") as StorageParts | null,
     );
     return { ...summary, operationUsage: this.operationUsage.report(sql, now) };
   }
@@ -2792,7 +2797,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** K-1817: the daily run; its row of `action_schedules` starts it. Tests call it with a chosen time. */
   async dailyBackups(now: number): Promise<readonly CardId[] | null> {
-    return (await this.backups()?.daily(this.backupBucket(), now)) ?? null;
+    await this.measureStorage(now);
+    return (await this.backups()?.daily(now)) ?? null;
+  }
+
+  /** K-1818: the first 03:00 UTC after the last measure of the bucket, or 0 before the first one. null: no bucket. */
+  private measureDue(sql: SqlStorage): number | null {
+    if (this.backupBucket() === null) return null;
+    const last = store.getMeta(sql, store.BUCKET_MEASURED_KEY);
+    return last === null ? 0 : nextCronTime(BACKUP_SCHEDULE.schedule, Number(last));
+  }
+
+  /** K-1818: once a day, also without backups, so a notice about storage ends with its cause. */
+  private async measureStorage(now: number): Promise<void> {
+    const { sql } = this.ctx.storage;
+    const bucket = this.backupBucket();
+    const due = this.measureDue(sql);
+    if (bucket === null || due === null || due > now) return;
+    // Before the calls: a bucket that does not answer waits for the next day and never spins the alarm.
+    store.putMeta(sql, store.BUCKET_MEASURED_KEY, String(now));
+    try {
+      const { bytes, ...parts } = await measureBucket(bucket);
+      store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
+      store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
+    } catch (error) {
+      // The last measure stays, so the guard of the backups still has a size.
+      console.error("v3 the size of the bucket (K-1818) was not measured", error);
+    }
   }
 
   private cachedZones: ReturnType<typeof runtimeZones> | undefined;
@@ -5632,7 +5663,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), now while a reconciler run is
-   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next scheduled Action, the next due
+   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next measure of the bucket, the next scheduled Action, the next due
    * delivery (`EventEngine.nextDue`), or the end of the grace time of an offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
    * moving it later cancels that dispatch. Inside `alarm()`, `getAlarm` reads null unless something set it during
    * the run, so the run still sets its next time. A Wire expiry that is already past waits for `due`, so an expiry
@@ -5687,6 +5718,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
+    const measure = this.measureDue(sql);
     // The next key that crosses a stage of its expiry, or now for a row to bring up to date (expiry.ts).
     let keys: number | null = null;
     try {
@@ -5714,6 +5746,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
+      measure === null || measure > now ? measure : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       pages === null || pages > now ? pages : now + ALARM_RETRY_MS,
@@ -5962,6 +5995,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.sweepStuckEdgeActionJobs(now);
       } catch (sweepError) {
         console.error("v3 stuck edge action Jobs not swept", sweepError);
+      }
+      try {
+        // Before the backups: their guard reads this size.
+        await this.measureStorage(now);
+      } catch (measureError) {
+        console.error("v3 storage not measured", measureError);
       }
       try {
         await this.runActionSchedules(now);

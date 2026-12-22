@@ -242,9 +242,14 @@ export const demoRouteProblem = (now: number) =>
     kind: "worker-route",
     key: "docs:docs.example.com",
     state: "error",
-    error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+    error: "Cloudflare: docs.example.com already belongs to the Worker docs-old (81062).",
     attempts: 3,
-    retryAt: now + 10 * 60_000,
+    retryAt: now + 40 * 60_000,
+    cardId: "docs",
+    effect: "stale",
+    since: now - 3 * 60 * 60_000,
+    quietUntil: null,
+    holder: "docs-old",
   }) as const;
 
 export function demoPanelsSource({
@@ -309,7 +314,10 @@ export function demoPanelsSource({
     const runs = await cardJobs();
     const jobItems = [
       ...jobs.map(historyJob),
-      ...runs.map((view): HistoryJob => ({ ...view, progress: null })),
+      ...runs.map((view): HistoryJob => ({
+        ...view,
+        progress: view.kind === "action" ? { action: "migrate" } : null,
+      })),
     ].map((job): HistoryItem => ({
       kind: "job",
       key: `job:${job.jobId}`,
@@ -360,7 +368,8 @@ export function demoPanelsSource({
     },
     async diagnostics() {
       return {
-        plugins: await source.plugins(),
+        plugins: await readPlugins(),
+        moreProblems: 0,
         problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
       };
     },
@@ -459,7 +468,7 @@ export function demoPanelsSource({
             name: cardFace(card).title,
             connected,
             protocol: connected ? "v3" : "offline",
-            version: connected ? "3.0.0" : null,
+            version: connected ? "3.0.0" : "2.9.4",
             os: connected ? "linux x64" : null,
             plugins: connected ? daemonPlugins(card.id === "studio") : [],
           };
@@ -709,5 +718,7 @@ export function demoPanelsSource({
       },
     },
   };
+  // `/api/plugins` and `/api/diagnostics` are two reads of the Worker.
+  const readPlugins = source.plugins;
   return source;
 }

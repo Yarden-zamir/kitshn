@@ -146,12 +146,14 @@ describe("History", () => {
     renderApp();
     const panel = await openPanel("History");
     await within(panel).findByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
-    // The failed run: the lost one has the same name but a stored summary that is no error.
+    // The failed run: the lost one has the same name.
     const run = within(panel)
       .getAllByRole("listitem", { name: "Ran a command on riffle" })
       .find((item) => within(item).queryByText("EXIT 3") !== null)!;
     await userEvent.click(within(run).getByRole("button", { name: "Output of Ran a command on riffle" }));
-    expect(within(run).getByRole("region", { name: "Error" })).toBeTruthy();
+    expect(
+      within(within(run).getByRole("region", { name: "Command" })).getByText(/manage\.py backfill/),
+    ).toBeTruthy();
     // The Session viewer ends on the exit code, beside the row tag.
     await waitFor(() =>
       expect(within(run).getAllByText("EXIT 3", { exact: true }).length).toBeGreaterThan(1),

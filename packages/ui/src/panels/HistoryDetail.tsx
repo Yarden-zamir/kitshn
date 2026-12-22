@@ -315,6 +315,13 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
   const machine = jobMachine(job);
   const ran = jobDuration(item, now);
   const point = restorePointOf({ ...job, id: job.jobId });
+  // A process that ran keeps its program here; its error is in the output.
+  const summaryLabel =
+    hasOutput(job) && (job.state !== "failed" || exit !== null)
+      ? "Command"
+      : job.state === "failed"
+        ? "Error"
+        : "Summary";
   const outputGate =
     card === undefined ? null : jobGate(graph, viewer, card, job, outputOp(job), now, gateOptions);
   const stopGate =
@@ -364,12 +371,12 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
         {job.endedAt !== null && <Fact label="Ended">{fullTime(job.endedAt)}</Fact>}
       </dl>
       {job.summary !== null && (
-        <section className="history-section" aria-label={job.state === "failed" ? "Error" : "Summary"}>
+        <section className="history-section" aria-label={summaryLabel}>
           <div className="history-section-head">
-            <span className="label">{job.state === "failed" ? "Error" : "Summary"}</span>
+            <span className="label">{summaryLabel}</span>
             <CopyButton text={job.summary} label="Copy the summary" />
           </div>
-          <pre className={`history-code mono${job.state === "failed" ? " err" : ""}`}>{job.summary}</pre>
+          <pre className={`history-code mono${summaryLabel === "Error" ? " err" : ""}`}>{job.summary}</pre>
         </section>
       )}
       {job.state === "lost" && <p className="panel-note">{LOST_TEXT}</p>}

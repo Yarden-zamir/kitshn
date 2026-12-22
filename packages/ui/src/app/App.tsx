@@ -147,9 +147,8 @@ import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
-import { healthIssues } from "../views/health.ts";
+import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
-import { ReleasesView } from "../views/ReleasesView.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { ViewNav } from "./ViewNav.tsx";
 import {
@@ -362,9 +361,8 @@ interface DueReads {
   readonly announce: string | null;
   readonly live: boolean;
   readonly system: boolean;
-  readonly jobs: boolean;
 }
-const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false, jobs: false };
+const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false };
 
 export function App({
   demo,
@@ -418,7 +416,6 @@ export function App({
   /** Counts the live events that may add History entries, so an open History can refresh. */
   const [liveTick, setLiveTick] = useState(0);
   const [systemTick, setSystemTick] = useState(0);
-  const [jobsTick, setJobsTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
@@ -433,7 +430,7 @@ export function App({
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
   const map = useRef<RoomsMapHandle>(null);
   const now = useNow(CLOCK_MS);
-  /** The view that covers the map, from the address hash (`#releases/riffle`), so a link or a reload lands on it. */
+  /** The view that covers the map, from the address hash (`#activity/riffle`), so a link or a reload lands on it. */
   const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
   const inboxOpen = route.view === "inbox";
   /** The request that a tapped notification opened in the Inbox. */
@@ -540,12 +537,11 @@ export function App({
   }, []);
   useLayoutEffect(() => {
     readDue.current = () => {
-      const { inbox, announce, live, system, jobs } = due.current;
+      const { inbox, announce, live, system } = due.current;
       due.current = NOTHING_DUE;
       if (inbox) void loadInbox(announce);
       if (live) setLiveTick((tick) => tick + 1);
       if (system) setSystemTick((tick) => tick + 1);
-      if (jobs) setJobsTick((tick) => tick + 1);
     };
     onEventRef.current = (event: LiveEvent) => {
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
@@ -559,7 +555,6 @@ export function App({
         announce: event.type === "ask.created" ? event.askId : before.announce,
         live: before.live || graphChanged || askChanged || jobMoved,
         system: before.system || graphChanged || askChanged || event.type === "place.status",
-        jobs: before.jobs || graphChanged || (jobMoved && event.cardId === route.cardId),
       };
       if (Object.values(due.current).some(Boolean)) reads.current?.run();
       if (event.type === "job.updated") putActivity(activityOf(event));
@@ -848,26 +843,16 @@ export function App({
   }
 
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
-  /** The critical issues that the map snapshot alone shows, for the Health badge; the view reads the rest. */
-  const criticalCount = useMemo(
-    () =>
-      ready === null || snapshot === null
-        ? 0
-        : healthIssues({
-            graph: ready,
-            now,
-            pauseMode: snapshot.pauseMode,
-            cardHealth: snapshot.cardHealth,
-            cardAlerts: snapshot.cardAlerts,
-            connections: snapshot.connections,
-            liveMachines: snapshot.liveMachines,
-            machines: null,
-            diagnostics: null,
-            failures: [],
-            waitingRuns: [],
-          }).filter((issue) => issue.severity === "critical").length,
-    [ready, snapshot, now],
-  );
+  /** The Health list: its "Fix now" part is the number on the tab. */
+  const health = useHealth({
+    panels: source.panels,
+    graph: ready,
+    snapshot,
+    now,
+    open: route.view === "health",
+    liveTick,
+    systemTick,
+  });
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
 
@@ -1201,7 +1186,7 @@ export function App({
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
-            health={criticalCount}
+            health={health.now.length}
             disabled={ready === null}
           />
           <span className="grow" />
@@ -1377,7 +1362,7 @@ export function App({
                       viewer={snapshot.viewer}
                       cardId={route.cardId}
                       liveTick={liveTick}
-                      onRelease={(cardId) => go({ view: "releases", cardId })}
+                      named
                     />
                   ) : null
                 }
@@ -1393,47 +1378,24 @@ export function App({
                 onCard={(cardId) => go({ view: "activity", cardId })}
                 liveTick={liveTick}
                 undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
-                onOpenReleases={(cardId) => go({ view: "releases", cardId })}
-                nav={entityNav}
-              />
-            )}
-            {route.view === "releases" && (
-              <ReleasesView
-                key={viewKey}
-                panels={source.panels}
-                jobsTick={jobsTick}
-                apps={source.apps}
-                jobs={source.jobs}
-                graph={ready}
-                viewer={snapshot.viewer}
-                now={now}
-                admin={snapshot.admin}
-                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
-                siteReleases={snapshot.siteReleases}
-                onRefresh={() => void store.reload()}
                 cardHealth={snapshot.cardHealth}
-                cardId={route.cardId}
-                onCard={(cardId) => go({ view: "releases", cardId })}
-                liveTick={liveTick}
-                onOpenActivity={(cardId) => go({ view: "activity", cardId })}
-                onOpenInbox={openInbox}
+                siteReleases={snapshot.siteReleases}
                 nav={entityNav}
               />
             )}
             {route.view === "health" && (
               <HealthView
                 key={viewKey}
+                health={health}
                 panels={source.panels}
+                source={source}
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
-                systemTick={systemTick}
-                live={{ text: status.text, online: status.dot === "online" }}
-                liveTick={liveTick}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
-                onOpenReleases={(cardId) => go({ view: "releases", cardId })}
                 onOpenSettings={() => openPanel("settings")}
+                onResume={() => setPauseOpen(true)}
                 onOpenRoom={(roomId) => {
                   toMap();
                   map.current?.focusRoom(roomId);
