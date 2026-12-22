@@ -47,7 +47,8 @@ import type { Call } from "./source.ts";
 import { useDraftHold } from "../lib/reload.ts";
 
 const MINUTE = 60_000;
-const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
+/** The levels that every form of a Wire offers. */
+export const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
 
 export const EXPIRY_PRESETS = [
   { value: "permanent", label: "Permanent", ms: null },
@@ -56,6 +57,7 @@ export const EXPIRY_PRESETS = [
   { value: "24h", label: "24h", ms: 24 * 60 * MINUTE },
   { value: "7d", label: "7d", ms: 7 * 24 * 60 * MINUTE },
 ] as const;
+export const EXPIRY_OPTIONS = EXPIRY_PRESETS.map(({ value, label }) => ({ value, label }));
 /** `keep`: an edit leaves the end time of the Wire as it is. */
 type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep" | "custom" | (typeof EXTEND)[number]["label"];
 
@@ -493,7 +495,7 @@ export function WireEditor(props: WireEditorProps) {
   const room = card && graph.rooms.get(card.roomId);
   const expiryOptions = [
     ...(wire ? [{ value: "keep" as const, label: "Keep" }] : []),
-    ...EXPIRY_PRESETS.map(({ value, label }) => ({ value, label })),
+    ...EXPIRY_OPTIONS,
     ...(props.review && wire?.endsAt != null ? EXTEND.map(({ label }) => ({ value: label, label })) : []),
     ...(props.review ? [{ value: "custom" as const, label: "Until…" }] : []),
   ];
