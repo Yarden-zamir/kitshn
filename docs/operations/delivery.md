@@ -69,7 +69,7 @@ Changes to secrets and repository variables are invisible to fingerprints. For a
 
 Only a push or manual dispatch on the default branch can publish. `build-release` collects the five daemons, the Worker bundle, the CLI, its package, both installers and `release.json`. It requires each file to be present, valid and non-empty before it writes `SHA256SUMS`. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
 
-Compare `edge-<version>` with the full checked revision. Every other installation takes the rolling release `edge`. It moves in the last job, `promote`, after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). The rolling tag accepts only fast-forward updates. An installation without deployment secrets, such as a fork, deploys nothing and moves its `edge` at once.
+Compare `edge-<version>` with the full checked revision. Every other installation takes the rolling release `edge`. It moves in the last job, `promote`, after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). The rolling tag accepts only fast-forward updates. A repository with none of `CLOUDFLARE_API_TOKEN`, `KITSHN_HOST` and `KITSHN_OWNER_EMAILS`, such as a fork, deploys nothing and moves its `edge` at once. If only some of them are missing, the job fails and `edge` stays.
 
 | Release state | Publication | Deployment |
 | --- | --- | --- |
@@ -88,21 +88,21 @@ The [site workflow](../../.github/workflows/kitshn-site.yml) checks the public r
 
 ## An update that breaks something goes back
 
-The [installer](../../packages/edge/public/install) asks the running version what works before its first write, and asks the new version the same after its last one. Only something that worked before can fail an update:
+The [installer](../../packages/edge/public/install) asks the running version what works, uploads the new one and asks that one the same. Code, variables and secrets go up in one write, so an update is one version of the Worker. Only something that worked before can fail an update:
 
 - The map loads its data and finds its own files.
 - Work that is due has an alarm.
 - At least one machine connected to the new version, if one was connected before. A machine that leaves for its own update counts.
-- Each public page that answered before still answers. The installer visits them from outside. No answer, a 404 and a 5xx count as broken. A 403 or 429 can come from bot protection and proves nothing. A page that somebody closed in between does not count.
+- Each public page that answered before still answers. The installer visits them from outside. No answer, a 404, a 410 and a 5xx count as broken. A 403 or 429 can come from bot protection and proves nothing. A page that somebody closed in between does not count.
 
-A new version gets up to a minute, and the wait ends at the first good answer. Otherwise kitshn puts back the exact version from before the first change of the run, with its settings and secrets, and asks it the same questions. No data changes on the way back. Machines then [follow the version that runs](../internals/machines.md#updates). The output lists changes outside the Worker, such as DNS records and Access applications, because they stay.
+A new version gets up to a minute, and the wait ends at the first good answer. If nothing answers at all, the check ends at most half a minute later. Then kitshn puts back the exact version from before, with its code, variables and secrets, and asks it the same questions. It does so only while the version of this run is the one that runs. No data changes on the way back. Machines then [follow the version that runs](../internals/machines.md#updates). What is not part of a version stays: the log setting and the `workers.dev` switch of the Worker, its addresses and routes, and the Access applications. The output lists what this run changed there.
 
 | Exit status | What runs | What to do |
 | --- | --- | --- |
 | 0 | The new version. | Nothing. |
 | 3 | The previous version. The output says what failed. | Wait for a version with a fix. |
-| 4 | The new version, although its check failed. | Choose a version on the Deployments page of the Worker. The output links to it. |
-| 1 | The previous version, if the run had started to change the Worker. | Fix what the output names and run it again. |
+| 4 | The new version, although its check failed. Or it is not known, and the output says so. | Install a version with a fix. If the update could have gone back, you can also choose a version on the Deployments page of the Worker. The output links to it. |
+| 1 | The version from before this run, unless the installer said that it cannot go back. | Fix what the output names and run it again. |
 
 The installer says before the upload when it cannot go back: the first installation, an update from a version without this check or to one without it, data that the running version cannot read, changed Durable Object classes, or a new master key. Such an update still goes on, and a check that fails ends with status 4.
 
