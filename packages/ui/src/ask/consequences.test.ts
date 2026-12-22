@@ -1,0 +1,178 @@
+// @vitest-environment node
+// What the first screen says of the decision that the Worker builds, with the Worker's own code. Which kind each line
+// has is tested there (packages/edge/src/v3/kernel/asks.test.ts).
+import {
+  afterOf,
+  buildGraph,
+  kernelAskContext,
+  kernelOps,
+  line,
+  type AskDecision,
+  type OpInput,
+} from "@kitshn/core";
+import { renderAsk } from "../../../core/src/ask.ts";
+import { describe, expect, it } from "vitest";
+import { demoGraph } from "../rooms/demo.ts";
+import { accessText, changesOf, merged, mustsOf, revisionOf, sentenceOf, undoable } from "./consequences.ts";
+import { demoDeployAsks } from "./demo-deploy.ts";
+import { makeAsk, NOW } from "./fixture.ts";
+import { initialChoice, type AskView } from "./model.ts";
+import { toAskView } from "./source.ts";
+
+// The types of this module need the globals of the Worker, so the type check of the UI cannot follow the import.
+const worker: string = "../../../edge/src/v3/kernel/asks.ts";
+const { classified, decisionOf, proposedEffects } = (await import(worker)) as {
+  proposedEffects: (
+    graph: object,
+    spec: object,
+    now: number,
+    wire: object,
+  ) => { lines: []; headline: string };
+  classified: (lines: readonly object[], after: object) => object;
+  decisionOf: (spec: object) => AskDecision;
+};
+
+const graph = buildGraph(demoGraph(NOW));
+const wireAsk = (over: object = {}) => {
+  const input = {
+    wireId: null,
+    who: "family",
+    targetKind: "card",
+    targetId: "riffle",
+    level: "use",
+    ops: null,
+    asks: null,
+    needsPasskey: false,
+    endsAt: null,
+    ...over,
+  } as unknown as OpInput<"wire.set">;
+  const { lines, headline } = proposedEffects(graph, { op: "wire.set", requirements: [] }, NOW, input);
+  const after = afterOf(kernelOps["wire.set"].after!, input);
+  return makeAsk({
+    op: "wire.set",
+    command: renderAsk(kernelOps["wire.set"].ask!, input, kernelAskContext("wire.set", input)),
+    decision: decisionOf(classified(lines, { ...after, headline })),
+  });
+};
+const blocks = (ask: AskView) => merged(mustsOf(ask));
+const titles = (ask: AskView) => blocks(ask).map((must) => must.title);
+const decided = (decision: Partial<AskDecision>, over: Partial<AskView> = {}) =>
+  makeAsk({ decision: { headline: null, lines: [], undo: "history", access: "none", ...decision }, ...over });
+
+describe("a Wire", () => {
+  it("says how long it lasts, apart from the one use of its approval", () => {
+    const forever = wireAsk();
+    expect(initialChoice(forever).duration).toBe("once");
+    expect(accessText(forever.decision.access)).toBe("Access forever");
+    expect(sentenceOf(forever).text).toMatch(/gains full use on .* permanently\.$/);
+    expect(accessText(wireAsk({ endsAt: Date.UTC(2026, 11, 24, 12) }).decision.access)).toMatch(
+      /^Access until .*24/,
+    );
+  });
+
+  it("keeps public access among what must be read, also when it edits a Wire", () => {
+    expect(titles(wireAsk({ who: "everyone" }))).toEqual(["Open to the internet"]);
+    expect(titles(wireAsk({ who: "everyone", wireId: "wire-1" }))).toEqual(["Open to the internet"]);
+    expect(titles(wireAsk())).toEqual([]);
+  });
+
+  it("shows each effect once: in the sentence, among what must be read or in the list", () => {
+    for (const ask of [wireAsk(), wireAsk({ who: "everyone" })]) {
+      const shown = [
+        sentenceOf(ask).text,
+        ...blocks(ask).flatMap((must) => must.lines),
+        ...changesOf(ask.decision),
+      ];
+      expect(shown.toSorted()).toEqual(ask.decision.lines.map(({ text }) => text).toSorted());
+    }
+  });
+});
+
+describe("what cannot be undone", () => {
+  it("names each final line, or what the operation loses", () => {
+    const lost = { lost: "The value goes for good." };
+    expect(blocks(decided({ undo: lost }))[0]).toMatchObject({
+      title: "Cannot be undone",
+      lines: [lost.lost],
+    });
+    const both = decided({ undo: lost, lines: [line.final("Delete the store"), line.change("Move it")] });
+    expect(blocks(both)[0]!.lines).toEqual(["Delete the store"]);
+    const move = demoDeployAsks(NOW)[2]!;
+    const { retire, deletes } = move.deploy!.transition!;
+    expect(blocks(move)[0]!.lines).toEqual([
+      `Retire ${retire}`,
+      ...deletes.map((item) => `Permanently delete ${item}`),
+    ]);
+  });
+
+  it("promises Undo only when History restores all of it", () => {
+    expect(undoable(decided({}).decision)).toBe(true);
+    for (const decision of [
+      { undo: "call" },
+      { undo: "nothing" },
+      { undo: null },
+      { lines: [line.final("Its data goes")] },
+    ] as const)
+      expect(undoable(decided(decision).decision)).toBe(false);
+  });
+
+  it("looks dangerous when the Worker states nothing", () => {
+    // An old kernel sends its effects without a decision.
+    const old = {
+      id: "ask",
+      caller: "agent",
+      callerName: "agent",
+      callerVerifier: "token",
+      approver: "you",
+      approverName: "you",
+      op: "card.move",
+      text: "move it",
+      requirements: [{ level: "control" }],
+      pending: [],
+      cardId: null,
+      roomId: null,
+      state: "pending",
+      choices: null,
+      deploy: null,
+      effects: ["everyone gains view on Home"],
+    };
+    const ask = toAskView(old as unknown as Parameters<typeof toAskView>[0]);
+    expect(blocks(ask)[0]).toMatchObject({ title: "Cannot be undone", lines: old.effects });
+    expect(accessText(ask.decision.access)).toBe("Access time not stated");
+    expect(blocks(decided({ undo: null }))[0]!.lines).toEqual([
+      "kitshn does not know if this can be undone.",
+    ]);
+  });
+
+  it("shows the exact text of a call that no sentence covers", () => {
+    const command = `site.sql blog\n${"DROP TABLE posts; ".repeat(12)}`;
+    expect(blocks(decided({}, { op: "site.sql", command })).at(-1)?.lines).toEqual([command]);
+  });
+});
+
+it("gives an access time only to a request that changes access", () => {
+  const DAY = 86_400_000;
+  expect(accessText("none")).toBeNull();
+  expect(accessText({ ms: 30 * DAY })).toBe("Access for 30 days");
+  expect(accessText({ ms: DAY / 24 })).toBe("Access for 1 hour");
+  expect(accessText({ ms: 10 * 60_000 })).toBe("Access for 10 minutes");
+});
+
+it("shows blocks of one title as one, and no line twice", () => {
+  const open = (...lines: string[]) => ({ title: "Open", icon: "globe", tone: "coral", lines }) as const;
+  expect(merged([open("a", "b"), open(), { ...open("c"), title: "Other" }, open("b", "d")])).toEqual([
+    open("a", "b", "d"),
+    { ...open("c"), title: "Other" },
+  ]);
+});
+
+it("counts a machine that lost its guard as another request", () => {
+  const box = { id: "box", label: "box", detail: "linux", sets: [], online: true, canApprove: true };
+  const ask = (over: object) =>
+    makeAsk({
+      choices: [{ ...box, composeGuard: true, ...over }] as unknown as NonNullable<AskView["choices"]>,
+    });
+  expect(revisionOf(ask({ composeGuard: false }))).not.toBe(revisionOf(ask({})));
+  // Whether it is online now changes nothing that the approver decides.
+  expect(revisionOf(ask({ online: false }))).toBe(revisionOf(ask({})));
+});

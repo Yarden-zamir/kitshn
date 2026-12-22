@@ -2,9 +2,20 @@ import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
-import { Tag, type TagTone } from "../primitives/Tag.tsx";
-import { AskDoes, AskSays, AskWho, type AskNav } from "./AskParts.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import { AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
+import {
+  accessText,
+  changesOf,
+  mustsOf,
+  revisionOf,
+  sentenceOf,
+  undoable,
+  type Must,
+} from "./consequences.ts";
+import { Decision, Pill } from "./Decision.tsx";
 import {
   DURATION_ORDER,
   DURATIONS,
@@ -14,10 +25,10 @@ import {
   effectiveChoice,
   initialChoice,
   statusAt,
+  targetName,
   wirePreview,
   selectedPlace,
   type AskAnswer,
-  type AskStatus,
   type DeployAnswer,
   type AskView,
   type Duration,
@@ -28,21 +39,13 @@ import {
 } from "./model.ts";
 import { useDraftHold } from "../lib/reload.ts";
 
-const STATUS: Record<AskStatus, { readonly text: string; readonly tone: TagTone }> = {
-  pending: { text: "PENDING", tone: "warning" },
-  approved: { text: "APPROVED", tone: "green" },
-  canceled: { text: "CANCELED", tone: "stone" },
-  denied: { text: "DENIED", tone: "coral" },
-  expired: { text: "EXPIRED", tone: "stone" },
-};
-
 const DURATION_OPTIONS: readonly SegmentedOption<Duration>[] = DURATION_ORDER.map((value) => ({
   value,
   label: DURATIONS[value].label,
   ariaLabel: DURATIONS[value].spoken,
 }));
 const VERSION_OPTIONS: readonly SegmentedOption<Duration>[] = [
-  { value: "once", label: "Only this version" },
+  { value: "once", label: "This version" },
   { value: "24h", label: "New versions for a day" },
 ];
 const TARGET_OPTIONS: readonly SegmentedOption<TargetScope>[] = [
@@ -142,163 +145,154 @@ export interface ApprovalCardProps {
   readonly now: number;
   /** An answer or a revoke is on its way (the passkey path). */
   readonly busy: boolean;
+  /** Where our answer to this Ask stands: in its Undo window, or on its way to the Worker. */
+  readonly sent?: { readonly text: string; readonly undo?: (() => void) | undefined } | null;
+  /** It follows another Ask on this screen: its buttons rest first. */
+  readonly arriving?: boolean;
+  /** The Asks that still wait, and the way to the next one. */
+  readonly next?: { readonly count: number; readonly go: () => void } | null;
+  /** What the map knows about the change, when the Worker sent no effects. */
+  readonly extra?: ReactNode;
+  /** Messages about this or another Ask, above the buttons. */
+  readonly notice?: ReactNode;
   readonly onAnswer: (input: AskAnswer) => void;
   readonly onRevoke: () => void;
   readonly onGo: (index: number) => void;
   /**
-   * The parts of a first deploy (`ask.deploy`): Room, Wires, machine, env and the bar. The page loads them on their own
-   * (`DeployAsk.tsx`), so the route-own code of a plain Ask stays small (bundle-guard.ts).
+   * The parts of a first deploy or a move to a Site (`ask.deploy`). The page loads them on their own (`DeployAsk.tsx`),
+   * so the route-own code of a plain Ask stays small (bundle-guard.ts).
    */
   readonly deployOf?: (props: DeployRender) => ReactNode;
   /** Where the Inbox can take the approver from the caller or target; the standalone page has none. */
   readonly nav?: AskNav | undefined;
 }
 
-/**
- * What the card hands the first-deploy parts. The card keeps the machine pick and builds the answer, so the parts
- * share no code with this module and load as one small chunk.
- */
+/** What a kind of Ask puts on the shared screen. */
+export interface DecisionParts {
+  readonly title?: ReactNode;
+  readonly pills?: ReactNode;
+  readonly musts?: readonly Must[];
+  readonly children?: ReactNode;
+  readonly details?: ReactNode;
+  readonly detailsLabel?: string;
+  readonly blocked?: string | null;
+  readonly approve: string;
+  /** null while the parts load. */
+  readonly onApprove: (() => void) | null;
+}
+
+/** What the card hands the deploy parts. They share no code with this module and load as one small chunk. */
 export interface DeployRender {
   readonly ask: AskView;
   readonly deploy: NonNullable<AskView["deploy"]>;
-  readonly now: number;
   readonly open: boolean;
-  readonly busy: boolean;
-  readonly intro: ReactNode;
-  readonly stamp: ReactNode;
   /** The machine strip, or null for an app that runs on no machine. */
   readonly machine: ReactNode;
-  /** The picked machine, for the summary line. */
-  readonly placeLabel: string | null;
-  /** The picked machine may take the deploy. */
-  readonly placeOk: boolean;
+  /** The picked machine, for the text about host access. */
+  readonly place: PlaceChoice | null;
+  /** The shared screen around the parts. */
+  readonly screen: (parts: DecisionParts) => ReactNode;
   readonly onApprove: (part: DeployAnswer) => void;
-  readonly onDeny: () => void;
 }
 
+const LEVEL_TONE = { view: "info", use: "violet", control: "warning" } as const;
+
 /** One Ask on one phone screen. Give it `key={ask.id}` so the choice resets per Ask. */
-export function ApprovalCard({
-  ask,
-  position,
-  total,
-  now,
-  busy,
-  onAnswer,
-  onRevoke,
-  onGo,
-  deployOf,
-  nav,
-}: ApprovalCardProps) {
+export function ApprovalCard(props: ApprovalCardProps) {
+  const { ask, position, total, now, busy, sent, next, onAnswer, onGo, deployOf, nav } = props;
   const [picked, setChoice] = useState(() => initialChoice(ask));
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
   const choice = ask.state.status === "approved" ? ask.state.choice : effectiveChoice(ask, picked);
+  const place = selectedPlace(ask, choice);
   const status = statusAt(ask, now);
   useDraftHold(picked, status === "pending" ? undefined : picked);
-  const open = status === "pending" && !busy;
-  const once = choice.duration === "once";
   const state = ask.state;
   const clientGrant = ask.op === "client.grant";
-  const approvable =
-    open &&
-    canApproveChoice(ask, choice) &&
-    (!clientGrant || (ask.oneUse && once && ask.review && ask.effects?.length));
+  const once = choice.duration === "once";
 
-  const header = (
-    <header className="ask-head">
-      <Button
-        size="sm"
-        icon
-        aria-label="Previous ask"
-        disabled={position === 0}
-        onClick={() => onGo(position - 1)}
-      >
-        ‹
-      </Button>
-      <span className="label ask-count">
-        ASK {position + 1} OF {total}
-      </span>
-      <Button
-        size="sm"
-        icon
-        aria-label="Next ask"
-        disabled={position >= total - 1}
-        onClick={() => onGo(position + 1)}
-      >
-        ›
-      </Button>
-      <Tag tone={STATUS[status].tone}>{STATUS[status].text}</Tag>
-      <a
-        className="btn sm ask-map"
-        href={
-          typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
-            ? "/?demo=1"
-            : "/"
-        }
-      >
-        Map ↗
-      </a>
-    </header>
-  );
+  // What the approver looks at. Another revision is another request, also when only its machines changed.
+  const revision = revisionOf(ask);
+  const [seen, setSeen] = useState({ revision, looks: 0 });
+  const changed = status === "pending" && !sent && seen.revision !== revision;
+  const open = status === "pending" && !busy && !sent && !changed;
+  const fixed = clientGrant || ask.deploy !== null || (ask.oneUse === true && ask.op === "wire.set");
+  const grantable = !clientGrant || (ask.oneUse && once && ask.review && ask.decision.lines.length);
+
   const grants = state.status === "approved" && state.wire.kind === "grants" ? state.wire.grants : null;
-  const revoke =
+  const revocable =
     state.status === "approved" &&
     state.byYou &&
     grants &&
-    (grants.active.length || (ask.newVersions && !grants.revoked)) &&
-    (grants.endsAt === null || grants.endsAt > now) ? (
-      <Button variant="danger" className="ask-revoke" disabled={busy} onClick={onRevoke}>
-        {busy ? "Revoking…" : "Revoke now"}
-      </Button>
-    ) : null;
-  const answered = status !== "pending" && (
-    <div className="ask-answered">
-      {state.status === "approved" && (
-        <div className="stamp approved" role="status">
-          <strong>✓ APPROVED</strong>
-          {!state.byYou && <span>Answered by {state.by}</span>}
-          <span>
-            {clientGrant && state.wire.kind !== "grants"
-              ? "App access approved"
-              : wireText(ask, state.choice.duration, state.wire, now)}
-          </span>
-          {state.job && <span>{state.job}</span>}
-          {grants?.details.map((line, index) => (
-            <span key={index}>{line}</span>
-          ))}
-          {grants?.changed.length ? <span>{grants.changed.length} edited separately</span> : null}
-          {grants?.remaining.map((line) => (
-            <span key={line}>{line}</span>
-          ))}
-          {grants?.revoked && !ask.newVersions && !grants.remaining.length && (
-            <span>No other access found for these recipients on the reviewed targets.</span>
-          )}
-          {ask.deploy && revoke}
-        </div>
-      )}
-      {state.status === "denied" && (
-        <div className="stamp denied" role="status">
-          <strong>✕ DENIED</strong>
-          {!state.byYou && <span>Answered by {state.by}</span>}
-        </div>
-      )}
-      {status === "canceled" && (
-        <div className="stamp expired" role="status">
-          The caller canceled this request.
-        </div>
-      )}
-      {status === "expired" && (
-        <div className="stamp expired" role="status">
-          <strong>EXPIRED</strong>
-          <span>The call waited too long. The caller can ask again.</span>
-        </div>
-      )}
-      {position < total - 1 && (
-        <Button size="sm" className="ask-next" onClick={() => onGo(position + 1)}>
-          Next →
-        </Button>
-      )}
+    (grants.active.length > 0 || (ask.newVersions && !grants.revoked)) &&
+    (grants.endsAt === null || grants.endsAt > now);
+  const ended = grants !== null && (grants.revoked || (grants.endsAt !== null && grants.endsAt <= now));
+  const stamp = (tone: string, title: string, lines: readonly (string | false | undefined)[] = []) => (
+    <div className={`stamp ${tone}`}>
+      <strong>{title}</strong>
+      {lines.map((line) => line && <span key={line}>{line}</span>)}
     </div>
   );
+  const by = "byYou" in state && !state.byYou && `Answered by ${state.by}`;
+  const nextButton = next && (
+    <Button variant="primary" onClick={next.go}>
+      Next ({next.count})
+    </Button>
+  );
+  const outcome = sent
+    ? {
+        key: "sent",
+        content: stamp("sent", sent.text),
+        actions: (sent.undo || nextButton) && (
+          <>
+            {sent.undo && <Button onClick={sent.undo}>Undo</Button>}
+            {nextButton}
+          </>
+        ),
+      }
+    : changed
+      ? {
+          key: "changed",
+          content: stamp("expired", "This request changed", ["Look at it again before you decide."]),
+          actions: (
+            <Button variant="primary" onClick={() => setSeen({ revision, looks: seen.looks + 1 })}>
+              Look again
+            </Button>
+          ),
+        }
+      : status === "pending"
+        ? null
+        : {
+            key: status,
+            content:
+              state.status === "approved"
+                ? stamp("approved", "✓ APPROVED", [
+                    by,
+                    clientGrant && state.wire.kind !== "grants"
+                      ? "App access approved"
+                      : wireText(ask, state.choice.duration, state.wire, now),
+                    state.choice.duration !== "once" && !ended && wirePreview(ask, state.choice),
+                    state.job,
+                    grants?.changed.length ? `${grants.changed.length} edited separately` : undefined,
+                  ])
+                : status === "denied"
+                  ? stamp("denied", "✕ DENIED", [by])
+                  : status === "canceled"
+                    ? stamp("expired", "CANCELED", ["The caller canceled this request."])
+                    : status === "gone"
+                      ? stamp("expired", "CLOSED", ["Someone else decided it, or the caller canceled it."])
+                      : stamp("expired", "EXPIRED", ["The call waited too long. The caller can ask again."]),
+            actions: (revocable || nextButton) && (
+              <>
+                {revocable && (
+                  <Button variant="danger" disabled={busy} onClick={props.onRevoke}>
+                    {busy ? "Revoking…" : "Revoke now"}
+                  </Button>
+                )}
+                {nextButton}
+              </>
+            ),
+          };
+
   const machine = ask.choices !== null && (
     <section className="ask-strips" aria-label="Machine">
       <div className="label">Deploy to</div>
@@ -325,129 +319,210 @@ export function ApprovalCard({
       )}
     </section>
   );
-  const intro = (
-    <>
-      <AskDoes ask={ask} />
-      <AskWho ask={ask} nav={nav} />
-      <AskSays ask={ask} />
-    </>
+  const placeProblem = canApproveChoice(ask, choice)
+    ? null
+    : place === null
+      ? "No machine can take this yet. See Details."
+      : `You may not approve this on ${place.label}. Pick another machine in Details.`;
+  const { openCaller, openTarget } = askLinks(ask, nav);
+  const { decision } = ask;
+  const access = accessText(decision.access);
+
+  const screen = (parts: DecisionParts) => (
+    <Decision
+      key={seen.looks}
+      arriving={props.arriving === true || seen.looks > 0}
+      who={{ ...ask.caller, open: openCaller }}
+      title={parts.title ?? sentenceOf(ask).text}
+      why={ask.intent}
+      pills={
+        <>
+          <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
+            {targetName(ask)}
+          </Pill>
+          {parts.pills}
+          {place && (
+            <Pill icon="machine" tone={place.online ? "plain" : "warning"}>
+              {place.label}
+              {!place.online && " · offline"}
+            </Pill>
+          )}
+          <Pill icon={ask.level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[ask.level]}>
+            {ask.level}
+          </Pill>
+          {access && (
+            <Pill icon="clock" tone="info">
+              {access}
+            </Pill>
+          )}
+          {undoable(decision) && (
+            <Pill icon="undo" tone="green">
+              Can be undone
+            </Pill>
+          )}
+          {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
+        </>
+      }
+      musts={[...mustsOf(ask), ...(parts.musts ?? [])]}
+      changes={ask.deploy?.transition?.additionalEffects ?? changesOf(decision)}
+      detailsLabel={parts.detailsLabel ?? "Details"}
+      details={
+        <>
+          {parts.details}
+          {!parts.details && machine}
+          <AskSays ask={ask} />
+          <AskDoes ask={ask} />
+          <AskWho ask={ask} now={now} />
+          {grants && (grants.details.length > 0 || grants.remaining.length > 0) && (
+            <ul className="ask-effects" aria-label="Access now">
+              {[...grants.details, ...grants.remaining].map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      }
+      blocked={open ? (placeProblem ?? parts.blocked ?? null) : null}
+      notice={props.notice}
+      counts={
+        fixed ? (
+          <Tag>once</Tag>
+        ) : (
+          <Segmented
+            label="Approval counts"
+            options={ask.newVersions ? VERSION_OPTIONS : DURATION_OPTIONS}
+            value={choice.duration}
+            disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
+            onChange={(duration) => setChoice({ ...choice, duration })}
+          />
+        )
+      }
+      proof={
+        ask.needsPasskey && (
+          <Tag tone="violet">
+            <Icon name="key" />
+            Passkey
+          </Tag>
+        )
+      }
+      outcome={outcome}
+      actions={[
+        {
+          label: "Deny",
+          variant: "danger",
+          disabled: !open,
+          run: () => onAnswer({ askId: ask.id, answer: "deny" }),
+        },
+        {
+          label: (
+            <>
+              {ask.needsPasskey && <Icon name="key" />}
+              {parts.approve}
+            </>
+          ),
+          variant: "primary",
+          needsReading: true,
+          disabled:
+            !open || !grantable || placeProblem !== null || Boolean(parts.blocked) || !parts.onApprove,
+          run: () => parts.onApprove?.(),
+        },
+      ]}
+    >
+      {grants?.revoked && !ask.newVersions && (
+        <p className="decision-note">
+          {grants.remaining.length
+            ? "Some access remains from other Wires. See Details."
+            : "No other access found for these recipients on the reviewed targets."}
+        </p>
+      )}
+      {props.extra}
+      {parts.children}
+    </Decision>
   );
 
-  if (ask.deploy !== null && deployOf)
-    return (
-      <main className="ask">
-        {header}
-        {deployOf({
-          ask,
-          deploy: ask.deploy,
-          now,
-          open,
-          busy,
-          intro,
-          stamp: answered,
-          machine,
-          placeLabel: selectedPlace(ask, choice)?.label ?? null,
-          placeOk: canApproveChoice(ask, choice),
-          // Creating a card is one-shot: no Duration strip, and a new Room needs `once`.
-          onApprove: (part) => onAnswer(approveInput(ask, { ...choice, duration: "once" }, part)),
-          onDeny: () => onAnswer({ askId: ask.id, answer: "deny" }),
-        })}
-      </main>
-    );
-
-  const grant = clientGrant
-    ? "This approval grants app access for the duration shown above."
-    : ask.oneUse && ask.op === "wire.set"
-      ? ask.effects?.[0]
-      : undefined;
-  const preview = grant ?? wirePreview(ask, choice);
+  const left = ask.expiresAt - now;
   return (
     <main className="ask">
-      {header}
-
-      <div className="ask-body">
-        {intro}
-
-        {machine}
-
-        {!grant && (
-          <section className="ask-strips" aria-label="Approval">
-            <div className="label">{ask.newVersions ? "What you allow" : "Duration"}</div>
-            <Segmented
-              label={ask.newVersions ? "What you allow" : "Duration"}
-              size="lg"
-              options={ask.newVersions ? VERSION_OPTIONS : DURATION_OPTIONS}
-              value={choice.duration}
-              disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
-              onChange={(duration) => setChoice({ ...choice, duration })}
-            />
-            {!ask.newVersions && (
-              <>
-                <div className="label">
-                  Scope{once && <span className="ask-hint"> · for a Wire only</span>}
-                </div>
-                <div className="ask-scope">
-                  <Segmented
-                    label="Target scope"
-                    options={TARGET_OPTIONS}
-                    value={choice.targetScope}
-                    disabled={!open || once || ask.card === null}
-                    onChange={(targetScope) => setChoice({ ...choice, targetScope })}
-                  />
-                  <Segmented
-                    label="Operation scope"
-                    options={OP_OPTIONS}
-                    value={choice.opScope}
-                    disabled={!open || once}
-                    onChange={(opScope) => setChoice({ ...choice, opScope })}
-                  />
-                </div>
-              </>
-            )}
-            <p className="ask-preview" aria-live="polite">
-              <Tag tone={once ? "plain" : "accent"}>{once ? "Once" : ask.newVersions ? "1 day" : "Wire"}</Tag>
-              <span data-testid="wire-preview">{preview}</span>
-            </p>
-          </section>
-        )}
-
-        {answered}
-      </div>
-
-      <footer className="ask-bar">
-        {open && (
-          // The strips scroll away on a phone: the bar keeps who gets what, and says so when it is anyone on the internet.
-          <p className="ask-sum">
-            {(ask.publicWire || ask.caller.verifier === "everyone") && <Tag tone="coral">Public</Tag>}
-            <span className={grant ? "ask-grant" : "clip"}>{preview}</span>
-          </p>
-        )}
-        {revoke ?? (
+      <header className="ask-head">
+        {total > 1 && (
           <>
             <Button
-              variant="danger"
-              className="ask-deny"
-              disabled={!open}
-              onClick={() => onAnswer({ askId: ask.id, answer: "deny" })}
+              size="sm"
+              icon
+              aria-label="Previous ask"
+              disabled={position === 0}
+              onClick={() => onGo(position - 1)}
             >
-              Deny
+              ‹
             </Button>
+            <span className="ask-count">
+              {position + 1} of {total}
+            </span>
             <Button
-              variant="primary"
-              className="ask-approve"
-              disabled={!approvable}
-              onClick={() => onAnswer(approveInput(ask, choice))}
+              size="sm"
+              icon
+              aria-label="Next ask"
+              disabled={position >= total - 1}
+              onClick={() => onGo(position + 1)}
             >
-              {busy
-                ? "Pending…"
-                : clientGrant
-                  ? "Approve access"
-                  : `Approve · ${DURATIONS[choice.duration].label}`}
-              {ask.needsPasskey && <Tag tone="plain">🔑 Passkey</Tag>}
+              ›
             </Button>
           </>
         )}
-      </footer>
+        {status === "pending" && left < 10 * 60_000 && (
+          <Tag tone="warning">{countdown(left)} left to decide</Tag>
+        )}
+        <a
+          className="btn sm ask-map"
+          href={
+            typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
+              ? "/?demo=1"
+              : "/"
+          }
+        >
+          Map ↗
+        </a>
+      </header>
+      {ask.deploy !== null && deployOf
+        ? deployOf({
+            ask,
+            deploy: ask.deploy,
+            open,
+            machine,
+            place,
+            screen,
+            // Creating a card is one-shot: no strip, and a new Room needs `once`.
+            onApprove: (part) => onAnswer(approveInput(ask, { ...choice, duration: "once" }, part)),
+          })
+        : screen({
+            approve: clientGrant ? "Approve access" : `Approve · ${DURATIONS[choice.duration].label}`,
+            onApprove: () => onAnswer(approveInput(ask, choice)),
+            children: !fixed && !once && status === "pending" && (
+              <section className="ask-strips" aria-label="What the approval covers">
+                {!ask.newVersions && (
+                  <div className="ask-scope">
+                    <Segmented
+                      label="Target scope"
+                      options={TARGET_OPTIONS}
+                      value={choice.targetScope}
+                      disabled={!open || ask.card === null}
+                      onChange={(targetScope) => setChoice({ ...choice, targetScope })}
+                    />
+                    <Segmented
+                      label="Operation scope"
+                      options={OP_OPTIONS}
+                      value={choice.opScope}
+                      disabled={!open}
+                      onChange={(opScope) => setChoice({ ...choice, opScope })}
+                    />
+                  </div>
+                )}
+                <p className="ask-preview" aria-live="polite" data-testid="wire-preview">
+                  {wirePreview(ask, choice)}
+                </p>
+              </section>
+            ),
+          })}
     </main>
   );
 }

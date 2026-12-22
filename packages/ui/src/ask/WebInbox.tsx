@@ -314,39 +314,45 @@ function Connected({
     }
   }
   return (
-    <div className="request-inbox">
-      {source && <RequestInbox source={source} {...(opened && { opened })} />}
-      {controller && (
-        <TemporaryAccess
-          account={client.account}
-          subscribe={client.subscribe}
-          changed={client.invalidate}
-          send={async (body) => {
-            await client.refresh(controller.signal);
-            return client.send("temporary", body, controller.signal);
-          }}
-        />
+    <>
+      {source && (
+        <RequestInbox source={source} {...(opened && { opened })}>
+          <div className="request-inbox">
+            {controller && (
+              <TemporaryAccess
+                account={client.account}
+                subscribe={client.subscribe}
+                changed={client.invalidate}
+                send={async (body) => {
+                  await client.refresh(controller.signal);
+                  return client.send("temporary", body, controller.signal);
+                }}
+              />
+            )}
+            <div className="request-row">
+              <strong>
+                <RequestText value={client.account.email} />
+              </strong>
+              {supportsBrowserKey() && (
+                <>
+                  <p>
+                    A passkey verifies requests for this account after you sign in. Cloudflare confirms
+                    enrollment.
+                  </p>
+                  <Button disabled={adding || !!prompt} onClick={() => void add()}>
+                    {adding ? "Enrolling…" : "Enroll a passkey"}
+                  </Button>
+                </>
+              )}
+              {notice && <span role="status">{notice}</span>}
+              <Button disabled={adding || !!prompt} onClick={() => void signOut()}>
+                Sign out of requests
+              </Button>
+            </div>
+          </div>
+        </RequestInbox>
       )}
       {prompt && <Verification prompt={prompt} client={client} />}
-      <div className="request-account">
-        <strong>
-          <RequestText value={client.account.email} />
-        </strong>
-        {supportsBrowserKey() && (
-          <>
-            <p>
-              A passkey verifies requests for this account after you sign in. Cloudflare confirms enrollment.
-            </p>
-            <Button disabled={adding || !!prompt} onClick={() => void add()}>
-              {adding ? "Enrolling…" : "Enroll a passkey"}
-            </Button>
-          </>
-        )}
-        {notice && <span role="status">{notice}</span>}
-        <Button disabled={adding || !!prompt} onClick={() => void signOut()}>
-          Sign out of requests
-        </Button>
-      </div>
-    </div>
+    </>
   );
 }

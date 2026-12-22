@@ -12,8 +12,10 @@ import {
   PROXY_TOKEN_DEFAULT_DAYS as EDGE_DEFAULT_DAYS,
   proxyConfigOf,
   proxyPath as edgeEndpointPath,
+  proxyRulePathProblem as edgeRulePathProblem,
   proxySlug as edgeSlug,
 } from "../../../edge/src/v3/plugins/proxy.ts";
+import { proxyRulePathProblem } from "@kitshn/core/client";
 import { MESH_PORT as DAEMON_MESH_PORT } from "../../../daemon/src/v3/mesh.ts";
 import { DEMO_PROXY } from "../rooms/demo-endpoint.ts";
 import {
@@ -50,6 +52,24 @@ describe("the map's copy of the endpoint plugin", () => {
     expect(PROXY_CALL_OP).toBe(EDGE_PROXY_OP);
     expect(proxyPath("card-1")).toBe(edgeEndpointPath("card-1"));
     expect(MESH_PORT).toBe(DAEMON_MESH_PORT);
+  });
+
+  // Until the plugin takes the rule from the core (#692 edits its file now).
+  it("judges a rule path as the plugin does", () => {
+    const paths = [
+      "",
+      "/",
+      "/*",
+      "v1",
+      "/v1/*",
+      "/v1*",
+      "/v1//x",
+      "/v1/a%2eb",
+      "/v1/%2e%2e/a",
+      "/v1/%2f",
+      "/a b",
+    ];
+    for (const path of paths) expect(proxyRulePathProblem(path), path).toBe(edgeRulePathProblem(path));
   });
 
   it("gives every mesh slug that the plugin gives", () => {

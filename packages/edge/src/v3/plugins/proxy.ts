@@ -15,6 +15,9 @@ import {
   type MemberId,
   headerNameProblem,
   headerValueProblem,
+  BY_CALL,
+  READS,
+  lost,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { hookUrlProblem } from "../kernel/hooks.ts";
@@ -428,6 +431,7 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         requires: configureNeeds,
         requirementOps: ["secrets.read"],
         ask: { text: "configure the proxy {card}" },
+        after: BY_CALL,
         async run(context, input) {
           // The proxy sends the key as `grantedBy` on every call, so it must name one signed-in Member, and a pull
           // request run never binds a key of the vault to a card.
@@ -473,6 +477,10 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         ],
         requirementOps: [PROXY_CALL_OP],
         ask: { text: "issue the proxy token {name} for {card}" },
+        after: ({ expiresInDays = PROXY_TOKEN_DEFAULT_DAYS }) => ({
+          undo: "call",
+          access: { ms: expiresInDays * DAY_MS },
+        }),
         async run(context, input) {
           if (config.issueToken === undefined) throw off();
           // The token calls as its issuer's grant, so it must name one signed-in Member, never a pull request run.
@@ -507,6 +515,7 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
         lowersAccess: true,
         ask: { text: "revoke a proxy token of {card}" },
+        after: lost("The token stops for good."),
         async run(context, input) {
           if (config.revokeToken === undefined) throw off();
           return {
@@ -526,6 +535,7 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         level: "control",
         requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
         read: "rule",
+        after: READS,
         async run(context, input) {
           if (config.cards.get(input.cardId) === null)
             throw new PluginError("not-found", `No card ${input.cardId}.`);

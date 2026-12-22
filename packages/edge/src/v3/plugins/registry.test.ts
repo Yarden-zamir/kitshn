@@ -1,4 +1,4 @@
-import { decodeOpInput } from "@kitshn/core";
+import { READS, decodeOpInput, line } from "@kitshn/core";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { cfAccessPlugin } from "./cf-access.ts";
@@ -16,6 +16,7 @@ const noop = callOp({
   description: "Does nothing.",
   level: "use",
   requires: (input) => [{ targetKind: "card", targetId: input.cardId as never, level: "use" }],
+  after: READS,
   run: async () => ({}),
 });
 const plugin = (kind: string, extra: Partial<OperationGroup> = {}): OperationGroup => ({
@@ -26,7 +27,7 @@ const plugin = (kind: string, extra: Partial<OperationGroup> = {}): OperationGro
 
 describe("createRegistry", () => {
   it("requires a fully bound rule-gated write for one-time review", () => {
-    const write = { ...noop, oneTimeReview: () => ["review"] };
+    const write = { ...noop, oneTimeReview: () => [line.change("review")] };
     for (const extra of [
       { read: "caller" },
       { gate: "handler" },

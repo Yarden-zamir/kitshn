@@ -25,6 +25,9 @@ import {
   type MemberId,
   type Level,
   type Target,
+  BY_CALL,
+  READS,
+  lost,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
@@ -172,6 +175,8 @@ export interface StoresConfig {
 }
 
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
+
+const KEEPS = lost("The caller keeps the secrets that it reads.");
 
 const allowsPreview = (meta: ValuesMetaConfig, key: string) =>
   meta.keys?.[key]?.allowInPreviews ?? meta.allowInPreviews ?? true;
@@ -425,6 +430,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         text: `set the ${secret ? "secret" : "value"} {key} of {card} (preview value: {preview})`,
         secret: ["value"],
       },
+      after: lost("A value that this replaces goes for good."),
       async run(context, input) {
         refusePreviewWrite(context);
         metaOf(input.cardId);
@@ -462,6 +468,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       ask: {
         text: `delete the ${secret ? "secret" : "value"} {key} of {card} (only its preview value: {preview})`,
       },
+      after: lost("The value goes for good."),
       async run(context, input) {
         refusePreviewWrite(context);
         metaOf(input.cardId);
@@ -497,6 +504,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       requires: (input: { readonly cardId: CardId; readonly key: string }): readonly Need[] => [
         { ...cardTarget(input.cardId), level: "control", op: readOp(secret, input.key) },
       ],
+      after: secret ? KEEPS : READS,
       async run(context, input) {
         return { value: await valueFor(context, input.cardId, input.key, secret) };
       },
@@ -616,6 +624,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         requirementOps: ["secrets.read", "values.read"],
         requires: (input: { readonly cardId: CardId; readonly keys: readonly string[] | null }) =>
           input.keys === null ? [readAllNeed(input.cardId)] : readNeeds(input.cardId, input.keys),
+        after: KEEPS,
         async run(context, input) {
           const values: Record<string, string> = {};
           const secretKeys: string[] = [];
@@ -788,6 +797,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         output: AppEnvCheck,
         ...onCard("view"),
         read: "rule",
+        after: READS,
         async run(context, input) {
           refuseEveryone(context);
           const bindings = apps.bindings(input.cardId);
@@ -827,6 +837,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         }),
         ...onCard("use"),
         read: "rule",
+        after: KEEPS,
         async run(context, input) {
           const bindings = apps.bindings(input.cardId);
           if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
@@ -850,6 +861,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         input: Schema.Struct({ cardId: CardIdSchema, bindings: EnvBindings }),
         output: Schema.Struct({}),
         ...onCard("control"),
+        after: BY_CALL,
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview cannot change the bindings of an app.");
@@ -882,6 +894,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         output: Consumers,
         ...onCard("view"),
         read: "rule",
+        after: READS,
         async run(context, input) {
           refuseEveryone(context);
           access.metaOf(input.cardId);

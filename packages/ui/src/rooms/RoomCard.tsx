@@ -333,6 +333,22 @@ export interface TileSite {
 
 const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
 
+/**
+ * A name in words (`example/`, `dotfiles`), so a zoomed-out tile (rooms.css) can cut a long word and still show the next one. Every 1×1 tile has
+ * room for 5 letters, and each word that may need a cut costs a clip on every frame of a pan.
+ */
+const words = (name: string): ReactNode[] =>
+  (name.trim().match(/\s+|[^\s/:.-]+[/:.-]*|[/:.-]+/g) ?? []).map((part, index, { length }) =>
+    part.trim() === "" ? (
+      " "
+    ) : (
+      // oxlint-disable-next-line react/no-array-index-key -- the words of a name have no other identity
+      <span key={index} className={cx("word", part.length > 5 && index < length - 1 && "cut")}>
+        {part}
+      </span>
+    ),
+  );
+
 /** The inside of a card tile by footprint: `1×1`, one row high (`2×1`, `3×1`), or larger. The drag ghost shows the same face. */
 export function TileFace(props: TileFaceProps) {
   const { card, face: givenFace, w, h, activity, marks, tips } = props;
@@ -341,7 +357,7 @@ export function TileFace(props: TileFaceProps) {
   const kind = lookName(lookOf(card));
   const name = (
     <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id}>
-      {face.title}
+      {words(face.title)}
     </span>
   );
   const { look, meta } = site;
@@ -364,15 +380,30 @@ export function TileFace(props: TileFaceProps) {
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
+  const coralAlert = props.alerts !== undefined && alertBadge(props.alerts).tone === "coral";
+  // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
+  const alertsTag = alertsBadge(props.alerts, tips, w <= 2);
+  // The most important first: a tag that does not fit drops out from the end (rooms.css).
+  const tags = (
+    <>
+      {status}
+      {props.lensMarked && marks}
+      {(w > 1 || !props.lensMarked) && (
+        <>
+          {coralAlert && alertsTag}
+          {healthBadge(props.health, tips, w <= 2)}
+          {!coralAlert && alertsTag}
+        </>
+      )}
+      {!props.lensMarked && marks}
+    </>
+  );
   if (w === 1)
     return (
       <>
         <span className="tile-badges">
           {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
-          {!props.lensMarked && healthBadge(props.health, tips, true)}
-          {!props.lensMarked && alertsBadge(props.alerts, tips, true)}
-          {marks}
-          {status}
+          {tags}
         </span>
         {icon}
         {name}
@@ -407,13 +438,7 @@ export function TileFace(props: TileFaceProps) {
               </span>
             )}
           </span>
-          <span className="tile-marks">
-            {/* A 2×1 tile also shows a job tag in its row, so the badge stays short there. */}
-            {healthBadge(props.health, tips, w <= 2)}
-            {alertsBadge(props.alerts, tips, w <= 2)}
-            {marks}
-            {status}
-          </span>
+          <span className="tile-marks">{tags}</span>
         </span>
       </>
     );
@@ -469,6 +494,24 @@ export function TileFace(props: TileFaceProps) {
   );
 }
 
+/** The most severe tag of a tile, which its LED shows once the map is too small for tags (rooms.css). */
+function severityOf({
+  card,
+  health,
+  alerts,
+  activity,
+  envBlocked,
+}: RoomCardProps): "coral" | "warning" | null {
+  const tones = [
+    health && HEALTH_BADGES[health.state]?.tone,
+    alerts && alertBadge(alerts).tone,
+    activity && activityTone(activity),
+    envBlocked && "coral",
+    configDriftOf(card) !== null && "warning",
+  ];
+  return tones.includes("coral") ? "coral" : tones.includes("warning") ? "warning" : null;
+}
+
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
   readonly roomId: RoomId;
@@ -500,6 +543,8 @@ export interface RoomCardProps extends TileProps {
   readonly health?: CardHealth | undefined;
   /** The alerts of the keys and checks of the card (`cardAlerts` of the snapshot); undefined when it has none. */
   readonly alerts?: CardAlerts | undefined;
+  /** The env of this app stops its next deploy (the env tag of LensOverlay.tsx). */
+  readonly envBlocked?: boolean;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -581,6 +626,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const warning = usePlacementWarning(card);
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
+  const severity = severityOf(props);
   return (
     <>
       <div
@@ -609,6 +655,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           cardLook(card) === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
           (dot === "offline" || dot === "stopped") && "down",
+          severity !== null && `sev-${severity}`,
           props.selected && "selected",
           props.dim && "dim",
           props.lens?.tone === "dim-soft" && "lens-soft",
@@ -740,12 +787,15 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
         <span className="tile-badges">{count}</span>
         {folderMini(cards, siteMeta)}
         <span className="tile-name" data-rename-room={room.id}>
-          {room.name}
+          {words(room.name)}
         </span>
       </>
     );
-  const columns = folderSlots(w);
-  const capacity = columns * folderSlots(h);
+  // Up to four cards share a 2×2 grid, which leaves room for their names.
+  const few = cards.length <= 4 && w > 1 && h > 1;
+  const columns = few ? 2 : folderSlots(w);
+  const rows = few ? 2 : folderSlots(h);
+  const capacity = columns * rows;
   const shown = cards.length > capacity ? cards.slice(0, capacity - 1) : cards;
   const rest = cards.slice(shown.length);
   return (
@@ -753,8 +803,8 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
       {/* Pointer only, like the pending sticker: a control inside the tile button would be a nested control. Enter
           opens the Folder window, where every card is a focus stop. */}
       <span
-        className="folder-slots"
-        style={{ "--fc": columns, "--fr": folderSlots(h) } as CSSProperties}
+        className={cx("folder-slots", !few && "dense")}
+        style={{ "--fc": columns, "--fr": rows } as CSSProperties}
         aria-hidden="true"
       >
         {shown.map((card) => {
@@ -775,7 +825,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
                 <Dot state={placementWarning(card, placements) ? "unknown" : tileStatus(card, face)} />
               )}
               <span className="folder-slot-name clip" data-rename-card={card.id}>
-                {face.title}
+                {words(face.title)}
               </span>
             </span>
           );
@@ -791,7 +841,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
       <span className="tile-titlebar">
         <Icon name="folder" />
         <span className="tile-name clip" data-rename-room={room.id}>
-          {room.name}
+          {words(room.name)}
         </span>
         {marks}
         {count}
