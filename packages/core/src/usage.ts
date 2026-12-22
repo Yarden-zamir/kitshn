@@ -158,7 +158,6 @@ export interface UsageSummary {
   readonly operationUsage?: {
     readonly since: string;
     readonly lastUsed: Readonly<Record<string, OperationDays>>;
-    readonly limits: readonly string[];
   };
   /** Top five caller and operation pairs by largest share of a daily quota, counted locally. */
   readonly causes: readonly UsageRow[];

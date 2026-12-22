@@ -1,4 +1,5 @@
 import { PLAN_LIMIT_CLOSE, type OperationSource } from "@kitshn/core/usage";
+import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -751,6 +752,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private opDrainAgain = false;
   /** The free-plan counters of this object, in memory until the next usage tick (usage.ts). */
   protected readonly usage = new UsageMeter();
+  private readonly operationUsage = new OperationUsage();
   /**
    * The earliest retry that `scheduleAlarm` was asked for since the last full alarm run; null: none. `unknown` until
    * this instance ran one, so a wake after a restart always runs the full alarm.
@@ -2359,14 +2361,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** `GET /api/usage`: the row and the counters in memory, merged without a write. */
+  /** `GET /api/usage`: daily quota estimates and the installation's last use of each operation. */
   usageRead(now: number) {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const pending = onlyCards(this.usage.peek(now), (id) => graph.cards.has(id as CardId));
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 ? claimedHostnames(sql, graph) : new Map();
-    return usageSummary(
+    const summary = usageSummary(
       this.storedUsage(sql, now),
       pending,
       hostCards,
@@ -2374,6 +2376,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.measuredR2Bytes(sql),
       this.usageAnalytics() !== null,
     );
+    return { ...summary, operationUsage: this.operationUsage.report(sql, now) };
   }
 
   /**
@@ -3600,7 +3603,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       sql,
       isPaused: () => pauseModeOf(sql) !== "off",
       runtime: this.execRuntime(),
-      onOperation: (name) => this.usage.operation(name, "kitshn"),
+      onOperation: (name) => this.recordOperation(name, "kitshn"),
       http: this.httpActionRuntime(),
       publish: (events) => this.publish(events),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
@@ -4760,7 +4763,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
         return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
       // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
-      this.usage.operation("plugins.list", tag.caller === "browser" ? "map" : "cli");
+      this.recordOperation("plugins.list", tag.caller === "browser" ? "map" : "cli");
       const outcome = await this.op(caller, "plugins.list", {});
       return outcome.result.ok ? Response.json(outcome.result.data) : answer(outcome);
     }
@@ -5178,7 +5181,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private recordOperation(name: string, source: OperationSource) {
     // An Action name belongs to a card. Keep only its built-in operation.
-    this.usage.operation(name.startsWith("action.") && isExecOp(name) ? "action.run" : name, source);
+    const op = name.startsWith("action.") && isExecOp(name) ? "action.run" : name;
+    this.operationUsage.record(this.ctx.storage.sql, op, source, Date.now());
   }
 
   private internalOp(caller: Caller, name: string, input: unknown) {

@@ -33,7 +33,6 @@ import {
 const HOUR = 60 * 60 * 1000;
 const DAY0 = Date.parse("2026-12-21T00:00:00Z");
 const none: PendingUsage = {
-  operations: { since: "2026-12-21", lastUsed: {} },
   causes: new Map(),
   total: [0, 0, 0, 0],
   cards: new Map(),
@@ -155,45 +154,6 @@ describe("routes and inputs", () => {
 });
 
 describe("the stored row", () => {
-  it("upgrades a v1 row without backdating the count and keeps each source past midnight and the daily history", () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(DAY0 - 1);
-    try {
-      const meter = new UsageMeter();
-      meter.operation("state.read", "map");
-      clock.mockReturnValue(DAY0);
-      meter.operation("state.read", "cli");
-      const old = { ...withHistory({ doRequests: 10 }), operations: undefined };
-      const tick = usageTick({
-        state: decodeUsage(JSON.stringify(old))!,
-        pending: meter.take(),
-        hostCards: noHosts,
-        now: DAY0,
-        r2Bytes: null,
-      }).state;
-      expect(tick.v).toBe(1);
-      expect(tick.history).toEqual(old.history);
-      const later = DAY0 + 31 * 24 * HOUR;
-      clock.mockReturnValue(later);
-      const restarted = new UsageMeter();
-      restarted.operation("state.read", "cli");
-      const summary = usageSummary(
-        decodeUsage(JSON.stringify(tick))!,
-        restarted.peek(),
-        noHosts,
-        later,
-        null,
-        false,
-      );
-      expect(summary.operationUsage?.since).toBe("2026-12-20");
-      expect(summary.operationUsage?.lastUsed["state.read"]).toEqual({
-        map: "2026-12-20",
-        cli: "2027-01-21",
-      });
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
   it("reads back what a tick wrote, and starts again from a row that does not read", () => {
     const { state } = usageTick({
       state: emptyUsage(DAY0),
@@ -441,7 +401,7 @@ describe("anomalies", () => {
 
   it("flags a runaway card and operation once the total matters, and repeats it only after its cooldown", () => {
     const pending: PendingUsage = {
-      ...none,
+      causes: new Map(),
       total: [50_000, 3_000_000, 0, 0],
       cards: new Map([
         ["blog", [30_000, 2_500_000, 0, 0]],
@@ -559,7 +519,7 @@ describe("anomalies", () => {
 
   it("flags nothing below the floor, however large the share", () => {
     const pending: PendingUsage = {
-      ...none,
+      causes: new Map(),
       total: [1_000, 0, 0, 0],
       cards: new Map([["blog", [1_000, 0, 0, 0]]]),
       ops: new Map(),

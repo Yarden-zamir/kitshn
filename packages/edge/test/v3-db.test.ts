@@ -2139,10 +2139,12 @@ describe("state export", () => {
       store.putMeta(sql, "stores_revision", "local");
       // The free-plan usage of this installation: a restore elsewhere starts counting afresh.
       store.putMeta(sql, store.USAGE_META_KEY, '{"v":1,"day":"2026-12-21"}');
+      store.putMeta(sql, store.OPERATION_USAGE_KEY, '{"since":"2026-12-21"}');
       store.putMeta(sql, "kept_setting", "1");
       const rows = stateRows(sql);
       expect(rows.meta.some((row) => row.key === "stores_revision")).toBe(false);
       expect(rows.meta.some((row) => row.key === "usage_state")).toBe(false);
+      expect(rows.meta.some((row) => row.key === store.OPERATION_USAGE_KEY)).toBe(false);
       expect(rows.meta.some((row) => row.key === "kept_setting")).toBe(true);
       expect(Object.keys(rows).toSorted()).toEqual(
         Object.keys(TABLES)
