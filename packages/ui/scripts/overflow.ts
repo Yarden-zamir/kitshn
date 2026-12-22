@@ -199,7 +199,15 @@ function tileOverlaps(): string[] {
         if (words.some((word) => (word.textContent ?? "").length > 4 && word.offsetWidth < line * 1.5))
           found.push(`${name(el)} has no room for 4 letters`);
       }
-      if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
+      // A tag that dropped out of its row is clipped as a whole.
+      const seen = shown(el, tile);
+      if (
+        seen !== null &&
+        !el.matches(".tile-name, .tile-sub, .tile-job, .tile-drift") &&
+        seen.right - seen.left < r.width - 1
+      )
+        found.push(`${tile.getAttribute("data-card")}: ${name(el)} is cut`);
+      if (seen !== null && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
         found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
     }
     const parts = [...tile.querySelectorAll(PARTS)].flatMap((el) => {
@@ -484,11 +492,13 @@ const CHECKS: readonly Check[] = [
   // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
   map("lens-marks-placement", async (page) => {
     await openLens(page, "Placement");
-    await tilesApart(page);
+    await page.keyboard.press("Escape");
+    await readableAtEveryZoom(page);
   }),
   map("lens-marks-access", async (page) => {
     await openLens(page, "Access");
-    await tilesApart(page);
+    await page.keyboard.press("Escape");
+    await readableAtEveryZoom(page);
   }),
   map("lens-marks-access-member", async (page) => {
     const menu = await openLens(page, "Access");

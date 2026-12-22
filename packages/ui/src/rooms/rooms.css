@@ -624,6 +624,31 @@
   gap: 3px;
   flex: none;
 }
+/* The tags of a card, from right to left with the most important first. With two tags or more, a tag that does not fit
+   wraps out of the row as a whole. */
+.tile-marks,
+.tile-badges:not(.start, [data-lod~="3"] *) {
+  flex-direction: row-reverse;
+  &:has(> :nth-child(3)) {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    row-gap: 12px;
+    min-width: 0;
+    height: calc(max(12px, var(--text-min)) * 1.35 + 8px);
+    overflow: hidden;
+    /* Gives the visible line the whole height, so what fits stays centered. */
+    &::before {
+      content: "";
+      height: 100%;
+      margin-left: -3px;
+    }
+  }
+}
+.tile-badges:not(.start, [data-lod~="3"] *):has(> :nth-child(3)) {
+  top: 3px;
+  left: 6px;
+}
 .tile-job {
   display: inline-flex;
   align-items: center;
@@ -687,6 +712,7 @@
       )
   ) {
   --lines: 1;
+  --long-word: wrap;
   gap: 3px;
   padding-top: max(26px, calc(var(--text-min) * 1.35 + 10px));
   padding-bottom: 3px;
@@ -718,7 +744,8 @@
 /* The text clips at its own edge, so a long drift or job tag ends in an ellipsis before the marks of the row. */
 .tile-text {
   flex: 1;
-  min-width: 0;
+  /* About 5 letters of the name. */
+  min-width: calc(max(16px, var(--text-min)) * 3.1);
   overflow: hidden;
   display: grid;
   justify-items: start;
@@ -1970,6 +1997,10 @@ body:has(.pick-bar) {
     height: 1lh;
     overflow: hidden;
   }
+  /* A name of one long word takes two even lines, so no letter stands alone in the second. */
+  &:only-child {
+    text-wrap: var(--long-word, balance);
+  }
 }
 .map[data-lod~="1"] .world .tile.s1x1 :is(.tile-job, .tile-sub, .tile-drift) {
   display: none;
@@ -2058,6 +2089,7 @@ body:has(.pick-bar) {
   }
   & .tile.s1x1 {
     --lines: 2;
+    --long-word: balance;
     gap: 2px;
     padding: 3px 4px;
     & .tile-icon {

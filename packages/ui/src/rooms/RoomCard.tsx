@@ -338,7 +338,7 @@ const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
  * room for 5 letters, and each word that may need a cut costs a clip on every frame of a pan.
  */
 const words = (name: string): ReactNode[] =>
-  (name.trim().match(/\s+|[^\s/:-]+[/:-]*|[/:-]+/g) ?? []).map((part, index, { length }) =>
+  (name.trim().match(/\s+|[^\s/:.-]+[/:.-]*|[/:.-]+/g) ?? []).map((part, index, { length }) =>
     part.trim() === "" ? (
       " "
     ) : (
@@ -380,15 +380,30 @@ export function TileFace(props: TileFaceProps) {
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
+  const coralAlert = props.alerts !== undefined && alertBadge(props.alerts).tone === "coral";
+  // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
+  const alertsTag = alertsBadge(props.alerts, tips, w <= 2);
+  // The most important first: a tag that does not fit drops out from the end (rooms.css).
+  const tags = (
+    <>
+      {status}
+      {props.lensMarked && marks}
+      {(w > 1 || !props.lensMarked) && (
+        <>
+          {coralAlert && alertsTag}
+          {healthBadge(props.health, tips, w <= 2)}
+          {!coralAlert && alertsTag}
+        </>
+      )}
+      {!props.lensMarked && marks}
+    </>
+  );
   if (w === 1)
     return (
       <>
         <span className="tile-badges">
           {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
-          {!props.lensMarked && healthBadge(props.health, tips, true)}
-          {!props.lensMarked && alertsBadge(props.alerts, tips, true)}
-          {marks}
-          {status}
+          {tags}
         </span>
         {icon}
         {name}
@@ -423,13 +438,7 @@ export function TileFace(props: TileFaceProps) {
               </span>
             )}
           </span>
-          <span className="tile-marks">
-            {/* A 2×1 tile also shows a job tag in its row, so the badge stays short there. */}
-            {healthBadge(props.health, tips, w <= 2)}
-            {alertsBadge(props.alerts, tips, w <= 2)}
-            {marks}
-            {status}
-          </span>
+          <span className="tile-marks">{tags}</span>
         </span>
       </>
     );
