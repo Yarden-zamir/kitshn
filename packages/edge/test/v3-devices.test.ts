@@ -224,28 +224,58 @@ describe("device invites (K-1601)", () => {
       const { data } = (await op(object, ana, "ask.read", { askId })).body;
       return { askId, text: data?.text, effects: data?.effects as string[], decision: data?.decision };
     };
-    const FULL = (home: string) =>
-      `The device "My phone" gets full control of kitshn for one year, without asking, because it joins ${home}.`;
+    const FULL = (joins: string) =>
+      `The device "My phone" ${joins}, so it gets full control of kitshn without asking.`;
 
     it.each([
-      ["a set that controls kitshn", { memberSetId: "helpers" }, FULL("Helpers")],
-      ["an identity in such a set", { identityId: "bob-all" }, FULL("Bob")],
-      ["both", { identityId: "bob-all", memberSetId: "guests" }, FULL("Bob and Guests")],
+      ["a set that controls kitshn", { memberSetId: "helpers" }, FULL("joins Helpers"), "Helpers"],
+      ["an identity in such a set", { identityId: "bob-all" }, FULL("counts as Bob"), "Bob"],
+      [
+        "both",
+        { identityId: "bob-all", memberSetId: "guests" },
+        FULL("counts as Bob and joins Guests"),
+        "Bob and Guests",
+      ],
       [
         "a set with less",
         { memberSetId: "guests" },
-        'The device "My phone" gets the access of Guests for one year.',
+        'The device "My phone" joins Guests and gets the same access.',
+        "Guests",
       ],
       [
         "the set of the caller, which must ask",
         {},
-        'The device "My phone" gets the access of Agents for one year.',
+        'The device "My phone" joins Agents and gets the same access.',
+        "Agents",
       ],
-    ])("says whose access the device gets: %s", async (_, home, effect) => {
+    ])("says whose access the device gets: %s", async (_, home, effect, homes) => {
       const object = await asking();
       const { text, effects } = await ask(object, "device.invite", { name: "My phone", ...home });
       expect(text).toBe('add the device "My phone"');
-      expect(effects).toEqual([effect, "Claude gets the link and can use it instead of a device."]);
+      expect(effects).toEqual([
+        effect,
+        `Its login lasts one year. What it may do changes with ${homes}.`,
+        "Claude gets the link and can use it instead of a device.",
+      ]);
+    });
+
+    it("needs a new look when the group gets full control after the request or after the answer", async () => {
+      const everything = { who: "guests", targetId: KITSHN_ROOM_ID, level: "control" } as const;
+      const input = { name: "My phone", memberSetId: "guests" };
+      const grow = (object: string) => inDb(object, (sql) => putWire(sql, wire("w-guests", everything)));
+
+      const before = await asking();
+      const open = await ask(before, "device.invite", input);
+      await grow(before);
+      expect((await op(before, ana, "ask.answer", { askId: open.askId, ...once })).body.ok).toBe(false);
+
+      const after = await asking();
+      const approved = await ask(after, "device.invite", input);
+      expect((await op(after, ana, "ask.answer", { askId: approved.askId, ...once })).body.ok).toBe(true);
+      await grow(after);
+      const again = await ask(after, "device.invite", input);
+      expect(again.askId).not.toBe(approved.askId);
+      expect(again.effects[0]).toBe(FULL("joins Guests"));
     });
 
     it("counts for one invite", async () => {

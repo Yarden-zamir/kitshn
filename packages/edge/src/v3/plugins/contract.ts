@@ -242,6 +242,11 @@ interface OpBase<I extends Schema.Top> {
    */
   oneTimeReview?(input: I["Type"], binding: string, memberId: MemberId): readonly AskLine[];
   /**
+   * The Members whose access the call hands on, such as the group that a device joins. When that access changes, an open
+   * request and an unused approval no longer count. `memberId` is the caller.
+   */
+  joins?(input: I["Type"], memberId: MemberId): readonly MemberId[];
+  /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
    * `asks`: an agent whose Wires cover the call outright asks a person, instead of a refusal.

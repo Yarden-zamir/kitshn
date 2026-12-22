@@ -186,16 +186,20 @@ function inviteEffects(
   const full = effectiveAudience(joined, roomTarget(KITSHN_ROOM_ID), now).grants.some(
     (grant) => grant.leafId === id && hasFullControl(grant) && grant.asks === null,
   );
-  const homes = [identity, set]
-    .flatMap((home) => (home === null ? [] : [showValue(home.name)]))
-    .join(" and ");
-  const device = showValue(name);
+  const homes = [identity, set].flatMap((home) => (home === null ? [] : [showValue(home.name)]));
+  const joins = [
+    ...(identity === null ? [] : [`counts as ${showValue(identity.name)}`]),
+    ...(set === null ? [] : [`joins ${showValue(set.name)}`]),
+  ];
+  const device = `The device ${showValue(name)}`;
   return [
     line.change(
       full
-        ? `The device ${device} gets full control of kitshn for one year, without asking, because it joins ${homes}.`
-        : `The device ${device} gets the access of ${homes} for one year.`,
+        ? `${device} ${joins.join(" and ")}, so it gets full control of kitshn without asking.`
+        : `${device} ${joins.join(", ")} and gets the same access.`,
     ),
+    // The group can hold its access for an hour, or get more tomorrow.
+    line.change(`Its login lasts one year. What it may do changes with ${homes.join(" and ")}.`),
     line.change(`${showValue(nameOf(graph, inviter))} gets the link and can use it instead of a device.`),
   ];
 }
@@ -265,6 +269,10 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         oneTimeReview(input, _binding, memberId) {
           const graph = loadGraph(sql);
           return inviteEffects(graph, memberId, input.name, deviceHome(graph, memberId, input), Date.now());
+        },
+        joins(input, memberId) {
+          const { identity, set } = deviceHome(loadGraph(sql), memberId, input);
+          return [identity, set].flatMap((home) => (home === null ? [] : [home.id]));
         },
         after: { undo: "call", access: { ms: 365 * 24 * 60 * 60_000 } },
         async run(context, input) {
