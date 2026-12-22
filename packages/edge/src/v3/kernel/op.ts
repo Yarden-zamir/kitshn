@@ -59,12 +59,14 @@ import {
   EVERY_OP,
   asTarget,
   callerLeaves,
+  canUsePasskey,
   cardTarget,
   checkK105,
   covers,
   parseWireRequirements,
   decodeOpInput,
   effectiveAudience,
+  evaluateAnswer,
   evaluateRule,
   evaluateWireSet,
   GUEST_MESSAGE,
@@ -89,6 +91,7 @@ import {
   type CardId,
   type ChangeId,
   type Graph,
+  type Grant,
   type GrantShape,
   type Member,
   type IdentityMember,
@@ -2313,15 +2316,9 @@ export function createAsk(
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
   ) {
-    const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now);
-    if (extra) {
-      gained.push(extra);
-      lines.push(
-        line.change(
-          `Give the creator control of the new Room${extra.needsPasskey ? " with a passkey" : ""}${extra.endsAt === null ? " permanently" : " until " + new Date(extra.endsAt).toISOString()}.`,
-        ),
-      );
-    }
+    const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver);
+    if (extra) gained.push(extra);
+    lines.push(...creatorEffects(graph, caller, extra, now));
   }
   const { undo, access } = ask.after;
   const review = classified(lines, {
@@ -3768,40 +3765,103 @@ function joinMachine(
 }
 
 /**
- * The direct `control` Wire that the creator of a new top-level Room gets, or null. A creator whose Wires on the top
- * Room already run every op there (`ops: null` or `ops: ["*"]` at `control`, timed or not) reaches the new Room through
- * them and gets none. Any other creator (a holder of `ops: ["room.create"]`, or of an approved Ask) gets full `control`
- * of the Room it made, capped to one grant that actually covered `room.create` in this session (so `needsPasskey` and
- * `endsAt` always come from one held grant and never exceed it). `everyone` gets none, so a Room never turns public by
- * itself.
+ * The grants of the creator that reach a new top-level Room, or null when they need no Wire of their own: they already
+ * run every op there (`ops: null` or `ops: ["*"]` at `control`, timed or not) through the top Room. `everyone` gets none
+ * either, so a Room never turns public by itself.
+ */
+function creatorGrants(graph: Graph, caller: Caller, roomId: RoomId, now: number): readonly Grant[] | null {
+  if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+  const leaves = callerLeaves(graph, caller.memberId);
+  const mine = effectiveAudience(graph, roomTarget(roomId), now).grants.filter((grant) =>
+    leaves.has(grant.leafId),
+  );
+  return mine.some((grant) => grant.asks === null && runsEveryOp(grant)) ? null : mine;
+}
+
+const runsEveryOp = (grant: Grant) =>
+  covers(grant, { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: EVERY_OP }, true);
+
+/**
+ * The direct `control` Wire that the creator of a new top-level Room gets, or null. It is capped to one grant that
+ * actually covered `room.create` in this session: its approver, `needsPasskey` and `endsAt` all come from that grant, so
+ * mixed grants never add up to more than one of them gives. A grant that asks nobody wins. Else it is one that asks
+ * `approver`, who approved the call, and a creator who can already ask them for every op there gets no Wire.
  */
 function creatorWire(
   graph: Graph,
   caller: Caller,
   roomId: RoomId,
   now: number,
-): Pick<Wire, "needsPasskey" | "endsAt"> | null {
-  if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-  const leaves = callerLeaves(graph, caller.memberId);
-  const mine = effectiveAudience(graph, roomTarget(roomId), now).grants.filter((grant) =>
-    leaves.has(grant.leafId),
-  );
-  const everyOp: Requirement = { ...roomTarget(roomId), level: "control", op: EVERY_OP };
-  if (mine.some((grant) => grant.asks === null && covers(grant, everyOp, true))) return null;
-  // The grants that let the caller create the Room in this session: those that run it at once, else those of an Ask.
+  approver: MemberId | null,
+): Pick<Wire, "needsPasskey" | "endsAt" | "asks"> | null {
+  const mine = creatorGrants(graph, caller, roomId, now);
+  if (mine === null) return null;
   const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
   const authorizing = mine.filter((grant) => covers(grant, create, caller.passkey));
   const direct = authorizing.filter((grant) => grant.asks === null);
-  const used = direct.length > 0 ? direct : authorizing;
+  const used = direct.length > 0 ? direct : authorizing.filter((grant) => grant.asks === approver);
   if (used.length === 0) return null;
-  // Take both fields from a single covering grant so mixed grants cannot combine permanent with no-passkey.
   const best = used.reduce((a, b) => {
     if (a.endsAt === null && b.endsAt !== null) return a;
     if (b.endsAt === null && a.endsAt !== null) return b;
     if (a.endsAt !== b.endsAt) return (a.endsAt ?? Infinity) > (b.endsAt ?? Infinity) ? a : b;
     return !a.needsPasskey ? a : b;
   });
-  return { needsPasskey: best.needsPasskey, endsAt: best.endsAt };
+  const { needsPasskey, endsAt, asks } = best;
+  const reaches = (grant: Grant) =>
+    grant.asks === asks &&
+    runsEveryOp(grant) &&
+    (needsPasskey || !grant.needsPasskey) &&
+    (grant.endsAt ?? Infinity) >= (endsAt ?? Infinity);
+  return asks !== null && mine.some(reaches) ? null : { needsPasskey, endsAt, asks };
+}
+
+/** What the approver of a `room.create` reads about the access of its creator to the new Room. */
+function creatorEffects(
+  graph: Graph,
+  caller: Caller,
+  extra: ReturnType<typeof creatorWire>,
+  now: number,
+): AskLine[] {
+  const lines: AskLine[] = [];
+  if (extra !== null && extra.asks !== null) {
+    const approver = showValue(nameOf(graph, extra.asks));
+    const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
+    lines.push(
+      line.change(
+        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approver}.`,
+      ),
+    );
+    if (!answersEveryOp(graph, caller.memberId, extra.asks, now))
+      lines.push(
+        line.change(
+          `${approver} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
+        ),
+      );
+  }
+  // A longer answer is a Wire for `room.create` that asks nobody, so the Rooms made with it ask nobody either.
+  if (creatorGrants(graph, caller, KITSHN_ROOM_ID, now) !== null)
+    lines.push(
+      line.change(
+        "If you approve for longer than once, the creator controls the Rooms that it makes in that time without asking.",
+      ),
+    );
+  return lines;
+}
+
+/** Whether anybody can answer for `approver` whatever `caller` asks in a new top-level Room, which only inherits. */
+function answersEveryOp(graph: Graph, caller: MemberId, approver: MemberId, now: number): boolean {
+  const requirements = [
+    { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: EVERY_OP },
+  ] as const satisfies readonly Requirement[];
+  const approvers = leavesOf(graph, approver);
+  return [...(approvers.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : approvers)].some((id) => {
+    const leaf = graph.members.get(id);
+    if (id === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
+    const ask = { caller, approverId: approver, requirements };
+    const passkey = canUsePasskey(leaf.verifier);
+    return evaluateAnswer(graph, { approver: id, passkey, ask, grant: null }, now).verdict === "run";
+  });
 }
 
 function writeMetadata(
@@ -4088,7 +4148,11 @@ function execute(
       const roomId = crypto.randomUUID() as RoomId;
       writer.room(roomId, { id: roomId, parentRoomId, name });
       // A Folder inherits its parent Room, which the creator controls; a top-level Room inherits only the top Room.
-      const extra = parentRoomId === null ? creatorWire(loadGraph(sql), callerSession, roomId, now) : null;
+      const approver = approvalId
+        ? ((store.getAsk(sql, approvalId)?.approver ?? null) as MemberId | null)
+        : null;
+      const extra =
+        parentRoomId === null ? creatorWire(loadGraph(sql), callerSession, roomId, now, approver) : null;
       if (extra !== null) {
         const wireId = crypto.randomUUID() as WireId;
         writer.wire(wireId, {
@@ -4098,7 +4162,6 @@ function execute(
           who: caller,
           level: "control",
           ops: null,
-          asks: null,
           ...extra,
         });
       }
