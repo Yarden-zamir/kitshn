@@ -1,30 +1,18 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { putCard, putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import worker, { type V3Env } from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import worker from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+import { dev, kernel, made, type OpBody as OpAnswer, person, v3Env } from "./worker.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** The `clipboard` ops through the production Worker, with real Access tokens. */
 
-const v3Env = env as unknown as V3Env;
-const DEV_ENV = devEnv(v3Env);
-
 beforeEach(() => stubAccessCerts());
 
-type OpBody = {
-  ok: boolean;
-  data?: Record<string, unknown>;
-  askId?: string;
-  error?: { code: string; message: string };
-};
-
-/** A call of the localhost dev identity (owner@example.com), which seeds the demo map on its first request. */
-const dev = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
+type OpBody = OpAnswer & { askId?: string };
 
 /** An op as the owner (`email` null), as a person with an Access token, or with no token at all (`anonymous`). */
 async function op(name: string, input: unknown, email: string | null = null) {
@@ -47,19 +35,6 @@ async function op(name: string, input: unknown, email: string | null = null) {
   };
 }
 
-async function made(name: string, input: unknown, field: string): Promise<string> {
-  const answer = await op(name, input);
-  expect(answer.body.ok, JSON.stringify(answer.body)).toBe(true);
-  return String(answer.body.data?.[field]);
-}
-
-const person = (email: string) =>
-  made(
-    "member.set",
-    { memberId: null, name: email.split("@")[0], kind: "leaf", verifier: "person", externalId: email },
-    "memberId",
-  );
-
 const wire = (
   cardId: string,
   who: string,
@@ -81,7 +56,6 @@ const wire = (
     "wireId",
   );
 
-const kernel = () => v3Env.KITSHN.getByName("kitshn");
 const inDb = <R>(body: (sql: SqlStorage) => R) =>
   runInDurableObject(kernel(), (_, state) => body(state.storage.sql));
 

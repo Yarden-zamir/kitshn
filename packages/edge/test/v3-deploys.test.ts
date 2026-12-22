@@ -1,8 +1,7 @@
 // Safe Compose deploys in the Worker (#384): the release state of a card, config drift after a store change, the
 // routing of `deploy.redeploy`, and the release record of a Job in `jobs.list`.
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
-import { KITSHN_ROOM_ID, type CardId, type MemberId } from "@kitshn/core";
+import type { CardId, MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   getCard,
@@ -22,31 +21,14 @@ import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
+import { inDb, stub, testEnv, wire } from "./kernel.ts";
 import { card, legacyCard } from "../src/v3/db/testkit.ts";
 
-const testEnv = env as unknown as TestEnv;
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
 const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
 const bob: Identity = { verifier: "person", externalId: "bob@example.com" };
 const shop: Identity = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777", oidcRunId: "9001" };
-
-const wire = (id: string, fields: Partial<Wire>): Wire => ({
-  id,
-  targetKind: "room",
-  targetId: KITSHN_ROOM_ID,
-  who: "ana",
-  level: "control",
-  ops: null,
-  needsPasskey: false,
-  asks: null,
-  endsAt: null,
-  ...fields,
-});
-
-const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
-const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
-  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 async function op(object: string, who: Identity, name: string, input: unknown) {
   const response = await worker.fetch(
