@@ -346,9 +346,13 @@ async function publicJoin(object: string, path: string, body: unknown, method = 
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
-/** Moves the end of every join or rekey code of the object into the past. */
-const expireRecords = (object: string, kind: "join" | "rekey") =>
-  inDb(object, (sql) => {
+/**
+ * Moves the end of every join or rekey code of the object into the past. The alarm of the last write drops codes that
+ * ended, so it finishes first.
+ */
+const expireRecords = async (object: string, kind: "join" | "rekey") => {
+  await until(async () => ((await alarmAt(object)) ?? 0) > Date.now() + 60_000);
+  await inDb(object, (sql) => {
     for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
       "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
       kind,
@@ -362,6 +366,7 @@ const expireRecords = (object: string, kind: "join" | "rekey") =>
       );
     }
   });
+};
 
 /** A new view Wire for bob on `team` that ends at `endsAt`. */
 const timedWire = (endsAt: number) => ({
