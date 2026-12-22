@@ -10497,6 +10497,19 @@ describe("room.create gives its creator the new top-level Room", () => {
     },
   );
 
+  it("asks again when the creator lost the right that the approver read about", async () => {
+    const endsAt = Date.now() + HOUR;
+    const object = await withWires(mayAsk("w-1", "agent", "ana"), mayAsk("w-2", "agent", "ana", { endsAt }));
+    const asked = await op(object, "agent", "room.create", newRoom("Agent's"));
+    expect((await effectsOf(object, "ana", asked.body.askId!))[0]).toContain("permanently");
+    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    expect((await op(object, "ana", "wire.delete", { wireId: "w-1" })).body.ok).toBe(true);
+    // The other grant still lets the agent ask, but not for a Wire without an end.
+    const again = await op(object, "agent", "room.create", newRoom("Agent's"));
+    expect(again.status).toBe(202);
+    expect((await effectsOf(object, "ana", again.body.askId!))[0]).toContain(new Date(endsAt).toISOString());
+  });
+
   it("asks again when somebody leaves the group that approves", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
