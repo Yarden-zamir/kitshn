@@ -277,6 +277,8 @@ const changeRules = async ({ world, send, page }: Tab) => {
   world.rules = true;
   send({ type: "graph.changed", changeId: null });
   await page.getByRole("button", { name: /Access rules changed/ }).waitFor();
+  // No second message with a Retry that cannot work.
+  assert.equal(await page.getByText(/Could not reload the map/).count(), 0);
 };
 
 const MAP: typeof BOTH = {
