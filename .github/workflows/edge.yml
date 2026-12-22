@@ -486,7 +486,7 @@ jobs:
           for daemon in "$RUNNER_TEMP"/daemons/kitshn-daemon-darwin-arm64-*/$name.gz; do
             if [ -f "$daemon" ] && built "$daemon"; then exit 0; fi
           done
-          echo "::notice::No arm64 Mac was free in time, so this release has the JIT build of $name."
+          echo "::notice::No arm64 Mac finished in time, so this release has the JIT build of $name."
           (cd packages/daemon && node scripts/build.ts darwin-arm64)
           daemon="$RUNNER_TEMP/daemons/kitshn-daemon-darwin-arm64-$GITHUB_RUN_ATTEMPT/$name.gz"
           mkdir -p "${daemon%/*}"

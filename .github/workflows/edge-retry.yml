@@ -31,7 +31,8 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          # Each line break is a space in the pattern. Step names as GitHub shows them. `Run owner/action@` is any action: checkout, setup, upload and download.
+          # Step names as GitHub shows them. `Run owner/action@` is any action: checkout, setup, upload and download.
+          # YAML turns each line break into a space, which is part of the pattern.
           NETWORK: >-
             ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install
             |Run pnpm .* playwright install
