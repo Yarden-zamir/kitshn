@@ -3,12 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
+import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
 
-function renderApp() {
+function renderApp(rooms: Layout["rooms"] = {}) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
+  void source.saveLayout({ ...EMPTY_LAYOUT, rooms });
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   return { call };
@@ -168,7 +170,10 @@ describe("canvas", () => {
   });
 
   it("selects the Rooms whose heads a marquee touches, never their cards, and moves them together", async () => {
-    const { call } = renderApp();
+    const { call } = renderApp({
+      "home-lab": { x: 0, y: 400, cols: 4 },
+      machines: { x: 700, y: 400, cols: 4 },
+    });
     const homeLab = await room("Home lab");
     const machines = await room("Machines");
     const games = await room("Games");

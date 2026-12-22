@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { credentials, type OpClient } from "./client.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
-import type { LoginStore, LoginTokens } from "./login.ts";
+import { KeychainUnavailable, type LoginStore, type LoginTokens } from "./login.ts";
 import {
   SSH_PROXY_FLAG,
   askIdOf,
@@ -1493,6 +1493,22 @@ describe("kitshn login", () => {
       });
       if (expected !== null) expect(lines.at(-1)).toContain("kept your existing sessions token");
     }
+  });
+
+  it("signs in while the keychain does not answer", async () => {
+    const store = memory();
+    const locked: LoginStore = {
+      read: async () => {
+        throw new KeychainUnavailable("security failed (exit 36)");
+      },
+      write: store.write,
+    };
+    const { code, origin } = await login([], STATE, locked, async (url) => {
+      if (url.startsWith("https://kitshn-s-")) throw new Error("Access timeout.");
+      return live;
+    });
+    expect(code).toBe(EXIT.ok);
+    expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: null, passkey: null });
   });
 
   it("finds the sessions app for a guest that sees only a card on a machine, and needs no plugins.list", async () => {

@@ -1,6 +1,10 @@
 /* The Rooms map, after prototypes/main-screen/ks-shell.html (08-kitshn-rooms). Grid sizes match src/rooms/grid.ts
    (cells 112 × 88, gap 10, pad 12): about 10% over the prototype cells, so card text is 10% over its px sizes too. */
 .map {
+  /* The world size of the smallest text: 11px on the screen at any zoom. `syncLod` in RoomsMap.tsx sets it on `.world`.
+     `--tile-text` is the same for the names of cards, but stops to grow once they turn into lines. */
+  --text-min: 11px;
+  --tile-text: 11px;
   touch-action: none;
   cursor: default;
 }
@@ -78,6 +82,10 @@
     opacity 180ms ease,
     rotate 320ms var(--spring);
 }
+/* The label of a tile under the pointer or the focus can pass the border of its Room, and stays above the next Room. */
+.room:not(.moving):has(.tile:is(:hover, :focus-visible)) {
+  z-index: 3;
+}
 /* An invisible halo around the room, so its actions and resize knob show as the pointer comes near. */
 .room::before {
   content: "";
@@ -88,7 +96,7 @@
 /* A moving room tilts by its speed, like a dragged card (its spring in RoomsMap.tsx sets `--tilt` every frame), and
    springs back level on release. */
 .room.moving {
-  z-index: 6;
+  z-index: 19;
   rotate: var(--tilt, 0deg);
   transition: none;
   box-shadow:
@@ -114,7 +122,7 @@
     var(--shadow);
 }
 .room.selected.moving {
-  z-index: 6;
+  z-index: 19;
   box-shadow:
     inset 0 0 0 3px var(--rc, var(--info)),
     0 0 0 3px var(--accent),
@@ -173,13 +181,23 @@
     0 0 0 4.5px var(--ink);
 }
 
+/* While edges show, a Room at rest is no layer of its own: its tiles (4), the edges (9) and its title (12) stack in
+   `.world` with those of every other Room, so an edge passes under each title. Only then, because one layer for each
+   Room keeps a pan cheap. */
+.world:has(> :is(.lens-edges, .pending-links)) > :is(.room:not(.moving, .window), .pending-room) {
+  z-index: auto;
+}
+
 /* The floating title tab straddles the top border; the actions show as the pointer comes near. */
 .room-head {
+  --tab: max(30px, calc(var(--text-min) * 1.8));
   position: absolute;
   left: 12px;
   right: 12px;
-  top: -15px;
-  height: 30px;
+  /* Zoomed out, the taller tab grows upward, clear of the first row of tiles. */
+  top: min(var(--tab) / -2, 28px - var(--tab));
+  height: var(--tab);
+  /* Above the lens edges, which run in `.world` between the tiles and the titles (lenses.css). */
   z-index: 12;
   display: flex;
   align-items: center;
@@ -202,9 +220,9 @@
   gap: 6px;
   max-width: 100%;
   min-width: 0;
-  height: 30px;
+  height: var(--tab);
   padding: 2px 10px;
-  font-size: 0.85rem;
+  font-size: max(0.85rem, calc(var(--text-min) * 1.1));
   font-weight: 800;
   letter-spacing: -0.01em;
   color: var(--ink);
@@ -304,7 +322,7 @@
   color: inherit;
 }
 .room-note {
-  font-size: 0.7rem;
+  font-size: max(0.7rem, var(--text-min));
   font-weight: 600;
   color: var(--muted);
   white-space: nowrap;
@@ -346,7 +364,7 @@
   display: grid;
   place-items: center;
   margin: 0;
-  font-size: 0.8rem;
+  font-size: max(0.8rem, var(--text-min));
   font-weight: 700;
   color: var(--muted);
   border: var(--bw) dashed var(--hairline);
@@ -375,7 +393,7 @@
   max-width: calc(100% - 12px);
   overflow: hidden;
   padding: 1px 5px;
-  font-size: 0.68rem;
+  font-size: max(0.68rem, var(--text-min));
   font-weight: 700;
   line-height: 1.4;
   color: var(--ink);
@@ -457,6 +475,9 @@
     transform 160ms var(--spring),
     box-shadow 160ms var(--spring),
     opacity 140ms;
+}
+.tile:focus-visible {
+  z-index: 8;
 }
 .tile:hover {
   z-index: 8;
@@ -586,7 +607,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   color: var(--muted);
 }
 .tile-name {
@@ -612,13 +633,38 @@
   gap: 3px;
   flex: none;
 }
+/* The tags of a card, from right to left with the most important first. With two tags or more, a tag that does not fit
+   wraps out of the row as a whole. */
+.tile-marks,
+.tile-badges:not(.start, [data-lod~="3"] *) {
+  flex-direction: row-reverse;
+  &:has(> :nth-child(3)) {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    row-gap: 12px;
+    min-width: 0;
+    height: calc(max(12px, var(--text-min)) * 1.35 + 8px);
+    overflow: hidden;
+    /* Gives the visible line the whole height, so what fits stays centered. */
+    &::before {
+      content: "";
+      height: 100%;
+      margin-left: -3px;
+    }
+  }
+}
+.tile-badges:not(.start, [data-lod~="3"] *):has(> :nth-child(3)) {
+  top: 3px;
+  left: 6px;
+}
 .tile-job {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   color: var(--muted);
 }
 /* The job line is already at the small label size, so its mono text keeps that size instead of the 0.82em of `.mono`. */
@@ -627,7 +673,7 @@
 }
 .kind-tag {
   padding: 0 5px;
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -654,7 +700,7 @@
 .tile.s1x1 .tile-name {
   max-width: 100%;
   overflow: hidden;
-  font-size: 13px;
+  font-size: max(13px, var(--tile-text));
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -674,8 +720,10 @@
         .folder-count
       )
   ) {
+  --lines: 1;
+  --long-word: wrap;
   gap: 3px;
-  padding-top: 26px;
+  padding-top: max(26px, calc(var(--text-min) * 1.35 + 10px));
   padding-bottom: 3px;
   & .tile-icon {
     width: 28px;
@@ -705,7 +753,8 @@
 /* The text clips at its own edge, so a long drift or job tag ends in an ellipsis before the marks of the row. */
 .tile-text {
   flex: 1;
-  min-width: 0;
+  /* About 5 letters of the name. */
+  min-width: calc(max(16px, var(--tile-text)) * 3.1);
   overflow: hidden;
   display: grid;
   justify-items: start;
@@ -725,14 +774,14 @@
 }
 .tile-text .tile-name {
   max-width: 100%;
-  font-size: 16px;
+  font-size: max(16px, var(--tile-text));
 }
 .tile-sub {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   color: var(--muted);
 }
 .tile-body .tile-icon {
@@ -819,7 +868,7 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: max(13px, var(--text-min));
   line-height: 1.35;
   color: var(--ink);
   display: -webkit-box;
@@ -859,7 +908,7 @@
   gap: 5px;
   flex: none;
   padding: 4px 8px 5px;
-  font-size: 15px;
+  font-size: max(15px, var(--tile-text));
   background: var(--surface);
   border-top: var(--bw) solid var(--border);
 }
@@ -876,7 +925,7 @@
   gap: 2px;
   padding: 0 4px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   font-weight: 600;
   line-height: 1.35;
   color: #19191b;
@@ -904,7 +953,7 @@
   flex: none;
   padding: 0 4px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: 0.02em;
@@ -968,7 +1017,7 @@
 }
 .folder-count {
   padding: 0 5px;
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   font-weight: 800;
   color: var(--accent-fg);
   background: var(--accent);
@@ -993,10 +1042,10 @@
   position: relative;
   min-width: 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  grid-template: auto max-content / minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
   gap: 3px;
   padding: 2px 3px;
   border-radius: var(--r-ctl);
@@ -1017,10 +1066,14 @@
   height: 28px;
   font-size: 16px;
 }
+/* The dot sits on the corner of the icon, in the same cell. */
+.folder-slot :is(.tile-icon, .dot) {
+  grid-area: 1 / 1;
+}
 .folder-slot .dot {
-  position: absolute;
-  top: 3px;
-  left: calc(50% + 10px);
+  z-index: 1;
+  align-self: start;
+  translate: 14px -3px;
 }
 .folder-slot .folder-mini {
   width: 28px;
@@ -1031,7 +1084,7 @@
 .folder-slot-name {
   flex: none;
   max-width: 100%;
-  font-size: 12px;
+  font-size: max(12px, var(--tile-text));
   font-weight: 700;
   line-height: 1.15;
   color: var(--ink);
@@ -1046,7 +1099,7 @@
   grid-row: 1 / -1;
   align-self: center;
   justify-self: center;
-  font-size: 13px;
+  font-size: max(13px, var(--text-min));
   color: var(--muted);
 }
 .tile.folder .tile-titlebar > .icon {
@@ -1066,7 +1119,7 @@
 
 /* --- Folder window --------------------------------------------------------------------------------------- */
 .room.window {
-  z-index: 5;
+  z-index: 18;
   background: var(--tint);
   box-shadow: var(--shadow-up);
   animation: born 220ms var(--spring);
@@ -1143,7 +1196,7 @@
   font-weight: 800;
 }
 .win-title span {
-  font-size: 0.7rem;
+  font-size: max(0.7rem, var(--text-min));
 }
 .room.window > .room-knob {
   opacity: 1;
@@ -1642,7 +1695,7 @@ body:has(.pick-bar) {
   z-index: 9;
   width: 1.5rem;
   height: 1.2rem;
-  font-size: 0.8rem;
+  font-size: max(0.8rem, var(--text-min));
   font-weight: 800;
   line-height: 1;
   color: var(--ink);
@@ -1917,139 +1970,352 @@ body:has(.pick-bar) {
   border-left-color: var(--green);
 }
 
-/* --- Semantic zoom detail levels (`data-lod="overview" | "compact" | "full"`) ---------------------------- */
-/* Overview mode (bird's-eye zoom): bold readable Room tabs and iconic tiles without sub-pixel micro-noise.
-   Scoped to `.world` so screen-space drag ghosts keep their normal layout. */
-.map[data-lod="overview"] .world .room {
-  border-width: 2.5px;
+/* --- detail by zoom (`data-lod`, lod.ts) ---------------------------------------------------------------------- */
+/* `[data-lod~="3"]` holds at step 3 and at every step further out. Text never shrinks below `--text-min`, so a tile
+   makes room for its name: the address goes first, then the status text, then the tags. The LED then takes the color of
+   the most severe tag. `data-tile-lod` holds the steps for the sizes inside a tile: in Overview mode it stops at the step
+   where the lines began, so from there a tile only scales. Scoped to `.world`, so screen-space drag ghosts keep their normal layout. */
+.world :is(.tag, .count),
+.room-actions .btn {
+  font-size: max(0.7rem, var(--text-min));
 }
-.map[data-lod="overview"] .world .room-tab-wrap {
-  max-width: calc(96% / 1.36);
-  transform: scale(1.36);
-  transform-origin: left bottom;
+.world .tile .dot {
+  flex: none;
+  width: max(7px, calc(var(--text-min) * 0.6));
+  height: max(7px, calc(var(--text-min) * 0.6));
 }
-.map[data-lod="overview"] .world .room-tab {
-  border-width: 2px;
-}
-.map[data-lod="overview"] .world .room-actions,
-.map[data-lod="overview"] .world .room-knob,
-.map[data-lod="overview"] .world .tile-more,
-.map[data-lod="overview"] .world .tile .knob,
-.map[data-lod="overview"] .world .tile-bar,
-.map[data-lod="overview"] .world .tile-sub,
-.map[data-lod="overview"] .world .kind-tag,
-.map[data-lod="overview"] .world .tile .wire-pill:not(.public) {
-  display: none;
-}
-.map[data-lod="overview"] .world .tile {
-  border-width: 2.5px;
-}
-.map[data-lod="overview"] .world .tile .dot {
-  width: 11px;
-  height: 11px;
-}
-.map[data-lod="overview"] .world .tile .tier-mark,
-.map[data-lod="overview"] .world .tile .wire-pill.public {
-  padding: 0 5px;
-  font-size: 14px;
-}
-.map[data-lod="overview"] .world .tile .wire-pill.public .icon {
-  width: 11px;
-  height: 11px;
-}
-:where(.map[data-lod="overview"] .world) .tile.s1x1 {
-  gap: 5px;
-  padding: 6px;
-}
-:where(.map[data-lod="overview"] .world) .tile.s1x1 .tile-icon {
-  width: 44px;
-  height: 44px;
-  font-size: 25px;
-}
-:where(.map[data-lod="overview"] .world) .tile.s1x1 .tile-name {
-  font-size: 14px;
-  -webkit-line-clamp: 1;
-}
-.map[data-lod="overview"] .world .tile.s2x1 .tile-body,
-.map[data-lod="overview"] .world .tile.s3x1 .tile-body {
-  gap: 11px;
-  padding: 8px 12px;
-}
-.map[data-lod="overview"] .world .tile-body .tile-icon {
-  width: 44px;
-  height: 44px;
-  font-size: 25px;
-}
-/* Keep the real names in the accessibility tree. Zoom, focus or hover restores the lettering. */
-.map[data-lod="overview"] .world .tile:not(:hover, :focus-within) {
-  & :is(.tile-name, .folder-slot-name, .folder-empty, .art-desc, .tile-job .mono) {
+/* 84% and lower: 1×1 tiles have no line for a status text. A name shows whole letters only: a long word
+   ends at the last letter that fits when another word follows, and else goes on in the second line. */
+.map[data-lod~="1"] .world {
+  & .tile.s1x1 .tile-name,
+  & .folder-slot-name {
     display: block;
-    width: fit-content;
-    min-width: min(36px, 100%);
-    max-width: 84%;
-    height: 7px;
-    overflow: hidden;
-    white-space: nowrap;
-    color: transparent;
-    pointer-events: none;
-    background: var(--ink);
-    border-radius: var(--r-tag);
-  }
-  &.machine .tile-text .tile-name {
-    background: #f4f4ef;
-  }
-  & .tile-text {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-  }
-  & .tile-text:has(.tile-sub)::after {
-    content: "";
-    width: 56%;
-    height: 5px;
-    border-radius: var(--r-tag);
-    background: currentColor;
-    opacity: 0.4;
+    max-height: calc(var(--lines, 2) * 1lh);
+    white-space: normal;
   }
   & .folder-slot-name {
-    min-width: 0;
-    width: 70%;
-    height: 5px;
-  }
-  & .tile-titlebar .tile-name {
-    flex: 0 1 auto;
-    margin-right: auto;
-  }
-  & .art-desc {
-    box-shadow: 0 13px 0 var(--muted);
+    max-height: 1lh;
+    word-break: break-all;
   }
 }
-.map[data-lod="overview"] .world .tile-art {
-  justify-content: center;
-  padding: 0 16px;
+:is(.map[data-lod~="1"] .world .tile.s1x1, .map[data-lod~="2"] .world .tile:not(.folder)) .word {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+  word-break: break-all;
+  &.cut {
+    height: 1lh;
+    overflow: hidden;
+  }
+  /* A name of one long word takes two even lines, so no letter stands alone in the second. */
+  &:only-child {
+    text-wrap: var(--long-word, balance);
+  }
 }
-.map[data-lod="overview"] .world .art-icon {
-  width: 58px;
-  height: 58px;
-  font-size: 34px;
+.map[data-lod~="1"] .world .tile.s1x1 :is(.tile-job, .tile-sub, .tile-drift) {
+  display: none;
 }
-.map[data-lod="overview"] .world .tile-art.tile-og {
-  padding: 0;
+/* 71–84%: no address, and the name of a wide tile takes two lines. */
+:where(.map[data-lod~="2"] .world) .tile.s1x1 {
+  gap: 2px;
+  padding: 4px 5px;
+  & .tile-icon {
+    width: 32px;
+    height: 32px;
+    font-size: 19px;
+  }
+  & .tile-name {
+    line-height: 1.15;
+  }
 }
-.map[data-lod="overview"] .world .tile-art.tile-og .og-thumb {
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  border-right: none;
-  object-fit: cover;
+.map[data-lod~="2"] .world {
+  & .pending-to {
+    display: none;
+  }
+  & .dense .folder-slot {
+    gap: 1px;
+    padding: 0 3px;
+  }
+  & .dense .tile-icon {
+    width: 25px;
+    height: 25px;
+    font-size: 15px;
+  }
+  & .pending-tag {
+    padding: 0 2px;
+    letter-spacing: 0;
+  }
+  & .tile-bar,
+  & .art-lines {
+    display: none;
+  }
+  & .tile.s1x1 .folder-mini {
+    width: 28px;
+    height: 28px;
+    font-size: 10px;
+  }
+  & .tile-art:not(.tile-og) {
+    justify-content: center;
+  }
+  & .tile:not(.folder, .s1x1) .tile-name {
+    display: block;
+    max-height: 2lh;
+    line-height: 1.15;
+    white-space: normal;
+  }
+  & .art-icon {
+    width: 58px;
+    height: 58px;
+    font-size: 34px;
+  }
+  & :is(.pending-ghost-into, .pending-ghost-who) {
+    display: none;
+  }
 }
-.map[data-lod="overview"] .world .tile:not(.folder) .tile-titlebar {
-  padding: 7px 12px;
+/* 60–71%: no status text, no description and no tags on 1×1 tiles. */
+.map[data-lod~="3"] .world {
+  & .room-tab-wrap {
+    max-width: 100%;
+  }
+  & .tile-body .tile-icon {
+    width: 40px;
+    height: 40px;
+    font-size: 24px;
+  }
+  & :is(.tile-more, .room-actions, .room-note, .tile-sub, .tile-job, .tile-drift, .kind-tag, .art-desc),
+  &
+    .tile.s1x1
+    :is(
+      .wire-pill,
+      .health-badge,
+      .tier-mark,
+      .lens-public,
+      .lens-pips,
+      .lens-host,
+      .folder-count,
+      .pending-sticker
+    ) {
+    display: none;
+  }
+  & .tile.s1x1 {
+    --lines: 2;
+    --long-word: balance;
+    gap: 2px;
+    padding: 3px 4px;
+    & .tile-icon {
+      width: 30px;
+      height: 30px;
+      font-size: 18px;
+    }
+  }
+  & .dense .tile-icon {
+    width: 21px;
+    height: 21px;
+    font-size: 13px;
+  }
 }
-.map[data-lod="overview"] .world .tile-titlebar .tile-name {
-  font-size: 18px;
+/* Below 60%: no tags, no knobs and no buttons on a tile. */
+.map[data-lod~="4"] .world {
+  &
+    :is(
+      .wire-pill,
+      .health-badge,
+      .tier-mark,
+      .lens-public,
+      .lens-pips,
+      .lens-host,
+      .folder-count,
+      .pending-sticker,
+      .knob,
+      .room-hoist-star,
+      .pending-tag,
+      .pending-minis,
+      .win-title .muted,
+      .win-head .count,
+      .win-head-actions
+    ),
+  & .room-tab .count {
+    display: none;
+  }
+  & .tile {
+    border-width: 2px;
+  }
+  /* Only the dot is left in the row, so nothing needs the clip. */
+  & .tile-marks {
+    overflow: visible;
+  }
+  & .tile.sev-warning .dot:not(.offline, .stopped) {
+    background: var(--warning);
+  }
+  & .tile.sev-coral .dot {
+    background: var(--coral);
+  }
 }
-.map[data-lod="overview"] .world .tile.folder .tile-name {
-  font-size: 14px;
+.map[data-tile-lod~="4"] .world {
+  & .dense .tile-icon {
+    width: 15px;
+    height: 15px;
+    font-size: 10px;
+  }
+  & .tile.s1x1 {
+    gap: 1px;
+    padding: 2px 3px;
+    & .tile-icon {
+      width: 28px;
+      height: 28px;
+      font-size: 17px;
+    }
+    & .tile-name {
+      line-height: 1.08;
+    }
+  }
+}
+/* 42–50% */
+.map[data-tile-lod~="5"] .world {
+  & .tile.s1x1 {
+    gap: 0;
+    & .tile-icon {
+      width: 25px;
+      height: 25px;
+      font-size: 15px;
+    }
+    & .folder-mini {
+      width: 24px;
+      height: 24px;
+      font-size: 8px;
+    }
+    & .tile-name {
+      line-height: 1.04;
+    }
+  }
+  & .dense .tile-icon {
+    width: 22px;
+    height: 22px;
+    font-size: 13px;
+  }
+}
+/* Below 42% a 1×1 tile has room for one line under its icon. */
+.map[data-tile-lod~="6"] .world {
+  & .tile.s1x1 {
+    & .tile-icon {
+      width: 34px;
+      height: 34px;
+      font-size: 21px;
+    }
+    & .tile-name {
+      max-height: 1lh;
+      word-break: break-all;
+    }
+    & .tile-name .word {
+      display: inline;
+    }
+  }
+  & .tile:not(.folder, .s1x1) .tile-name {
+    line-height: 1.04;
+  }
+  & .tile-body {
+    gap: 5px;
+    padding: 0 5px;
+    & .tile-icon {
+      width: 34px;
+      height: 34px;
+      font-size: 21px;
+    }
+  }
+  & .folder-slot {
+    gap: 0;
+    & .tile-icon {
+      width: 22px;
+      height: 22px;
+      font-size: 13px;
+    }
+  }
+  & .dense .tile-icon {
+    width: 16px;
+    height: 16px;
+    font-size: 10px;
+  }
+  & .dense .dot {
+    align-self: center;
+    translate: 20px 0;
+  }
+}
+.map[data-lod~="6"] .world .room-empty {
+  line-height: 1.1;
+}
+
+/* Overview mode (`data-overview`, lod.ts): below the zoom of the setting, each word of a name is a line where the word
+   stood. Only the ink changes, never the layout, so crossing the threshold moves nothing. Below 50% fewer than 5
+   letters fit under a card of a full Folder tile, so those names are lines with every setting. */
+.map[data-overview] .world .tile:not(:hover, :focus-within) :is(.tile-name, .folder-slot-name:not(.more *)),
+.map[data-tile-lod~="5"] .world .dense .folder-slot:not(:hover) .folder-slot-name:not(.more *) {
+  white-space: var(--line-wrap, normal);
+  -webkit-text-fill-color: transparent;
+  & .word {
+    --line: color-mix(in srgb, currentColor 28%, transparent);
+    position: relative;
+    &:first-child {
+      --line: color-mix(in srgb, currentColor 58%, transparent);
+    }
+    &::before,
+    &:only-child::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      top: calc((1lh - 0.5em) / 2);
+      height: 0.5em;
+      background: var(--line);
+      border-radius: var(--r-tag);
+    }
+    /* A name of one long word can take two rows. The second line is clipped when it takes one. */
+    &:only-child {
+      overflow: clip;
+      &::after {
+        top: calc(1lh + (1lh - 0.5em) / 2);
+      }
+    }
+  }
+}
+/* In a full Folder tile the names stay lines, so they take the room of a line and not of a text. */
+.map[data-tile-lod~="5"] .world .dense .folder-slot:not(:hover) .folder-slot-name:not(.more *) {
+  font-size: 11px;
+  line-height: 0.64;
+}
+/* A name in a Folder tile has one row, and a word that wraps would tear its line apart. */
+.folder-slot-name {
+  --line-wrap: nowrap;
+}
+/* The status dot grows on, but takes no more room than at the threshold, so it never moves the lines. */
+.map[data-overview] .world .tile-marks .dot {
+  margin-left: max(-6px, calc((var(--tile-text) - var(--text-min)) * 0.6));
+}
+/* Far out a name can be cut, so the tile under the pointer or the keyboard focus shows all of it on a label. */
+@media (hover: hover) {
+  .map[data-lod~="3"] .world {
+    & .tile:is(:hover, :focus-visible),
+    & .tile:is(:hover, :focus-visible) .tile-text {
+      overflow: visible;
+    }
+    & .tile:is(:hover, :focus-visible) .tile-name,
+    & .folder-slot:hover .folder-slot-name {
+      z-index: 1;
+      flex: none;
+      width: max-content;
+      max-width: none;
+      max-height: none;
+      overflow: visible;
+      padding: 0 0.25em;
+      font-size: max(13px, var(--text-min));
+      white-space: nowrap;
+      color: var(--ink);
+      background: var(--surface);
+      border-radius: var(--r-tag);
+      box-shadow: 0 0 0 var(--bw) var(--border);
+    }
+    & .tile:is(:hover, :focus-visible) .tile-name .word {
+      display: inline;
+    }
+  }
 }
 
 /* --- site previews: a live frame under a click shield, or the social preview --------------------------- */
@@ -2704,7 +2970,7 @@ body:has(.pick-bar) {
   max-width: 9rem;
   padding: 0 4px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: max(12px, var(--text-min));
   font-weight: 600;
   line-height: 1.35;
   white-space: nowrap;
@@ -2734,7 +3000,8 @@ body:has(.pick-bar) {
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 4;
+  /* Under the tiles, so no name is crossed. */
+  z-index: 3;
   width: 1px;
   height: 1px;
   overflow: visible;
@@ -2816,12 +3083,12 @@ body:has(.pick-bar) {
 .pending-ghost-title {
   max-width: 100%;
   font-weight: 800;
-  font-size: 0.86rem;
+  font-size: max(0.86rem, var(--text-min));
 }
 .pending-ghost-into,
 .pending-ghost-who {
   max-width: 100%;
-  font-size: 0.72rem;
+  font-size: max(0.72rem, var(--text-min));
   color: var(--muted);
 }
 .pending-ghost .pending-tag {
@@ -2901,12 +3168,15 @@ body:has(.pick-bar) {
   background: color-mix(in srgb, var(--info) 14%, var(--surface));
 }
 .pending-room-tab {
+  --tab: max(24px, calc(var(--text-min) * 1.5));
+  position: relative;
+  z-index: 12;
   max-width: 100%;
-  margin-top: -24px;
+  margin-top: calc(var(--tab) * -1);
   padding: 2px 10px;
-  font-size: 0.85rem;
+  font-size: max(0.85rem, var(--text-min));
   font-weight: 800;
-  line-height: 24px;
+  line-height: var(--tab);
   letter-spacing: -0.01em;
   background: var(--surface);
   border: var(--bw) dashed var(--border);
@@ -2933,7 +3203,7 @@ body:has(.pick-bar) {
 .pending-mini {
   max-width: 100%;
   padding: 0 4px;
-  font-size: 0.68rem;
+  font-size: max(0.68rem, var(--text-min));
   font-weight: 700;
   line-height: 1.5;
   background: var(--surface);

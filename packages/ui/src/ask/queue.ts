@@ -4,13 +4,14 @@ import { statusAt, type AskState, type Grants, type AskView } from "./model.ts";
 
 export interface Queue {
   readonly asks: readonly AskView[];
+  /** -1: the Ask of the link is not in the queue. No other Ask takes its place. */
   readonly index: number;
 }
 
 export type QueueAction =
   | { readonly type: "loaded"; readonly asks: readonly AskView[]; readonly askId: AskId }
-  /** Our answer landed. Moves on to the next pending Ask, if any (auto-advance). */
-  | { readonly type: "answered"; readonly id: AskId; readonly state: AskState; readonly now: number }
+  /** Our answer landed. The screen keeps it: the next Ask waits for a tap of its own. */
+  | { readonly type: "answered"; readonly id: AskId; readonly state: AskState }
   /** Another tab or approver changed an Ask. Never moves the screen. A later grant or revocation can update an approval. */
   | { readonly type: "live"; readonly ask: AskView }
   | { readonly type: "embedded"; readonly asks: readonly AskView[] }
@@ -24,8 +25,9 @@ const withState = (asks: readonly AskView[], id: AskId, state: AskState) =>
 
 /** The first pending Ask after `from`, wrapping around; `from` when there is none. */
 export function nextPending(asks: readonly AskView[], from: number, now: number): number {
-  for (let step = 1; step < asks.length; step += 1) {
+  for (let step = 1; step <= asks.length; step += 1) {
     const at = (from + step) % asks.length;
+    if (at === from) break;
     const ask = asks[at];
     if (ask && statusAt(ask, now) === "pending") return at;
   }
@@ -36,25 +38,22 @@ export function queueReducer(queue: Queue, action: QueueAction): Queue {
   switch (action.type) {
     case "embedded": {
       const previous = queue.asks[queue.index];
-      const answered = queue.asks.filter((a) => a.state.status !== "pending");
-      const asks = [...action.asks.filter((a) => !answered.some((item) => item.id === a.id)), ...answered];
-      return {
-        asks,
-        index: Math.max(
-          0,
-          asks.findIndex((a) => a.id === previous?.id),
-        ),
-      };
+      const waits = (ask: AskView) => action.asks.some((each) => each.id === ask.id);
+      const kept = queue.asks
+        // The Ask on screen stays there when it leaves the queue, so no other one slides under its buttons.
+        .map((ask) =>
+          ask === previous && ask.state.status === "pending" && !waits(ask)
+            ? { ...ask, state: { status: "gone" } as const }
+            : ask,
+        )
+        .filter((ask) => ask.state.status !== "pending" && !(ask.state.status === "gone" && waits(ask)));
+      const asks = [...action.asks.filter((ask) => !kept.some((each) => each.id === ask.id)), ...kept];
+      return { asks, index: previous ? asks.findIndex((ask) => ask.id === previous.id) : 0 };
     }
-    case "loaded": {
-      const index = action.asks.findIndex((ask) => ask.id === action.askId);
-      return { asks: action.asks, index: Math.max(0, index) };
-    }
-    case "answered": {
-      const asks = withState(queue.asks, action.id, action.state);
-      const at = asks.findIndex((ask) => ask.id === action.id);
-      return { asks, index: at === queue.index ? nextPending(asks, at, action.now) : queue.index };
-    }
+    case "loaded":
+      return { asks: action.asks, index: action.asks.findIndex((ask) => ask.id === action.askId) };
+    case "answered":
+      return { ...queue, asks: withState(queue.asks, action.id, action.state) };
     case "live": {
       const known = queue.asks.find((ask) => ask.id === action.ask.id);
       if (known === undefined) return { ...queue, asks: [...queue.asks, action.ask] };

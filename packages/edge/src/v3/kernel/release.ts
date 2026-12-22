@@ -35,6 +35,8 @@ import {
   type Requirement,
   type SiteRelease,
   type SiteArtifactFile,
+  BY_CALL,
+  lost,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -753,6 +755,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             op: OP,
             askKey: key,
             requirements,
+            after: retire ? lost("Undo cannot restore a retired workload.") : BY_CALL,
             now: Date.now(),
             deferUse: true,
             ...(reference

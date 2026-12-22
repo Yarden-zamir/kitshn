@@ -1,8 +1,9 @@
-import type { RequestView } from "@kitshn/core/client";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { line, type RequestView } from "@kitshn/core/client";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import { RequestPrompt } from "./RequestPrompt.tsx";
+import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
 const approval = {
@@ -23,6 +24,12 @@ const request: RequestView = {
   target: "Blog",
   text: "<img src=x>\u202eadmin",
   effects: ["Replace the current site"],
+  decision: {
+    headline: null,
+    lines: [line.change("Replace the current site")],
+    undo: "call",
+    access: "none",
+  },
   expiresAt: Date.now() + 60_000,
   state: "pending",
   rows: [approval],
@@ -30,6 +37,9 @@ const request: RequestView = {
 const response = { requestId: "one", rowId: "review", nonce: "private", action: "approve" };
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const approve = () => screen.queryByRole("button", { name: "Approve once" });
+/** New buttons rest before they work. */
+const enabled = (name: string) =>
+  waitFor(() => expect(screen.getByRole("button", { name }).matches(":disabled, :disabled *")).toBe(false));
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -57,13 +67,20 @@ it("isolates caller text, hides the nonce and locks every row until reconciliati
   const onClose = vi.fn();
   const { container } = render(<RequestPrompt request={request} onRespond={onRespond} onClose={onClose} />);
   expect(container.querySelector("img")).toBeNull();
-  expect(screen.getByText("<img src=x>�admin")).toBeTruthy();
+  expect(screen.getAllByText("<img src=x>�admin").length).toBeGreaterThan(0);
+  await enabled("Approve once");
   expect(container.textContent).not.toContain("private");
-  click("Approve once");
-  click("Deny request");
+  const [first, deny] = [approve()!, screen.getByRole("button", { name: "Deny" })];
+  act(() => {
+    first.click();
+    first.click();
+    deny.click();
+  });
+  expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
   expect(onRespond).toHaveBeenCalledExactlyOnceWith(response);
   await act(async () => result.resolve());
   expect(approve()).toBeNull();
+  await enabled("Close");
   click("Close");
   expect(onClose).toHaveBeenCalledOnce();
 });
@@ -119,6 +136,10 @@ it("discards changed effects or proof attempts before sending", async () => {
       click("Approve once");
     });
     expect(screen.getByText(/request changed/i)).toBeTruthy();
+    expect(approve()).toBeNull();
+    await enabled("Look again");
+    click("Look again");
+    await enabled("Approve once");
   }
   expect(source.respond).not.toHaveBeenCalled();
 });
@@ -166,9 +187,10 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
     throw new Error("private diagnostic");
   });
   render(<RequestInbox source={source} />);
-  click((await screen.findByRole("button", { name: /Review/ })).textContent!);
-  await screen.findByText("Approve once");
-  click("Deny request");
+  fireEvent.click(await screen.findByRole("button", { name: /deploy on Blog/ }));
+  // A request that opens after a tap rests first.
+  await enabled("Approve once");
+  click("Deny");
   await screen.findByText(/no longer pending/);
   expect(source.respond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "deny" });
   expect(screen.queryByText(/private/)).toBeNull();
@@ -191,6 +213,33 @@ it("requires the verification callback and a new gesture after a code mismatch",
   click("Close");
   expect(approve()).toBeNull();
   expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("holds Verify until the host has the matching code, and can be closed without an answer", async () => {
+  const onRespond = vi.fn(async () => {});
+  const onClose = vi.fn();
+  const verify = {
+    ...request,
+    rows: [{ ...approval, kind: "verification", actions: ["verify"] }],
+  } as RequestView;
+  const show = (ready: boolean) => (
+    <RequestPrompt
+      request={verify}
+      verification={{ field: <input aria-label="Code" />, ready }}
+      onRespond={onRespond}
+      onClose={onClose}
+    />
+  );
+  const { rerender } = render(show(false));
+  expect(screen.getByLabelText("Code")).toBeTruthy();
+  click("Verify");
+  expect(onRespond).not.toHaveBeenCalled();
+  click("Close");
+  expect(onClose).toHaveBeenCalledOnce();
+  rerender(show(true));
+  await enabled("Verify");
+  click("Verify");
+  expect(onRespond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "verify" });
 });
 
 it("refreshes on focus and retries reads without submitting", async () => {
@@ -254,4 +303,58 @@ it("blocks a response after a proof lapses and refreshes without submitting", as
   expect(approve()).toBeNull();
   expect(source.respond).not.toHaveBeenCalled();
   expect(source.load).toHaveBeenCalledTimes(2);
+});
+
+it("shows the way to the next request only after this one has a result", async () => {
+  const { source, refresh } = fixture();
+  const second = { ...request, id: "two", target: "Wiki" };
+  source.load.mockResolvedValue({ ...account, requests: [request, second] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Approve once");
+  expect(screen.queryByRole("button", { name: /^Next/ })).toBeNull();
+  // Someone else answered it: the second request never takes its place by itself.
+  source.load.mockResolvedValue({ ...account, requests: [second] });
+  await refresh();
+  expect(approve()).toBeNull();
+  click("Next (1)");
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("deploy on Wiki");
+  expect(approve()).toHaveProperty("disabled", true);
+  await enabled("Approve once");
+});
+
+it("rests both the other look and the buttons after it, and starts the reading again", async () => {
+  const shown = (changed: boolean) => (
+    <RequestPrompt
+      request={request}
+      onRespond={vi.fn()}
+      onClose={vi.fn()}
+      onLookAgain={changed ? () => {} : undefined}
+    />
+  );
+  const { rerender } = render(shown(false));
+  await enabled("Approve once");
+  rerender(shown(true));
+  expect(screen.getByRole("button", { name: "Look again" }).closest("fieldset")?.disabled).toBe(true);
+  await enabled("Look again");
+  screenOf.shows = () => false;
+  rerender(shown(false));
+  await screen.findByText(/Read it all to approve/);
+  expect(approve()).toHaveProperty("disabled", true);
+});
+
+it("shows what is final or open of an account request, and the sentence of the Worker", async () => {
+  const decision = {
+    headline: "Family gains full use on Journal permanently.",
+    lines: [line.open("Anyone on the internet receives this access."), line.final("The old key stops.")],
+    undo: "history",
+    access: "forever",
+  } as const;
+  render(<RequestPrompt request={{ ...request, decision }} onRespond={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(decision.headline);
+  expect(screen.getByRole("region", { name: "Cannot be undone" }).textContent).toContain(
+    "The old key stops.",
+  );
+  expect(screen.getByRole("region", { name: "Open to the internet" })).toBeTruthy();
+  expect(screen.getByText("Access forever")).toBeTruthy();
+  expect(screen.queryByText("Can be undone")).toBeNull();
 });

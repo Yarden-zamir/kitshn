@@ -147,8 +147,12 @@ try {
     await page.reload();
     const click = (name: string | RegExp) =>
       page.getByRole("button", { name, exact: typeof name === "string" }).click();
+    // The controls of the account fold under its name, so an open request keeps the screen.
+    const account = page.locator(".request-account > summary");
+    await account.click();
     await click("Enroll a passkey");
     await page.getByText("Passkey enrolled.").waitFor();
+    await account.click();
     await click("Verify");
     await click("Cancel");
     await page.getByText(/Response unconfirmed/).waitFor();
@@ -170,6 +174,7 @@ try {
     await page.getByText(/no longer pending/).waitFor();
     assert.equal(responses, 1);
     assert.equal(logins, 1);
+    await account.click();
     await click("Sign out of requests");
     await page.getByText("Signed out of requests.").waitFor();
     assert.deepEqual(errors, []);

@@ -10,13 +10,22 @@ import {
   type MemberId,
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
+  UNSTATED,
+  afterOf,
   askBinding,
   kernelOps,
   kernelAskContext,
 } from "@kitshn/core";
 import type { JsonObject } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { ASK_TTL_MS, encodeSpec, type AskSpec } from "../kernel/asks.ts";
+import {
+  ASK_TTL_MS,
+  accessOf,
+  classified,
+  encodeSpec,
+  proposedEffects,
+  type AskSpec,
+} from "../kernel/asks.ts";
 import { renderText } from "../kernel/op.ts";
 import { loadGraph } from "../kernel/graph.ts";
 
@@ -199,7 +208,7 @@ export async function seedDemoV3(
       const approver = first?.approvers[0];
       if (first === undefined || approver === undefined)
         throw new Error(`The demo call ${id} has no approver.`);
-      const spec: AskSpec = {
+      const base: AskSpec = {
         op: call.op,
         text,
         requirements,
@@ -209,6 +218,9 @@ export async function seedDemoV3(
         requestedDuration,
         answer: null,
       };
+      const { undo } = afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never);
+      const { headline, lines, gained } = proposedEffects(graph, base, now);
+      const spec = { ...base, ...classified(lines, { undo, access: accessOf(gained), headline }) };
       const created = store.createAsk(
         sql,
         {

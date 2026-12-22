@@ -43,6 +43,12 @@ try {
         target: "doc",
         text: "Change access to doc",
         effects,
+        decision: {
+          headline: effects[0]!,
+          lines: effects.map((text) => ({ text, kind: "change" })),
+          undo: "history",
+          access: "none",
+        },
         expiresAt: Date.now() + 600000,
         state: "pending",
         rows: [
@@ -268,10 +274,10 @@ try {
         await page.getByText(/Waiting for the required responses/).waitFor();
         assert.equal(commits, 1);
         await capture("pending");
-        await click(/Review wire.set/);
+        await click(/Change access to/);
         await click("Verify");
         await click(/Cloudflare · valid passkey session/);
-        await page.getByText(/Requirements met/).waitFor();
+        await page.getByText(/Requirements met. Retry to apply/).waitFor();
         assert.equal(commits, 1);
         await click("Retry reviewed change");
         await page.getByText(/Change saved/).waitFor();

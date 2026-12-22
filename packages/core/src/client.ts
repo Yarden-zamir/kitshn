@@ -26,6 +26,7 @@ export * from "./json-schema.ts";
 export * from "./health.ts";
 export * from "./http-rules.ts";
 export * from "./key-meta.ts";
+export * from "./proxy-rules.ts";
 export type {
   ActionOpInput,
   ExecOpInput,

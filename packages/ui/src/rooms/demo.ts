@@ -30,7 +30,8 @@ import {
   type PlaceLive,
   type SessionGrant,
 } from "@kitshn/core/client";
-import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
+import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
+import { demoRequests } from "../ask/demo-requests.ts";
 import {
   addDemoAsk,
   answerDemoAsk,
@@ -737,12 +738,12 @@ const seedLog = (now: number, opening: GraphInput): DemoChange[] => {
 
 /** The demo has no Worker, so its map arrangement lives in this browser. */
 const LAYOUT_KEY = "kitshn-layout-demo";
-function readDemoLayout(): Layout {
+function readDemoLayout(key: string): Layout | null {
   try {
-    const stored = localStorage.getItem(LAYOUT_KEY);
-    return stored === null ? EMPTY_LAYOUT : decodeLayout(JSON.parse(stored));
+    const stored = localStorage.getItem(key);
+    return stored === null ? null : decodeLayout(JSON.parse(stored));
   } catch {
-    return EMPTY_LAYOUT;
+    return null;
   }
 }
 
@@ -805,15 +806,18 @@ export interface DemoOptions {
   readonly live?: boolean;
   /** Seed the pending move Asks that the map draws. Default: `live`, so tests opt in. */
   readonly moves?: boolean;
+  /** Another map (demo-large.ts): its graph with what belongs to it, over the built-in snapshot. */
+  readonly map?: Pick<RoomsSnapshot, "graph" | "layout"> & Partial<RoomsSnapshot>;
 }
 
 export function demoRoomsSource({
   latencyMs = LATENCY_MS,
   live = true,
   moves: withMoves = live,
+  map,
 }: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
-  const graph0 = demoGraph(Date.now());
+  const graph0 = map?.graph ?? demoGraph(Date.now());
   let snapshot: RoomsSnapshot = {
     graph: graph0,
     pauseMode: "off",
@@ -849,9 +853,11 @@ export function demoRoomsSource({
     cardAlerts: demoAlerts(graph0, Date.now()),
     cardIssues: demoCardIssues(Date.now()),
     liveMachines: demoLiveMachines(),
+    ...map,
   };
   const paused = () => snapshot.pauseMode !== "off";
-  let layout = readDemoLayout();
+  const layoutKey = map === undefined ? LAYOUT_KEY : `${LAYOUT_KEY}-map`;
+  let layout = readDemoLayout(layoutKey) ?? map?.layout ?? EMPTY_LAYOUT;
   /** The changes that Undo may still revert. */
   const undoable = new Set<ChangeId>();
   /** What the History panel lists, newest last. */
@@ -1113,7 +1119,7 @@ export function demoRoomsSource({
   };
   // A new demo map starts a new Ask queue, which `/ask/<askId>?demo=1` shares (demo-queue.ts).
   resetDemoQueue();
-  const askSource = demoSource({ moves: withMoves });
+  const askSource = { ...demoSource({ moves: withMoves }), requests: demoRequests() };
   const jobs = demoJobs(wait);
   /** What an approved Ask of this map runs, as the caller retries it once the Ask is approved. */
   const onApproved = new Map<string, () => void>();
@@ -1144,6 +1150,9 @@ export function demoRoomsSource({
       op,
       level,
       command,
+      decision: says(
+        op.startsWith("action.") ? { lost: "Undo cannot take back what an action did." } : "history",
+      ),
       intent,
       requested: "once",
       needsPasskey: false,
@@ -1337,7 +1346,7 @@ export function demoRoomsSource({
     async saveLayout(next) {
       layout = next;
       try {
-        localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
+        localStorage.setItem(layoutKey, JSON.stringify(next));
       } catch {
         // A full or blocked storage only loses the arrangement, which is visual.
       }

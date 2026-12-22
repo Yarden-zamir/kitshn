@@ -1,6 +1,6 @@
 import type { Ask } from "../db/store.ts";
 import type { AskSpec } from "../kernel/asks.ts";
-import type { RequestAction, RequestReceipt, RequestView } from "@kitshn/core/client";
+import type { AskDecision, RequestAction, RequestReceipt, RequestView } from "@kitshn/core/client";
 
 // All digests and identities come from authenticated kernel context, never from the response body.
 export type Origin = {
@@ -20,6 +20,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
   Pick<AskSpec, "op" | "text"> & {
     readonly origin: Origin;
     readonly effects: readonly string[];
+    /** What the decision screen shows of the effects. A request of an older Worker has none. */
+    readonly decision?: AskDecision;
     /** Extended reviewKey over selected paths, effects, policy, eligibility and trust. */
     readonly scopeDigest: string;
     readonly paths: readonly string[];

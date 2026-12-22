@@ -1,6 +1,6 @@
 // The first-deploy Asks of `?demo=1` (`deploy.ensure_card`): one whose suggested Room does not exist yet, with Wires
 // that need new Members and one that kitshn skips, and one into an existing Room that opens the app to everyone.
-import type { AskId, CardId, MemberId, RoomId } from "@kitshn/core/client";
+import { line, type AskId, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
 import type { AskView, DeployPart, SuggestedWire } from "./model.ts";
 
 const MINUTE = 60_000;
@@ -33,6 +33,7 @@ const pickable: Pick<DeployPart, "rooms" | "members"> = {
     name,
     kind: name === "family" ? "set" : "leaf",
     verifier: name === "everyone" ? "everyone" : name === "family" ? null : "token",
+    open: name === "everyone",
   })),
 };
 
@@ -67,6 +68,12 @@ export function demoDeployAsks(now: number): AskView[] {
     state: { status: "pending" },
     placeRunsOn: "Docker",
     chosenPlaceId: null,
+    decision: {
+      headline: null,
+      lines: [line.change("Give the deployer permanent control of the new card.")],
+      undo: "call",
+      access: "forever",
+    },
   } as const;
   return [
     {
@@ -141,17 +148,23 @@ export function demoDeployAsks(now: number): AskView[] {
       op: "release.deploy",
       needsPasskey: true,
       oneUse: true,
-      effects: [
-        "Retire Worker script kitshn-blog",
-        "Permanently delete KV namespace CACHE",
-        "Permanently delete any Durable Object data of the Worker",
-        "control on blog · release.deploy",
-        "control on blog · site.configure",
-        "use on api · site.configure",
-        "control on blog · secrets.read.TOKEN",
-        "control on blog · cf-app.teardown",
-        "control on Sites · release.deploy",
-      ],
+      decision: {
+        headline: null,
+        lines: [
+          line.change("cf-worker → site on place-edge. Keep the Room and its Wires."),
+          line.final("Retire Worker script kitshn-blog"),
+          line.final("Permanently delete KV namespace CACHE"),
+          line.final("Permanently delete any Durable Object data of the Worker"),
+          line.change("control on blog · release.deploy"),
+          line.change("control on blog · site.configure"),
+          line.change("use on api · site.configure"),
+          line.change("control on blog · secrets.read.TOKEN"),
+          line.change("control on blog · cf-app.teardown"),
+          line.change("control on Sites · release.deploy"),
+        ],
+        undo: { lost: "Undo cannot restore a retired workload." },
+        access: "none",
+      },
       caller: { id: "blog-repo" as MemberId, name: "example/team-with-a-long-name/blog", verifier: "repo" },
       card: null,
       room: { id: "sites" as RoomId, name: "Sites" },
