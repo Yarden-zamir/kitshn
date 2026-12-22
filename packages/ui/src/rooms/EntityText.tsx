@@ -344,10 +344,15 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "card.delete":
     case "device.revoke":
     case "machine.join":
+    case "machine.connect_again":
+    case "machine.cut_off":
       // These summaries end with the ID, after a name that can span several words.
       if (parts.length >= 3) {
+        const name = parts.slice(1, -1).join(" ");
+        if (op === "machine.connect_again") return [`Connected ${name} again`];
+        if (op === "machine.cut_off") return [`Cut off the computer of ${name}`];
         const verb = op === "card.delete" ? "Deleted" : op === "device.revoke" ? "Revoked" : "Joined";
-        return [`${verb} ${parts.slice(1, -1).join(" ")}`];
+        return [`${verb} ${name}`];
       }
       break;
     case "card.set_capability":

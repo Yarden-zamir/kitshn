@@ -19,8 +19,8 @@ import type {
   UidCheckMode,
 } from "@kitshn/core/client";
 import type { MachinePolicy } from "./policy.ts";
-import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
@@ -42,6 +42,7 @@ import {
   SESSION_EXPOSURE_PLUGIN,
   CONNECT_PING,
   CONNECT_PONG,
+  FIRST_INSTALLATION,
   type DaemonV3Message,
   type JobCommand,
   type StateScope,
@@ -65,7 +66,7 @@ export interface MachineIdentity {
   readonly machineId: string;
   /**
    * K-1704: the key that signs a challenge that names the key `expected`. Each challenge reads the key files again,
-   * so a key from `kitshn join` or `kitshn rekey` signs the next connection. Null when the machine has no key (K-1708).
+   * so a key from `kitshn join` signs the next connection. Null when the machine has no key (K-1708).
    */
   readonly signingKey: (expected: string) => Promise<MachinePrivateKey | null>;
   /** The key of `machine.key` that signs plugin attestations, or null when the machine has no key (K-1708). */
@@ -236,6 +237,8 @@ export interface ConnectionDeps {
    * tells kitshn that the daemon restarted, so its Sessions with no job-shim are gone.
    */
   readonly bootId: string;
+  /** The name of the state folder (`recoveryFiles`), so kitshn tells another computer from a restart. */
+  readonly installation?: string;
   readonly os: string;
   /** K-638: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
   readonly user?: string;
@@ -308,21 +311,49 @@ export type StatsTarget = Extract<WorkerMessage, { type: "stats" }>["target"];
 /** The `events` message of a Worker of protocol 4.3. */
 export type EventsMessage = Extract<WorkerMessage, { type: "events" }>;
 
-/** Rejoining must not mix revisions, pending results or Job spools. Key rotation keeps the same place. */
-export function recoveryFiles(data: string, identity: Pick<MachineIdentity, "server" | "machineId">) {
+type Place = Pick<MachineIdentity, "server" | "machineId">;
+
+function recoveryPaths(data: string, identity: Place) {
   const key = JSON.stringify([new URL(identity.server).origin, identity.machineId]);
   // Like the Job id hash, keep this short enough for the shim's Unix socket.
   const folder = join(data, createHash("sha256").update(key).digest("hex").slice(0, 16));
+  return { folder, cursor: join(folder, "policy-revision") };
+}
+
+/** Names this folder. A machine from before the names has `FIRST_INSTALLATION`, which the Worker assumes too. */
+function installationOf(file: string, older: boolean) {
+  const saved = readJson<string | null>(file, null);
+  if (saved !== null) return saved;
+  const made = older ? FIRST_INSTALLATION : randomUUID();
+  writeJsonFile(file, made);
+  return made;
+}
+
+/**
+ * The state of one machine of one kitshn. Another machine or server must not mix revisions, pending results or Job
+ * spools with it. A computer that connects again to the same card finds its Jobs here.
+ */
+export function recoveryFiles(data: string, identity: Place) {
+  const { folder, cursor } = recoveryPaths(data, identity);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const cursor = join(folder, "policy-revision");
   return {
     folder,
+    installation: installationOf(join(folder, "installation"), existsSync(cursor)),
     results: join(folder, "job-results.json"),
     cursor: {
       read: () => readJson<number>(cursor, 0),
       write: (revision: number) => writeJsonFile(cursor, revision),
     },
   };
+}
+
+/**
+ * `kitshn join` starts the policy revisions again. A kitshn that came back from a copy counts from a lower number, and
+ * the daemon would refuse each policy of it. The Jobs and their results stay: they belong to the card.
+ */
+export function restartRevisions(data: string, identity: Place) {
+  const { cursor } = recoveryPaths(data, identity);
+  if (existsSync(cursor)) writeJsonFile(cursor, 0);
 }
 
 type ResultMessage = Extract<DaemonV3Message, { type: "jobResult" }>;
@@ -491,6 +522,7 @@ export class Connection {
       version: this.deps.version,
       os: this.deps.os,
       bootId: this.deps.bootId,
+      ...(this.deps.installation === undefined ? {} : { installation: this.deps.installation }),
       ...(this.#reportsTunnel ? { generation: this.generation } : {}),
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
@@ -597,7 +629,9 @@ export class Connection {
     if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
     if (message.fingerprint === null) {
       this.#keyless = true;
-      log("kitshn has no key for this machine. Use kitshn rekey before the daemon can accept Jobs (K-1708).");
+      log(
+        "kitshn has no key for this machine. Use Connect again on its card. Until then the daemon gets no Jobs (K-1708).",
+      );
       return;
     }
     let key: MachinePrivateKey | null;
@@ -608,7 +642,7 @@ export class Connection {
     }
     if (key === null) {
       log(
-        `kitshn expects the key ${message.fingerprint}, and this machine has no key. Use Reset key on the map, then kitshn rekey <code>.`,
+        `kitshn expects the key ${message.fingerprint}, and this machine has no key. Use Connect again on its card.`,
       );
       return;
     }
@@ -621,7 +655,7 @@ export class Connection {
     const signing = await fingerprintOf(key.x);
     if (signing !== message.fingerprint)
       log(
-        `kitshn expects the key ${message.fingerprint}, but this machine has ${signing}. Use Reset key on the map, then kitshn rekey <code>.`,
+        `kitshn expects the key ${message.fingerprint}, but this machine has ${signing}. Use Connect again on its card.`,
       );
   }
 

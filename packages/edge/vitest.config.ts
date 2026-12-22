@@ -20,6 +20,7 @@ const kernelTests = [
   "test/v3-driver-move.test.ts",
   "test/v3-publish.test.ts",
   "test/v3-usage.test.ts",
+  "test/v3-connect-again.test.ts",
 ];
 
 // The first test of a file also waits for the start of its Worker, which took more than 5 s on a slow runner.

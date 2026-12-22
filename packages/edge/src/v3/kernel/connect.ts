@@ -15,7 +15,9 @@ import {
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
+  foundApps,
   holdServicePlace,
+  markMissing,
   SERVICE_APPLY_OP,
   SERVICE_PUBLISH_OP,
   serviceProblem,
@@ -84,6 +86,7 @@ import {
   speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
+  FIRST_INSTALLATION,
   type CardAccess,
   type DaemonV3Message,
   type Exposure as ReportedExposure,
@@ -178,7 +181,7 @@ export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
 export const PROTOCOL_ERROR = 4400;
 /** A newer connection of the same machine replaced this one. */
 export const REPLACED = 4001;
-/** K-1706: the key of the machine changed, so its daemon connects again (the v2 code of Reset key). */
+/** Another computer takes the place of this one, so its access ended. */
 export const KEY_CHANGED = 4005;
 
 /**
@@ -340,7 +343,8 @@ export function acceptExposures(
  */
 const PlaceMachine = Schema.Struct({
   machine: Schema.Struct({
-    clientId: Schema.String,
+    /** Missing: the machine was cut off, and no computer connects as it until one uses a new join code. */
+    clientId: Schema.optionalKey(Schema.String),
     /** The Member that made the join code (join.ts). Machines that joined before it was recorded have none. */
     joinedBy: Schema.optionalKey(Schema.String),
     /** Whether the joiner proved a passkey when creating the join code. */
@@ -356,6 +360,7 @@ const PlaceMachine = Schema.Struct({
           publicKey: Schema.String,
           fingerprint: Schema.String,
         }),
+        // No computer has the key of this machine: it was cut off, or an older kitshn reset its key (K-1708).
         Schema.Struct({ kind: Schema.Literal("waiting") }),
       ]),
     ),
@@ -380,8 +385,8 @@ interface MachineKey {
 }
 
 /**
- * K-1714: the place leaf of the machine that holds this Access service token, or null. A machine with no key (a reset
- * key that waits for `kitshn rekey`, K-1708) acts as no one, so a revoked key also stops its service token.
+ * K-1714: the place leaf of the machine that holds this Access service token, or null. A machine with no key (K-1708)
+ * acts as no one, so a revoked key also stops its service token.
  */
 export function machineMember(graph: Graph, clientId: string): MemberId | null {
   const place = placeOfClient(graph, clientId);
@@ -510,6 +515,9 @@ interface Attachment {
  * place goes. Revisit if a manual daemon-update op or per-place meta cleanup is added.
  */
 const installedKey = (placeId: CardId) => `daemon-update:${placeId}`;
+/** Another computer took the place of this machine, so an update that the old one got says nothing about it. */
+export const forgetUpdate = (sql: SqlStorage, placeId: CardId) =>
+  store.deleteMeta(sql, installedKey(placeId));
 
 function readUpdateAttempt(
   sql: SqlStorage,
@@ -634,6 +642,8 @@ export const LOCKDOWN_REASON = "lockdown";
 const IN_DAEMON_JOB_KINDS: readonly JobKind[] = ["exec.ssh", "exec.forward", "ports.connect", "session"];
 /** The `meta` key of the `bootId` that the daemon of a place sent last. */
 const bootKey = (placeId: CardId) => `daemon-boot:${placeId}`;
+/** The `meta` key of the `installation` that the daemon of a place sent last. */
+const installationKey = (placeId: CardId) => `daemon-installation:${placeId}`;
 
 /** A single statement fences graph writes and all other policy inputs, even after hibernation. */
 function policyEpoch(sql: SqlStorage) {
@@ -842,10 +852,17 @@ export class ConnectBridge {
     return reports;
   }
 
-  /** K-1708: closes every socket of the place, so its daemon connects again and gets a challenge for its new key. */
-  reconnect(placeId: CardId): void {
-    for (const socket of this.ctx.getWebSockets(placeTag(placeId)))
-      socket.close(KEY_CHANGED, "The key of this machine changed; connect again.");
+  /**
+   * The computer of this place lost its credentials: closes every socket of it. The place goes offline now, not when
+   * the old computer confirms the close, so nothing takes it for the computer that comes next.
+   */
+  disconnect(placeId: CardId): void {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      socket.close(KEY_CHANGED, "Another computer takes the place of this one.");
+      this.closed(socket);
+      const attachment = attachmentOf(socket);
+      if (attachment !== null) socket.serializeAttachment({ ...attachment, phase: "challenged" });
+    }
   }
 
   /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */
@@ -1087,7 +1104,7 @@ export class ConnectBridge {
           );
           socket.serializeAttachment({ ...nextBase, plugins: stripAccepts(plugins) });
         }
-        this.booted(attachment.placeId, message.bootId);
+        this.booted(attachment.placeId, message.bootId, message.installation);
         // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
         const facts = { os: message.os, ...message.facts };
         if (
@@ -1305,16 +1322,22 @@ export class ConnectBridge {
 
   /**
    * A5: a new `bootId` of a place means that its daemon restarted, so the running Jobs that lived in its process are
-   * `lost`. A daemon that sends none, or the first id that kitshn hears, ends nothing.
+   * `lost`. A daemon that sends none, or the first id that kitshn hears, ends nothing. On another computer
+   * (`installation`) no Job of the place runs, and its apps wait for a deploy. A daemon that names no installation says
+   * nothing about it: it can be an older one on the same computer.
    */
-  private booted(placeId: CardId, bootId: string | undefined) {
+  private booted(placeId: CardId, bootId: string | undefined, installation: string | undefined) {
     if (bootId === undefined) return;
     const sql = this.ctx.storage.sql;
     const before = store.getMeta(sql, bootKey(placeId));
     if (before === bootId) return;
     store.putMeta(sql, bootKey(placeId), bootId);
     this.startedDaemon(placeId);
-    if (before === null) return;
+    const moved =
+      installation !== undefined &&
+      (store.getMeta(sql, installationKey(placeId)) ?? FIRST_INSTALLATION) !== installation;
+    if (moved) store.putMeta(sql, installationKey(placeId), installation);
+    if (before === null && !moved) return;
     const now = Date.now();
     const lost = sql
       .exec<{ id: string; kind: string }>(
@@ -1322,11 +1345,16 @@ export class ConnectBridge {
         placeId,
       )
       .toArray()
-      .filter(({ kind }) => (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
+      .filter(({ kind }) => moved || (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
       .flatMap(({ id }) => endJob(sql, id, "lost", now) ?? []);
     for (const job of lost)
       if (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP) this.jobDone(job);
     if (lost.length > 0) this.publish(lost.map(jobEvent));
+    if (moved && markMissing(sql, placeId, now)) this.mapChanged();
+  }
+
+  private mapChanged() {
+    this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 
   /** Duplicate completions acknowledge the durable winner without replaying its effects. */
@@ -1437,6 +1465,14 @@ export class ConnectBridge {
       accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
       dropped,
     });
+    if (
+      foundApps(
+        sql,
+        accepted.map(({ cardId }) => cardId),
+        attachment.placeId,
+      )
+    )
+      this.mapChanged();
     if (!changed) return;
     this.exposuresChanged();
   }
@@ -2329,6 +2365,7 @@ export class ConnectBridge {
                   )
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
+                    machineClient: context.caller.machineClient,
                     ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
@@ -2359,6 +2396,8 @@ export class ConnectBridge {
     rawInput: unknown,
     call: {
       readonly memberId: MemberId;
+      /** `Caller.machineClient` of the request, undefined when no machine signed it in. */
+      readonly machineClient: string | undefined;
       readonly preview: boolean;
       readonly passkey: boolean;
       readonly requirements: readonly Requirement[];
@@ -2417,6 +2456,7 @@ export class ConnectBridge {
           placeId,
           op: name,
           keyThumbprint: key,
+          machineClient: call.machineClient,
           ...(call.approvalId ? { approvalId: call.approvalId } : {}),
           context: {
             caller: call.memberId,

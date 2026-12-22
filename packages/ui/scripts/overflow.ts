@@ -91,6 +91,7 @@ const ASKS = [
   "ask-delete-secret",
   "ask-move-many",
   "ask-go-back",
+  "ask-connect-again",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];
@@ -617,6 +618,27 @@ const CHECKS: readonly Check[] = [
       await join.getByLabel("Join command", { exact: true }).waitFor();
       if (step === "online")
         await join.getByLabel("SSH install command", { exact: true }).waitFor({ timeout: 30_000 });
+    }),
+  ),
+  ...(["form", "lost", "command", "online", "card", "health"] as const).map((step) =>
+    map(`connect-again-${step}`, async (page) => {
+      const panel = await openCard(page, "studio");
+      await panel.getByRole("button", { name: "Connect again…" }).click();
+      const join = page.getByRole("dialog", { name: "Connect studio again" });
+      if (step === "lost") await join.getByRole("switch").check();
+      if (step === "form" || step === "lost") return;
+      await join.getByRole("button", { name: "Make join command" }).click();
+      await join.getByLabel("Join command", { exact: true }).waitFor();
+      if (step === "command") return;
+      await join.getByText("Not on this computer yet").waitFor({ timeout: 30_000 });
+      if (step === "online") return;
+      await join.getByRole("button", { name: "Open machine" }).click();
+      if (step === "card") return void (await openCard(page, "riffle"));
+      await page.getByRole("button", { name: /^Health/ }).click();
+      await page
+        .getByText(/This machine was set up again/)
+        .first()
+        .waitFor();
     }),
   ),
   map("room-matrix", async (page) => {

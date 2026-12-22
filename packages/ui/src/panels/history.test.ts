@@ -189,6 +189,8 @@ describe("CHANGE_WORDS", () => {
       "actions.configure": "actions.configure riffle",
       "device.revoke": "device.revoke My phone phone",
       "machine.join": "machine.join My computer studio",
+      "machine.connect_again": "machine.connect_again My computer studio",
+      "machine.cut_off": "machine.cut_off My computer studio",
       "member.attest": "member.attest Project Atlas · T3 on Studio",
       "place.set_ingress": "place.set_ingress studio lan",
       "place.set_mesh": "place.set_mesh studio off",

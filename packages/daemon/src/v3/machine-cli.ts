@@ -17,8 +17,6 @@ import { connect } from "node:net";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
-import type { Platform } from "../service.ts";
-import { defaultPluginSocket } from "./cli-shared.ts";
 import type { Command, DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import type { LocalStatus } from "./protocol.ts";
@@ -271,10 +269,7 @@ async function keyFingerprint(keyFile: string): Promise<string | null> {
   if (!existsSync(keyFile)) return null;
   const { fingerprintOf, parsePrivateKey } = await import("@kitshn/core/machine");
   const key = parsePrivateKey(JSON.parse(readFileSync(keyFile, "utf8")));
-  if (key === null)
-    throw new CliError(
-      `${keyFile} holds no Ed25519 key. Use Reset key on the map, then kitshn rekey <code>.`,
-    );
+  if (key === null) throw new CliError(`${keyFile} holds no Ed25519 key. Use Connect again on its card.`);
   return fingerprintOf(key.x);
 }
 
@@ -327,7 +322,7 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
     );
     return daemon === null ? 1 : 0;
   }
-  const key = fingerprint ?? "none (kitshn rekey <code>)";
+  const key = fingerprint ?? "none (use Connect again on its card)";
   io.out(
     [
       `version  ${io.version}${daemon === null || daemon.version === io.version ? "" : ` (the daemon runs ${daemon.version})`}`,
@@ -447,38 +442,6 @@ export function daemonSocketOf(
   if (files.pluginSocketNamed || exists(files.pluginSocket) || !exists(GROUP_PLUGIN_SOCKET))
     return files.pluginSocket;
   return GROUP_PLUGIN_SOCKET;
-}
-
-/**
- * The plugin socket where a daemon v3 of `machineId` answers, or null. `kitshn rekey` (setup-cli.ts) asks it,
- * because a daemon v3 promotes `machine.key.rekey` itself and a rename would race it. It tries every socket that a
- * daemon v3 of this machine can have: `KITSHN_PLUGINS_SOCKET`, the default socket or pipe, and the group socket of the
- * split-user setup. A daemon that answers with no status still counts as running.
- */
-export async function runningV3Daemon(
-  os: Platform,
-  env: Record<string, string | undefined>,
-  data: string,
-  machineId: string,
-  timeoutMs = STATUS_TIMEOUT_MS,
-): Promise<string | null> {
-  const named = env["KITSHN_PLUGINS_SOCKET"];
-  const sockets = new Set([
-    ...(named ? [named] : []),
-    defaultPluginSocket(os, data),
-    ...(os === "win32" ? [] : [GROUP_PLUGIN_SOCKET]),
-  ]);
-  const found = await Promise.all(
-    [...sockets].map(async (socket) => {
-      try {
-        const status = await askStatus(socket, timeoutMs);
-        return status !== null && status.machineId === machineId ? socket : null;
-      } catch {
-        return socket;
-      }
-    }),
-  );
-  return found.find((socket) => socket !== null) ?? null;
 }
 
 /**

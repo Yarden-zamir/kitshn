@@ -55,6 +55,7 @@ import { fetchWithAuthRedirect } from "../lib/op.ts";
 import type { HealthDiagnostics, WaitingRun } from "../panels/source.ts";
 import type { IconName } from "../primitives/Icons.tsx";
 import { configDriftOf } from "../rooms/deployments.ts";
+import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
 import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
@@ -89,6 +90,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_unguarded: "Unguarded Compose machine",
   app_health: "App unhealthy",
   app_drift: "App runs with old values",
+  app_missing: "App not on its new computer",
   key_expired: "Key expired or failing",
   key_expiring: "Key expiring",
   wire_expiring: "Wire ending soon",
@@ -169,7 +171,7 @@ const issue = (draft: Draft): Issue => ({
 
 export interface HealthInput extends Pick<
   RoomsSnapshot,
-  "pauseMode" | "cardHealth" | "cardAlerts" | "cardIssues" | "connections" | "liveMachines"
+  "pauseMode" | "cardHealth" | "cardAlerts" | "cardIssues" | "connections" | "liveMachines" | "placements"
 > {
   readonly graph: Graph;
   readonly now: number;
@@ -340,7 +342,23 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
       }),
     ];
   });
-  return [...sick, ...drifted];
+  const missing = [...input.graph.cards.values()].flatMap((card): Issue[] => {
+    if (placementWarning(card, input.placements) !== NOT_HERE) return [];
+    if (card.placeId !== null && offline.has(card.placeId)) return [];
+    return [
+      issue({
+        id: `missing:${card.id}`,
+        kind: "app_missing",
+        when: "now",
+        icon: "stack",
+        name: cardFace(card).title,
+        text: howToReturn(card),
+        cardId: card.id,
+        fix: { kind: workloadDriver(card) === "compose" ? "redeploy" : "card", cardId: card.id },
+      }),
+    ];
+  });
+  return [...missing, ...sick, ...drifted];
 }
 
 /** `can view it`: what a level lets somebody do. */
@@ -966,12 +984,17 @@ function usageIssues(input: HealthInput): Issue[] {
 /** Every issue, "Fix now" first. */
 export function healthIssues(input: HealthInput): Issue[] {
   const offline = offlineMachines(input);
+  const apps = appIssues(input, offline);
+  const missing = new Set(apps.flatMap((each) => (each.kind === "app_missing" ? [each.cardId] : [])));
+  // What the old computer said of a missing app is no longer true, and the one line says what to do.
+  const current = (each: Issue) =>
+    each.kind === "app_missing" || each.kind === "pr_waiting" || !missing.has(each.cardId);
   const all = [
     ...machineIssues(input, offline),
-    ...appIssues(input, offline),
+    ...apps.filter(current),
     ...cloudflareIssues(input),
-    ...reportedIssues(input),
-    ...actionIssues(input),
+    ...reportedIssues(input).filter(current),
+    ...actionIssues(input).filter(current),
     ...permissionIssues(input),
     ...usageIssues(input),
     ...proxyIssues(input),

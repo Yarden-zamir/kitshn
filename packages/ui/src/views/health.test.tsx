@@ -121,6 +121,54 @@ describe("what counts as Fix now", () => {
     expect(at([])).toEqual([]);
   });
 
+  it("names each app that is not on the new computer of its machine, and the button that brings it back", () => {
+    const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    const placements = {
+      riffle: missing,
+      vite: missing,
+      jellyfin: { ...missing, missing: false },
+    };
+    const rows = only("app_missing", healthIssues(input({ placements })));
+    expect(rows).toMatchObject([
+      {
+        name: "riffle",
+        when: "now",
+        text: "Deploy the app again. This machine was set up again.",
+        fix: { kind: "redeploy", cardId: "riffle" },
+      },
+      {
+        text: "Start the app and connect its port again. This machine was set up again.",
+        fix: { kind: "card" },
+      },
+    ]);
+  });
+
+  it("gives a missing app one line, without what the old computer said of it", () => {
+    const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    const old = {
+      cardHealth: {
+        photos: { state: "oom-killed", since: NOW, service: "web", restarts: 0, exitCode: 137 },
+      },
+      cardIssues: { photos: [{ kind: "disk.full", severity: "critical", since: NOW, count: 1 }] },
+    } as unknown as Partial<HealthInput>;
+    const base = demoGraph(NOW);
+    const graph = buildGraph({
+      ...base,
+      cards: base.cards.map((card) => {
+        const { workload } = card.capabilities;
+        if (card.id !== "photos" || workload === undefined) return card;
+        const config = { ...workload.config, configDrift: { since: NOW, stores: ["secrets"] } };
+        return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
+      }),
+    });
+    const kinds = (placements: HealthInput["placements"]) =>
+      healthIssues(input({ ...old, graph, placements }))
+        .filter((each) => each.cardId === "photos")
+        .map((each) => each.kind);
+    expect(kinds({}).toSorted()).toEqual(["app_drift", "app_health", "disk.full"]);
+    expect(kinds({ photos: missing })).toEqual(["app_missing"]);
+  });
+
   it("replays the storage notice of 21 December: a cost that can wait, also above the free 10 GB", () => {
     const stored = (bytes: number) => {
       const usage = demoUsage(NOW);
@@ -447,11 +495,13 @@ describe("HealthView", () => {
     const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin };
     const graph = buildGraph(snapshot.graph);
     const nav = { onOpenCard: vi.fn() };
+    const onConnectAgain = vi.fn();
     const calls = {
       onOpenActivity: vi.fn(),
       onOpenSettings: vi.fn(),
       onResume: vi.fn(),
       onOpenRoom: vi.fn(),
+      onConnectAgain: vi.fn((placeId: string) => () => onConnectAgain(placeId)),
     };
     const Page = () => {
       const now = Date.now();
@@ -482,7 +532,7 @@ describe("HealthView", () => {
     await waitFor(() => expect(screen.queryByText("Checking…")).toBeNull());
     const more = screen.queryByRole("button", { name: /^Show \d+ more$/ });
     if (more) await userEvent.click(more);
-    return { ...view, source, nav, calls };
+    return { ...view, source, nav, calls, onConnectAgain };
   }
   const row = (text: RegExp) => screen.getByText(text).closest("li")!;
 
@@ -573,22 +623,14 @@ describe("HealthView", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("reviews what a new key displaces before it resets one", async () => {
-    const { source } = await open();
-    const reset = vi.spyOn(source.panels, "resetKey");
-    // A new key keeps a sleeping machine offline, so its button waits in the details.
+  it("offers Connect again for an offline machine, in its details", async () => {
+    const { onConnectAgain } = await open();
     const offline = within(row(/Offline, so photos/));
-    expect(offline.queryByRole("button", { name: "Reset key…" })).toBeNull();
+    expect(offline.queryByRole("button", { name: "Connect again…" })).toBeNull();
     expect(offline.getByRole("button", { name: "Open card" })).toBeTruthy();
     await userEvent.click(offline.getByRole("button", { name: /^pi/ }));
-    expect(offline.getByText("Is it on, and still offline?")).toBeTruthy();
-    await userEvent.click(offline.getByRole("button", { name: "Reset key…" }));
-    const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText("The key that pi holds now stops working.")).toBeTruthy();
-    expect(dialog.getByText("photos")).toBeTruthy();
-    expect(reset).not.toHaveBeenCalled();
-    await userEvent.click(dialog.getByRole("button", { name: "Reset key" }));
-    expect(await screen.findByLabelText("Rekey command of pi")).toBeTruthy();
+    await userEvent.click(offline.getByRole("button", { name: "Connect again…" }));
+    expect(onConnectAgain).toHaveBeenCalledWith("pi");
     await act(async () => {});
   });
 });
