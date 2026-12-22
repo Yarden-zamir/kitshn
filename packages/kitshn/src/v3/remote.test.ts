@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { credentials, type OpClient } from "./client.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
@@ -1352,6 +1352,20 @@ describe("kitshn jobs and asks", () => {
     expect(await waitFor([lost], "--timeout", "0")).toBe(EXIT.asked);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("It stays open");
+  });
+
+  it("ends with 3 after a day when no read ever works, because no Ask stays open longer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    let hours = 0;
+    const sleep = async () => {
+      hours++;
+      vi.setSystemTime(Date.now() + 3_600_000);
+    };
+    expect(await cli(["asks", "wait", "a1"], () => lost, null, { sleep })).toBe(EXIT.asked);
+    expect(hours).toBe(24);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/It stays open.*Run the same command again/);
   });
 
   it("ends with 3 when the caller has no identity", async () => {

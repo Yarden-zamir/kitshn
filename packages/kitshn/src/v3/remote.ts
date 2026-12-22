@@ -1479,6 +1479,8 @@ export async function waitAsk(remote: Remote, value: string, timeoutMs: number |
 /** kitshn has no such Ask for this caller. */
 class NoSuchAsk extends CliError {}
 
+/** An Ask stays open for at most a day, so a wait without `--timeout` that never hears of it ends then too. */
+const ASK_LIFE_MS = 24 * 60 * 60_000;
 /** One read of an Ask gives up after this long, so a dead connection never holds the wait. */
 const ASK_READ_MS = 30_000;
 /** The last read before `--timeout` still gets this long. */
@@ -1533,9 +1535,9 @@ async function readAsk(
 }
 
 /**
- * Reads `ask.read` until kitshn answers the Ask, or until `timeoutMs` (null: no end, because kitshn says when it
- * expires). A read that fails is no answer, so the wait goes on; it ends early only for a refusal, which another read
- * cannot get past. `pending`: no answer yet, with the `problem` when the last read failed. `aborted`: `signal` ended it.
+ * Reads `ask.read` until kitshn answers the Ask, or until `timeoutMs` (null: as long as an Ask can stay open). A read
+ * that fails is no answer, so the wait goes on; it ends early only for a refusal, which another read cannot get past.
+ * `pending`: no answer yet, with the `problem` when the last read failed. `aborted`: `signal` ended it.
  */
 export async function pollAsk(
   remote: Remote,
@@ -1543,18 +1545,17 @@ export async function pollAsk(
   timeoutMs: number | null,
   signal?: AbortSignal,
 ): Promise<{ readonly state: string; readonly data: unknown; readonly problem?: string }> {
-  const until = timeoutMs === null ? null : Date.now() + timeoutMs;
+  const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
   const sleep = remote.io.sleep ?? wait;
   let interval = POLL_MS;
   let last: Record<string, unknown> = { askId, state: "pending" };
   let failing = false;
   for (;;) {
     if (signal?.aborted) return { state: "aborted", data: null };
-    const left = until === null ? ASK_READ_MS : Math.max(LAST_READ_MS, until - Date.now());
-    const limit = AbortSignal.timeout(Math.min(ASK_READ_MS, left));
+    const limit = AbortSignal.timeout(Math.min(ASK_READ_MS, Math.max(LAST_READ_MS, until - Date.now())));
     const read = await readAsk(remote, askId, signal ? AbortSignal.any([signal, limit]) : limit);
     if (signal?.aborted) return { state: "aborted", data: null };
-    const over = until !== null && Date.now() >= until;
+    const over = Date.now() >= until;
     if ("data" in read) {
       last = read.data;
       failing = false;
@@ -1565,7 +1566,7 @@ export async function pollAsk(
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }
-    const delay = until === null ? interval : Math.min(interval, Math.max(0, until - Date.now()));
+    const delay = Math.min(interval, Math.max(0, until - Date.now()));
     interval = Math.min(interval * 2, 10_000);
     if (signal === undefined) {
       await sleep(delay);
