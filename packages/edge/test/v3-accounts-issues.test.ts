@@ -2,7 +2,6 @@
 // grants of the machine lease, the `card-issue` rows in `plugin_kv`, the issue mutes of `notify_mutes` and the
 // lock-screen-safe push of a new issue (K-1907).
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import {
   EVERYONE_MEMBER_ID,
   buildGraph,
@@ -46,11 +45,9 @@ import {
 import { accountsConfigOf, accountsPlugin, type AccountsPluginConfig } from "../src/v3/plugins/accounts.ts";
 import { PluginError, type Plugin, type PluginCaller } from "../src/v3/plugins/contract.ts";
 import { RegistryError, createRegistry } from "../src/v3/plugins/registry.ts";
-import worker, { type V3Env } from "../src/v3/worker.ts";
-import { devEnv, stubAccessCerts } from "./access.ts";
+import { stubAccessCerts } from "./access.ts";
+import { dev, kernel, v3Env } from "./worker.ts";
 
-const v3Env = env as unknown as V3Env;
-const DEV_ENV = devEnv(v3Env);
 const NOW = 1_800_000_000_000;
 const KEY = "k".repeat(43);
 
@@ -361,10 +358,6 @@ describe("accounts.use grants of the machine lease", () => {
 });
 
 // ── card-issue rows ─────────────────────────────────────────────────────────
-
-const kernel = () => v3Env.KITSHN.getByName("kitshn");
-const dev = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
 
 /** Runs `body` in the Durable Object with an SQL handle that counts its writes. */
 const inDb = async <R>(body: (sql: SqlStorage, writes: () => number) => R) => {
