@@ -145,6 +145,7 @@ import worker, {
   TEST_IDENTITY_HEADER,
   TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
+  ownPages,
   testRelease,
   type FakeAccount,
   type FakeSites,
@@ -246,7 +247,7 @@ async function seed() {
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
     putWire(sql, wire("w-ci", { who: "ci" }));
     putWire(sql, wire("w-lab", { targetId: "lab", who: "bob", needsPasskey: true }));
-    return publishSeed(state.storage);
+    return publishSeed(state);
   });
   return name;
 }
@@ -4715,7 +4716,7 @@ describe("plugin ops", () => {
     expect(data.key).toEqual(served.keys[0]);
     const publicKey = async () => {
       const answer = await publishedPage(
-        (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+        ownPages((env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, stub(current).id),
         "app.example.com",
         Date.now,
       );
@@ -9623,7 +9624,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       writeDevices(sql, "ana", [device("ana-phone"), device("ana-gone")]);
       for (const who of ["bob", "stranger", "agent"]) writeDevices(sql, who, [device(`${who}-phone`)]);
     });
-    await runInDurableObject(stub(object), (_, state) => publishSeed(state.storage));
+    await runInDurableObject(stub(object), (_, state) => publishSeed(state));
     return object;
   }
   const mute = async (object: string, who: Who, kind: string, until: number | "forever" | null) => {

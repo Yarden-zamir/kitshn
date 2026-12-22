@@ -86,7 +86,7 @@ async function seed() {
     putWire(sql, wire("w-bob", { who: "bob", level: "view" }));
     putMeta(sql, VAPID_META_KEY, jwk);
     writeDevices(sql, "ana", [device("ana-phone")]);
-    return publishSeed(state.storage);
+    return publishSeed(state);
   });
   return name;
 }

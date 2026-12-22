@@ -819,7 +819,7 @@ function alarmTest(
       sql,
       card("app", { roomId: "team", placeId: "m0", capabilities: { workload: { driver: "compose" } } }),
     );
-    await publishSeed(state.storage);
+    await publishSeed(state);
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     let armed: number | null = null;
@@ -1034,8 +1034,10 @@ async function measure(state: DurableObjectState, n: number) {
   const db = original.sql;
   original.transactionSync(() => seed(db, n));
   // As on an established installation, the twelve published hosts already have their daily answers.
-  await publishSeed(original);
-  expect(db.exec("SELECT count(*) AS n FROM public_pages WHERE state='live'").one().n).toBe(12);
+  await publishSeed({ id: state.id, storage: original });
+  expect(db.exec("SELECT state, count(*) AS n FROM public_pages GROUP BY state").toArray()).toEqual([
+    { state: "live", n: 12 },
+  ]);
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
   let now = Date.now();
@@ -1046,6 +1048,11 @@ async function measure(state: DurableObjectState, n: number) {
   const scheduled = vi.fn(async (at: number) => {
     armed = at;
   });
+  // A wake adds background work after its first await, so one look at the list would miss the page writer.
+  const started: Promise<unknown>[] = [];
+  const settle = async () => {
+    while (started.length) await Promise.all(started.splice(0));
+  };
   function start() {
     // A forwarding handle models a new SqlStorage after hibernation, including its WeakMap identity.
     const measured = trackSql(
@@ -1059,7 +1066,6 @@ async function measure(state: DurableObjectState, n: number) {
       getAlarm: alarms,
       setAlarm: scheduled,
     };
-    const started: Promise<unknown>[] = [];
     const overrides = {
       storage,
       setWebSocketAutoResponse: () => {},
@@ -1094,7 +1100,7 @@ async function measure(state: DurableObjectState, n: number) {
       now += POLICY_REFRESH_MS;
       return message({ type: "policy-refresh", revision: revision(), ...data });
     };
-    return { app, mark, started, ack, refresh, message, cost: measured.cost };
+    return { app, mark, ack, refresh, message, cost: measured.cost };
   }
   try {
     // Charge first use once for every built-in and source. The weighted calls below are repeats.
@@ -1107,7 +1113,7 @@ async function measure(state: DurableObjectState, n: number) {
       builtinOperations.size * OPERATION_SOURCES.length + 1,
     );
     const warm = start();
-    await Promise.all(warm.started);
+    await settle();
     warm.mark("wake");
     expect(scheduled).toHaveBeenCalledOnce();
     expect(armed).not.toBeNull();
@@ -1119,7 +1125,7 @@ async function measure(state: DurableObjectState, n: number) {
     warm.mark("warmLease");
     scheduled.mockClear();
     const cold = start();
-    await Promise.all(cold.started);
+    await settle();
     expect(scheduled).not.toHaveBeenCalled();
     cold.mark("coldWake");
     expect(await cold.refresh()).toBe("policy-lease");
@@ -1293,7 +1299,7 @@ async function measure(state: DurableObjectState, n: number) {
     expect(push).not.toHaveBeenCalled();
     expect(alarms).not.toHaveBeenCalled();
     expect(await op(true)).toMatchObject({ ok: true });
-    await Promise.all(cold.started);
+    await settle();
     expect(push).toHaveBeenCalledTimes(1);
     cold.mark("write");
     expect(await op(false, "unchanged1")).toMatchObject({ ok: true, data: { changeId: "0" } });
@@ -1327,9 +1333,9 @@ async function measure(state: DurableObjectState, n: number) {
     expect(await cold.refresh()).toBe("grants");
     // Direct fixture edits above include sign-out. Publish its cutoff before simulating
     // a wake with only the machine and Wire deadlines outstanding.
-    await publishSeed(original);
+    await publishSeed({ id: state.id, storage: original });
     const restarted = start();
-    await Promise.all(restarted.started);
+    await settle();
     await restarted.ack();
     expect(await restarted.refresh()).toBe("grants");
     await restarted.ack();
@@ -1365,10 +1371,12 @@ async function measure(state: DurableObjectState, n: number) {
     expect(await restarted.refresh()).toBe("grants");
 
     armed = endsAt + DAY;
-    await Promise.all(start().started);
+    start();
+    await settle();
     expect(armed).toBe(endsAt);
     armed = null;
-    await Promise.all(start().started);
+    start();
+    await settle();
     expect(armed).toBe(endsAt);
     // An idle tick consumes an alarm at its promised time, with no revocation due.
     // Removing the timed Wire leaves that alarm intact, as in production.
@@ -1386,7 +1394,7 @@ async function measure(state: DurableObjectState, n: number) {
       ["coldLinkAudit", { type: "link-audit", cardId: "c0", name: "web", status: 200 }],
     ] as const) {
       const probe = start();
-      await Promise.all(probe.started);
+      await settle();
       probe.mark("probeWake");
       await probe.message(data);
       probe.mark(key);
@@ -1394,7 +1402,7 @@ async function measure(state: DurableObjectState, n: number) {
     // budget/graph-snapshot and budget/schema-probe: a wake reads the map from one stored value and checks tables
     // without scanning sqlite_master.
     const graphWake = start();
-    await Promise.all(graphWake.started);
+    await settle();
     graphWake.mark("probeWake");
     expect(
       (await graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null))
@@ -1407,11 +1415,11 @@ async function measure(state: DurableObjectState, n: number) {
     now = endsAt;
     armed = null;
     await graphWake.app.alarm();
-    await Promise.all(graphWake.started);
+    await settle();
     graphWake.mark("alarmFirst");
     now += 60_000;
     await graphWake.app.alarm();
-    await Promise.all(graphWake.started);
+    await settle();
     graphWake.mark("alarm");
     const release = (await request("op/release.deploy", {
       cardId: "site1",
@@ -1478,10 +1486,12 @@ async function measure(state: DurableObjectState, n: number) {
     expect((await check()).status).not.toBe(200);
     // An expired Wire may already be waiting for a retry. Only repair an alarm beyond it.
     armed = now + 30_000;
-    await Promise.all(start().started);
+    start();
+    await settle();
     expect(armed).toBe(now + 30_000);
     armed = now + DAY;
-    await Promise.all(start().started);
+    start();
+    await settle();
     expect(armed).toBeLessThanOrEqual(now);
     return costs;
   } finally {
@@ -1497,6 +1507,28 @@ async function measure(state: DurableObjectState, n: number) {
       Reflect.deleteProperty(state, key);
   }
 }
+
+it("publishes the seeds of two objects at the same time", async () => {
+  const objects = ["one", "two"].map((name) => namespace.getByName(crypto.randomUUID() + name));
+  const pending = await Promise.all(
+    objects.map((object, i) =>
+      runInDurableObject(object, async (_, state) => {
+        const sql = state.storage.sql;
+        store.putMember(sql, {
+          id: "owner",
+          kind: "leaf",
+          verifier: "person",
+          externalId: `owner${i}@example.com`,
+          body: {},
+        });
+        store.putWire(sql, wire("owner"));
+        await publishSeed(state);
+        return sql.exec("SELECT host, state FROM public_pages").toArray();
+      }),
+    ),
+  );
+  expect(pending).toEqual([[], []]);
+});
 
 it("rolls back failed retention and backs off across unrelated alarms", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), async (app, state) => {
