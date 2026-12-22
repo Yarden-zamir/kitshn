@@ -2,10 +2,11 @@ import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
+import { CloudflareError } from "../plugins/cloudflare.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
-import { CALLS_PER_RUN } from "../reconcile/engine.ts";
+import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
 import { operations, operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
 import {
   currentProjection,
@@ -477,6 +478,9 @@ const hookClientKey = (cardId: string) => `site-hook-client:${cardId}`;
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
+/** How often Cloudflare failed to make a service token, and when to try again. In `meta`, so it survives a restart. */
+const TokenWait = Schema.Struct({ attempts: Schema.Number, retryAt: Schema.Number });
+const decodeTokenWait = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWait));
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -688,6 +692,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private backupsOnce: Backups | null | undefined;
   private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
   private secretsKeyOnce: Promise<CryptoKey> | undefined;
+  /** When the reconciler comes back for the service tokens that its last run could not make; null when none waits. */
+  private tokenRetryAt: number | null = null;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
@@ -1453,8 +1459,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * A service token of kitshn, made once through the API token. It lives sealed in `secrets`, never in the state
-   * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until a
-   * later run.
+   * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until the
+   * reconciler comes back for it (`tokenRetryAt`) with the growing wait of its other objects.
    */
   private async ensureToken(secret: string, name: string): Promise<RelayToken | null> {
     const key = this.secretsKey();
@@ -1462,14 +1468,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (key === null) return null;
     const stored = await this.storedToken(secret);
     if (stored !== null || account === null) return stored;
-    try {
-      const value: RelayToken = await relayServiceToken(account, name);
-      await writeSecret(this.ctx.storage.sql, await key, secret, JSON.stringify(value));
-      return value;
-    } catch (tokenError) {
-      console.error(`v3 made no service token "${name}"; what needs it stays off`, tokenError);
-      return null;
-    }
+    const { sql } = this.ctx.storage;
+    const waitKey = `token_retry:${secret}`;
+    const waited = Option.getOrNull(decodeTokenWait(store.getMeta(sql, waitKey)));
+    const now = Date.now();
+    let retryAt = waited?.retryAt ?? now;
+    if (retryAt <= now)
+      try {
+        const value: RelayToken = await relayServiceToken(account, name);
+        await writeSecret(sql, await key, secret, JSON.stringify(value));
+        if (waited !== null) store.deleteMeta(sql, waitKey);
+        return value;
+      } catch (tokenError) {
+        console.error(`v3 made no service token "${name}"; what needs it stays off`, tokenError);
+        const attempts = (waited?.attempts ?? 0) + 1;
+        retryAt = now + backoffMs(tokenError instanceof CloudflareError ? tokenError.status : 0, attempts);
+        store.putMeta(sql, waitKey, JSON.stringify({ attempts, retryAt } satisfies typeof TokenWait.Type));
+      }
+    this.tokenRetryAt = Math.min(this.tokenRetryAt ?? retryAt, retryAt);
+    return null;
   }
 
   /**
@@ -5487,6 +5504,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? store.getMeta(this.ctx.storage.sql, SHARING_SYNC_KEY)
         : null;
       this.reconcileAgain = false;
+      this.tokenRetryAt = null;
       let due: number | null;
       try {
         // The K-409 run reconciles the whole map too, so one run serves both.
@@ -5555,7 +5573,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 due deliveries not started", drainError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
-      await this.scheduleAlarm(due);
+      // A missing token is no part of `due`, which says whether Cloudflare holds the current access.
+      await this.scheduleAlarm(
+        this.tokenRetryAt === null ? due : Math.min(due ?? this.tokenRetryAt, this.tokenRetryAt),
+      );
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
     }
