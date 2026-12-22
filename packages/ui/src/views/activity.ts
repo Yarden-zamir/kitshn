@@ -24,11 +24,11 @@ export const ACTIVITY_LANES = ["recovery", "all", "deploys", "access", "map"] as
 export type ActivityLane = (typeof ACTIVITY_LANES)[number];
 
 export const LANE_LABEL: Readonly<Record<ActivityLane, string>> = {
-  recovery: "Needs attention",
-  all: "Everything",
+  recovery: "Problems",
+  all: "All",
   deploys: "Deploys",
   access: "Access",
-  map: "Map & cards",
+  map: "Map",
 };
 
 const LANE_CATEGORY: Readonly<Record<ActivityLane, HistoryCategory>> = {

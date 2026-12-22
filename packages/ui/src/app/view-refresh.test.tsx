@@ -53,8 +53,8 @@ async function openView(hash: string) {
   };
 }
 
-/** The number on the Needs attention lane. */
-const failed = (count: number) => screen.queryByRole("button", { name: `Needs attention ${count}` });
+/** The number on the Problems lane. */
+const failed = (count: number) => screen.queryByRole("button", { name: `Problems ${count}` });
 
 const advance = (ms: number) =>
   act(async () => {
@@ -138,7 +138,7 @@ it("clears Activity immediately when a partial map loses a card", async () => {
   await act(async () =>
     next.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
   );
-  expect(screen.getByRole("button", { name: "Needs attention" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Problems" })).toBeTruthy();
 });
 
 it("drops old Activity results when change.read is withdrawn without hiding any cards", async () => {
@@ -163,7 +163,7 @@ it("drops old Activity results when change.read is withdrawn without hiding any 
   await act(async () =>
     fresh.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
   );
-  expect(screen.getByRole("button", { name: "Needs attention" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Problems" })).toBeTruthy();
 });
 
 it.each(["activity", "health", "activity/riffle"])(

@@ -57,7 +57,7 @@ If the CLI prints a confirmation value, review the effects and append the printe
 
 ## Continue an interrupted Site drop
 
-Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
+Open **Activity → Problems** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
 
 - **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
 - **Continue** checks the upload and activates the Site if all files are present. If files are missing, choose the original HTML file, Markdown document or folder, including either `dist/` or its parent for a built Site. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.

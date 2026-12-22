@@ -290,9 +290,10 @@ describe("liveApps", () => {
   it("keeps the reported release after a failed deploy, and never invents one", () => {
     const failed = job({ kind: "deploy", state: "failed", jobId: "job-9" as JobId });
     const rows = liveApps(steady(), [failed], {});
-    expect(rows[0]?.card.id).toBe("riffle");
-    expect(rows[0]).toMatchObject({ off: { label: "Last deploy failed", tone: "coral" } });
-    expect(rows[0]!.deploy?.activeRelease).toBeTruthy();
+    const riffle = riffleOf(rows);
+    // People still reach the version before, so it can wait.
+    expect(riffle.off).toMatchObject({ label: "Last deploy failed", tone: "warning" });
+    expect(riffle.deploy?.activeRelease).toBeTruthy();
     const lost = liveApps(steady(), [job({ kind: "deploy", state: "lost" })], {});
     expect(riffleOf(lost).off).toMatchObject({ label: "Last deploy unknown", tone: "warning" });
     const notes = liveApps(steady(), [job({ kind: "deploy", state: "failed", cardId: C("notes") })], {});
@@ -305,7 +306,12 @@ describe("liveApps", () => {
     const sick = { state: "oom-killed", service: "web", at: NOW } as unknown as CardHealth;
     expect(riffleOf(liveApps(steady(), [], { riffle: sick }))).toMatchObject({
       down: true,
-      off: { label: "Out of memory" },
+      off: { label: "Out of memory", tone: "coral" },
+    });
+    const slow = { ...sick, state: "unhealthy" } as CardHealth;
+    expect(riffleOf(liveApps(steady(), [], { riffle: slow }))).toMatchObject({
+      down: false,
+      off: { label: "Fails its check", tone: "warning" },
     });
     expect(riffleOf(liveApps(steady(), [ask()], {}))).toMatchObject({ off: { label: "Waits for approval" } });
   });

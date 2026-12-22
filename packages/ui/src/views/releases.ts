@@ -101,7 +101,13 @@ function offOf(
   waiting: HistoryAskItem | null,
 ): Off | null {
   if (site !== null && site.state !== "confirmed") return SITE_OFF[site.state];
-  if (health !== undefined) return { tone: "coral", label: SICK[health.state], text: APP_TEXT[health.state] };
+  // Coral is for an app that nobody reaches, as under "Fix now" in Health.
+  if (health !== undefined)
+    return {
+      tone: APP_DOWN.includes(health.state) ? "coral" : "warning",
+      label: SICK[health.state],
+      text: APP_TEXT[health.state],
+    };
   if (site === null && job !== undefined && ACTIVE_STATES.has(job.state))
     return { tone: "info", label: "Deploying", text: "Until it ends, people reach the version before." };
   if (waiting !== null)
@@ -114,7 +120,7 @@ function offOf(
           text: "The machine lost the deploy. Check which version people reach before you try again.",
         }
       : {
-          tone: "coral",
+          tone: "warning",
           label: "Last deploy failed",
           text: "Check the app and its logs, and fix the cause before you try again.",
         };

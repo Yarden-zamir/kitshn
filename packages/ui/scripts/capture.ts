@@ -50,7 +50,7 @@ interface View {
  * peer links, popover shut, with the machine pi under the pointer (its Room arrow to Home lab). `lens-access`: the
  * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
- * `activity`: the Activity view. `activity-recovery`: its Needs attention lane with the failed backfill of riffle open.
+ * `activity`: the Activity view. `activity-recovery`: its Problems with the failed backfill of riffle open.
  * `deploys`: its Deploys lane with "Live now". `site-release`: the same with trek-site open, and the command that
  * finishes its release. `health`: the Health view of the demo map. `usage`: its Free plan usage area with the top cards and
  * operations open.
@@ -635,7 +635,7 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
   await list.getByRole("listitem").first().waitFor();
   if (shot === "activity") return;
   if (shot === "activity-recovery") {
-    await page.getByRole("button", { name: /^Needs attention/ }).click();
+    await page.getByRole("button", { name: /^Problems/ }).click();
     await page.locator('.view-page[aria-busy="false"]').waitFor();
     await list.getByRole("button", { name: /manage\.py backfill/ }).click();
     await page.getByLabel("Entry detail").waitFor();
