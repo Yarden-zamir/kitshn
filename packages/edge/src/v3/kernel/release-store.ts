@@ -43,6 +43,8 @@ export type ReleaseRow = {
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
 export const PRUNE_KIND = "site-prune";
+/** A Worker remembers the version of an address for five seconds. Its files stay well past that. */
+export const VIEW_MS = 60 * 1000;
 /** Asks for a pass over the older versions of a Site (site-prune.ts), unless an earlier one is due. */
 export const pruneAt = (sql: SqlStorage, cardId: string, at: number) =>
   sql.exec(
@@ -172,7 +174,7 @@ export function observeSiteRoutes(
         ).rowsWritten
       ) {
         confirmed = true;
-        pruneAt(sql, row.card_id, now);
+        pruneAt(sql, row.card_id, now + VIEW_MS);
       }
       continue;
     }

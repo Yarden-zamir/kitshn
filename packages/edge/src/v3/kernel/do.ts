@@ -5509,11 +5509,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 deleted sites not purged", purgeError);
       }
       try {
-        await this.pruneReleases(now);
-      } catch (pruneError) {
-        console.error("v3 older Site versions not removed", pruneError);
-      }
-      try {
         await this.sweepDrops(now);
       } catch (dropError) {
         console.error("v3 stale offline drops not deleted", dropError);
@@ -5550,6 +5545,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.drainOpDeliveries();
       } catch (drainError) {
         console.error("v3 due deliveries not started", drainError);
+      }
+      // Last: its calls of R2 hold up nothing that is due.
+      try {
+        await this.pruneReleases(now);
+      } catch (pruneError) {
+        console.error("v3 older Site versions not removed", pruneError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);

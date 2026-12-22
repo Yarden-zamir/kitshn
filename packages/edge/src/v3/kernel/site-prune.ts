@@ -3,7 +3,7 @@
 import type { AskId, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
-import { PRUNE_KIND, activeSiteRevision, revisionPrefix } from "./release-store.ts";
+import { PRUNE_KIND, VIEW_MS, activeSiteRevision, revisionPrefix } from "./release-store.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
@@ -11,7 +11,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * request of an older run, which would otherwise put its old build live again.
  */
 const ROW_MS = 31 * DAY_MS;
-/** When a pass that failed, or that met a running upload, runs again. */
+/** When a Site that is not done gets its next pass. */
 const RETRY_MS = 60 * 1000;
 /** Later than any alarm can run, so whatever asks for a pass during one names an earlier time. */
 const CLAIM_MS = 20 * 60 * 1000;
@@ -27,14 +27,17 @@ type Draft = {
 };
 type Row = Draft & {
   readonly revision: string;
+  readonly caller: string;
   readonly current: number;
   readonly state: SiteReleaseState;
+  readonly plan_type: string | null;
   readonly cancelled: number | string | null;
   readonly live_at: number | null;
+  /** The version that was live before. Its type is null for a release from before kitshn stored it. */
+  readonly previous: string | null;
+  readonly previous_type: string | null;
 };
 
-/** A plan that no code can read says nothing about its release, and must not stop the others. */
-const PLAN = "CASE WHEN json_valid(plan) THEN plan ELSE '{}' END";
 const DUE = "CAST(CAST(blob AS TEXT) AS INTEGER)";
 
 export const nextPrune = (sql: SqlStorage) =>
@@ -55,47 +58,65 @@ export function approvalEnds(sql: SqlStorage, { request_id, approval, consent }:
   return Math.max(spec.answer?.until ?? 0, first ? ask.expiresAt : 0);
 }
 
-/** The time in a revision. NaN for a revision that names none. */
+const REVISION = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})-[0-9a-f]{22}$/;
+/** The time in a revision. NaN for a name that kitshn did not make. */
 const stagedAt = (revision: string) =>
-  Date.parse(revision.replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})-.*$/, "$1-$2-$3T$4:$5:$6.$7Z"));
+  REVISION.test(revision) ? Date.parse(revision.replace(REVISION, "$1-$2-$3T$4:$5:$6.$7Z")) : NaN;
 
-/** The releases of a Site, newest first, and when each draft ends. */
-function releasesOf(sql: SqlStorage, cardId: string) {
-  // A version can only follow the one that was live when it was staged, so this is also the order of going live. The
-  // rest of a revision is random, and the row id orders two of the same millisecond.
+/** A state that the clean-up does not know. It removes nothing there. */
+class Unexpected extends Error {}
+
+/** The releases of a Site and what its clean-up may touch, or null for a Card that is gone. */
+function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string> = new Set()) {
+  // Undo can bring a deleted Card back. Its own clean-up removes everything after that.
+  const card = store.getCard(sql, cardId);
+  if (card === null) return null;
+  // Newest first. The rest of a revision is random, and the row id orders two of the same millisecond.
   const rows = sql
     .exec<Row>(
-      `SELECT revision, current, state, request_id, json_extract(p,'$.cancelled') AS cancelled,
+      `SELECT revision, caller, current, state, request_id, plan_type, json_extract(p,'$.cancelled') AS cancelled,
          json_extract(p,'$.approvalId') AS approval, json_extract(p,'$.consentId') AS consent,
-         json_extract(p,'$.liveAt') AS live_at
-       FROM (SELECT *, rowid AS staged, ${PLAN} AS p FROM site_releases WHERE card_id=?)
+         json_extract(p,'$.liveAt') AS live_at, json_extract(p,'$.previous') AS previous,
+         json_type(p,'$.previous') AS previous_type
+       FROM (SELECT *, rowid AS staged, CASE WHEN json_valid(plan) THEN plan ELSE 'null' END AS p,
+         CASE WHEN json_valid(plan) THEN json_type(plan) END AS plan_type FROM site_releases WHERE card_id=?)
        ORDER BY substr(revision,1,17) DESC, staged DESC`,
       cardId,
     )
     .toArray();
   const at = rows.findIndex((row) => row.current === 1);
   const live = rows[at];
-  const wentLive = live ? (live.live_at ?? stagedAt(live.revision)) : NaN;
-  const versions: Row[] = [];
-  const drafts: { readonly row: Row; readonly ends: number }[] = [];
-  for (const [index, row] of rows.entries()) {
-    if (row === live) continue;
-    if (row.state !== "staging" && row.state !== "activating") {
-      versions.push(row);
-      continue;
-    }
+  if (card.capabilities["workload"]?.config["driver"] !== "site")
+    throw new Unexpected("its workload is no Site");
+  if ((activeSiteRevision(sql, cardId) || undefined) !== live?.revision)
+    throw new Unexpected("its head is not its current release");
+  if (rows.some((row) => row.plan_type !== "object")) throw new Unexpected("a plan is not readable");
+  if ([...rows.map((row) => row.revision), ...stored].some((revision) => Number.isNaN(stagedAt(revision))))
+    throw new Unexpected("a release has another kind of name");
+
+  const wentLive = live ? (live.live_at ?? stagedAt(live.revision)) : Infinity;
+  const versions = rows.filter(
+    (row) => row !== live && row.state !== "staging" && row.state !== "activating",
+  );
+  const drafts = rows.flatMap((row, index) => {
+    if (row === live || versions.includes(row)) return [];
     const replaced = live && (index > at || stagedAt(row.revision) < wentLive);
-    drafts.push({
-      row,
-      ends: Math.min(
-        row.cancelled ? 0 : Infinity,
-        // A machine can hold an activated release whose reply got lost, so only a newer one ends that.
-        (row.state === "staging" ? approvalEnds(sql, row) : null) ?? Infinity,
-        replaced && !Number.isNaN(wentLive) ? wentLive + DAY_MS : Infinity,
-      ),
-    });
-  }
-  return { live, versions, drafts };
+    const ends = Math.min(
+      row.cancelled ? 0 : Infinity,
+      // A machine can hold an activated release whose reply got lost, so only a newer one ends that.
+      (row.state === "staging" ? approvalEnds(sql, row) : null) ?? Infinity,
+      replaced ? wentLive + DAY_MS : Infinity,
+    );
+    return [{ row, ends }];
+  });
+  return { live, wentLive, versions, drafts };
+}
+
+interface Choice {
+  readonly files: readonly string[];
+  readonly rows: readonly string[];
+  /** Whether a draft ended just now, or waits for its upload. A file of it can still arrive, or be missing in `stored`. */
+  readonly open: boolean;
 }
 
 /**
@@ -108,47 +129,65 @@ function choose(
   stored: ReadonlySet<string>,
   uploads: Uploads,
   now: number,
-): { readonly files: readonly string[]; readonly rows: readonly string[] } {
-  // Undo can bring a deleted Card back. Its own clean-up removes everything after that.
-  if (store.getCard(sql, cardId) === null) return { files: [], rows: [] };
-  const { live, versions, drafts } = releasesOf(sql, cardId);
+): Choice {
+  const site = releasesOf(sql, cardId, stored);
+  if (site === null) return { files: [], rows: [], open: false };
+  const { live, wentLive, versions, drafts } = site;
   const gone: string[] = [];
-  if (live?.state === "confirmed" && activeSiteRevision(sql, cardId) === live.revision) {
-    gone.push(...versions.slice(1).map((row) => row.revision));
-    // Files without a row: a crash left them, or Undo restored the Card without its releases. Then the newest is the
-    // version before.
+  if (live?.state === "confirmed" && wentLive + VIEW_MS <= now) {
+    // A release from before kitshn stored the version before it: that is the newest one that was live.
+    const before = live.previous_type === null ? versions[0]?.revision : live.previous;
+    gone.push(...versions.map((row) => row.revision).filter((revision) => revision !== before));
+    // Files without a row: a crash left them, or Undo restored the Card without its releases. They can be the version
+    // before as long as that one is not known.
     const known = new Set([live, ...versions, ...drafts.map(({ row }) => row)].map((row) => row.revision));
-    const loose = [...stored].filter((revision) => !known.has(revision)).sort();
-    gone.push(...(versions.length ? loose : loose.slice(0, -1)));
+    if (before !== undefined)
+      gone.push(...[...stored].filter((revision) => !known.has(revision) && revision !== before));
   }
+  let open = false;
   for (const { row, ends } of drafts) {
-    if (ends > now || uploads.has(row.revision)) continue;
-    if (!row.cancelled)
+    if (ends > now) continue;
+    if (uploads.has(row.revision)) {
+      open = true;
+      continue;
+    }
+    if (!row.cancelled) {
+      open = true;
       sql.exec(
-        `UPDATE site_releases SET plan=json_set(${PLAN},'$.cancelled','ended'), files=NULL WHERE revision=? AND current=0`,
+        "UPDATE site_releases SET plan=json_set(plan,'$.cancelled','ended'), files=NULL WHERE revision=? AND current=0",
         row.revision,
       );
+      // A map drop ends with its release, or it would come back once the row is gone.
+      sql.exec(
+        "UPDATE site_drops SET draft=NULL WHERE caller=? AND request_id=? AND card_id=?",
+        row.caller,
+        row.request_id,
+        cardId,
+      );
+    }
     gone.push(row.revision);
   }
   return {
     files: gone.filter((revision) => stored.has(revision)),
     rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now),
+    open,
   };
 }
 
-/** When the next draft of a Site ends, also of one that was staged while the pass ran. */
-function nextEnd(sql: SqlStorage, cardId: string, uploads: Uploads, now: number): number | null {
-  if (store.getCard(sql, cardId) === null) return null;
-  const times = releasesOf(sql, cardId)
-    .drafts.filter(({ row }) => !row.cancelled || uploads.has(row.revision))
-    .map(({ ends }) => (ends > now ? ends : now + RETRY_MS));
-  const next = Math.min(...times);
+/** When the next pass over a Site can find something by itself, also in a draft that was staged during the last one. */
+function nextDue(sql: SqlStorage, cardId: string, now: number): number | null {
+  const site = releasesOf(sql, cardId);
+  if (site === null) return null;
+  const times = site.drafts.filter(({ row }) => !row.cancelled).map(({ ends }) => ends);
+  // A version that is not confirmed yet asks for its own pass.
+  if (site.live?.state === "confirmed") times.push(site.wentLive + VIEW_MS);
+  const next = Math.min(Infinity, ...times.filter((time) => time > now));
   return next === Infinity ? null : next;
 }
 
 /**
- * Removes what the due Sites no longer need, within `calls` calls of R2. A Site that is not done stays due. `uploads`
- * counts the files that arrive now for each revision.
+ * Removes what the due Sites no longer need, within `calls` calls of R2. `uploads` counts the files that arrive now for
+ * each revision. A Site is done only after a pass that found nothing to remove while no upload ran.
  */
 export async function pruneSites(
   sql: SqlStorage,
@@ -177,11 +216,18 @@ export async function pruneSites(
     } while (cursor);
     return found;
   };
-  /** Whether this Site is done for now. */
+  const uploading = (cardId: string) =>
+    [...uploads.keys()].some(
+      (revision) =>
+        sql.exec("SELECT 1 FROM site_releases WHERE revision=? AND card_id=?", revision, cardId).toArray()
+          .length,
+    );
+  /** Whether this Site is done. */
   const prune = async (cardId: string): Promise<boolean> => {
+    const arriving = uploading(cardId);
     // List before the rows are read: each file comes after its row, so a new draft is never taken for a leftover.
     const stored = await versionsIn(revisionPrefix(cardId, "").slice(0, -1));
-    const { files, rows } = choose(sql, cardId, stored, uploads, now);
+    const { files, rows, open } = choose(sql, cardId, stored, uploads, now);
     for (const revision of files)
       // Without a cursor: each round deletes what it listed.
       for (let more = true; more;) {
@@ -194,7 +240,7 @@ export async function pruneSites(
       }
     for (const revision of rows)
       sql.exec("DELETE FROM site_releases WHERE revision=? AND card_id=? AND current=0", revision, cardId);
-    return true;
+    return !files.length && !rows.length && !open && !arriving;
   };
   for (const { id } of due) {
     if (calls < 1) return;
@@ -208,8 +254,13 @@ export async function pruneSites(
       else set(id, at);
     };
     try {
-      settle((await prune(id)) ? nextEnd(sql, id, uploads, now) : now);
+      settle((await prune(id)) ? nextDue(sql, id, now) : now + RETRY_MS);
     } catch (error) {
+      if (error instanceof Unexpected) {
+        console.error(`v3 no versions of ${id} removed: ${error.message}`);
+        settle(null);
+        continue;
+      }
       console.error(`v3 older versions of ${id} not removed; they go with the next pass`, error);
       settle(now + RETRY_MS);
     }

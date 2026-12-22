@@ -85,6 +85,7 @@ import {
   activeSiteRevision,
   hasPendingRetirement,
   pruneAt,
+  VIEW_MS,
   revisionPrefix,
   type ReleaseRow,
 } from "./release-store.ts";
@@ -119,8 +120,9 @@ interface Plan {
   page?: boolean;
   version?: number;
   only?: string;
-  /** When it went live. */
+  /** When it went live, and the version that was live before. */
   liveAt?: number;
+  previous?: string | null;
   /** Where the page answers, as its approval names it. */
   addresses?: string[];
   /** The Ask of the page that covers this release, so it makes no Ask of its own. */
@@ -1013,6 +1015,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.request_id,
         row.card_id,
       );
+      // Undo restores a Card without its releases, so the head also names a version that has no row.
+      const head = activeSiteRevision(sql, card.id);
+      const previous = head && head !== "detached" ? head : null;
       const live = liveRow(card.id);
       // A version from before pages had numbers counts as the first.
       const version = plan.page ? (live ? (planOf(live).version ?? 1) + 1 : 1) : undefined;
@@ -1022,12 +1027,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         "UPDATE site_releases SET current=1,state=?,data_ready=?,files=NULL,plan=?,activated=?,socket=? WHERE revision=?",
         hostlessStatic(plan) ? "confirmed" : "routing",
         plan.managesData ? 0 : 1,
-        JSON.stringify({ ...plan, ...rules, liveAt: now, ...(version ? { version } : {}) }),
+        JSON.stringify({ ...plan, ...rules, liveAt: now, previous, ...(version ? { version } : {}) }),
         activated,
         socket,
         row.revision,
       );
-      if (hostlessStatic(plan)) pruneAt(sql, card.id, now);
+      if (hostlessStatic(plan)) pruneAt(sql, card.id, now + VIEW_MS);
     });
     notify();
   }
@@ -1056,7 +1061,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         "UPDATE site_releases SET state='confirmed',data_ready=1 WHERE revision=? AND current=1 AND state='routing'",
         row.revision,
       );
-      pruneAt(sql, card.id, Date.now());
+      pruneAt(sql, card.id, Date.now() + VIEW_MS);
       notify();
       return outcome(rowOf(input));
     }
@@ -1129,7 +1134,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.revision,
       ).rowsWritten
     ) {
-      pruneAt(sql, card.id, Date.now());
+      pruneAt(sql, card.id, Date.now() + VIEW_MS);
       notify();
     }
     return outcome(rowOf(input));
