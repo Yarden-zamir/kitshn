@@ -178,11 +178,10 @@ const identity = (row: ReleaseRow) => ({
   manifestDigest: row.manifest,
   artifactDigest: planOf(row).artifactDigest,
 });
-const outcome = (row: ReleaseRow): SiteRelease => ({
-  ...identity(row),
-  state: row.state,
-  placeId: planOf(row).placeId,
-});
+const outcome = (row: ReleaseRow): SiteRelease => {
+  const { placeId, hostnames } = planOf(row);
+  return { ...identity(row), state: row.state, placeId, hostnames };
+};
 const gate = { level: "control" as const, gate: "handler" as const, requires: () => [] };
 const OP = "release.deploy";
 
@@ -331,7 +330,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     if (hasPendingRetirement(sql, id))
       throw new PluginError(
         "refused",
-        "Finish the current Site move with release.activate before another release.",
+        "The move of this Site is not finished. Run the deploy that started it again first.",
       );
   }
   /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
@@ -532,6 +531,24 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       },
     };
   }
+  /**
+   * Nothing changed since this caller started the release, so the same deploy again finishes it, or finds it live. After
+   * a change of the card, its access or its machine the same files are a new release, with its own approval.
+   */
+  async function unchanged(caller: PluginCaller, row: ReleaseRow) {
+    try {
+      const { plan } = verify(caller, row);
+      // `site.rollback` switches the files on the machine and tells the graph nothing.
+      return (
+        row.state !== "confirmed" ||
+        plan.placeId === PLACE_EDGE_ID ||
+        (await machineSite(plan.placeId, row.card_id, caller)).current === row.revision
+      );
+    } catch (error) {
+      if (error instanceof PluginError && error.message === RELEASE_CHANGED) return false;
+      throw error;
+    }
+  }
   const owned = (caller: PluginCaller, input: Ref) => {
     const row = rowOf(input);
     verify(caller, row);
@@ -557,11 +574,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         active.caller === caller.memberId &&
         active.request_id.startsWith("local-") &&
         active.manifest === digest &&
-        active.state !== "confirmed"
-      ) {
-        verify(caller, active);
+        (await unchanged(caller, active))
+      )
         return outcome(active);
-      }
     }
     const prior =
       id &&
@@ -579,8 +594,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           "invalid",
           "This request ID already names a release with a different manifest. To resume it, use the original build and settings. For changed files or settings, start a new workflow run or use a new request ID. A GitHub rerun reuses the run ID.",
         );
-      if (!prior.current && prior.state !== "staging" && prior.state !== "activating") changed();
-      verify(caller, prior);
+      const open = prior.current || prior.state === "staging" || prior.state === "activating";
+      if (!open || !(await unchanged(caller, prior))) {
+        if (!id.startsWith("github-")) changed();
+        throw new PluginError(
+          "refused",
+          "The card or its live version changed after this workflow run. Start a new workflow run to deploy again.",
+        );
+      }
       return report(caller, prior);
     }
     const { graph, card } = getCard(caller, cardId);
