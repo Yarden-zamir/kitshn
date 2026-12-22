@@ -1230,6 +1230,8 @@ export function demoRoomsSource({
       emit({ type: "ask.answered", askId: call.input.askId, state: "denied" });
       return { ok: true, data: {} };
     }
+    // The demo misses no answer, and a read is no change of its History.
+    if (call.name === "ask.read") return refuse("internal", "The demo tells each answer at once.");
     if (call.name === "change.undo") {
       const entry = log.find((each) => each.id === call.input.changeId);
       if (!entry || !undoable.has(call.input.changeId))

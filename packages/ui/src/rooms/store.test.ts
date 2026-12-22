@@ -893,3 +893,136 @@ describe("card health", () => {
     expect(vi.mocked(source.load).mock.calls.length).toBe(loads);
   });
 });
+
+describe("a new Room that waits for an approval", () => {
+  const ROOM = {
+    name: "Reading",
+    parentRoomId: null,
+    wires: [],
+    cards: [{ cardId: "docs" as CardId, fromRoomId: "sites" as RoomId }],
+    promoteWireIds: [],
+    requestId: "request-1",
+  };
+  const status = (state: string, nextAction: object) => ({ ok: true, data: { state, nextAction } }) as never;
+  const PENDING = status("pending", { kind: "wait", onApproval: "returnToClient" });
+  const APPROVED = status("approved", { kind: "retryExact" });
+
+  /** A tab that sent the command and got an Ask. `read` answers `ask.read`. */
+  async function ask() {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const subscribe = vi.spyOn(source, "subscribe");
+    const read = vi.fn(async (): Promise<never> => PENDING);
+    const sent = vi.fn(
+      async (): Promise<never> => ({ ok: true, data: { roomId: "r", changeId: "9" } }) as never,
+    );
+    sent.mockResolvedValueOnce({ ok: false, askId: "ask-1" } as never);
+    vi.spyOn(source, "call").mockImplementation((name) => (name === "ask.read" ? read() : sent()));
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const [event, live] = subscribe.mock.calls[0]!;
+    const run = () => hook.result.current.run("organize.createRoomAndMove", ROOM);
+    return {
+      hook,
+      read,
+      sent,
+      run,
+      event: (next: LiveEvent) => act(async () => event(next)),
+      reconnect: () =>
+        act(async () => {
+          live("closed");
+          live("connecting");
+          live("open");
+        }),
+      show: () => act(async () => void document.dispatchEvent(new Event("visibilitychange"))),
+    };
+  }
+
+  it.each(["reconnect", "show"] as const)(
+    "is sent once when the tab missed the answer (%s)",
+    async (back) => {
+      const tab = await ask();
+      await act(tab.run);
+      await tab[back]();
+      expect(tab.read).toHaveBeenCalledTimes(1);
+      expect(tab.sent).toHaveBeenCalledTimes(1);
+      expect(reloadView().held).toBe(true);
+      tab.read.mockResolvedValue(APPROVED);
+      await tab[back]();
+      await tab[back]();
+      await tab.event({ type: "ask.answered", askId: "ask-1", state: "approved" });
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+      expect(reloadView().held).toBe(false);
+    },
+  );
+
+  it("is sent once when two reads and the live event all say that it is approved", async () => {
+    const tab = await ask();
+    await act(tab.run);
+    const answer = held<never>();
+    tab.read.mockReturnValue(answer.promise);
+    await tab.reconnect();
+    await tab.show();
+    await tab.event({ type: "ask.answered", askId: "ask-1", state: "approved" });
+    await act(async () => answer.release(APPROVED));
+    expect(tab.read).toHaveBeenCalledTimes(2);
+    expect(tab.sent).toHaveBeenCalledTimes(2);
+  });
+
+  it("is sent when the approval came before the answer that names the Ask", async () => {
+    const tab = await ask();
+    const first = held<never>();
+    tab.sent.mockReset().mockReturnValueOnce(first.promise);
+    tab.sent.mockResolvedValue({ ok: true, data: { roomId: "r", changeId: "9" } } as never);
+    tab.read.mockResolvedValue(APPROVED);
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => void (done = tab.run()));
+    await tab.event({ type: "ask.answered", askId: "ask-1", state: "approved" });
+    await act(async () => {
+      first.release({ ok: false, askId: "ask-1" } as never);
+      await done;
+    });
+    await waitFor(() => expect(tab.sent).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ["denied", status("denied", { kind: "stop", reason: "denied" })],
+    ["used", status("approved", { kind: "verify", reason: "consumed" })],
+    ["expired", status("expired", { kind: "stop", reason: "expired" })],
+    ["gone", { ok: false, error: { code: "not-found", message: "No Ask ask-1." } } as never],
+  ])("ends with a notice and is never sent when the request is %s", async (_, answer) => {
+    const tab = await ask();
+    await act(tab.run);
+    tab.read.mockResolvedValue(answer);
+    await tab.reconnect();
+    expect(tab.hook.result.current.notice).toBe("The request closed. Check the map before trying again.");
+    expect(reloadView().held).toBe(false);
+    await tab.reconnect();
+    expect(tab.read).toHaveBeenCalledTimes(1);
+    expect(tab.sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps waiting while nobody can tell, or while kitshn is paused", async () => {
+    const tab = await ask();
+    await act(tab.run);
+    tab.read.mockRejectedValueOnce(new Error("offline"));
+    await tab.reconnect();
+    tab.read.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "internal", message: "Try later." },
+    } as never);
+    await tab.show();
+    tab.read.mockResolvedValueOnce(status("approved", { kind: "verify", reason: "paused" }));
+    await tab.show();
+    expect(tab.sent).toHaveBeenCalledTimes(1);
+    tab.read.mockResolvedValueOnce(APPROVED);
+    await tab.show();
+    expect(tab.sent).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks nothing when no request waits", async () => {
+    const tab = await ask();
+    await tab.reconnect();
+    await tab.show();
+    expect(tab.read).not.toHaveBeenCalled();
+  });
+});
