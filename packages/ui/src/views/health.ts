@@ -225,7 +225,7 @@ function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
 }
 
 function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
-  const { graph, now, diagnostics } = input;
+  const { graph, diagnostics } = input;
   const away = [...offline.values()].flatMap((machine): Issue[] => {
     const since = input.connections?.[machine.id]?.lastSeen ?? null;
     const apps = cardsOn(graph, machine.id).filter((card) => workloadDriver(card) !== null);

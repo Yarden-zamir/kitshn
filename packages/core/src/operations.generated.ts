@@ -931,6 +931,7 @@ export type AdapterOperations = {
               readonly quietUntil?: number | null;
               readonly holder?: string | null;
             }>;
+            readonly moreProblems?: number;
           };
           readonly changes: globalThis.ReadonlyArray<{
             readonly id: string;
