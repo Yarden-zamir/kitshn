@@ -372,7 +372,7 @@ Publish the same path again to update its page. Another folder with the same nam
 
 | You want | Use |
 | --- | --- |
-| Another Room than Private | `--room Team` |
+| Another Room than Private | `--room Team`. If you cannot see Private and exactly one other Room is visible, the page goes there, unless everyone can open it. |
 | A page that anyone can open | `--public`. It picks a Room that everyone can open already and never changes access. |
 | Another name and address | `--name "Trip report"` |
 | A second page from the same path | `--new` |

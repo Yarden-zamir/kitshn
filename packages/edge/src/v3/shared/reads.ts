@@ -171,6 +171,8 @@ export const RoomView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   parentRoomId: Schema.NullOr(Schema.String),
+  /** Everyone can open a new Card here. `wires` cannot tell: everyone can be in a group, or come from a parent Room. */
+  publicView: Schema.Boolean,
   wires: Schema.Array(WireView),
 });
 const MemberView = Schema.Struct({
