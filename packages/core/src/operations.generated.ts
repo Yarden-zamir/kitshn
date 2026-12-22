@@ -774,6 +774,12 @@ export type AdapterOperations = {
             readonly error: string | null;
             readonly attempts: number;
             readonly retryAt: number | null;
+            readonly cardId?: string | null;
+            readonly effect?: "exposed" | "down" | "unknown" | "stale" | null;
+            readonly since?: number | null;
+            readonly quietUntil?: number | null;
+            readonly holder?: string | null;
+            readonly takeover?: "offer" | "approved" | null;
           }>;
           readonly machine: {
             readonly checkAllowed?: boolean;
@@ -920,7 +926,14 @@ export type AdapterOperations = {
               readonly error: string | null;
               readonly attempts: number;
               readonly retryAt: number | null;
+              readonly cardId?: string | null;
+              readonly effect?: "exposed" | "down" | "unknown" | "stale" | null;
+              readonly since?: number | null;
+              readonly quietUntil?: number | null;
+              readonly holder?: string | null;
+              readonly takeover?: "offer" | "approved" | null;
             }>;
+            readonly moreProblems?: number;
           };
           readonly changes: globalThis.ReadonlyArray<{
             readonly id: string;
@@ -3390,6 +3403,7 @@ export type AdapterOperations = {
         readonly externalId: string | null;
         readonly memberIds: globalThis.ReadonlyArray<string>;
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;
+        readonly guest?: true;
       }>;
       readonly asksToAnswer: globalThis.ReadonlyArray<{
         readonly effects?: globalThis.ReadonlyArray<string>;

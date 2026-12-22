@@ -20,6 +20,7 @@ import {
   decodeMutes,
   healthIssues,
   isHealthKind,
+  kindLabel,
   rulesHiding,
   splitIssues,
   type HealthInput,
@@ -38,8 +39,7 @@ const input = (
   pauseMode: "off",
   cardHealth: {},
   cardAlerts: {},
-  liveMachines: undefined,
-  machines: null,
+  liveMachines: {},
   diagnostics: null,
   failures: [],
   waitingRuns: [],
@@ -125,8 +125,8 @@ describe("containment checks", () => {
   it("flags a 4.6 machine that shares its unchecked mesh between Compose apps and host tools", () => {
     const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
     const mixed = issues.find((issue) => issue.id === "mixed_host_loopback:attic");
-    expect(mixed).toMatchObject({ kind: "mixed_host_loopback", severity: "warning", area: "machines" });
-    expect(mixed?.detail).toContain("Agent accounts");
+    expect(mixed).toMatchObject({ kind: "mixed_host_loopback", when: "later" });
+    expect(mixed?.text).toContain("Agent accounts");
     // The stronger issue replaces the plain unchecked mesh on the same machine.
     expect(kinds(issues, "attic")).not.toContain("server_mesh_unchecked");
   });
@@ -149,7 +149,9 @@ describe("containment checks", () => {
 
   it("flags Compose apps on a daemon without the guard, and never a guarded one", () => {
     const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
-    expect(issues.find((issue) => issue.id === "machine_unguarded:studio")?.detail).toContain("4.4.2");
+    expect(issues.find((issue) => issue.id === "machine_unguarded:studio")?.facts).toEqual([
+      ["Version", "4.4.2"],
+    ]);
     expect(kinds(issues, "attic")).not.toContain("machine_unguarded");
     // A machine with no Compose app has nothing to guard.
     const none = healthIssues(
@@ -176,7 +178,7 @@ describe("proxy checks", () => {
     expect(kinds(issues)).not.toContain("proxy_backend_bypass");
   });
 
-  it("flags a public use Wire on a proxy as a critical spend risk, also through its Room", () => {
+  it("flags a public use Wire on a proxy as a spend risk to fix now, also through its Room", () => {
     const card = healthIssues(
       input(
         {},
@@ -188,7 +190,7 @@ describe("proxy checks", () => {
         }),
       ),
     ).find((issue) => issue.kind === "public_proxy_spend");
-    expect(card).toMatchObject({ severity: "critical", cardId: "anthropic-7f3a1b", area: "permissions" });
+    expect(card).toMatchObject({ when: "now", cardId: "anthropic-7f3a1b" });
     const room = healthIssues(
       input(
         {},
@@ -202,7 +204,7 @@ describe("proxy checks", () => {
       ),
     ).find((issue) => issue.kind === "public_proxy_spend");
     expect(room?.cardId).toBe("openai-2c9d41");
-    expect(room?.detail).toContain("on its Room");
+    expect(room?.text).toContain("through its Room");
   });
 
   it("does not flag a public Wire that cannot call the proxy", () => {
@@ -242,7 +244,7 @@ describe("proxy checks", () => {
       "anthropic-7f3a1b",
       "openai-2c9d41",
     ]);
-    expect(bypass[0]?.detail).toContain("t3 on studio can read the proxy's key directly");
+    expect(bypass[0]?.text).toContain("t3 on studio can read its key");
   });
 
   it("flags a proxy whose upstream is an app that callers reach directly", () => {
@@ -267,7 +269,7 @@ describe("proxy checks", () => {
       })),
     );
     const bypass = issues.find((issue) => issue.id === "proxy_backend_bypass:anthropic-7f3a1b");
-    expect(bypass?.detail).toContain("riffle.example.com is riffle");
+    expect(bypass?.text).toContain("Callers reach riffle without it");
   });
 });
 
@@ -276,13 +278,13 @@ describe("reported card issues", () => {
     const issues = healthIssues(input({ cardIssues: demoCardIssues(NOW) }));
     const out = issues.find((issue) => issue.kind === "accounts.logged_out");
     expect(out).toMatchObject({
-      title: "ChatGPT Pro on Agent accounts needs sign-in",
-      area: "permissions",
-      cardId: "agent-accounts",
-      fixes: [{ kind: "sign-in", slotId: "codex" }],
+      name: "Agent accounts",
+      text: "ChatGPT Pro is signed out, so what uses it fails.",
+      when: "later",
+      fix: { kind: "sign-in", cardId: "agent-accounts", slotId: "codex" },
     });
-    expect(issues.find((issue) => issue.kind === "accounts.expiring")?.title).toBe(
-      "Claude Max on Agent accounts: its sign-in expires in 5d",
+    expect(issues.find((issue) => issue.kind === "accounts.expiring")?.text).toBe(
+      "Claude Max signs out in 5 days.",
     );
   });
 
@@ -290,8 +292,8 @@ describe("reported card issues", () => {
     const plugin = healthIssues(input({ cardIssues: demoCardIssues(NOW) })).find(
       (issue) => issue.kind === "camera.storage_low",
     );
-    expect(plugin).toMatchObject({ area: "apps", cardId: "trek-site", fixes: [{ kind: "card" }] });
-    expect(plugin?.detail).toBe("The camera card has 8% of its storage left.");
+    expect(plugin).toMatchObject({ cardId: "trek-site", fix: { kind: "card", cardId: "trek-site" } });
+    expect(plugin?.text).toBe("The camera card has 8% of its storage left.");
   });
 
   it("drops an issue of a card the viewer cannot see, or of a kind no mute could name", () => {
@@ -374,9 +376,15 @@ describe("ignoring", () => {
 
 describe("plugin kinds", () => {
   it("read as words with their plugin", () => {
-    const plugin = healthIssues(input({ cardIssues: demoCardIssues(NOW) })).find(
-      (issue) => issue.kind === "camera.storage_low",
+    expect(kindLabel("camera.storage_low")).toBe("storage low (camera)");
+    const issues = healthIssues(
+      input({
+        cardIssues: { "trek-site": [{ kind: "camera.storage_low", severity: "critical", since: NOW }] },
+      }),
     );
-    expect(plugin?.title).toBe("trek-site: storage low (camera)");
+    expect(issues.find((issue) => issue.kind === "camera.storage_low")).toMatchObject({
+      text: "Storage low.",
+      when: "now",
+    });
   });
 });

@@ -201,6 +201,8 @@ export type LeafMember = {
   readonly verifier: Verifier;
   /** The identity that the verifier proves: an email, a service token client id, a repo, a machine id. */
   readonly externalId: string;
+  /** A person whom sharing created (guest.ts): in no set and no identity, and gone with its last Wire. */
+  readonly guest?: true;
 };
 /**
  * One person or account behind several leaves, such as an email and the tokens of their phones. A Wire to it reaches
@@ -277,6 +279,8 @@ export type GraphIssue =
   /** Only the `everyone` Member is a leaf with the `everyone` verifier. */
   | { readonly issue: "bad-everyone"; readonly memberId: MemberId }
   | { readonly issue: "oauth-membership"; readonly memberId: MemberId; readonly leafId: MemberId }
+  /** A guest holds only what somebody shared with it, so it sits in no set and no identity. */
+  | { readonly issue: "guest-membership"; readonly memberId: MemberId; readonly leafId: MemberId }
   /** An identity holds only leaves, and never `everyone`. */
   | { readonly issue: "identity-holds-non-leaf"; readonly identityId: MemberId; readonly memberId: MemberId }
   /** A leaf sits in at most one identity. */

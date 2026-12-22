@@ -29,6 +29,8 @@ import {
   type JsonObject,
   type PlaceLive,
   type SessionGrant,
+  invitationText,
+  normalAddress,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -633,6 +635,38 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       return { roomId: newId as RoomId, changeId };
     case "wire.set":
       return { wireId: call.input.wireId ?? (newId as WireId), changeId };
+    case "wire.share": {
+      const { who, endsAt, timeZone = null } = call.input;
+      const link = "https://kitshn.example.com/";
+      const wires = who.map((each, index) => {
+        const wireId = `${newId}-${index}` as WireId;
+        if ("memberId" in each)
+          return {
+            wireId,
+            memberId: each.memberId,
+            address: null,
+            created: false,
+            existing: false,
+            invitation: null,
+          };
+        const address = normalAddress(each.create.externalId);
+        return {
+          wireId,
+          memberId: `${newId}-guest-${index}` as MemberId,
+          address,
+          created: true,
+          existing: false,
+          invitation: invitationText({
+            name: call.input.targetId,
+            link,
+            address,
+            endsAt,
+            ...(timeZone !== null && { timeZone }),
+          }),
+        };
+      });
+      return { changeId, wires, endsAt, timeZone, link };
+    }
     case "member.set":
       return { memberId: call.input.memberId ?? (newId as MemberId), changeId };
     case "card.create":
@@ -834,7 +868,7 @@ export function demoRoomsSource({
         lastSeen: Date.now(),
         tunnel: { state: "ready", observedAt: Date.now() },
       },
-      pi: { agent: "disconnected", generation: null, lastSeen: null, tunnel: null },
+      pi: { agent: "disconnected", generation: null, lastSeen: Date.now() - 3 * HOUR, tunnel: null },
       attic: { agent: "connected", generation: null, lastSeen: null, tunnel: null },
     },
     cardHealth: demoHealth(Date.now()),
@@ -1248,7 +1282,10 @@ export function demoRoomsSource({
       return { ok: true, data: { changeId: commit({ ...snapshot, graph }, call) } };
     }
     if (call.name === "pause.set") {
-      snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
+      if (call.input.restartPages) {
+        const { pageStop: _, ...running } = snapshot;
+        snapshot = running;
+      } else snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
       emit({ type: "graph.changed", changeId: null });
       return { ok: true, data: { paused: paused() } };
     }

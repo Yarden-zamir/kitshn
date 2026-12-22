@@ -380,7 +380,7 @@ const BackupCommand = Schema.Struct({
   runId: CardId,
   /** K-1815: the repository password. It comes only with the job and is never written to disk. */
   password: Text,
-  /** K-1818: the size of the bucket that the last daily run measured. */
+  /** K-1818: the size of the bucket that the last daily measure found. */
   bucketBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   prune: Schema.Boolean,
 });

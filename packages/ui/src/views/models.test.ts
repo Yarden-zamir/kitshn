@@ -1,10 +1,12 @@
 // @vitest-environment node
-// The models of the Activity, Releases and Health views against the demo map, where `you` owns kitshn and sam holds a
+// The models of the Activity view against the demo map, where `you` owns kitshn and sam holds a
 // temporary control Wire on minecraft.
 import {
   SITE_RELEASE_STATES,
   buildGraph,
+  capabilityConfig,
   cardTarget,
+  type CardHealth,
   type CardId,
   type Graph,
   type GraphInput,
@@ -12,13 +14,19 @@ import {
   type JobView,
   type MemberId,
 } from "@kitshn/core/client";
-import type { HistoryAskItem, HistoryChangeItem, HistoryJobItem } from "@kitshn/core/history";
+import { readFileSync } from "node:fs";
+import { execOpNames, JOB_KINDS, JOB_STATES, opNames } from "@kitshn/core";
+import {
+  CHANGE_WORDS,
+  type HistoryAskItem,
+  type HistoryChangeItem,
+  type HistoryItem,
+  type HistoryJobItem,
+} from "@kitshn/core/history";
 import { describe, expect, it } from "vitest";
-import type { PluginsList } from "../panels/source.ts";
 import { demoGraph } from "../rooms/demo.ts";
-import { causeOf, recoveryOf } from "./activity.ts";
-import { healthIssues, type HealthInput } from "./health.ts";
-import { releaseRows, releaseStanding, siteRecoveryCommand } from "./releases.ts";
+import { errorLineOf, foldEqual, plainText, sentenceOf } from "./activity.ts";
+import { liveApps, siteRecoveryCommand } from "./releases.ts";
 import { responsibilityFor } from "./responsibility.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -91,87 +99,196 @@ describe("responsibilityFor", () => {
   });
 });
 
-describe("recoveryOf", () => {
-  it("gives each kind of entry its recovery class", () => {
-    expect(recoveryOf(change({})).kind).toBe("reversible");
-    expect(recoveryOf(change({ undoable: false })).kind).toBe("irreversible");
-    expect(recoveryOf(change({ op: "release.deploy", undoable: false }))).toMatchObject({
-      kind: "compensatable",
-      label: "Redeploy",
-    });
-    expect(recoveryOf(change({ undoneBy: "c2" })).kind).toBe("undone");
-    expect(recoveryOf(job({ kind: "deploy", state: "failed" }))).toMatchObject({
-      kind: "compensatable",
-      label: "Check release",
-    });
-    expect(recoveryOf(job({ kind: "deploy", state: "lost" }))).toMatchObject({
-      label: "Outcome unknown",
-      tone: "warning",
-    });
-    expect(recoveryOf(job({ kind: "exec.run", state: "failed" })).kind).toBe("irreversible");
-    expect(recoveryOf(job({ kind: "exec.run", state: "lost" })).label).toBe("Outcome unknown");
-    expect(recoveryOf(job({ kind: "teardown", state: "succeeded" })).kind).toBe("irreversible");
-  });
+/** The sentence as a person reads it, with its pill. */
+const said = (item: HistoryItem, graph = demo().graph, errorLine: string | null = null) => {
+  const { who, parts, pill } = sentenceOf(item, graph, errorLine);
+  return `${who} ${plainText(parts)}${pill === null ? "" : ` [${pill.text}]`}`;
+};
 
-  it("uses the same caller as the map, or the recorded name outside the visible graph", () => {
-    const { graph } = demo();
-    const run = job({ kind: "exec.run", state: "succeeded", caller: M("ops-bot"), callerName: "ops-bot" });
-    expect(causeOf(run, graph)).toBe("ops bot started it");
-    expect(causeOf(change({ actorId: "gone", actorName: "Former owner" }), graph)).toBe(
-      "Former owner changed the map",
-    );
+const ask = (over: Partial<HistoryAskItem> = {}): HistoryAskItem => ({
+  kind: "ask",
+  key: "ask:a1",
+  at: NOW,
+  actorId: "claude-laptop",
+  actorName: "claude-laptop",
+  cardId: "riffle",
+  roomId: null,
+  askId: "a1",
+  state: "pending",
+  canceled: false,
+  readable: true,
+  op: "compose.deploy",
+  text: "deploy",
+  intent: null,
+  approverId: "you",
+  approverName: "you",
+  answeredBy: null,
+  answeredByName: null,
+  requestedDuration: "once",
+  chosenDuration: null,
+  expiresAt: NOW + 60_000,
+  ...over,
+});
+
+describe("sentenceOf", () => {
+  it.each([
+    [job({ kind: "deploy", state: "succeeded" }), "you deployed riffle"],
+    [job({ kind: "deploy", state: "running" }), "you started to deploy riffle [Running]"],
+    [job({ kind: "deploy", state: "lost" }), "you started to deploy riffle [Result unknown]"],
+    [
+      job({ kind: "deploy", state: "failed", summary: "building\nthe health check failed\nmore" }),
+      "you tried to deploy riffle: the health check failed [Failed]",
+    ],
+    [job({ kind: "exec.run", state: "succeeded", summary: "df", exitCode: 0 }), "you ran df on riffle"],
+    [
+      job({ kind: "exec.run", state: "running", summary: "/bin/sh" }),
+      "you started a script on riffle [Running]",
+    ],
+    [
+      job({ kind: "exec.run", state: "failed", summary: "df", exitCode: 1 }),
+      "you tried to run df on riffle, and it failed [Failed]",
+    ],
+    [
+      job({ kind: "exec.run", state: "failed", summary: "no such program: dff" }),
+      "you tried to run a command on riffle: no such program: dff [Failed]",
+    ],
+    [
+      job({ kind: "action", state: "failed", summary: "action.ping: the call was refused" }),
+      "you tried to run an Action on riffle: the call was refused [Failed]",
+    ],
+    [ask(), "claude-laptop wants to deploy riffle"],
+    [
+      ask({ op: "exec.run", text: "run df -h in /srv on studio" }),
+      "claude-laptop wants to run df -h on riffle",
+    ],
+    [ask({ op: "action.migrate" }), "claude-laptop wants to run Run migration on riffle"],
+    [
+      ask({ state: "denied", answeredBy: "dana", answeredByName: "dana" }),
+      "claude-laptop wanted to deploy riffle [Denied by dana]",
+    ],
+    [ask({ state: "denied", canceled: true }), "claude-laptop wanted to deploy riffle [Withdrawn]"],
+    [ask({ state: "expired" }), "claude-laptop wanted to deploy riffle [No answer]"],
+    [change({}), "you moved riffle to Games"],
+    [change({ undoneBy: "c2" }), "you moved riffle to Games [Undone]"],
+    [change({ op: "card.set_data", summary: "card.set_data riffle env,icon" }), "you edited riffle"],
+    [
+      change({ op: "machine.rekey", summary: "machine.rekey My Mac ab:cd" }),
+      "you connected My Mac again with a new key",
+    ],
+    [
+      change({ op: "address.take_over", summary: "address.take_over docs.example.com docs-old" }),
+      "you let kitshn take docs.example.com over from the Worker docs-old",
+    ],
+    [
+      change({ op: "wire.set", summary: "wire.set w-mc-sam on card:minecraft" }),
+      "you gave sam control on minecraft",
+    ],
+    [
+      change({ op: "wire.share", summary: "wire.share card:minecraft 1" }),
+      "you shared minecraft with 1 person",
+    ],
+    [ask({ op: "wire.share" }), "claude-laptop wants to share riffle"],
+    [
+      change({ cardId: "gone", op: "card.set_tags", summary: "x" }),
+      "you changed the tags of a card that is gone",
+    ],
+  ])("says %#", (item, words) => {
+    expect(said(item)).toBe(words);
   });
 
   it("names the Ask that an approved change came from", () => {
-    const item = change({
-      actorId: "dana",
-      actorName: "dana",
-      linkedAsk: {
-        askId: "a1",
-        op: "card.move",
-        text: "move",
-        intent: "tidy up",
-        callerId: "sam",
-        callerName: "sam",
-        duration: "once",
-      },
-    });
-    expect(causeOf(item, demo().graph)).toBe("dana approved sam's Ask: “tidy up”");
+    const linkedAsk = {
+      askId: "a1",
+      op: "compose.deploy",
+      text: "deploy",
+      intent: "tidy up",
+      callerId: "sam",
+      callerName: "sam",
+      duration: "once",
+    };
+    const item = change({ op: "ask.answer", actorId: "dana", actorName: "dana", linkedAsk });
+    expect(said(item)).toBe("dana let sam deploy riffle");
+  });
+
+  it("uses the same caller as the map, or the recorded name outside the visible graph", () => {
+    expect(said(change({ actorId: "ops-bot", actorName: "x" }))).toMatch(/^ops bot moved/);
+    expect(said(change({ actorId: "gone", actorName: "Former owner" }))).toMatch(/^Former owner moved/);
+  });
+
+  it("never says the name of an operation", () => {
+    const generated = readFileSync(
+      new URL("../../../core/src/operations.generated.ts", import.meta.url),
+      "utf8",
+    );
+    const adapterOps = [...generated.matchAll(/^  readonly "([^"]+)": \{$/gm)].map((match) => match[1]!);
+    const ops = [...opNames, ...execOpNames, ...Object.keys(CHANGE_WORDS), ...adapterOps];
+    expect(ops.length).toBeGreaterThan(80);
+    for (const op of ops)
+      for (const item of [
+        ask({ op, text: op }),
+        change({ op, summary: op }),
+        change({ op, summary: `${op} riffle` }),
+      ])
+        expect(said(item), op).not.toContain(op);
+    for (const kind of JOB_KINDS)
+      for (const state of JOB_STATES)
+        expect(said(job({ kind, state, summary: null })), kind).not.toMatch(/\w\.\w/);
+  });
+
+  it("finds the line that says why", () => {
+    expect(errorLineOf("Traceback (most recent call last):\n  File x\nValueError: no feed\n")).toBe(
+      "ValueError: no feed",
+    );
+    expect(errorLineOf("\u001b[31mfatal: no remote\u001b[0m")).toBe("fatal: no remote");
+    expect(errorLineOf("it stopped\nbye")).toBe("it stopped");
+    expect(errorLineOf(" \n")).toBeNull();
   });
 });
 
-describe("releaseStanding", () => {
+it("folds equal neighbors, and nothing across a different one", () => {
+  const { graph } = demo();
+  const again = (id: number) =>
+    change({ key: `change:${id}`, op: "machine.rekey", summary: "machine.rekey Mac ab" });
+  const items = [...Array.from({ length: 14 }, (_, id) => again(id)), change({}), again(20)];
+  expect(foldEqual(items, graph).map((group) => group.length)).toEqual([14, 1, 1]);
+});
+
+describe("liveApps", () => {
+  const riffleOf = (rows: ReturnType<typeof liveApps>) => rows.find((row) => row.card.id === "riffle")!;
+  /** The demo map, with riffle on the newest values. */
+  const steady = () => {
+    const { input } = demo();
+    for (const card of input.cards)
+      if (card.id === "riffle")
+        delete (capabilityConfig(card, "workload") as Record<string, unknown>)["configDrift"];
+    return buildGraph(input);
+  };
+
   it.each([
-    ["pi", "placement"],
-    [null, "placement"],
-    ["studio", "active"],
-  ])("checks the reported place %s before claiming Active", (lastDeploy, kind) => {
-    const { graph } = demo();
-    const row = releaseRows(graph, [], {}, {}, { riffle: { busy: false, deployed: true, lastDeploy } }).find(
-      (r) => r.card.id === "riffle",
-    )!;
-    expect(releaseStanding({ ...row, drift: null }).kind).toBe(kind);
+    ["pi", "Place differs from last deployment"],
+    [null, "Deployment place unknown"],
+    ["studio", undefined],
+  ])("checks the reported place %s before it says that all is well", (lastDeploy, label) => {
+    const placements = { riffle: { busy: false, deployed: true, lastDeploy } };
+    expect(riffleOf(liveApps(steady(), [], {}, {}, placements)).off?.label).toBe(label);
   });
+
   it.each(SITE_RELEASE_STATES)("reports Site state %s independently of an old Compose deploy", (state) => {
-    const { graph } = demo();
     const site = {
       state,
       revision: "new",
       active: state === "staging" || state === "activating" ? "old" : "new",
     };
-    const rows = releaseRows(
-      graph,
+    const rows = liveApps(
+      steady(),
       [job({ kind: "deploy", state: "failed" })],
       {},
       { riffle: site, hidden: site },
     );
     expect(rows.some((row) => row.card.id === "hidden")).toBe(false);
-    const row = rows.find((row) => row.card.id === "riffle")!;
+    const row = riffleOf(rows);
     expect(row.site).toEqual(site);
-    const standing = releaseStanding(row);
-    expect(standing.label.toLowerCase()).toBe(state);
-    expect(standing.kind).toBe(state === "confirmed" ? "active" : "deploying");
-    expect(standing.text).not.toMatch(/runs|running/);
+    expect(row.off === null).toBe(state === "confirmed");
     expect(siteRecoveryCommand(row.card.id, site)).toBe(
       state === "routing" || state === "cleanup"
         ? `kitshn op release.activate '{"cardId":"riffle","revision":"new"}'`
@@ -180,153 +297,31 @@ describe("releaseStanding", () => {
   });
 
   it("keeps the reported release after a failed deploy, and never invents one", () => {
-    const { graph } = demo();
     const failed = job({ kind: "deploy", state: "failed", jobId: "job-9" as JobId });
-    const rows = releaseRows(graph, [failed], {});
-    const riffle = rows.find((row) => row.card.id === "riffle")!;
-    expect(rows[0]?.card.id).toBe("riffle");
-    const standing = releaseStanding(riffle);
-    expect(standing.kind).toBe("failed");
+    const rows = liveApps(steady(), [failed], {});
+    const riffle = riffleOf(rows);
+    // People still reach the version before, so it can wait.
+    expect(riffle.off).toMatchObject({ label: "Last deploy failed", tone: "warning" });
     expect(riffle.deploy?.activeRelease).toBeTruthy();
-    expect(releaseStanding({ ...riffle, lastJob: job({ kind: "deploy", state: "lost" }) })).toMatchObject({
-      tone: "warning",
-      text: "The outcome is unknown. Check which version serves traffic before you retry.",
+    const lost = liveApps(steady(), [job({ kind: "deploy", state: "lost" })], {});
+    expect(riffleOf(lost).off).toMatchObject({ label: "Last deploy unknown", tone: "warning" });
+    const notes = liveApps(steady(), [job({ kind: "deploy", state: "failed", cardId: C("notes") })], {});
+    expect(notes.find((row) => row.card.id === "notes")).toMatchObject({ deploy: null });
+  });
+
+  it("drops an app that was taken down, and says what a sick one does", () => {
+    const gone = job({ kind: "teardown", state: "succeeded" });
+    expect(liveApps(steady(), [gone], {}).some((row) => row.card.id === "riffle")).toBe(false);
+    const sick = { state: "oom-killed", service: "web", at: NOW } as unknown as CardHealth;
+    expect(riffleOf(liveApps(steady(), [], { riffle: sick }))).toMatchObject({
+      down: true,
+      off: { label: "Out of memory", tone: "coral" },
     });
-    expect(standing.text).toBe("Check the app and its logs. Fix the cause before you retry.");
-    const notes = releaseRows(graph, [job({ kind: "deploy", state: "failed", cardId: C("notes") })], {}).find(
-      (row) => row.card.id === "notes",
-    )!;
-    expect(releaseStanding(notes).text).toBe("No release on record. " + standing.text);
-  });
-
-  it("says whose answer a waiting deploy needs", () => {
-    const { graph } = demo();
-    const ask: HistoryAskItem = {
-      kind: "ask",
-      key: "ask:a1",
-      at: NOW,
-      actorId: "claude-laptop",
-      actorName: "claude-laptop",
-      cardId: "riffle",
-      roomId: null,
-      askId: "a1",
-      state: "pending",
-      canceled: false,
-      readable: true,
-      op: "compose.deploy",
-      text: "deploy",
-      intent: null,
-      approverId: "you",
-      approverName: "you",
-      answeredBy: null,
-      answeredByName: null,
-      requestedDuration: "once",
-      chosenDuration: null,
-      expiresAt: NOW + 60_000,
-    };
-    const row = releaseRows(graph, [ask], {}).find((each) => each.card.id === "riffle")!;
-    expect(releaseStanding(row, "you").text).toMatch(/^A compose\.deploy waits for your answer\./);
-    expect(releaseStanding(row, "sam").text).toMatch(/^A compose\.deploy waits for you's answer\./);
-  });
-});
-
-describe("healthIssues", () => {
-  const base = (graph: Graph): HealthInput => ({
-    graph,
-    now: NOW,
-    pauseMode: "off",
-    cardHealth: {},
-    cardAlerts: {},
-    liveMachines: undefined,
-    machines: null,
-    diagnostics: null,
-    failures: [],
-    waitingRuns: [],
-  });
-
-  it("finds the offline machine, the apps, keys and Wires of the map, critical first", () => {
-    const { graph } = demo();
-    const issues = healthIssues({
-      ...base(graph),
-      cardHealth: {
-        riffle: { state: "crash-loop", since: NOW, service: "web", restarts: 4, exitCode: 1 },
-      },
-      cardAlerts: { secrets: { expiring: 1, expired: 0, failing: 0 } },
+    const slow = { ...sick, state: "unhealthy" } as CardHealth;
+    expect(riffleOf(liveApps(steady(), [], { riffle: slow }))).toMatchObject({
+      down: false,
+      off: { label: "Fails its check", tone: "warning" },
     });
-    expect(issues.map((issue) => `${issue.severity} ${issue.title}`)).toEqual([
-      "critical pi is offline",
-      "critical riffle: CrashLoop in web",
-      "warning secrets: Key expiring",
-      "warning family's use on Games ends in 3h",
-      "warning sam's control on minecraft ends in 45m",
-      "warning t3 on studio's control on Machines ends in 50m",
-      "warning dana's view on trip.mp4 ends in 24h",
-    ]);
-  });
-
-  it("flags a Wire of everyone above view as critical", () => {
-    const { input } = demo();
-    const wire = input.wires.find((each) => each.who === "everyone")!;
-    const graph = buildGraph({
-      ...input,
-      wires: input.wires.map((each) => (each.id === wire.id ? { ...each, level: "use" as const } : each)),
-    });
-    const exposed = healthIssues(base(graph)).find((issue) => issue.id === `exposed:${wire.id}`);
-    expect(exposed?.severity).toBe("critical");
-  });
-
-  it("reports the integrations that an owner sees, and one issue per failing Action", () => {
-    const { graph } = demo();
-    const plugins: PluginsList = {
-      edgePlugins: [{ name: "github", scope: "edge", enabled: false, looks: [], ops: [] }],
-      machines: [],
-      runtime: {
-        version: "3",
-        host: null,
-        zone: null,
-        reconcileEnabled: true,
-        daemonUpgradeEnabled: true,
-        storesConfigured: true,
-        backupConfigured: false,
-        githubAppConfigured: true,
-        cloudflareApiConfigured: true,
-        connectedMachines: 1,
-        totalMachines: 1,
-      },
-    };
-    const failures = [
-      job({ kind: "action", state: "failed", jobId: "j1" as JobId, createdAt: NOW - 1000 }),
-      job({ kind: "action", state: "failed", jobId: "j2" as JobId, createdAt: NOW - 500 }),
-    ];
-    const issues = healthIssues({
-      ...base(graph),
-      diagnostics: {
-        plugins,
-        problems: [
-          {
-            kind: "dns",
-            key: "docs.example.com",
-            state: "error",
-            error: "Worker docs holds this address.",
-            attempts: 79,
-            retryAt: NOW,
-          },
-        ],
-      },
-      failures,
-      pauseMode: "lockdown",
-    });
-    expect(issues.find((issue) => issue.kind === "cloudflare_problem")?.detail).toMatch(
-      /^Worker docs holds this address\. 79 attempts\. Next retry at [^{}]+$/,
-    );
-    const titles = issues.filter((issue) => issue.area !== "machines" && issue.area !== "permissions");
-    expect(titles.map((issue) => issue.title)).toEqual([
-      "kitshn is in lockdown",
-      "Cloudflare dns · docs.example.com",
-      "Backup storage is not set up",
-      "The github plugin is off",
-      "An Action failed on riffle",
-    ]);
-    expect(issues.find((issue) => issue.area === "actions")?.id).toBe("job:j2");
+    expect(riffleOf(liveApps(steady(), [ask()], {}))).toMatchObject({ off: { label: "Waits for approval" } });
   });
 });

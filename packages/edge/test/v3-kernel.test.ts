@@ -1,3 +1,6 @@
+import { publishedPage } from "../src/v3/public-page.ts";
+import { nextPage } from "../src/v3/kernel/public-pages.ts";
+import { publishSeed } from "./kernel.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
@@ -35,6 +38,7 @@ import {
   nextRetention,
   addMemberEdge,
   cfObjectsOfKind,
+  getCfObject,
   getBlob,
   getAsk,
   getCard,
@@ -122,7 +126,7 @@ import { seesCard } from "../src/v3/kernel/stats.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { sqlCfObjectStore } from "../src/v3/reconcile/client.ts";
 import { mcpAccessReconciler } from "../src/v3/reconcile/mcp-oauth.ts";
-import type { CfApiClient } from "../src/v3/reconcile/engine.ts";
+import { CfApiError, type CfApiClient } from "../src/v3/reconcile/engine.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
@@ -242,6 +246,7 @@ async function seed() {
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
     putWire(sql, wire("w-ci", { who: "ci" }));
     putWire(sql, wire("w-lab", { targetId: "lab", who: "bob", needsPasskey: true }));
+    return publishSeed(state.storage);
   });
   return name;
 }
@@ -402,7 +407,11 @@ const cfCalls = (object: string) =>
 const receiptAlarm = (object: string) => inDb(object, (sql) => nextReceiptSweep(sql, Date.now()));
 const maintenanceAlarm = (object: string) =>
   inDb(object, (sql) =>
-    Math.min(nextRetention(sql, Date.now()), nextReceiptSweep(sql, Date.now()) ?? Infinity),
+    Math.min(
+      nextRetention(sql, Date.now()),
+      nextReceiptSweep(sql, Date.now()) ?? Infinity,
+      nextPage(sql) ?? Infinity,
+    ),
   );
 const settled = (object: string) =>
   until(async () => (await alarmAt(object)) === (await maintenanceAlarm(object)));
@@ -4699,6 +4708,15 @@ describe("plugin ops", () => {
     const { data } = await response.json<{ data: { key: string; address: string } }>();
     expect(data.address).toBe("https://files.example.com/friendly/app.txt");
     expect(data.key).toEqual(served.keys[0]);
+    const publicKey = async () => {
+      const answer = await publishedPage(
+        (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+        "app.example.com",
+        Date.now,
+      );
+      return answer?.kind === "public-file" ? answer.key : null;
+    };
+    await until(async () => (await publicKey()) === data.key);
     const metadata = () =>
       inDb(current, (sql) =>
         sql.exec("SELECT size,content_type,previous_size,previous_type FROM library WHERE id='app'").one(),
@@ -4725,6 +4743,7 @@ describe("plugin ops", () => {
     expect(second.status).toBe(200);
     const secondData = await second.json<{ data: { key: string; address: string } }>();
     expect(secondData.data).toEqual({ key: "files/app/app.txt.1", address: data.address });
+    await until(async () => (await publicKey()) === secondData.data.key);
     expect(await metadata()).toEqual({
       size: 5,
       content_type: "text/plain",
@@ -5178,6 +5197,7 @@ describe("demo seed and /api/state", () => {
         "members",
         "admin",
         "pauseMode",
+        "pageClosures",
         "pendingAsksCount",
         "placements",
         "recipeCards",
@@ -6716,6 +6736,111 @@ describe("parity routes", () => {
     expect((await rekey(placeId, again)).status).toBe(410);
   });
 
+  it("takes an address over once, from the Worker that the owner approved", async () => {
+    const object = await seed();
+    const host = "app.example.com";
+    /** The Worker that has the address in Cloudflare, and what the reconciler asked before each try. */
+    const world = { holder: "docs-old" as string | null, status: 409, slow: false, tries: [] as string[] };
+    await runInDurableObject(stub(object), (kernel) => {
+      const put = kernel.cf.put.bind(kernel.cf);
+      kernel.cf.put = async (body, id, login?: unknown, recovery?: Parameters<CfApiClient["put"]>[3]) => {
+        if (body.kind !== "dns" || body.key !== host || world.holder === null) return put(body, id);
+        const worker = world.holder;
+        const { takeovers } = recovery!;
+        // The approval ran out while Cloudflare looked for the Worker.
+        const clock = world.slow && vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
+        const approved = takeovers.approved(host, worker);
+        if (clock) clock.mockRestore();
+        world.tries.push(`${worker} ${approved}`);
+        // As the client does it before it detaches the address. A 500 stands for a failed look at the Worker.
+        if (approved && world.status !== 500) {
+          takeovers.spend(host);
+          expect(takeovers.approved(host, worker)).toBe(false);
+        }
+        if (approved && world.status === 409) {
+          world.holder = null;
+          return put(body, id);
+        }
+        const status = approved ? world.status : 409;
+        throw new CfApiError(status, `Worker ${worker} holds ${host}.`, "normal", {
+          worker,
+          takeover: false,
+          offer: true,
+        });
+      };
+    });
+    /** Waits for the end of the run that made try number `count`. */
+    const tried = async (count: number) => {
+      await until(async () => world.tries.length === count);
+      await stub(object).backgroundDone();
+    };
+    await op(object, "ana", "wire.set", share("app"));
+    await tried(1);
+    const seen = async () => {
+      const read = (await (await request(object, "ana", "/api/diagnostics")).json()) as Extract<
+        Diagnostics,
+        { scope: "system" }
+      >;
+      const row = read.cloudflare.problems.find(({ kind, key }) => kind === "dns" && key === host);
+      return row && [row.holder, row.takeover];
+    };
+    const take = async (who: Who, body: unknown, address = host) => {
+      const answer = await send(object, who, "POST", `/api/addresses/${address}/take-over`, body);
+      await stub(object).backgroundDone();
+      return [answer.status, answer.body.error?.code];
+    };
+    expect(await seen()).toEqual(["docs-old", "offer"]);
+    expect(world.tries).toEqual(["docs-old false"]);
+
+    expect(await take("bob", { worker: "docs-old" })).toEqual([403, "refused"]);
+    expect(await take("ana", {})).toEqual([400, "invalid"]);
+    expect(await take("ana", { worker: "docs-old" }, "other.example.com")).toEqual([404, "not-found"]);
+    // Another Worker got the address after the owner looked.
+    expect(await take("ana", { worker: "docs-older" })).toEqual([409, "invalid"]);
+    expect(world.tries).toHaveLength(1);
+
+    // Cloudflare refuses: the approval ends with this try, and the owner can decide again.
+    world.status = 403;
+    expect(await take("ana", { worker: "docs-old" })).toEqual([202, undefined]);
+    await tried(2);
+    expect(world.tries.at(-1)).toBe("docs-old true");
+    expect(await seen()).toEqual(["docs-old", "offer"]);
+
+    // No clear answer: the approval waits for the next try. It names one Worker, so another one keeps the address.
+    world.status = 500;
+    await take("ana", { worker: "docs-old" });
+    await tried(3);
+    expect(await seen()).toEqual(["docs-old", "approved"]);
+    world.holder = "docs-new";
+    await inDb(object, (sql) => sql.exec("UPDATE cf_objects SET retry_at = 1 WHERE kind = 'dns'"));
+    await runInDurableObject(stub(object), (kernel) => kernel.alarm());
+    await tried(4);
+    expect(world.tries.at(-1)).toBe("docs-new false");
+    expect(await seen()).toEqual(["docs-new", "offer"]);
+
+    await op(object, "ana", "pause.set", { paused: true });
+    expect(await take("ana", { worker: "docs-new" })).toEqual([423, "paused"]);
+    await op(object, "ana", "pause.set", { paused: false });
+    world.status = 409;
+    world.slow = true;
+    expect(await take("ana", { worker: "docs-new" })).toEqual([202, undefined]);
+    await tried(5);
+    expect(world.tries.at(-1)).toBe("docs-new false");
+    expect(await seen()).toEqual(["docs-new", "offer"]);
+
+    world.slow = false;
+    expect(await take("ana", { worker: "docs-new" })).toEqual([202, undefined]);
+    await tried(6);
+    expect(world.tries.at(-1)).toBe("docs-new true");
+    expect(await seen()).toBeUndefined();
+    expect(await inDb(object, (sql) => getCfObject(sql, "dns", host))).toMatchObject({ error: null });
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT scope_key FROM plugin_kv WHERE plugin_kind = 'address-takeover'").toArray(),
+      ),
+    ).toEqual([]);
+  });
+
   it("GET /api/library lists the files and sites that the viewer reaches", async () => {
     const object = await seed();
     type Library = { items: { id: string; url: string | null; name: string }[] };
@@ -7599,10 +7724,35 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       error: "Worker docs holds this address.",
       attempts: 79,
       retryAt,
+      // A row that an older kitshn wrote names no effect, so nobody calls it an outage.
+      cardId: "app",
+      effect: "unknown",
+      since: null,
+      quietUntil: null,
     };
     expect(await (await request(object, "ana", "/api/diagnostics")).json()).toMatchObject({
       cloudflare: { problems: [problem] },
     });
+    // The list has a cap, and it never drops the worst.
+    const failure = (effect: string) => JSON.stringify({ message: "refused", attempts: 1, since: 1, effect });
+    await runInDurableObject(stub(object), (_, state) => {
+      const put = (kind: string, key: string, error: string) =>
+        state.storage.sql.exec("INSERT INTO cf_objects(kind, key, error) VALUES(?, ?, ?)", kind, key, error);
+      for (let i = 0; i < 100; i++) put("access_app", `c${i}:host${i}`, failure("stale"));
+      put("access_policy", "z:people", failure("exposed"));
+      put("access_policy", "z:text", "An older kitshn stored only this.");
+    });
+    const { cloudflare } = (await (await request(object, "ana", "/api/diagnostics")).json()) as Extract<
+      Diagnostics,
+      { scope: "system" }
+    >;
+    expect(cloudflare.problems.slice(0, 3).map(({ key, effect }) => [key, effect])).toEqual([
+      ["z:people", "exposed"],
+      ["z:text", "exposed"],
+      ["app.example.com", "unknown"],
+    ]);
+    expect(cloudflare.problems.length + cloudflare.moreProblems!).toBe(103);
+    expect(cloudflare.moreProblems).toBeGreaterThan(0);
     const diagnosis = await op(object, "ana", "diagnostics.read", { cardId: "app" });
     expect(diagnosis.body.data).toMatchObject({
       cloudflare: expect.arrayContaining([expect.objectContaining(problem)]),
@@ -9467,6 +9617,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       writeDevices(sql, "ana", [device("ana-phone"), device("ana-gone")]);
       for (const who of ["bob", "stranger", "agent"]) writeDevices(sql, who, [device(`${who}-phone`)]);
     });
+    await runInDurableObject(stub(object), (_, state) => publishSeed(state.storage));
     return object;
   }
   const mute = async (object: string, who: Who, kind: string, until: number | "forever" | null) => {

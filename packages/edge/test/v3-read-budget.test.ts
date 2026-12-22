@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import {
   type CardId,
+  type MemberId,
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
   KEEPALIVE_MS,
@@ -21,11 +22,14 @@ import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { commit } from "../src/v3/kernel/op.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { publishSeed } from "./kernel.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
@@ -815,6 +819,7 @@ function alarmTest(
       sql,
       card("app", { roomId: "team", placeId: "m0", capabilities: { workload: { driver: "compose" } } }),
     );
+    await publishSeed(state.storage);
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     let armed: number | null = null;
@@ -985,6 +990,33 @@ it("keeps the hourly tick while only machines renew their policy", () =>
     expect(armed()).toBe(due);
   }));
 
+it("serves a deadline that passed together with a usage tick", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.alarm();
+    sql.exec(
+      "INSERT INTO public_pages(host,card,id,until_ms,state,due) VALUES('old.example.com','app','page',0,'draining',?)",
+      Date.now() + 5000,
+    );
+    advance(IDLE_USAGE_MS);
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
+  }));
+
+it("ends a Wire that expired just before a usage tick, also while a later run is owed", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.alarm();
+    const endsAt = Date.now() + IDLE_USAGE_MS - 10;
+    store.putWire(sql, wire("timed", { level: "view", targetKind: "card", targetId: "app", endsAt }));
+    const inner = app as unknown as { syncPages(): Promise<void>; scheduleAlarm(due: number): Promise<void> };
+    await inner.syncPages();
+    await inner.scheduleAlarm(Date.now() + IDLE_USAGE_MS + 30_000);
+    advance(IDLE_USAGE_MS);
+    await app.alarm();
+    expect(store.nextWireExpiry(sql)).toBeNull();
+  }));
+
 it("polls analytics when an active tick wakes a hibernated object", () =>
   alarmTest(async ({ wake, advance, sql }) => {
     const app = await wake({ analytics: true });
@@ -1001,10 +1033,12 @@ async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;
   const db = original.sql;
   original.transactionSync(() => seed(db, n));
+  // As on an established installation, the twelve published hosts already have their daily answers.
+  await publishSeed(original);
+  expect(db.exec("SELECT count(*) AS n FROM public_pages WHERE state='live'").one().n).toBe(12);
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
-  // Keep the simulated refreshes and uploads on the same UTC day.
-  let now = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
+  let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
   let armed: number | null = null;
@@ -1291,6 +1325,9 @@ async function measure(state: DurableObjectState, n: number) {
     );
     db.exec("INSERT INTO capability_sync(card_id,capability,desired_version) VALUES('app0','workload',1)");
     expect(await cold.refresh()).toBe("grants");
+    // Direct fixture edits above include sign-out. Publish its cutoff before simulating
+    // a wake with only the machine and Wire deadlines outstanding.
+    await publishSeed(original);
     const restarted = start();
     await Promise.all(restarted.started);
     await restarted.ack();
@@ -1545,8 +1582,12 @@ it("only accepts audiences for this host, including adopted Access apps with a p
   }));
 
 it("keeps an aged five-machine installation under the daily SQLite budget", async () => {
-  const run = (n: number) =>
-    runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
+  const run = (n: number) => {
+    // The object writes its first deadlines when it starts, so its clock must run before that. It starts at noon, which
+    // keeps the simulated refreshes and uploads on one UTC day.
+    vi.spyOn(Date, "now").mockReturnValue(Math.floor(Date.now() / DAY) * DAY + DAY / 2);
+    return runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
+  };
   const baseline = await run(5000);
   const costs = await run(10000);
   console.log("SQL costs", JSON.stringify({ baseline, costs }));
@@ -1669,6 +1710,40 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     if (daily && key !== "r2Bytes") expect(day[key], key).toBeLessThanOrEqual(limit / 2);
   }
 }, 60000);
+
+it("reads nothing more for guests in a change that ends no share, and two rows by key in one that does", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, { storage }) => {
+    const { sql } = storage;
+    seed(sql, 1);
+    const change = (edit: (writer: Writer) => void) => {
+      loadGraph(sql);
+      const meter = trackSql(sql);
+      storage.transactionSync(() => {
+        const writer = new Writer(meter.sql);
+        edit(writer);
+        commit(meter.sql, writer, "owner" as MemberId, "test", Date.now(), null);
+      });
+      return meter.cost().rowsRead;
+    };
+    const rename = (name: string) =>
+      change((writer) => writer.cardRow("app0", { ...store.getCard(sql, "app0")!, name }));
+    const before = rename("Without guests");
+    const guests = Array.from({ length: 20 }, (_each, i) => "guest" + i);
+    for (const id of guests) {
+      const externalId = id + "@example.com";
+      store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId, body: { guest: true } });
+      store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: "app0", level: "view" }));
+    }
+    // Every change loads the new graph: three rows for the Member and the Wire of each guest, however many Wires exist.
+    const loaded = 3 * guests.length;
+    expect(rename("With guests") - before).toBeLessThanOrEqual(loaded + 5);
+    const ended = change((writer) => writer.wire("app1", null));
+    expect(ended - before).toBeLessThanOrEqual(loaded + 10);
+    change((writer) => writer.wire("guest0", null));
+    expect(store.getMember(sql, "guest0")).toBeNull();
+    expect(store.getMember(sql, "guest1")).not.toBeNull();
+  });
+});
 
 it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {

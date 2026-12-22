@@ -44,7 +44,7 @@ import {
   type RoomsSource,
 } from "./source.ts";
 import { holdPage, holdWhile, loginExpired, loginWorks, reloadView } from "../lib/reload.ts";
-import { onTabVisible, whenVisible, type VisibleWork } from "../lib/visible.ts";
+import { onVisibility, tabHidden, whenVisible, type VisibleWork } from "../lib/visible.ts";
 import { REQUEST_CLOSED, waitingChanges } from "../lib/waiting.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
@@ -128,7 +128,9 @@ export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-a
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
-  readonly sharing?: { readonly reviewedWire: ReviewedWire; readonly requestId: string };
+  readonly sharing?: { readonly reviewedWire?: ReviewedWire; readonly requestId: string };
+  /** The caller shows a failure or an Ask itself, next to its buttons, so no notice repeats it on top of them. */
+  readonly quiet?: boolean;
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
@@ -578,7 +580,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
             if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
             const lastResult = results.at(-1);
-            setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
+            setNotice(
+              reloaded.failure ??
+                (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
+            );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
@@ -702,7 +707,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         onReturn();
       }
     });
-    const stopVisible = onTabVisible(() => onReturn());
+    const stopVisible = onVisibility(() => {
+      // /stop runs without the kernel. Queue one check on return, shared with any socket changes.
+      if (tabHidden()) again.run();
+      else onReturn();
+    });
     return () => {
       again.cancel();
       stopVisible();

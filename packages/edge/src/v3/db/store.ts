@@ -92,6 +92,10 @@ export const USAGE_META_KEY = "usage_state";
 export const ALARM_SETTINGS_KEY = "alarm_settings";
 /** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
 export const TOKEN_WAITS_KEY = "token_waits";
+/** When each machine that is away last reported, and the version it ran then (kernel/connect.ts). */
+export const LAST_REPORTS_KEY = "machine_last_reports";
+/** When this installation last measured its R2 bucket (kernel/do.ts). Another one measures its own. */
+export const BUCKET_MEASURED_KEY = "bucket_measured_at";
 
 /**
  * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
@@ -465,6 +469,13 @@ export const linksTo = (
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
+  // A machine takes its last report with it.
+  sql.exec(
+    `UPDATE meta SET value = (SELECT json_group_object(r.key, json(r.value)) FROM json_each(meta.value) r WHERE r.key <> ?1)
+      WHERE key = ?2 AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
+    id,
+    LAST_REPORTS_KEY,
+  );
 };
 
 // ── capability_sync ───────────────────────────────────────────────────────────
@@ -597,6 +608,42 @@ export const putMember = (sql: SqlStorage, value: Member): void => {
   );
 };
 
+/** Whether a leaf body marks a guest: a person whom sharing created (`access/guest`). */
+export const isGuestBody = (body: Json): boolean =>
+  typeof body === "object" && body !== null && "guest" in body && body.guest === true;
+
+/**
+ * The guests among `losers`, the Members that lost a Wire in this write, who hold none any more. Each costs two rows by
+ * key, so a change that ends no share pays nothing for guests. A guest that a Wire asks for approval stays, because its
+ * row would take that Wire along: only an older version writes such a Wire.
+ */
+export const guestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): string[] =>
+  [...new Set(losers)].filter(
+    (id) =>
+      sql
+        .exec(
+          `SELECT 1 FROM members m WHERE id = ? AND json_extract(body, '$.guest') = 1
+             AND NOT EXISTS (SELECT 1 FROM wires w WHERE w.who = m.id)`,
+          id,
+        )
+        .toArray().length > 0 && !approves(sql, id),
+  );
+
+/**
+ * `access/guest`: removes the guests whose last Wire went, for a write that History does not record. A recorded change
+ * ends with `Writer.dropGuestsWithoutShare`, so that Undo brings them back.
+ */
+export const dropGuestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): void => {
+  for (const id of guestsWithoutShare(sql, losers)) deleteMember(sql, id);
+};
+
+/** Who holds a Wire on this Card itself. */
+export const holdersOfCard = (sql: SqlStorage, cardId: string): string[] =>
+  sql
+    .exec<{ who: string }>("SELECT who FROM wires WHERE target_kind = 'card' AND target_id = ?", cardId)
+    .toArray()
+    .map((row) => row.who);
+
 /** The id of the leaf that holds `verifier` `externalId` (UNIQUE in the schema), or null. */
 export const leafIdOf = (sql: SqlStorage, verifier: string, externalId: string): string | null =>
   sql
@@ -650,6 +697,27 @@ export const membersOf = (sql: SqlStorage, setId: string): ReadonlyArray<string>
     )
     .toArray()
     .map((row) => row.member_id);
+
+/** The names of the sets and identities that somebody put this Member in. An automated set is none of them. */
+export const setsHolding = (sql: SqlStorage, memberId: string): string[] =>
+  sql
+    .exec<{ id: string }>(
+      "SELECT m.id FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = ? AND m.managed_by IS NULL ORDER BY m.id",
+      memberId,
+    )
+    .toArray()
+    .map(({ id }) => labelOf(getMember(sql, id)!));
+
+/** The name in the body of a Member, or its id. */
+export const labelOf = ({ id, body }: Pick<Member, "id" | "body">): string =>
+  typeof body === "object" && body !== null && "name" in body && typeof body.name === "string"
+    ? body.name
+    : id;
+
+/** Whether some Wire asks this Member itself for approval. */
+export const approves = (sql: SqlStorage, memberId: string): boolean =>
+  sql.exec("SELECT 1 FROM wires WHERE asks = ? LIMIT 1", memberId).toArray().length > 0 ||
+  extendedWires(sql).some((wire) => (wire.approvers as readonly string[]).includes(memberId));
 
 /** The identity that holds the leaf `leafId`, or null. */
 export const identityHolding = (sql: SqlStorage, leafId: string): string | null =>
@@ -1609,6 +1677,7 @@ export const EXPORT_EXCLUDED = [
   "site_drops",
   "site_releases",
   "site_heads",
+  "public_pages",
 ] as const satisfies ReadonlyArray<TableName | (typeof PRIVATE_IDENTITY_TABLES)[number]>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 type ExportRows = ReadonlyArray<Record<string, SqlStorageValue>>;
@@ -1625,9 +1694,15 @@ const LOCAL_META_KEYS = [
   SHARING_SYNC_KEY,
   STORES_REVISION_KEY,
   TOKEN_WAITS_KEY,
+  LAST_REPORTS_KEY,
+  BUCKET_MEASURED_KEY,
   OPERATION_USAGE_KEY,
   USAGE_META_KEY,
   ALARM_SETTINGS_KEY,
+  "pages_dirty",
+  "page_owners",
+  "page_rebuild",
+  "pages_known",
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",
 ];

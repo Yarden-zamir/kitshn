@@ -201,6 +201,7 @@ describe("CHANGE_WORDS", () => {
       "room.move": "room.move media into sites",
       "room.turn_into_room": "room.turn_into_room media",
       "wire.set": "wire.set w-mc-sam on card:minecraft",
+      "wire.share": "wire.share card:minecraft 2",
       "wire.delete": "wire.delete w-mc-sam",
       "member.set": "member.set sam",
       "member.delete": "member.delete gone-id Old friend",

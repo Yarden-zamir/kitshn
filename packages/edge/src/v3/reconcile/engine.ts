@@ -1,7 +1,14 @@
 // WP2.2: the single Cloudflare reconciler (docs/v3/architecture.md section 1.1). It is the sole writer of DNS, tunnel
 // ingress, Worker routes and Access. It diffs the plan against `cf_objects` and makes the fewest calls that close the
 // gap, so a run with nothing to do makes no call and no SQLite write.
-import { cardTarget, inheritanceChain, type Graph, type PauseMode } from "@kitshn/core/client";
+import {
+  PROBLEM_EFFECTS,
+  cardTarget,
+  inheritanceChain,
+  type Graph,
+  type PauseMode,
+  type ProblemEffect,
+} from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import type { LoginMethods } from "./login-methods.ts";
@@ -17,6 +24,15 @@ import {
   type IngressBody,
 } from "./plan.ts";
 
+/** The Worker that holds the address of a DNS record, and whether kitshn takes the address over by itself. */
+const AddressHolder = Schema.Struct({
+  worker: Schema.String,
+  takeover: Schema.Boolean,
+  /** kitshn is ready to serve the address, so an owner may let it take the address over (kernel/takeover.ts). */
+  offer: Schema.optionalKey(Schema.Literal(true)),
+});
+type AddressHolder = typeof AddressHolder.Type;
+
 /** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
 export class CfApiError extends Error {
   override readonly name = "CfApiError";
@@ -24,6 +40,7 @@ export class CfApiError extends Error {
     readonly status: number,
     message: string,
     readonly retry: "normal" | "soon" | "resume" = "normal",
+    readonly holder?: AddressHolder,
   ) {
     super(message);
   }
@@ -43,6 +60,13 @@ export type CfRequest =
   | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody }
   | { readonly kind: "tunnel_ingress"; readonly key: string; readonly body: ResolvedIngressBody };
 
+/** The addresses that owners let kitshn detach from a Worker that it did not make (kernel/takeover.ts). */
+export interface ApprovedTakeovers {
+  approved(hostname: string, script: string): boolean;
+  /** Ends the approval, just before the call that detaches: a lost answer or a later run never detaches again. */
+  spend(hostname: string): void;
+}
+
 /** The Cloudflare API, injected so the engine runs without real calls. Count nested conflict recovery calls too (K-406). */
 export interface CfApiClient {
   /** Read account defaults or live settings through the run budget before an app write. */
@@ -57,6 +81,7 @@ export interface CfApiClient {
       served: () => boolean;
       unclaimed: (script: string) => boolean;
       paused: () => boolean;
+      takeovers: ApprovedTakeovers;
       reservedHosts: ReadonlySet<string>;
     },
   ): Promise<{ readonly id: string; readonly aud: string }>;
@@ -120,9 +145,25 @@ const RowError = Schema.fromJsonString(
     message: Schema.String,
     attempts: Schema.Number,
     refused: Schema.optionalKey(Schema.Literal(true)),
+    /** When the failure began. An older kitshn stored neither this nor the effect. */
+    since: Schema.optionalKey(Schema.Number),
+    effect: Schema.optionalKey(Schema.Literals(PROBLEM_EFFECTS)),
+    holder: Schema.optionalKey(AddressHolder),
+    /** Cloudflare says that the object of `applied` is gone. Only for the effect: `applied` still decides each write. */
+    gone: Schema.optionalKey(Schema.Literal(true)),
   }),
 );
-type RowError = { readonly message: string; readonly attempts: number; readonly refused?: true };
+type RowError = typeof RowError.Type;
+
+/** The first retries often repair a failure, so nobody hears of it before this time. */
+const QUIET_MS = 5 * MINUTE;
+/** Until when kitshn may still repair a failure by itself. null: it needs a person, or it opens access. */
+export function quietUntil(error: RowError, retryAt: number | null): number | null {
+  if (error.since === undefined || error.effect === "exposed" || retryAt === null) return null;
+  // A takeover waits for the route of the address, which can take one more retry.
+  if (error.holder?.takeover) return error.since + 2 * BACKOFF_MAX_MS;
+  return error.refused ? null : error.since + QUIET_MS;
+}
 
 export const decodeError = (text: string | null): RowError | null =>
   text === null
@@ -137,6 +178,8 @@ interface Row {
   applied: Applied | null;
   error: RowError | null;
   retryAt: number | null;
+  /** See `RowError`. */
+  gone: boolean;
   /** The row needs a write to the store. */
   dirty: boolean;
   /** The row's `applied` is unreadable; the engine leaves its object alone. */
@@ -195,6 +238,18 @@ export function appHostnames(body: Json | null): string[] {
   return [...new Set([...(typeof domain === "string" ? [domain] : []), ...uris])];
 }
 
+export const ingressHosts = (body: Json | null): string[] => {
+  const ingress = field(body, "ingress");
+  return Array.isArray(ingress)
+    ? ingress.flatMap((rule) => {
+        const hostname = field(rule, "hostname");
+        return typeof hostname === "string" ? [hostname] : [];
+      })
+    : [];
+};
+const worstEffect = (effects: readonly ProblemEffect[]): ProblemEffect =>
+  PROBLEM_EFFECTS.find((effect) => effects.includes(effect)) ?? "stale";
+
 /** K-409: a policy write lowers access when it drops an include rule or changes anything but the include list. */
 function lowersPolicy(before: Json | null, after: Json): boolean {
   if (before === null) return false;
@@ -214,6 +269,7 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly scriptOwners?: (script: string) => readonly string[];
+  readonly takeovers?: ApprovedTakeovers;
   readonly pauseMode?: () => PauseMode;
   readonly reservedHosts?: ReadonlySet<string>;
   readonly maxCalls?: number;
@@ -255,6 +311,7 @@ export async function reconcile({
   now,
   reservedHosts = new Set<string>(),
   scriptOwners,
+  takeovers = { approved: () => false, spend: () => {} },
   pauseMode,
   maxCalls = CALLS_PER_RUN,
   maxWithReads = maxCalls,
@@ -290,6 +347,7 @@ export async function reconcile({
               },
         error: decodeError(object.error),
         retryAt: object.retryAt,
+        gone: decodeError(object.error)?.gone === true,
         dirty: false,
         broken,
         held: isHeld(kind, object.key),
@@ -309,6 +367,7 @@ export async function reconcile({
         applied: null,
         error: null,
         retryAt: null,
+        gone: false,
         dirty: true,
         broken: false,
         held: false,
@@ -378,9 +437,12 @@ export async function reconcile({
     calls += 1;
     return run();
   };
+  /** A retry keeps the time when the failure began, also when nobody knows it. */
+  const began = ({ error }: Row) =>
+    error === null ? { since: now } : error.since === undefined ? {} : { since: error.since };
   const fail = (row: Row, message: string, retryAt: number | null) => {
     if (row.error?.message === message && row.retryAt === retryAt) return;
-    row.error = { message, attempts: (row.error?.attempts ?? 0) + 1 };
+    row.error = { message, attempts: (row.error?.attempts ?? 0) + 1, ...began(row) };
     row.retryAt = retryAt;
     row.dirty = true;
   };
@@ -398,6 +460,7 @@ export async function reconcile({
     }
     try {
       await step();
+      row.gone = false;
       if (row.error !== null || row.retryAt !== null) {
         row.error = null;
         row.retryAt = null;
@@ -410,10 +473,16 @@ export async function reconcile({
       }
       if (!(error instanceof CfApiError)) throw error;
       const attempts = (row.error?.attempts ?? 0) + 1;
+      // No answer says nothing about who holds the address, unless kitshn may have detached it just now.
+      const unheard = isTransient(error.status) && error.retry !== "soon";
+      const holder = error.holder ?? (unheard ? row.error?.holder : undefined);
       row.error = {
         message: error.message,
         attempts,
         ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
+        ...began(row),
+        ...(holder ? { holder } : {}),
+        ...(row.gone ? { gone: true as const } : {}),
       };
       row.retryAt =
         error.retry === "resume"
@@ -423,7 +492,8 @@ export async function reconcile({
     }
   };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
-  const put = async (request: CfRequest, id: string | null) => {
+  const put = async (row: Row, request: CfRequest) => {
+    const id = row.applied?.id ?? null;
     const write = async (target: string | null) => {
       const login =
         request.kind === "access_app"
@@ -437,6 +507,7 @@ export async function reconcile({
           served: () => serves(request),
           unclaimed: (script) => scriptOwners?.(script).length === 0,
           paused: () => pauseMode?.() !== "off",
+          takeovers,
         });
       });
     };
@@ -446,6 +517,7 @@ export async function reconcile({
     } catch (error) {
       if (!(error instanceof CfApiError) || error.status !== 404) throw error;
       if (beforeCreate) throw new OutOfCalls();
+      row.gone = true;
       return write(null);
     }
   };
@@ -527,7 +599,7 @@ export async function reconcile({
       return { kind: "tunnel_ingress", key: object.key, body: resolveIngress(object.body).body };
     return object;
   };
-  // Only an applied path to this target counts. A route planned later in this run must wait for the next try.
+  // Only an applied path to this target counts, never one that Cloudflare still has to accept.
   function serves(request: CfRequest) {
     if (request.kind !== "dns") return false;
     const { name, content, zoneId } = request.body;
@@ -548,25 +620,21 @@ export async function reconcile({
         sameJson(resolveIngress(desired.body).body, applied?.body),
     );
   }
+  /** What Cloudflare holds of a row. Nothing, once it said that the object is gone. */
+  const heldBody = (row: Row): Json | null => (row.gone ? null : (row.applied?.body ?? null));
   /** Hostnames that a kitshn Access application guards in Cloudflare. */
   const appliedDomains = () =>
     new Set(
       ofKind("access_app").flatMap((app) => {
-        const body = app.applied?.body ?? null;
+        const body = heldBody(app);
         return isKitshnName(body) ? appHostnames(body) : [];
       }),
     );
   const reachable = () => {
     const hosts = new Set<string>();
     for (const row of [...ofKind("dns"), ...ofKind("worker_route")]) if (row.applied) hosts.add(row.key);
-    for (const row of ofKind("tunnel_ingress")) {
-      const ingress = field(row.applied?.body ?? null, "ingress");
-      if (Array.isArray(ingress))
-        for (const rule of ingress) {
-          const hostname = field(rule, "hostname");
-          if (typeof hostname === "string") hosts.add(hostname);
-        }
-    }
+    for (const row of ofKind("tunnel_ingress"))
+      for (const host of ingressHosts(row.applied?.body ?? null)) hosts.add(host);
     return hosts;
   };
 
@@ -576,7 +644,7 @@ export async function reconcile({
     if (object?.kind !== "access_policy" || sameJson(object.body, row.applied?.body)) continue;
     await attempt(row, async () => {
       const before = row.applied;
-      const result = await put(object, before?.id ?? null);
+      const result = await put(row, object);
       row.applied = {
         id: result.id,
         aud: result.aud,
@@ -599,7 +667,7 @@ export async function reconcile({
     await attempt(row, async () => {
       const before = row.applied;
       // Adopted and existing apps change in place, so the id and the audience tag (AUD) stay (section 7).
-      const result = await put({ kind: "access_app", key: object.key, body }, before?.id ?? null);
+      const result = await put(row, { kind: "access_app", key: object.key, body });
       const dropped = policyIds(before?.body ?? null).some(
         (id) => !body.policies.some((policy) => policy.id === id),
       );
@@ -612,7 +680,8 @@ export async function reconcile({
       };
     });
   }
-  for (const kind of ["tunnel_ingress", "dns", "worker_route"] as const) {
+  // The record comes last. Its path is there by then, so one run can also take the address over from another Worker.
+  for (const kind of ["tunnel_ingress", "worker_route", "dns"] as const) {
     const guarded = appliedDomains();
     for (const row of ofKind(kind)) {
       const object = row.desired;
@@ -626,7 +695,7 @@ export async function reconcile({
         for (const reason of resolveIngress(object.body).pending)
           console.warn(`v3 writes the ingress of tunnel ${object.key} without an Access check for ${reason}`);
       await attempt(row, async () => {
-        const result = await put(request, row.applied?.id ?? null);
+        const result = await put(row, request);
         row.applied = { id: result.id, aud: result.aud, body: asJson(request.body), revoke: false };
       });
     }
@@ -673,6 +742,134 @@ export async function reconcile({
       await call(() => client.revokeSessions(applied.id));
       row.applied = { ...applied, revoke: false };
     });
+  }
+
+  // What a failure does to people follows from what Cloudflare holds now, not from the step that failed.
+  /** The bodies that Cloudflare may hold: two after a write whose answer got lost, for only a refusal proves nothing changed. */
+  const mayHold = (row: Row | undefined): readonly (Json | null)[] => {
+    if (row === undefined) return [null];
+    const held = heldBody(row);
+    if (row.error === null || row.error.refused) return [held];
+    const wanted = row.desired === null ? null : asJson(requestOf(row.desired)?.body ?? null);
+    return sameJson(held, wanted) ? [held] : [held, wanted];
+  };
+  /** The answer that all possible states share. null: they differ, or one is unknown. */
+  const agreed = (answers: readonly (boolean | null)[]): boolean | null =>
+    answers.every((answer) => answer === answers[0]) ? (answers[0] ?? null) : null;
+  /** Whether an application gives visitors the token that a tunnel asks for. A Bypass gives none. */
+  const givesToken = (app: Row): boolean | null =>
+    agreed(
+      mayHold(app).map((body) => {
+        if (body === null) return false;
+        const bypasses = policyIds(body).map((id) => {
+          const policy = ofKind("access_policy").find((row) => row.applied?.id === id);
+          return policy ? agreed(mayHold(policy).map((held) => field(held, "decision") === "bypass")) : null;
+        });
+        if (bypasses.includes(true)) return false;
+        return bypasses.includes(null) ? null : true;
+      }),
+    );
+  /** Whether a tunnel with this ingress lets the visitors of `host` through to its target. */
+  const letsThrough = (tunnel: Row, body: Json | null, host: string): boolean | null => {
+    const ingress = field(body, "ingress");
+    const rules = (Array.isArray(ingress) ? ingress : []).filter((rule) => field(rule, "hostname") === host);
+    const rule = rules.find((each) => field(each, "path") === undefined) ?? rules[0];
+    if (rule === undefined) return false;
+    const access = field(field(rule, "originRequest") ?? null, "access") ?? null;
+    if (field(access, "required") !== true) return true;
+    const tags = field(access, "audTag");
+    const takes = (aud: string) => aud !== "" && Array.isArray(tags) && tags.includes(aud);
+    const app = ofKind("access_app").find(({ applied }) => applied !== null && takes(applied.aud));
+    if (app) return givesToken(app);
+    // No application of kitshn has this audience: another one that the map names gives the token, or nobody does.
+    const check =
+      tunnel.desired?.kind === "tunnel_ingress"
+        ? tunnel.desired.body.ingress.find((each) => each.hostname === host && each.path === undefined)?.check
+        : undefined;
+    if (!check) return null;
+    return "aud" in check ? takes(check.aud) || null : false;
+  };
+  /** Whether a visitor of `host` gets to its target. null: something decides that kitshn does not know. */
+  const answers = (host: string): boolean | null => {
+    const dns = rows.get(rowId("dns", host));
+    const routed = agreed(mayHold(rows.get(rowId("worker_route", host))).map((body) => body !== null));
+    if (dns?.error && heldBody(dns) === null) {
+      // A route also serves an address that another Worker holds. An older kitshn did not store who holds it.
+      if (dns.error.holder) return routed || null;
+      if (dns.error.since === undefined) return null;
+    }
+    return agreed(
+      mayHold(dns).map((record) => {
+        if (record === null) return false;
+        if (field(record, "type") === "AAAA") return routed;
+        const content = field(record, "content");
+        const tunnelId =
+          typeof content === "string" ? /^(.+)\.cfargotunnel\.com$/.exec(content)?.[1] : undefined;
+        if (tunnelId === undefined) return true;
+        const tunnel = rows.get(rowId("tunnel_ingress", tunnelId));
+        if (!tunnel || tunnel.held || tunnel.broken) return null;
+        return agreed(mayHold(tunnel).map((body) => letsThrough(tunnel, body, host)));
+      }),
+    );
+  };
+  const pathEffect = (row: Row): ProblemEffect => {
+    const hosts =
+      row.kind === "tunnel_ingress"
+        ? [...ingressHosts(asJson(row.desired?.body ?? null)), ...ingressHosts(row.applied?.body ?? null)]
+        : [row.key];
+    return worstEffect(
+      hosts.map((host) => {
+        const dns = rows.get(rowId("dns", host));
+        const up = answers(host);
+        // An address that must go counts as open until it is closed.
+        if (!dns?.held && !dns?.desired) return up === false ? "stale" : "exposed";
+        return up === null ? "unknown" : up ? "stale" : "down";
+      }),
+    );
+  };
+  /** Whether an application lets in more than the map says: old sessions, a dropped policy or a narrower one. */
+  const wider = ({ desired: want, applied }: Row): boolean => {
+    if (applied === null || want?.kind !== "access_app") return applied?.revoke ?? false;
+    const { policyKeys, name: _name, ...body } = want.body;
+    const { policies: _policies, name: _held, ...held } = (applied.body ?? {}) as Record<string, Json>;
+    if (applied.revoke || !sameJson(body, held)) return true;
+    return policyIds(applied.body).some((id) => {
+      const policy = ofKind("access_policy").find((each) => each.applied?.id === id);
+      return (
+        !policy?.desired ||
+        !policyKeys.includes(policy.key) ||
+        lowersPolicy(policy.applied?.body ?? null, asJson(policy.desired.body))
+      );
+    });
+  };
+  /** Whether the map lets everyone in here, so no failure of this application can let in more people than it says. */
+  const wantsEveryone = ({ desired: want }: Row): boolean =>
+    want?.kind === "access_app" &&
+    want.body.policyKeys.some((key) => {
+      const policy = policyRow(key)?.desired;
+      return policy?.kind === "access_policy" && policy.body.decision === "bypass";
+    });
+  const accessEffect = (row: Row): ProblemEffect => {
+    const uses = ({ desired: want, applied }: Row) =>
+      (want?.kind === "access_app" && want.body.policyKeys.includes(row.key)) ||
+      (row.applied !== null && policyIds(applied?.body ?? null).includes(row.applied.id));
+    return worstEffect(
+      (row.kind === "access_app" ? [row] : ofKind("access_app").filter(uses)).map((app) => {
+        const open = wantsEveryone(app) ? "stale" : "exposed";
+        if (heldBody(app) !== null) return wider(app) ? open : "stale";
+        if (app.desired?.kind !== "access_app") return "stale";
+        const { domain } = app.desired.body;
+        // The application of a path (`/public/op`) guards no page of its own: its host answers without it.
+        return !domain.includes("/") && answers(domain) === false ? "down" : open;
+      }),
+    );
+  };
+  for (const row of rows.values()) {
+    if (row.error === null || row.held) continue;
+    const effect = isAccess(row.kind) ? accessEffect(row) : pathEffect(row);
+    if (row.error.effect === effect) continue;
+    row.error = { ...row.error, effect };
+    row.dirty = true;
   }
 
   let nextRetryAt: number | null = outOfCalls ? now : null;

@@ -154,3 +154,15 @@
 .share-invitation .share-line {
   margin-top: 8px;
 }
+.share-guest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.share-guest .email-address {
+  font-size: 1rem;
+}
+.share-guest p {
+  flex-basis: 100%;
+}

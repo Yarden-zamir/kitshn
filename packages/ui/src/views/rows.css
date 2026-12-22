@@ -1,0 +1,243 @@
+/* The rows of Health, Activity and Settings (Row.tsx): one bordered list, one line per row. */
+.rows {
+  /* The list decides its layout, not the page: a panel on a desktop is as narrow as a phone. */
+  container: rows / inline-size;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.row + .row {
+  border-top: var(--bw) solid var(--hairline);
+}
+.row.open {
+  background: var(--tint);
+}
+.row-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 3rem;
+  padding: 6px 12px;
+}
+.row:not(.open) .row-line:hover:has(button.row-hit) {
+  background: var(--raised);
+}
+.row-hit {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  background: none;
+  border: none;
+}
+button.row-hit {
+  cursor: pointer;
+}
+/* The whole row opens the details; its button stays above. */
+button.row-hit::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+button.row-hit:focus-visible {
+  outline: none;
+}
+button.row-hit:focus-visible::after {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+.row-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.row-tile .icon {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+.row-tile:is(.tone-coral, .tone-warning, .tone-green, .tone-info, .tone-violet, .tone-accent) {
+  color: #19191b;
+}
+.row-tile.tone-coral {
+  background: var(--coral);
+}
+.row-tile.tone-warning {
+  background: var(--warning);
+}
+.row-tile.tone-green {
+  background: var(--green);
+}
+.row-tile.tone-info {
+  background: var(--info);
+}
+.row-tile.tone-violet {
+  background: var(--violet);
+}
+.row-tile.tone-accent {
+  background: var(--accent);
+}
+.row-words {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.row-name {
+  flex: none;
+  max-width: 100%;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.open .row-text {
+  white-space: normal;
+}
+.row-time {
+  flex: none;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.row-action {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  min-width: 7.5rem;
+}
+.row-ask {
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+.row-status,
+.row-details {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px calc(2rem + 24px);
+}
+.row-status {
+  padding-top: 4px;
+  justify-items: start;
+  font-weight: 600;
+}
+.row-details p {
+  margin: 0;
+}
+.row-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.row-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.86rem;
+}
+.row-facts > div {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+}
+.row-facts dt {
+  max-width: 18rem;
+  font-weight: 700;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.row-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.row-list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+.rows-more {
+  margin-top: 8px;
+}
+.row-text code,
+.row-details p code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+}
+/* One row with a button keeps its place free in the others, so the times stay in one column. */
+@container rows (min-width: 681px) {
+  .rows:has(> .row > .row-line > .row-action) > .row > .row-line:not(:has(> .row-action)) {
+    padding-right: calc(7.5rem + 24px);
+  }
+}
+
+/* A phone or a panel: the name and the time, up to two lines of words below them, and the button beside both. */
+@container rows (max-width: 680px) {
+  .row-line {
+    gap: 8px;
+    padding: 7px 10px;
+  }
+  .row-hit {
+    gap: 10px;
+  }
+  .row-words {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 8px;
+    line-height: 1.25;
+  }
+  .row-name {
+    flex: 1 0 auto;
+  }
+  .row-text {
+    display: -webkit-box;
+    flex: 1 0 100%;
+    order: 1;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 0.95rem;
+    white-space: normal;
+  }
+  .row.open .row-text {
+    display: block;
+  }
+  .row-action {
+    min-width: 0;
+  }
+  .row-status,
+  .row-details {
+    padding: 0 10px 10px;
+  }
+  .row-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}

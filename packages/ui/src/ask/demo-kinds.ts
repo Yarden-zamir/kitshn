@@ -1,7 +1,16 @@
 // The Asks of `?demo=1` that the other demo files leave out: one per kind of effect, with the exact texts of the
 // Worker (proposedEffects, requestedWireEffects and memberReview of packages/edge/src/v3/kernel/asks.ts, and the
 // `client.grant` text of client-grants.ts) and with the longest texts that a live map has.
-import { line, type AskId, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
+import {
+  addressNotes,
+  addressNoteText,
+  endText,
+  line,
+  type AskId,
+  type CardId,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core/client";
 import type { AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 
@@ -52,6 +61,11 @@ export function demoKindAsks(now: number): AskView[] {
     "Durable Object namespace CommentThreads",
     "any Durable Object data of the Worker",
   ];
+  // One letter off, at a domain that nobody uses, and as long as a phone has to show whole.
+  const guest = "dana.whitfield-okonkwo@studio-examp1e.example.com";
+  const guestNotes = addressNotes(guest, ["dana.whitfield-okonkwo@studio-example.example.com"]);
+  const shareEnd = now + 4 * 24 * 60 * MINUTE;
+  const guestGains = `${guest} gains full view on Journal ${endText(shareEnd, "Europe/Berlin")}.`;
   return [
     {
       ...base,
@@ -74,6 +88,35 @@ export function demoKindAsks(now: number): AskView[] {
         ],
         undo: "history",
         access: "forever",
+      },
+    },
+    {
+      ...base,
+      id: "ask-share" as AskId,
+      caller: agent,
+      card: journal,
+      room: homeLab,
+      op: "wire.share",
+      oneUse: true,
+      review: "demo-share",
+      command: `share the card journal with ${guest}: view, ops (none), asks (none), passkey false, ${endText(shareEnd, "Europe/Berlin")}`,
+      intent: "Dana asked for the notes of the trip.",
+      share: {
+        level: "view",
+        endsAt: shareEnd,
+        timeZone: "Europe/Berlin",
+        people: [{ address: guest, name: null, state: "new-guest", notes: guestNotes }],
+      },
+      decision: {
+        headline: guestGains,
+        lines: [
+          guestGains,
+          `${guest} is new here. They become a guest, who gets only what is shared with them and leaves with their last share.`,
+          ...guestNotes.map((note) => `Check the address: ${addressNoteText(guest, note)}`),
+          "Approval permits this share once.",
+        ].map(line.change),
+        undo: "history",
+        access: { until: shareEnd },
       },
     },
     {

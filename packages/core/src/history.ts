@@ -45,6 +45,7 @@ const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
  */
 const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "wire.set",
+  "wire.share",
   "wire.delete",
   "member.set",
   "member.delete",
@@ -103,6 +104,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "room.move": "Moved",
   "room.turn_into_room": "Turned into a top-level Room",
   "wire.set": "Granted Updated access",
+  "wire.share": "Shared with",
   "wire.delete": "Removed access grant Revoked",
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",

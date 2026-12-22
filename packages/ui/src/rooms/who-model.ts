@@ -12,6 +12,7 @@ import {
   childrenOf,
   effectiveAudience,
   higherLevel,
+  isGuest,
   leavesOf,
   roomTarget,
   targetKey,
@@ -208,6 +209,7 @@ export function filterMembers(
           : "group set",
       member.kind === "leaf" ? member.verifier : "",
       member.id === EVERYONE_MEMBER_ID ? "public" : "",
+      isGuest(member) ? "guest" : "",
       summary.words,
     ]
       .join(" ")
@@ -341,7 +343,11 @@ export interface SignInCandidate {
 export function signInCandidates(graph: Graph, identityId: MemberId | null): SignInCandidate[] {
   return [...graph.members.values()]
     .filter(
-      (member) => member.kind === "leaf" && member.verifier !== "oauth" && member.id !== EVERYONE_MEMBER_ID,
+      (member) =>
+        member.kind === "leaf" &&
+        member.verifier !== "oauth" &&
+        member.id !== EVERYONE_MEMBER_ID &&
+        !isGuest(member),
     )
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((leaf) => {

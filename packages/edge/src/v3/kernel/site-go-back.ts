@@ -21,7 +21,7 @@ const STEP_MS = 40_000;
 /** A longer wait leaves the next step to the alarm. */
 const LONG_WAIT_MS = 10_000;
 /**
- * The Worker acts on an answer of the kernel for 5 seconds (`HOST_TTL_MS` in worker.ts), and its call can take a moment
+ * The Worker acts on an answer of the kernel for 5 seconds (`HOST_TTL_MS`), and its call can take a moment
  * to arrive. The restore waits for the last one, because the app itself cannot tell that its restored data is old.
  */
 export const ADMISSION_MS = 8_000;

@@ -4,6 +4,7 @@
 import {
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
+  isGuest,
   isSelfReportedSet,
   KITSHN_ROOM_ID,
   childrenOf,
@@ -38,7 +39,7 @@ import { CardChip, MemberChip, RoomSwatch, type EntityNav } from "../rooms/Entit
 import { cardFace, memberName } from "../rooms/face.ts";
 import { kernelGate, worstGate } from "../rooms/impact.ts";
 import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.tsx";
-import { canAssignMember, isConnectedApp, LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
+import { canJoin, isConnectedApp, LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
 import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
@@ -168,6 +169,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   };
 
   const leaf = member.kind === "leaf" ? member : null;
+  const guest = isGuest(member) ? member : null;
   const external = leaf?.verifier === "token" || leaf?.verifier === "place" ? leaf.externalId : null;
   const group = member.kind === "set" ? member : null;
   const account = member.kind === "identity" ? member : null;
@@ -180,7 +182,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   /** A `place` set holds what each daemon reports of itself: it picks machines and takes no Wire. */
   const reported = isSelfReportedSet(group ?? undefined);
   const menu: MenuItem[] = [
-    ...((leaf !== null || account !== null) && !everyone && !app
+    ...((leaf !== null || account !== null) && !everyone && !app && !guest
       ? [{ id: "join", label: "Add to group…", onSelect: () => setOpen({ kind: "add-group" }) }]
       : []),
     ...(!everyone && !automated
@@ -262,6 +264,7 @@ export function WhoInspector(props: WhoInspectorProps) {
               <Tag tone={everyone ? "green" : group ? "violet" : account ? "accent" : "plain"}>
                 {KIND_LABEL[whoKindOf(member)]}
               </Tag>
+              {guest && <Tag tone="violet">Guest</Tag>}
               {placeCard !== null && (
                 <Tag tone={cardFace(placeCard).status === "online" ? "green" : "coral"}>
                   {cardFace(placeCard).status}
@@ -476,7 +479,33 @@ export function WhoInspector(props: WhoInspectorProps) {
           onOpenNewMember={props.onOpenNewMember}
         />
       )}
-      {group === null && !everyone && !app && (
+      {guest && (
+        <section className="who-section" aria-label="Guest">
+          <div className="who-sec-head">
+            <span className="label">Guest</span>
+            <Button
+              size="sm"
+              disabled={sending}
+              onClick={() => {
+                const { id: memberId, name, externalId } = guest;
+                void send([
+                  {
+                    name: "member.set",
+                    input: { memberId, name, kind: "leaf", verifier: "person", externalId, guest: false },
+                  },
+                ]);
+              }}
+            >
+              Make a full Member
+            </Button>
+          </div>
+          <p className="matrix-note">
+            They get only what is shared with them, and leave with their last share. A full Member stays, and
+            also gets everything that All people can open.
+          </p>
+        </section>
+      )}
+      {group === null && !everyone && !app && !guest && (
         <LeafGroups
           graph={graph}
           snapshot={snapshot}
@@ -747,7 +776,7 @@ function GrantComposer(props: {
   useDraftHold([target, level, expiry, ops, asks, needsPasskey]);
   const passkeyOk = passkeyHelps(graph, member.id);
   const approvers = [...graph.members.values()]
-    .filter((each) => each.id !== EVERYONE_MEMBER_ID && canAssignMember(each))
+    .filter((each) => each.id !== EVERYONE_MEMBER_ID && canJoin(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   const callAt = (at: number): Call | null => {
     if (target === null) return null;
@@ -1024,7 +1053,7 @@ function GroupEditor(props: {
         blocked: takenBy === null ? null : `In ${takenBy.name}`,
       }))
     : [...graph.members.values()]
-        .filter((each) => each.id !== group.id && canAssignMember(each))
+        .filter((each) => each.id !== group.id && canJoin(each))
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((each) => ({
           member: each,

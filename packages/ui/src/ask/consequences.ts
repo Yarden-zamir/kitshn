@@ -2,6 +2,7 @@
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
 import type { Access, AskDecision, RequestView } from "@kitshn/core/client";
+import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, type AskView } from "./model.ts";
 
@@ -13,6 +14,8 @@ export interface Must {
   readonly lines: readonly string[];
   /** Exact text, such as a command. */
   readonly mono?: boolean;
+  /** Shows a line that must stay whole, such as an address. It has to fit on a phone. */
+  readonly render?: (line: string) => ReactNode;
 }
 
 const UNKNOWN = "kitshn does not know if this can be undone.";

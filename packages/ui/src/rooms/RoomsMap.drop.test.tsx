@@ -95,7 +95,7 @@ describe("drops from outside the page", () => {
     const { call } = renderApp({ source, demo: false });
     await room("Private");
     await userEvent.click(screen.getByRole("button", { name: "New" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "New Card" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Something else" }));
     const dialog = await screen.findByRole("dialog", { name: "New Card" });
     const picker = within(dialog).getByLabelText("Start from a file");
     const retry = () => userEvent.upload(picker, new File(["Lunch"], "notes.txt"));
@@ -114,7 +114,7 @@ describe("drops from outside the page", () => {
       const { call } = renderApp({ demo: false });
       await room("Private");
       await userEvent.click(screen.getByRole("button", { name: "New" }));
-      await userEvent.click(screen.getByRole("menuitem", { name: "New Card" }));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Something else" }));
       const form = within(await screen.findByRole("dialog", { name: "New Card" }));
       const picker = form.getByLabelText("Start from a file") as HTMLInputElement;
       const open = vi.spyOn(picker, "click");
@@ -132,6 +132,37 @@ describe("drops from outside the page", () => {
       expect(call).not.toHaveBeenCalled();
     },
   );
+  it("puts a picked folder online from its own menu item, and makes nothing before Deploy", async () => {
+    const { call } = renderApp({ demo: false });
+    await room("Private");
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Put a page online" }));
+    const form = within(await screen.findByRole("dialog", { name: "Put a page online" }));
+    const page = Object.defineProperty(new File(["<h1>Lunch</h1>"], "index.html"), "webkitRelativePath", {
+      value: "lunch/index.html",
+    });
+    await userEvent.upload(form.getByLabelText("A folder"), page);
+    await screen.findByRole("button", { name: /^Deploy .*[Ss]ite$/ });
+    const dialog = within(screen.getByRole("dialog", { name: "Put a page online" }));
+    expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe("lunch");
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("offers a Compose app for a Compose file in Run an app", async () => {
+    renderApp({ demo: false });
+    await room("Private");
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Run an app" }));
+    const dialog = await screen.findByRole("dialog", { name: "Run an app" });
+    await userEvent.upload(
+      within(dialog).getByLabelText("A file"),
+      new File(["services:\n  web:\n    image: nginx\n"], "compose.yml"),
+    );
+    expect(await screen.findByRole("button", { name: "Deploy Compose app" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Run an app" })).toBeTruthy();
+  });
+
   it("frames the Room under the drag and keeps it while the drag crosses the cards inside", async () => {
     renderApp();
     const games = await room("Games");

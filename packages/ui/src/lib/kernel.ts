@@ -22,7 +22,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
-import { DURATION_ORDER, type DeployPart } from "../ask/model.ts";
+import { DURATION_ORDER, type DeployPart, type SharePart } from "../ask/model.ts";
 import { checkPlan, isRedirectResponse } from "./op.ts";
 
 /** The `ui_layout` scope of the Rooms map. */
@@ -49,6 +49,8 @@ export interface KernelState {
   readonly uiLayout: Readonly<Record<string, unknown>>;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
+  readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
+  readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
@@ -100,6 +102,8 @@ export interface KernelPlaceChoice {
 
 /** One Ask as `askView` (kernel/asks.ts) sends it: with the names, so `/ask/<askId>` needs no `/api/state`. */
 export interface KernelAsk {
+  /** `wire.share` only. A Worker from before it sends none. */
+  readonly share?: SharePart | null;
   readonly id: AskId;
   readonly caller: MemberId;
   readonly callerName: string;
@@ -219,7 +223,7 @@ export function decodeAsk(value: unknown): KernelAsk {
         isRecord(entry) && isRequirement(entry.requirement) && typeof entry.needsPasskey === "boolean",
     );
   if (!ok) throw new Error("The answer is not a kernel Ask");
-  const { placeRunsOn, choices, chosenPlaceId, deploy } = value;
+  const { placeRunsOn, choices, chosenPlaceId, deploy, share } = value;
   if (!stringOrNull(placeRunsOn)) throw new Error("The Ask placeRunsOn is not a string");
   if (choices !== null && !(Array.isArray(choices) && choices.every(isPlaceChoice)))
     throw new Error("The Ask choices are not machine choices");
@@ -227,5 +231,18 @@ export function decodeAsk(value: unknown): KernelAsk {
   // The outer shape only: the Worker owns the deploy view (`deployView` of kernel/asks.ts).
   if (deploy !== null && !(isRecord(deploy) && Array.isArray(deploy.wires) && Array.isArray(deploy.rooms)))
     throw new Error("The Ask deploy part is not a deploy view");
+  if (
+    share != null &&
+    !(
+      isRecord(share) &&
+      LEVELS.some((level) => level === share.level) &&
+      (share.people === null ||
+        (Array.isArray(share.people) &&
+          share.people.every(
+            (each) => isRecord(each) && stringOrNull(each.address) && Array.isArray(each.notes),
+          )))
+    )
+  )
+    throw new Error("The Ask share part is not a share view");
   return value as unknown as KernelAsk;
 }

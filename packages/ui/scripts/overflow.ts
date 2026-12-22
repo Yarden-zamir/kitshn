@@ -8,6 +8,7 @@
 // buttons and every consequence that cannot be undone on the first screen (`firstScreen`). With --out it also saves a
 // PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
+import { stopScreen } from "../../edge/src/v3/shared/stop-screen.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -469,6 +470,26 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
+  {
+    name: "stop",
+    path: "stop",
+    async open(page) {
+      const origin = "https://kit.example.com";
+      let posted: string | undefined;
+      const id = crypto.randomUUID();
+      await page.route(origin + "/stop**", async (route) => {
+        const request = route.request();
+        const stopped = request.method() === "POST";
+        if (stopped) posted = request.headers()["origin"];
+        const response = stopScreen({ stopped, id });
+        await route.fulfill({ headers: Object.fromEntries(response.headers), body: await response.text() });
+      });
+      await page.goto(origin + "/stop");
+      await page.getByRole("button", { name: "Stop all public pages" }).click();
+      await page.waitForURL(origin + "/stop?stop=" + id);
+      if (posted !== origin) throw new Error("Stop form sent Origin " + posted);
+    },
+  },
   map("map", tilesApart),
   ...["1", "large"].flatMap((demo): Check[] => [
     { name: `map-overview-${demo}`, path: `?demo=${demo}`, open: linesBelowThreshold },
@@ -530,17 +551,25 @@ const CHECKS: readonly Check[] = [
   }),
   map("activity", async (page) => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
-    await page.getByRole("list", { name: "Activity" }).getByRole("listitem").first().waitFor();
+    await page.getByRole("button", { name: /manage\.py backfill/ }).click();
+    await page.getByLabel("Entry detail").waitFor();
   }),
   map("health", async (page) => {
     await page.getByRole("button", { name: /^Health/ }).click();
-    await page.getByRole("region", { name: "Integrations", exact: true }).waitFor();
+    await page.getByRole("region", { name: /^Can wait/ }).waitFor();
+  }),
+  map("take-over", async (page) => {
+    await page.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("button", { name: "Take over…" }).click();
+    await page.getByRole("dialog", { name: /^Take over/ }).waitFor();
   }),
   ...["riffle", "trek-site"].map((card) =>
-    map("releases-" + card, async (page) => {
-      await page.getByRole("button", { name: "Releases", exact: true }).click();
-      await page.getByRole("button", { name: "Releases of " + card }).click();
-      await page.getByRole("region", { name: "Release detail" }).waitFor();
+    map("live-" + card, async (page) => {
+      await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
+      await page.getByRole("button", { name: "Deploys", exact: true }).click();
+      const live = page.getByRole("region", { name: "Live now" });
+      await live.getByRole("button", { name: new RegExp("^" + card) }).click();
+      await live.getByRole("button", { name: "Open card" }).waitFor();
     }),
   ),
   // An app goes back in time: choose, closed for a moment, open with the old data, Undo.
@@ -558,18 +587,25 @@ const CHECKS: readonly Check[] = [
       .click()
       .then(() => page.getByRole("menu", { name: "New" }).waitFor()),
   ),
-  ...(["New Room", "New Card"] as const).map((item) =>
-    map(item.toLowerCase().replace(" ", "-"), async (page) => {
+  ...(
+    [
+      ["new-page", "Put a page online"],
+      ["new-app", "Run an app"],
+      ["new-room", "New Room"],
+      ["new-card", "Something else", "New Card"],
+    ] as const
+  ).map(([id, item, heading = item]) =>
+    map(id, async (page) => {
       await page.getByRole("button", { name: "New" }).click();
       await page.getByRole("menuitem", { name: item }).click();
-      await page.getByRole("dialog", { name: item }).waitFor();
+      await page.getByRole("dialog", { name: heading }).waitFor();
     }),
   ),
   // The demo join goes on by itself: the place card lands after 6 s, the daemon reports after 14 s (demo.ts).
   ...(["form", "command", "online"] as const).map((step) =>
     map(step === "form" ? "add-machine" : `add-machine-${step}`, async (page) => {
       await page.getByRole("button", { name: "New" }).click();
-      await page.getByRole("menuitem", { name: "Add machine" }).click();
+      await page.getByRole("menuitem", { name: "Add a machine" }).click();
       const join = page.getByRole("dialog", { name: "Add a machine" });
       await join.getByRole("group", { name: "Room" }).waitFor();
       if (step === "form") return;

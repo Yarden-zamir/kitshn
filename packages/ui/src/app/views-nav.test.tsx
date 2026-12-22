@@ -1,6 +1,8 @@
 // The view nav of the topbar: each view opens over the map and lands in the address, and a card link in a view
 // goes back to the map with the card panel open.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { execOpNames, opNames } from "@kitshn/core";
+import type { MemberId } from "@kitshn/core/client";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
@@ -66,38 +68,99 @@ describe("view nav", () => {
     for (const call of calls) expect(call).not.toHaveBeenCalled();
   });
   it("returns to the map from a deep link with the Kitshn title", async () => {
-    window.history.replaceState(null, "", "/#releases/riffle");
+    window.history.replaceState(null, "", "/#activity/riffle");
     renderApp();
-    await screen.findByRole("region", { name: "Release detail" });
+    await screen.findByRole("heading", { name: "Activity" });
     await userEvent.click(screen.getByRole("button", { name: "Kitshn map" }));
     await ready();
     expect(window.location.hash).toBe("");
     expect(within(nav()).getByRole("button", { name: "Map" }).getAttribute("aria-current")).toBe("page");
   });
-  it("opens Releases over the map, records it in the hash, and goes back to the map", async () => {
+  const openDeploys = async () => {
+    await userEvent.click(await screen.findByRole("button", { name: "Deploys" }));
+    return within(await screen.findByRole("region", { name: "Live now" }));
+  };
+
+  it("opens Activity over the map, says what is live, and goes to the card for its actions", async () => {
     renderApp();
     await ready();
-    await userEvent.click(within(nav()).getByRole("button", { name: "Releases" }));
-    expect(await screen.findByRole("heading", { name: "Releases" })).toBeTruthy();
-    expect(window.location.hash).toBe("#releases");
-    expect(within(nav()).getByRole("button", { name: "Releases" }).getAttribute("aria-current")).toBe("page");
-    await userEvent.click(await screen.findByRole("button", { name: "Releases of riffle" }));
-    expect(window.location.hash).toBe("#releases/riffle");
-    const detail = screen.getByRole("region", { name: "Release detail" });
-    await userEvent.click(within(detail).getByRole("button", { name: "Open card on map" }));
+    expect(within(nav()).queryByRole("button", { name: "Releases" })).toBeNull();
+    await userEvent.click(within(nav()).getByRole("button", { name: "Activity" }));
+    expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
+    expect(window.location.hash).toBe("#activity");
+    const live = await openDeploys();
+    await userEvent.click(live.getByRole("button", { name: /^riffle Live on studio/ }));
+    await userEvent.click(live.getByRole("button", { name: "Open card" }));
     expect(await screen.findByRole("dialog", { name: "riffle" })).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Releases" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Activity" })).toBeNull();
     expect(window.location.hash).toBe("");
   });
 
-  it("starts on the view of the hash, and Activity scopes to the card of a release", async () => {
-    window.history.replaceState(null, "", "/#releases/riffle");
+  it("starts on the card of the hash, with its live row first", async () => {
+    window.history.replaceState(null, "", "/#activity/riffle");
     renderApp();
-    const detail = await screen.findByRole("region", { name: "Release detail" });
-    await userEvent.click(within(detail).getByRole("button", { name: "Activity of this app" }));
-    expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
-    expect(window.location.hash).toBe("#activity/riffle");
-    expect(await screen.findByRole("button", { name: "All cards" })).toBeTruthy();
+    const live = within(await screen.findByRole("region", { name: "Live now" }));
+    expect(live.getAllByRole("listitem")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "All cards" }));
+    expect(window.location.hash).toBe("#activity");
+    expect(screen.queryByRole("region", { name: "Live now" })).toBeNull();
+  });
+
+  it("shows no operation, release or variable name until somebody opens the details", async () => {
+    window.history.replaceState(null, "", "/#activity");
+    renderApp();
+    await screen.findByText(/no feed/);
+    const page = document.querySelector(".view")!;
+    const names = [...opNames, ...execOpNames, "compose.deploy", "values.set"];
+    for (const lane of ["All", "Deploys", "Problems"]) {
+      await userEvent.click(
+        within(page as HTMLElement).getByRole("button", { name: new RegExp(`^${lane}`) }),
+      );
+      await waitFor(() => expect(page.querySelector('[aria-busy="false"] .row')).toBeTruthy());
+      const more = within(page as HTMLElement).queryByRole("button", { name: /^Show \d+ more$/ });
+      if (more) await userEvent.click(more);
+      const text = page.textContent ?? "";
+      for (const name of names) expect(text, lane).not.toContain(name);
+      expect(text, lane).not.toMatch(/\d{14,}-[0-9a-f]{6}|\b[A-Z]+_[A-Z_]+\b/);
+    }
+  });
+
+  it("opens the confirm step from Undo, and undoes nothing before it", async () => {
+    window.history.replaceState(null, "", "/#activity");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const run = vi.spyOn(source, "call");
+    render(<App demo source={source} />);
+    const row = (await screen.findByRole("button", { name: /^dana gave sam control/ })).closest("li")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+    expect(await within(row).findByRole("button", { name: "Confirm Undo" })).toBeTruthy();
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(within(row).getByRole("button", { name: "Confirm Undo" }));
+    expect(run.mock.calls.map(([op]) => op)).toEqual(["change.undo"]);
+  });
+
+  it("reads the error of a failed command only when the viewer needs no passkey", async () => {
+    window.history.replaceState(null, "", "/#activity");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    const output = vi.spyOn(source.jobs, "output");
+    // Another caller ran it, and the only Wire asks for a passkey.
+    const page = await source.panels.history({});
+    vi.spyOn(source.panels, "history").mockResolvedValue({
+      ...page,
+      items: page.items.map((item) =>
+        item.kind === "job" ? { ...item, job: { ...item.job, caller: "claude-laptop" as MemberId } } : item,
+      ),
+    });
+    vi.spyOn(source, "load").mockResolvedValue({
+      ...snapshot,
+      graph: {
+        ...snapshot.graph,
+        wires: snapshot.graph.wires.map((wire) => ({ ...wire, needsPasskey: true })),
+      },
+    });
+    render(<App demo source={source} />);
+    expect(await screen.findByText(/, and it failed/)).toBeTruthy();
+    expect(output).not.toHaveBeenCalled();
   });
 
   it("ignores late pagination after switching Activity lanes", async () => {
@@ -118,54 +181,68 @@ describe("view nav", () => {
     expect(screen.getByText(empty)).toBeTruthy();
   });
 
-  it("shows Site route recovery for the exact revision without machine deploy controls", async () => {
-    window.history.replaceState(null, "", "/#releases/trek-site");
+  it("gives the command that finishes the exact Site revision", async () => {
+    window.history.replaceState(null, "", "/#activity");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const jobs = vi.spyOn(source.jobs, "list");
     render(<App demo source={source} />);
-    const detail = within(await screen.findByRole("region", { name: "Release detail" }));
+    const live = await openDeploys();
     const revision = (await source.load()).siteReleases["trek-site"]!.revision;
-    expect(detail.getByText("Routing")).toBeTruthy();
+    const row = live.getByRole("button", { name: /^trek-site.*Address not checked/ });
+    expect(live.queryByText(/release\.activate/)).toBeNull();
+    await userEvent.click(row);
     expect(
-      detail.getByText(`kitshn op release.activate '{"cardId":"trek-site","revision":"${revision}"}'`),
+      live.getByText(`kitshn op release.activate '{"cardId":"trek-site","revision":"${revision}"}'`),
     ).toBeTruthy();
-    expect(jobs).not.toHaveBeenCalledWith("trek-site");
   });
 
-  it("keeps Health open when an owner focuses Cloudflare problems", async () => {
-    window.history.replaceState(null, "", "/#health");
-    renderApp();
-    expect(await screen.findByText(/Cloudflare: zone example.com/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: /^Integrations/ }));
-    expect(document.activeElement?.id).toBe("health-integrations");
-    expect(window.location.hash).toBe("#health");
-  });
-
-  it("marks missing diagnostics as partial until Retry succeeds", async () => {
+  it("says that a check did not run until Retry succeeds", async () => {
     window.history.replaceState(null, "", "/#health");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const history = vi.spyOn(source.panels, "history");
     const read = vi.spyOn(source.panels, "diagnostics").mockRejectedValueOnce(new Error("Offline"));
     render(<App demo source={source} />);
-    expect(await screen.findByText("System diagnostics: Offline")).toBeTruthy();
-    const integrations = screen.getByRole("region", { name: "Integrations" });
-    expect(await within(integrations).findByText("Some checks are unavailable.")).toBeTruthy();
+    expect(await screen.findByText(/Machines and Cloudflare: Offline/)).toBeTruthy();
+    expect(screen.queryByText(/the Worker docs-old holds it/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await within(integrations).findByText(/Cloudflare: zone example.com/)).toBeTruthy();
+    expect(await screen.findByText(/the Worker docs-old holds it/)).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
     expect(history).toHaveBeenCalledTimes(1);
   });
 
-  it("skips system diagnostics on a partial map", async () => {
+  it("reads no system diagnostics for a viewer who is no owner, and never says that all is good", async () => {
     window.history.replaceState(null, "", "/#health");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const snapshot = await source.load();
-    vi.spyOn(source, "load").mockResolvedValue({ ...snapshot, admin: false });
+    vi.spyOn(source, "load").mockResolvedValue({
+      ...snapshot,
+      admin: false,
+      cardHealth: {},
+      connections: {},
+    });
     const read = vi.spyOn(source.panels, "diagnostics");
     render(<App demo source={source} />);
-    const integrations = await screen.findByRole("region", { name: "Integrations" });
-    expect(await within(integrations).findByText("Some checks are unavailable.")).toBeTruthy();
+    expect(await screen.findByText("Only owners see all machines and Cloudflare.")).toBeTruthy();
+    expect(screen.queryByText("All good")).toBeNull();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "#health"])("counts on the Health tab what Fix now lists, opened from /%s", async (hash) => {
+    window.history.replaceState(null, "", `/${hash}`);
+    renderApp();
+    await ready();
+    // The tab reads its number before the view opens.
+    const tab = await within(nav()).findByRole("button", { name: "Health, 2 need attention" });
+    if (hash === "") await userEvent.click(tab);
+    const fixNow = within(await screen.findByRole("region", { name: /^Fix now/ }));
+    await waitFor(() => expect(screen.queryByText("Checking…")).toBeNull());
+    expect(fixNow.getAllByRole("listitem")).toHaveLength(2);
+    expect(within(nav()).getByRole("button", { name: "Health, 2 need attention" })).toBeTruthy();
+    // A hidden issue leaves both.
+    await userEvent.click(fixNow.getByRole("button", { name: /^pr-88/ }));
+    await userEvent.click(fixNow.getByRole("button", { name: /^Ignore/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Only on pr-88/ }));
+    await within(nav()).findByRole("button", { name: "Health, 1 need attention" });
+    expect(fixNow.getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("follows Back in the browser between views", async () => {

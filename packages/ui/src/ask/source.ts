@@ -138,6 +138,7 @@ export function toAskView(ask: Review): AskView {
     decision: decisionOf(ask),
     ...(ask.review && { review: ask.review }),
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),
+    ...(ask.share && { share: ask.share }),
     caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },
     approver: ask.approverName,
     approverId: ask.approver,

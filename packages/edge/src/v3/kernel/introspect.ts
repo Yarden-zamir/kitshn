@@ -1,4 +1,4 @@
-import { decodeError } from "../reconcile/engine.ts";
+import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
@@ -35,6 +35,9 @@ import {
   machinePlace,
   workloadIngress,
   READS,
+  isGuest,
+  PROBLEM_EFFECTS,
+  unknownEffect,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -69,10 +72,11 @@ import type { Registry } from "../plugins/registry.ts";
 import { answerableAsks, answersAsk, grantOrigin, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
-import { daemonTunnels } from "./hosts.ts";
+import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
+import { approvedWorker } from "./takeover.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
 import { visibleDescendants } from "./descendants.ts";
@@ -234,6 +238,8 @@ interface Scope {
   readonly now: number;
   /** The Wires that the caller may see, by target key. */
   readonly wires: ReadonlyMap<string, readonly Wire[]>;
+  /** The cards that the caller may see. */
+  readonly cards: ReadonlySet<string>;
 }
 
 /** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
@@ -251,7 +257,11 @@ function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number, map?: 
       : visibleGraph(graph, viewer, now));
   const wires = new Map<string, Wire[]>();
   for (const wire of visible.wires) wires.set(targetKey(wire), [...(wires.get(targetKey(wire)) ?? []), wire]);
-  return { visible, scope: { graph, viewer, admin, now, wires, ...(map && { map }) } satisfies Scope };
+  const cards = new Set(visible.cards.map((card) => card.id));
+  return {
+    visible,
+    scope: { graph, viewer, admin, now, wires, cards, ...(map && { map }) } satisfies Scope,
+  };
 }
 
 /** Whether the caller controls the target in full (no op list, no Ask): then it sees every grant on it. */
@@ -288,7 +298,7 @@ function cardView(
       ? scope.map.projection.access(card.id, scope.now, pauseMode).bypass
       : everyoneViews(audience),
     capabilities: capabilityRecord(
-      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),
+      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
     ),
     links: card.links,
     tags: card.tags,
@@ -381,6 +391,7 @@ export function readStateSummary(
       externalId: member.kind === "leaf" ? member.externalId : null,
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
+      ...(isGuest(member) ? { guest: true as const } : {}),
     })),
     asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
       askSummary(ask, graph, now, viewer),
@@ -624,8 +635,14 @@ function readAccess(
 
 // ── diagnostics.read ────────────────────────────────────────────────────────
 
-const cfView = (row: store.CfObject): typeof CfObjectView.Type => {
+const cfView = (
+  sql: SqlStorage,
+  now: number,
+  row: store.CfObject,
+  cardId: string | null,
+): typeof CfObjectView.Type => {
   const error = decodeError(row.error);
+  const holder = error?.holder ?? null;
   return {
     kind: row.kind,
     key: row.key,
@@ -640,6 +657,19 @@ const cfView = (row: store.CfObject): typeof CfObjectView.Type => {
     error: error?.message ?? null,
     attempts: error?.attempts ?? 0,
     retryAt: row.retryAt,
+    cardId,
+    effect: error === null ? null : (error.effect ?? unknownEffect(row.kind)),
+    since: error?.since ?? null,
+    quietUntil: error === null ? null : quietUntil(error, row.retryAt),
+    holder: holder?.worker ?? null,
+    takeover:
+      holder === null
+        ? null
+        : approvedWorker(sql, row.key, now) === holder.worker
+          ? "approved"
+          : holder.offer
+            ? "offer"
+            : null,
   };
 };
 
@@ -701,7 +731,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
         hostnames.has(key),
     )
     .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
-    .map(cfView);
+    .map((row) => cfView(source.sql, now, row, card.id));
   const full = controls(scope, cardTarget(card.id));
   const placeId = machinePlace(card);
   const place = placeId === null ? undefined : graph.cards.get(placeId);
@@ -737,14 +767,48 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** The failed or waiting objects, worst first, so the cap never drops the worst. `more`: how many it dropped. */
+function cfProblems(sql: SqlStorage, limit: number) {
+  const effect = "CASE WHEN json_valid(error) THEN json_extract(error, '$.effect') END";
+  const rank = [
+    "CASE",
+    ...PROBLEM_EFFECTS.map((each, index) => `WHEN ${effect} = '${each}' THEN ${index}`),
+    `WHEN error IS NULL THEN ${PROBLEM_EFFECTS.length}`,
+    `WHEN kind LIKE '%access%' THEN ${PROBLEM_EFFECTS.indexOf(unknownEffect("access_app"))}`,
+    `ELSE ${PROBLEM_EFFECTS.indexOf(unknownEffect("dns"))} END`,
+  ].join(" ");
+  const rows = sql
+    .exec<{ kind: string; key: string; total: number }>(
+      `SELECT kind, key, COUNT(*) OVER () AS total FROM cf_objects
+        WHERE error IS NOT NULL OR retry_at IS NOT NULL ORDER BY ${rank}, kind, key LIMIT ?`,
+      limit,
+    )
+    .toArray();
+  return {
+    rows: rows.flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? []),
+    more: (rows[0]?.total ?? 0) - rows.length,
+  };
+}
+
 /** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
 export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
   const counts: Record<string, number> = {};
+  let hosts: ReadonlyMap<string, CardId> | undefined;
+  /** An Access object names its card in its key, a record or route its host. A tunnel belongs to a machine. */
+  const cardOf = ({ kind, key, desired }: store.CfObject): string | null => {
+    const named = key.replace(/^app:/, "").split(":")[0]!;
+    if (graph.cards.has(named as CardId)) return named;
+    const host = kind === "tunnel_ingress" ? ingressHosts(desired)[0] : key;
+    const card = (hosts ??= claimedHostnames(sql, graph)).get(host?.toLowerCase() ?? "");
+    if (card === undefined) return null;
+    return kind === "tunnel_ingress" ? (graph.cards.get(card)?.placeId ?? null) : card;
+  };
   for (const row of sql.exec<{ kind: string; n: number }>(
     "SELECT kind, count(*) AS n FROM cf_objects GROUP BY kind",
   ))
     counts[row.kind] = row.n;
+  const failed = cfProblems(sql, DIAGNOSTIC_ROWS * 5);
   return {
     scope: "system" as const,
     plugins: listPlugins(source, graph, viewer, now),
@@ -758,14 +822,8 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     },
     cloudflare: {
       counts,
-      problems: sql
-        .exec<{ kind: string; key: string }>(
-          "SELECT kind, key FROM cf_objects WHERE error IS NOT NULL OR retry_at IS NOT NULL ORDER BY kind, key LIMIT ?",
-          DIAGNOSTIC_ROWS * 5,
-        )
-        .toArray()
-        .flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? [])
-        .map(cfView),
+      problems: failed.rows.map((row) => cfView(sql, now, row, cardOf(row))),
+      moreProblems: failed.more,
     },
     changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
     failedJobs: jobViews(

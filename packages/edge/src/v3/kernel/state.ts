@@ -37,6 +37,7 @@ import { Schema } from "effect";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
+import { pageStatus } from "./public-pages.ts";
 import { pauseModeOf } from "./op.ts";
 import { digest } from "../identity/session.ts";
 import { passiveEnvInputs } from "../plugins/stores.ts";
@@ -66,6 +67,7 @@ export interface V3State {
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
   readonly pauseMode: PauseMode;
+  readonly pageClosures?: ReturnType<typeof pageStatus>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
@@ -223,12 +225,30 @@ export function seesKey(
   return runs("secrets.list") || runs(secretReadOp(key)) || runs(valueReadOp(key));
 }
 
+function withoutHiddenStores(card: Card, cards: ReadonlySet<string>): Card {
+  const workload = card.capabilities.workload;
+  const drift = workload?.config["configDrift"];
+  if (!workload || !isJsonObject(drift) || !Array.isArray(drift["stores"])) return card;
+  const stores = drift["stores"].filter((id) => typeof id === "string" && cards.has(id));
+  if (stores.length === drift["stores"].length) return card;
+  const config = { ...workload.config, configDrift: { ...drift, stores } };
+  return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
+}
+
 /**
  * A card as a viewer who does not read the whole map sees it: the key names of its `values_meta` and any
  * `{secret:KEY}` / `{value:KEY}` inside its `http` Actions only when the viewer may list them (`secrets.list`) or read
  * that key one by one, as `secrets.list` answers. So a viewer or a Wire for one key never learns sibling key names.
+ * `cards` are the cards that the viewer sees: the stores behind "Out of date" name no other one.
  */
-export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: number): Card {
+export function shownCard(
+  graph: Graph,
+  viewer: MemberId,
+  whole: Card,
+  now: number,
+  cards: ReadonlySet<string>,
+): Card {
+  const card = withoutHiddenStores(whole, cards);
   const meta = card.capabilities.values_meta;
   const actions = card.capabilities.actions;
   const keys = meta?.config["keys"];
@@ -332,7 +352,8 @@ export function readState(
       const body = store.getLayout(sql, scope);
       if (body !== null) uiLayout[scope] = body;
     }
-  const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now));
+  const cardIds = new Set<string>(cards.map((card) => card.id));
+  const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now, cardIds));
   const liveMachines: Record<string, PlaceLive> = {};
   if (liveOf !== undefined) {
     for (const card of shownCards) {
@@ -385,6 +406,8 @@ export function readState(
     wires,
     uiLayout,
     pauseMode,
+    // Who reads the whole map also follows an address whose Card is gone.
+    pageClosures: pageStatus(sql, admin ? undefined : new Set(shownCards.map((card) => card.id)), now),
     admin,
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,

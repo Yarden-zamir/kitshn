@@ -9,7 +9,8 @@ import { faults, remember, restartSite, restores, usePointInTime } from "./point
 import { ADMISSION_MS, SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
 import { putCard, stateRows } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
-import worker, { HOST_TTL_MS } from "../src/v3/worker.ts";
+import { HOST_TTL_MS } from "../src/v3/public-page.ts";
+import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { dev, kernel, made, op, person, upstream, v3Env, wire } from "./worker.ts";

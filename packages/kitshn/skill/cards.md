@@ -6,9 +6,9 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 
 - Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
 - Use **Inbox** to review requests. **Approvals** holds what agents and Jobs ask for. **Account** holds requests that need you as a signed-in person. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
-- Use **Activity** to trace a change to its request, check Job output and find recovery options. Undo cannot reverse an external action.
-- Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
-- Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
+- Use **Activity** to see who did what. Select a row for its request, its output and what to do next. **Undo** shows on the changes that kitshn can take back. It cannot reverse an external action.
+- Use **Activity → Deploys** to see which apps are live. A label shows only when something is off. Select an app for the version that its target reported. Restart it or roll it back from its card. Check the route before you retire an old app.
+- Use **Health** to see what needs you. **Fix now** holds what somebody notices today: an app that is down, a page that does not answer, more access than the map says, or a limit that stops everything. The number on the tab counts exactly these. The rest is under **Can wait**. When a Worker outside kitshn holds the address of a card, **Take over…** shows an owner which Worker loses it before anything changes. Open a row for the error, the raw names and **Ignore**. Health says when a check did not run.
 
 ## Drop a page on the map
 
@@ -24,40 +24,58 @@ When a change requires a passkey, Kitshn tries to open confirmation from the act
 
 Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it. Select a dashed Wire to see who inherits access and where it comes from. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
 
-Choose **Invite someone** for a person who can already sign in. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
+Choose **Invite someone** and type a name or an email address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
 After Kitshn confirms a direct grant to a person, choose **Copy invitation** or **Share invitation…** if your device supports sharing. Send the message yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
 For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
-- For a new person, [enroll their email first](cards.md#share-with-someone-who-has-never-signed-in).
+- [Guests](cards.md#share-with-someone-who-has-never-signed-in) get only what is shared with them, and leave with their last share.
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
 - To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
+### When a public page closes
+
+Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.
+
+Remove public access on the map or choose **Lockdown** to close all public pages. Everyone who can see the Card can follow the change. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
+
+### Stop all public pages
+
+Add `/stop` to your map address, for example `https://kit.example.com/stop`. Sign in as an owner and choose **Stop all public pages**. This works even when the map will not load. Allow five seconds for public pages and files to close. Public apps on machines stay open.
+
+When the map is available, check which pages still have **Everyone** access. Resume Kitshn first if it is paused. Choose **Restart public pages** on the map and confirm with your passkey if asked. A page you made private stays private.
+
+During an outage, the last confirmed owners can stop pages. Someone who just lost ownership may still stop them until the change takes effect. Restart uses the current permissions for Pause. The stop survives the daily reset. A version from before this feature ignores the stop if you roll back.
+
 ## Share with someone who has never signed in
 
-Check for an existing Member first. Creating a person also grants everything **All people** (`all:people`) can open. Enrollment needs control of the top Room for `member.set`. If refused, ask an owner to enroll the person.
+On the map, choose **⋯ → Share → Invite someone** and type their email address. In a terminal, this one command adds the person and shares the Card:
 
 ```sh
-kitshn op member.set '{"memberId":null,"kind":"leaf","name":"Robin","verifier":"person","externalId":"robin@example.com"}'
+kitshn access grant menu dana@example.com --level view --until friday
 ```
 
-Use the returned `memberId` in place of `robin-id`. Each change can open its own Ask. Finish enrollment before granting access.
+- **The person becomes a guest.** A guest opens only what is shared with them. They are not in **All people** (`all:people`) or in any group, and they approve nothing. They leave the map with their last share: when it ends, when you remove it or when you undo it.
+- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. After the approval, run the command with the exact end that it printed, or add `--wait-for-approval 600` to wait in the terminal. The approver sees each full address. Check it letter by letter.
+- **Send the invitation yourself.** The answer holds a text for each person, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
+- **`--until` takes** `3d`, `friday`, `"friday 18:00"` or an exact time such as `2099-01-01T12:00Z`. A day means the end of that day on your machine. The answer shows the date, the time and the time zone.
+- **Name several people** in one command to share with all of them. One Undo takes everything back.
+- **Running it twice does no harm.** The same command with the same end changes nothing and prints the invitation again. A guest who comes back later finds what they wrote in an Active Site.
+
+To keep a person after their shares end, an owner makes them a full Member. They then also get everything that **All people** can open. In **Who**, select the guest and choose **Make a full Member**. In a terminal, use the `memberId` from `kitshn ls --kind member dana@example.com`:
 
 ```sh
-until_time=$(node -p 'new Date(Date.now()+86400000).toISOString()')
-kitshn access grant journal robin-id --level view --until "$until_time"
+kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
-
-If the CLI prints a confirmation value, review the effects and append the printed `--confirm` argument to the grant with the same expiry. Verify with `kitshn access journal`.
 
 ## Continue an interrupted Site drop
 
-Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
+Open **Activity → Problems** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
 
 - **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
 - **Continue** checks the upload and activates the Site if all files are present. If files are missing, choose the original HTML file, Markdown document or folder, including either `dist/` or its parent for a built Site. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.

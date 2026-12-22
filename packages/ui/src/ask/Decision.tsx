@@ -102,16 +102,17 @@ export interface DecisionProps {
 }
 
 /** A line in pieces that fit on any screen, so a long command is not read at its first word. */
-const piecesOf = (line: string) => line.match(/[^\n]{1,80}\n?|\n/gu) ?? [];
+const piecesOf = ({ render }: Must, line: string) =>
+  render ? [line] : (line.match(/[^\n]{1,80}\n?|\n/gu) ?? []);
 const pieceId = (must: Must, line: number, at: number, piece: string) =>
   JSON.stringify([must.title, line, at, piece]);
 /** The part of a piece that must be on screen at once. */
 const WHOLE = 0.9;
 
 function MustLine({ must, index }: { readonly must: Must; readonly index: number }) {
-  return piecesOf(must.lines[index]!).map((piece, at) => (
+  return piecesOf(must, must.lines[index]!).map((piece, at) => (
     <span key={at} data-must={pieceId(must, index, at, piece)}>
-      {piece}
+      {must.render ? must.render(piece) : piece}
     </span>
   ));
 }
@@ -125,7 +126,9 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[])
   /** The first report tells whether it fits. Until then Approve is off, and the bar does not say that it does not fit. */
   const [measured, setMeasured] = useState(false);
   const all = musts.flatMap((must) =>
-    must.lines.flatMap((line, index) => piecesOf(line).map((piece, at) => pieceId(must, index, at, piece))),
+    must.lines.flatMap((line, index) =>
+      piecesOf(must, line).map((piece, at) => pieceId(must, index, at, piece)),
+    ),
   );
   const idOf = (target: Element) => (target as HTMLElement).dataset["must"]!;
   const targets = () => [...(body.current?.querySelectorAll("[data-must]") ?? [])];
@@ -252,7 +255,7 @@ export function Decision(props: DecisionProps) {
                 ))}
               </pre>
             ) : (
-              <ul>
+              <ul className={cx(must.render && "whole")}>
                 {must.lines.map((line, index) => (
                   <li key={line}>
                     <MustLine must={must} index={index} />
