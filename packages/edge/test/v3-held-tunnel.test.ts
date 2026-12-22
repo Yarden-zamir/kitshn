@@ -288,6 +288,22 @@ describe("an app that never started (#783)", () => {
     });
   });
 
+  it.each([
+    ["has an empty configuration", null],
+    ["is not known to have one", 404],
+  ])("gives the second app of a new machine its address when the tunnel %s", async (_, status) => {
+    await onMachine(async ({ cf, card, report, run, live }) => {
+      card("never");
+      card("app");
+      report({ app: 8080 });
+      cf.readStatus = status;
+      expect(await run()).toMatchObject({ settled: true, nextRetryAt: null });
+      expect(live().map((rule) => [rule.hostname, rule.service])).toEqual([
+        [HOST("app"), "http://localhost:8080"],
+      ]);
+    });
+  });
+
   it("never empties the tunnel of a machine that holds cards, nor writes without the Access applications", async () => {
     await onMachine(async ({ sql, cf, card, run, report, port }) => {
       card("never");

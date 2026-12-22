@@ -785,6 +785,8 @@ export async function reconcileCloudflare(input: {
         } catch (error) {
           if (!(error instanceof CfApiError)) throw error;
           status = error.status;
+          // Cloudflare holds no configuration of this tunnel, so it serves nothing that a write could drop.
+          if (status === 404) rules = [];
         }
         if (rules === null) {
           console.warn(`v3 could not use the live rules of tunnel ${tunnelId} (${status})`);
