@@ -10,6 +10,7 @@ import { GateTag } from "./ActionGate.tsx";
 import "./capabilities.css";
 import { kernelGate, type GateOptions } from "./impact.ts";
 import type { RoomsStore } from "./store.ts";
+import { useHold } from "../lib/reload.ts";
 
 /** The limits of `card.set_data` (`CardName` and `Notes` of the core ops). */
 const MAX_NAME = 120;
@@ -27,9 +28,12 @@ export interface CardAboutProps {
 export function CardAbout({ card, graph, viewer, now, gateOptions, store }: CardAboutProps) {
   const [draftName, setName] = useState<string | null>(null);
   const name = draftName ?? card.name;
-  const [notes, setNotes] = useState(card.notes);
+  // null: untouched, so it follows a change that somebody else makes.
+  const [draftNotes, setNotes] = useState<string | null>(null);
+  const notes = draftNotes ?? card.notes;
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
+  useHold(name.trim() !== card.name || notes !== card.notes);
   const gate = kernelGate(
     graph,
     viewer,
@@ -51,13 +55,17 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
   };
   const nameError = title === "" ? "Give the card a name." : null;
   const ready = Object.keys(changed).length > 0 && nameError === null && !saving;
+  const reset = () => {
+    setName(null);
+    setNotes(null);
+  };
   const save = async () => {
     setSaving(true);
     setAlert(null);
     const result = await store.run("card.set_data", { cardId: card.id, ...changed });
     setSaving(false);
     if (!result.ok) setAlert(resultNotice(result) ?? "The card was not saved.");
-    else setName(null);
+    else reset();
   };
   return (
     <form
@@ -73,26 +81,19 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
         value={name}
         maxLength={MAX_NAME}
         error={nameError}
-        onChange={(event) => setName(event.target.value)}
+        onChange={({ target }) => setName(target.value === card.name ? null : target.value)}
       />
       <TextArea
         label="Notes"
         value={notes}
         rows={3}
         placeholder="What this card is for"
-        onChange={setNotes}
+        onChange={(next) => setNotes(next === card.notes ? null : next)}
       />
       {notes.length > MAX_NOTES && <span className="field-error">At most {MAX_NOTES} characters.</span>}
       <span className="card-about-actions">
         <GateTag gate={gate} />
-        <Button
-          size="sm"
-          disabled={saving || Object.keys(changed).length === 0}
-          onClick={() => {
-            setName(null);
-            setNotes(card.notes);
-          }}
-        >
+        <Button size="sm" disabled={saving || Object.keys(changed).length === 0} onClick={reset}>
           Reset
         </Button>
         <Button type="submit" size="sm" variant="primary" disabled={!ready || notes.length > MAX_NOTES}>

@@ -18,7 +18,7 @@ import { Schema } from "effect";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
@@ -93,7 +93,7 @@ import {
   reviewKey,
   type AskView,
 } from "../src/v3/kernel/asks.ts";
-import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { ASK_DURATION_HEADER, INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import {
@@ -138,6 +138,7 @@ import worker, {
   TEST_IDENTITY_HEADER,
   TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
+  testRelease,
   type FakeAccount,
   type FakeSites,
   type TestEnv,
@@ -3872,6 +3873,44 @@ describe("live WebSocket", () => {
     socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
     return { socket, events };
   }
+
+  it("tells a tab that stayed connected through a deploy once, and nothing on the next wake", async () => {
+    const object = await seed();
+    const { version } = testRelease;
+    const wake = async () => {
+      await evictDurableObject(stub(object));
+      await inDb(object, () => {});
+    };
+    const before = await listen(object, "ana");
+    // A socket from before tabs kept a release.
+    const older = await listen(object, "ana");
+    await runInDurableObject(stub(object), (_, state) => {
+      state.getWebSockets(TAB_TAG)[1]!.serializeAttachment(null);
+    });
+    try {
+      testRelease.version = "3.0.1-test";
+      await wake();
+      const after = await listen(object, "ana");
+      const told = [{ type: "release.changed" }];
+      await until(() => before.events.length > 0 && older.events.length > 0);
+      await wake();
+      await wake();
+      // A later event proves that the sockets still work and that no second notice came before it.
+      expect((await op(object, "ana", "room.create", { parentRoomId: "team", name: "Attic" })).body.ok).toBe(
+        true,
+      );
+      const changed = expect.objectContaining({ type: "graph.changed" });
+      await until(() => before.events.length > 1 && older.events.length > 1 && after.events.length > 0);
+      expect(before.events).toEqual([...told, changed]);
+      expect(older.events).toEqual([...told, changed]);
+      expect(after.events).toEqual([changed]);
+      after.socket.close();
+    } finally {
+      testRelease.version = version;
+      before.socket.close();
+      older.socket.close();
+    }
+  });
 
   // Every graph row write changes graph_revision, including tags and member edges.
   const activity = (object: string) =>

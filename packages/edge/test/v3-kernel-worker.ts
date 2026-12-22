@@ -130,6 +130,9 @@ export class FakeSites {
   };
 }
 
+/** The release that the test Worker runs. A test changes it before it wakes an object, as a deploy does. */
+export const testRelease = { version: "3.0.0-test" };
+
 export class TestKitshnV3 extends KitshnV3 {
   readonly cf = new FakeCloudflare();
   readonly bucket = new MemoryBucket();
@@ -310,7 +313,7 @@ export class TestKitshnV3 extends KitshnV3 {
   }
 
   protected override deployment(): Deployment {
-    return { version: "3.0.0-test", host: "kit.example.com", zone: "example.com" };
+    return { version: testRelease.version, host: "kit.example.com", zone: "example.com" };
   }
 
   protected override previewGateConfig() {

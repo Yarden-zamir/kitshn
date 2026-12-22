@@ -2,6 +2,7 @@
 // the last change (a drag sends one change per pointer move).
 import { useEffect, useState } from "react";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
+import { useHold } from "../lib/reload.ts";
 
 export const SAVE_DELAY_MS = 400;
 /**
@@ -81,6 +82,8 @@ export function useSyncedLayout(
 ) {
   const [synced, setSynced] = useState<Synced>(INITIAL);
   const saves = save !== null;
+  // A drag that the server does not have yet.
+  useHold(saves && busy(synced, saves));
 
   if (server !== synced.server) setSynced(follow(synced, server, saves));
 

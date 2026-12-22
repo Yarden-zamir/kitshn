@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { cx } from "./cx.ts";
+import { useHold } from "../lib/reload.ts";
 
 export interface DialogProps {
   readonly open: boolean;
@@ -23,6 +24,8 @@ export function Dialog(props: DialogProps) {
   const { open, busy, onClose, heading, children, footer, className, headerActions } = props;
   const ref = useRef<HTMLDialogElement>(null);
   const headingId = useId();
+  // A dialog is a workflow from its opening to its close: a draft, a file, a one-time code or a login.
+  useHold(open);
 
   /** What had focus when the dialog opened: it gets focus back when the dialog closes or unmounts. */
   const opener = useRef<HTMLElement | null>(null);

@@ -36,6 +36,7 @@ import { PUBLIC_TIP } from "./RoomCard.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
+import { useDraftHold } from "../lib/reload.ts";
 
 const MAX_NAME = 80;
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -87,6 +88,7 @@ export function RoomFromCards({
   const plan = roomPlan(graph, cardIds, now);
   const [name, setName] = useState(defaultName);
   const [withWires, setWithWires] = useState(true);
+  useDraftHold([name, withWires]);
   const [sending, setSending] = useState(false);
   const moving = plan.grants.length > 0 && (promote || withWires);
   const trimmed = name.trim();
@@ -290,6 +292,7 @@ export function GroupPanel({
   const [adding, setAdding] = useState(false);
   const [picking, setPicking] = useState(false);
   const [folderName, setFolderName] = useState("New folder");
+  useDraftHold(folderName);
   const ids = cards.map((card) => card.id);
   const shared = sharedWires(graph, ids, now);
   const home = commonRoom(graph, cards);

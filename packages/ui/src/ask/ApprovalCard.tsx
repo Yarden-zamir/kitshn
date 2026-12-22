@@ -26,6 +26,7 @@ import {
   type TargetScope,
   type WireState,
 } from "./model.ts";
+import { useDraftHold } from "../lib/reload.ts";
 
 const STATUS: Record<AskStatus, { readonly text: string; readonly tone: TagTone }> = {
   pending: { text: "PENDING", tone: "warning" },
@@ -192,6 +193,7 @@ export function ApprovalCard({
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
   const choice = ask.state.status === "approved" ? ask.state.choice : effectiveChoice(ask, picked);
   const status = statusAt(ask, now);
+  useDraftHold(picked, status === "pending" ? undefined : picked);
   const open = status === "pending" && !busy;
   const once = choice.duration === "once";
   const state = ask.state;

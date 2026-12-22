@@ -18,6 +18,8 @@ import {
   type Choice,
   type AskView,
 } from "./model.ts";
+import { loginExpired, loginWorks } from "../lib/reload.ts";
+import { tabHidden, whenVisible } from "../lib/visible.ts";
 
 export interface AnswerOptions {
   readonly passkey: boolean;
@@ -41,9 +43,14 @@ export interface AskSource {
   readonly revoke: (askId: AskId, passkey?: boolean) => Promise<OpResult<"ask.answer">>;
   /**
    * Calls `onAsk` when another tab or approver changes an Ask, and with each pending Ask after a graph change, so its
-   * machine choices stay live. Returns the unsubscribe.
+   * machine choices stay live. `shown` names the Asks that the page shows as pending: one that left the pending list
+   * while the tab was hidden or offline gets its answer too. Returns the unsubscribe.
    */
-  readonly subscribe: (onAsk: (ask: AskView) => void, opened?: AskId) => () => void;
+  readonly subscribe: (
+    onAsk: (ask: AskView) => void,
+    opened?: AskId,
+    shown?: () => readonly AskId[],
+  ) => () => void;
   /** Checks the passkey login in the background, before a click on a passkey approval. */
   readonly probePasskey?: () => void;
   /** On the stack of a click: opens the passkey login popup when the check saw none, else null (`op.ts`). */
@@ -177,11 +184,15 @@ export const httpSource: AskSource = {
     callOp("ask.answer", { askId, answer: "revoke" }, { passkey, interactive: true }),
   probePasskey: () => void probePasskeySession(),
   preparePasskey: preparePasskeyOnClick,
-  subscribe(onAsk, opened) {
+  subscribe(onAsk, opened, shown) {
     const push = async (askId: AskId, answerable: boolean) => {
       // A new Ask joins the queue only when this viewer can answer it; the caller gets `ask.created` too.
       const ask = answerable ? (await readPending()).find((each) => each.id === askId) : await readAsk(askId);
       if (ask) onAsk(toAskView(ask));
+    };
+    const failed = (error: unknown) => {
+      if (error instanceof KernelReadError && error.status === 401) loginExpired(false);
+      console.warn("Could not re-read the Asks", error);
     };
     // One re-read at a time; events during it start one more, so the last read starts after the last change.
     let reading = false;
@@ -194,10 +205,13 @@ export const httpSource: AskSource = {
       reading = true;
       readPending()
         .then(async (asks) => {
+          loginWorks();
           asks.forEach((ask) => onAsk(toAskView(ask)));
-          if (opened && !asks.some((ask) => ask.id === opened)) await push(opened, false);
+          const pending = new Set(asks.map((ask) => ask.id));
+          for (const askId of new Set([...(opened ? [opened] : []), ...(shown?.() ?? [])]))
+            if (!pending.has(askId)) await push(askId, false);
         })
-        .catch((error: unknown) => console.warn("Could not re-read the Asks", error))
+        .catch(failed)
         .finally(() => {
           reading = false;
           if (again) {
@@ -206,14 +220,22 @@ export const httpSource: AskSource = {
           }
         });
     };
+    // One read covers everything that a hidden tab, or a dropped socket, missed.
+    const later = whenVisible(reread);
+    let dropped = false;
     const connection = connectLive({
       url: liveUrl(window.location),
+      onStatus(status) {
+        if (status === "open" && dropped) later.run();
+        dropped = status === "closed" || (dropped && status !== "open");
+      },
       onMessage(message) {
         if (isRecord(message) && message.type === "graph.changed") {
-          reread();
+          later.run();
           return;
         }
         if (!isRecord(message) || typeof message.askId !== "string") return;
+        if (tabHidden()) return later.run();
         const askId = message.askId as AskId;
         const read =
           message.type === "ask.created"
@@ -221,9 +243,12 @@ export const httpSource: AskSource = {
             : message.type === "ask.answered"
               ? push(askId, false)
               : null;
-        read?.catch((error: unknown) => console.warn(`Could not read Ask ${askId}`, error));
+        read?.catch(failed);
       },
     });
-    return connection.close;
+    return () => {
+      later.cancel();
+      connection.close();
+    };
   },
 };

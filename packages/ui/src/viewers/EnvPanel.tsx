@@ -55,6 +55,7 @@ import { MenuButton } from "./MenuButton.tsx";
 import { appOfCard, type RecipesSource } from "./recipes.ts";
 import { SECRET_STORE, VALUE_STORE, isVault, type StoreList, type StoresSource } from "./stores.ts";
 import "./env.css";
+import { useDraftHold } from "../lib/reload.ts";
 
 const MASK = "••••••••";
 const CHECK_DEBOUNCE_MS = 300;
@@ -908,6 +909,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
   const current = target === null ? null : listValue(lists.get(target), storeKey, false);
   const [value, setValue] = useState(spec.kind === "value" ? (current ?? spec.default ?? "") : "");
   const [previewValue, setPreviewValue] = useState("");
+  useDraftHold([value, previewValue]);
   const [show, setShow] = useState(false);
   const [after, setAfter] = useState<KeyCheck | null>(null);
   const typed = value !== "" && !(spec.kind === "value" && value === current);
@@ -1189,6 +1191,7 @@ function AliasPicker(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpe
   const [picked, setPicked] = useState<{ readonly storeId: string; readonly key: string } | null>(
     current === undefined ? null : { storeId: current.storeId, key: current.key },
   );
+  useDraftHold(picked);
   const kind = storeKindFor(spec.kind);
   const fromCode = `${spec.kind === "secret" ? "secret.string" : `value.${spec.type}`}({ from: "${picked?.storeId ?? "<store>"}", key: "${picked?.key ?? "<KEY>"}" })`;
   return (

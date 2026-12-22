@@ -44,6 +44,7 @@ import {
   opensToAnyone,
 } from "./model.ts";
 import type { Call } from "./source.ts";
+import { useDraftHold } from "../lib/reload.ts";
 
 const MINUTE = 60_000;
 const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
@@ -111,6 +112,7 @@ export function OpsField({
   readonly onChange: (ops: readonly string[]) => void;
 }) {
   const [opText, setOpText] = useState("");
+  useDraftHold(opText);
   const opError =
     opText.trim() === "" || OP_NAME.test(opText.trim())
       ? ops.length >= MAX_OPS
@@ -371,6 +373,7 @@ export function WireEditor(props: WireEditorProps) {
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
+  useDraftHold([selected, personId, level, expiry, deadline, ops, asks, needsPasskey, rows]);
   const stale =
     props.stale ||
     writes !== identity?.extendedWrites ||

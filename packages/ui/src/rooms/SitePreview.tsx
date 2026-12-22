@@ -7,6 +7,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { refusesFrame } from "./display.ts";
 import type { SiteMeta } from "./site-meta.ts";
+import { useHold } from "../lib/reload.ts";
 
 /** What a framed site may do: run, keep its own login and open new tabs, but never navigate the kitshn window. */
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
@@ -90,6 +91,8 @@ export interface SiteFrameProps {
 /** The live frame with its click shield, the double-click unlock, and the `Esc · Done` pill that locks it again. */
 export function SiteFrame({ src, title, variant, actions, onAttempt }: SiteFrameProps) {
   const [unlocked, setUnlocked] = useState(false);
+  // The person works inside the framed site, where this page sees no touch and no draft.
+  useHold(unlocked);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

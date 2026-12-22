@@ -4,6 +4,7 @@ import { canonicalJson } from "@kitshn/core/client";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
+import { useHold } from "../lib/reload.ts";
 
 type Stage =
   | { kind: "editing" }
@@ -20,6 +21,7 @@ export function useIdentityReview(
 ) {
   const runtime = useContext(MapSharing);
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
+  useHold(stage.kind !== "editing");
   const lock = useRef(false);
   const busy = stage.kind === "saving" || stage.kind === "checking" || stage.kind === "checking receipt";
   const active = stage.kind !== "editing";

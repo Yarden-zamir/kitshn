@@ -17,6 +17,7 @@ import {
 import { BACKGROUND, type callPluginOp } from "../lib/plugin-op.ts";
 import type { DropOps } from "./drop/types.ts";
 import "./site-recovery.css";
+import { useHold } from "../lib/reload.ts";
 
 type Props = Pick<DropOps, "kernel"> & {
   plugin: typeof callPluginOp;
@@ -166,6 +167,7 @@ function ReleaseRow({
   const { cardId, revision, requestId, state, source, askId } = row;
   const ops = { ...props, progress: setProgress };
   const [review, setReview] = useState<Awaited<ReturnType<typeof selectedPages>>>();
+  useHold(busy || review !== undefined);
   const folder = source === "folder" || source === "dist";
   const map = folder || source === "html" || source === "markdown";
   const stopped = state === "denied" || state === "changed" || state === "expired" || state === "superseded";
