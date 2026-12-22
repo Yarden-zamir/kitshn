@@ -200,7 +200,10 @@ function Review(props: RequestPromptProps) {
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
-      progress={{ done: approvals.filter((row) => row.answered).length, total: approvals.length }}
+      progress={{
+        done: approvals.filter((row) => row.answered && !row.expired).length,
+        total: approvals.length,
+      }}
       notice={
         submission === "failed" && (
           <div role="alert">Response unconfirmed. Check the details before trying again.</div>

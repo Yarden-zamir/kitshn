@@ -5105,6 +5105,7 @@ describe("demo seed and /api/state", () => {
         "siteMeta",
         "siteReleases",
         "reservedSites",
+        "canSwitchIdentity",
         "siteStorageBound",
         "uiLayout",
         "wires",
@@ -7325,6 +7326,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "plugins",
       "state",
       "diagnostics",
+      "identity",
       "deploy",
       "release",
       "device",
@@ -7333,6 +7335,10 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "clipboard",
       "actions",
       "backup",
+    ]);
+    expect(byName.get("identity")?.ops).toEqual([
+      { name: "identity.status", level: "view", mode: "call" },
+      { name: "identity.set", level: "control", mode: "call" },
     ]);
     expect(byName.get("proxy")).toMatchObject({
       enabled: true,
@@ -11127,6 +11133,52 @@ describe("external app consent", () => {
       (await op(object, initiatorId as Who, "client.review", { connectionId })).body.data;
     return { object, ref, connectionId, plugin, proposal, propose, grant, review, table };
   }
+  it("connects no client on a passkey login that a combined Wire no longer takes", async () => {
+    const { object, propose, grant, review, table } = await setup("bob");
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      deleteWire(storage.sql, "delegate");
+      migrateV3(storage, "activate-identity");
+      changeIdentity(
+        storage,
+        {
+          revision: identitySnapshot(storage.sql).revision,
+          wires: [
+            {
+              id: "combined",
+              targetKind: "room",
+              targetId: "team",
+              who: "bob",
+              level: "control",
+              ops: null,
+              endsAt: null,
+              requirements: [
+                { kind: "approval", memberId: "ana" as MemberId },
+                { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 },
+              ],
+            },
+          ],
+        },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+    });
+    await propose();
+    await grant({}, true);
+    const askId = (await review())!.askId as string;
+    const provedAt = (ago: number) =>
+      inDb(object, (sql) => {
+        sql.exec(
+          "UPDATE asks SET spec=json_set(spec,'$.callerPasskeyAt',?) WHERE id=?",
+          Date.now() - ago,
+          askId,
+        );
+      });
+    await provedAt(11 * 60_000);
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.error?.code).toBe("refused");
+    expect(await table("a")).toEqual([]);
+    await provedAt(9 * 60_000);
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
+    expect(await table("a")).toHaveLength(2);
+  });
   it("binds the visitor and return host, grants only selected destinations, and withdraws one or all during Pause", async () => {
     const { object, ref, connectionId, plugin, proposal, propose, grant, review, table } = await setup();
     expect((await plugin("client.propose", { ...proposal, returnHost: "other.example.com" })).ok).toBe(false);

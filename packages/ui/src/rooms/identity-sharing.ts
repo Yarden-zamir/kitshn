@@ -52,6 +52,8 @@ export interface IdentitySharing {
   readonly extendedWrites: boolean;
   readonly manageTrust: boolean;
   readonly partial: boolean;
+  /** false: this kitshn has no provider that answers a signed check. */
+  readonly signedChecks?: boolean;
   review(proposal: Proposal): Promise<IdentityReview>;
   /** Recheck the exact review and proof at consumption. Resolve only after a durable receipt. */
   commit(review: IdentityReview): Promise<"committed" | "stale" | "pending">;

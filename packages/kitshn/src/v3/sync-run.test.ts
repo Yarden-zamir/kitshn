@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -66,13 +66,12 @@ afterEach(async () => {
 function processMachine(onStdout?: (bytes: Buffer) => void): FakeMachine {
   return fakeMachine((input) => {
     const argv = input["argv"] as string[];
-    const child = spawn(argv[0]!, argv.slice(1), {
-      env: { ...process.env, TMPDIR: remoteTmp },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    child.stdin.on("error", () => {});
+    let child: ChildProcessWithoutNullStreams;
     return {
       ready(session) {
+        // Not earlier: a process that ends before its listeners exist loses its output and its exit.
+        child = spawn(argv[0]!, argv.slice(1), { env: { ...process.env, TMPDIR: remoteTmp } });
+        child.stdin.on("error", () => {});
         child.stdout.on("data", (bytes: Buffer) => {
           onStdout?.(bytes);
           session.send({ channel: "stdout", stream: 0, bytes });

@@ -3,6 +3,7 @@ import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
+import { encodePatch, sharingPatch } from "../kernel/changes.ts";
 import { supportsOperation } from "../kernel/operation-references.ts";
 import {
   operationKernel,
@@ -21,6 +22,7 @@ import { browserVerifier } from "./webauthn.ts";
 export type StageRequests = Kernel["stage"];
 export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" | "floors" | "providerLeaf"> {
   keyAuthority?(sessions: Sessions, member: MemberId): string | null;
+  /** Without it, this installation has no signed checks. */
   allowed?: SharingHooks["allowed"];
   // Extended writes require a transactional audit and external reconciliation handoff.
   sharing?: Pick<SharingHooks, "extendedWrites" | "changed">;
@@ -99,19 +101,21 @@ export function runtimeRequests(
     stage: hooks.stage,
     methods: (id) => (methods ??= operationSource(hooks).settings.methods)(id),
     allowed: (pin, check) => policy.allowed?.(pin, check) === true,
+    signedChecks: policy.allowed !== undefined,
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
     extendedWrites: () => policy.sharing?.extendedWrites() === true,
     changed: (before, after, member) => {
       // A possible method alone cannot establish owner viability on an edit.
       if (s.auth.passkeyPolicyPossible) requireValid(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey());
       requireValid(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
-      // Keep public keys, request details and evidence out of ordinary history.
+      // Keep public keys, request details and evidence out of ordinary history. The patch names the rows, so Undo of
+      // an older change never brings back what this one took away.
       const trust = before.trust.revision !== after.trust.revision;
       const id = addChange(s.sql, {
         at: s.now(),
         member,
         summary: trust ? "Updated verification settings" : "Updated sharing",
-        patch: [],
+        patch: encodePatch(sharingPatch(before, after)),
         undoes: null,
         undoBlocked: "Review the current access before changing it again.",
       });

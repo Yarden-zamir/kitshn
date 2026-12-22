@@ -458,3 +458,19 @@ for (const drift of ["target", "old Wire", "authority", "generation"] as const)
       expect(count()).toBe(0);
     },
   );
+
+test("keeps an owner whom the ordinary rules let in, so Pause and turning identity off still work", async ({
+  api,
+  base,
+  hooks,
+  owner,
+  sql,
+}) => {
+  const device = { id: "trusted-device", assurance: "verified-time", actionBound: true } as const;
+  hooks.methods = () => [device];
+  const { asks: _, needsPasskey: __, ...scope } = owner;
+  // Ana could still use her device under the full rules. The ordinary kernel cannot check one.
+  const requirements = [{ kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 }] as const;
+  await expect(api.review({ ...base(), wires: [{ ...scope, requirements }] })).rejects.toThrow();
+  expect(sql.exec("SELECT needs_passkey FROM wires WHERE id='owner'").one()["needs_passkey"]).toBe(0);
+});
