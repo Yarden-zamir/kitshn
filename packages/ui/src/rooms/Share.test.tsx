@@ -936,3 +936,17 @@ it("lets another view replace a request for approval once the browser keeps it",
   await screen.findByText("Check approval");
   expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
 });
+
+it("lets another view replace a sent change although an op name was typed and not added", async () => {
+  const { open, click, runCall } = fixture(false, true);
+  open();
+  await click(/^bob ends/);
+  await click("USE");
+  await userEvent.click(screen.getByText("Operations, approval and passkey"));
+  await userEvent.type(screen.getByLabelText("Add an op"), "compose.lo");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await screen.findByText("Check approval");
+  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
+});

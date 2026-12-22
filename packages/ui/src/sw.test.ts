@@ -10,11 +10,12 @@ function page(url: string, answer: boolean | null) {
   return {
     url: ORIGIN + url,
     asked: [] as string[],
+    shown: [] as string[],
     focus: vi.fn(async () => {}),
     navigate: vi.fn(async () => null),
-    postMessage(message: { href: string }, [port]: [MessagePort]) {
-      this.asked.push(message.href);
-      if (answer !== null) port.postMessage(answer);
+    postMessage(message: { type: string; href: string }, [port]: MessagePort[] = []) {
+      (port ? this.asked : this.shown).push(message.href);
+      if (answer !== null) port?.postMessage(answer);
     },
   };
 }
@@ -55,7 +56,7 @@ describe("the service worker", () => {
     const map = page("/#activity", true);
     const { tap, openWindow } = serviceWorker([map]);
     await tap({ path: "/ask/a1" });
-    expect(map.asked).toEqual([`${ORIGIN}/ask/a1`]);
+    expect([map.asked, map.shown]).toEqual([[`${ORIGIN}/ask/a1`], [`${ORIGIN}/ask/a1`]]);
     expect(map.focus).toHaveBeenCalledOnce();
     expect(map.navigate).not.toHaveBeenCalled();
     expect(openWindow).not.toHaveBeenCalled();
@@ -67,6 +68,7 @@ describe("the service worker", () => {
     await tap({ path: "/ask/a1" });
     expect(openWindow).toHaveBeenCalledExactlyOnceWith(`${ORIGIN}/ask/a1`);
     expect(map.focus).not.toHaveBeenCalled();
+    expect(map.shown).toEqual([]);
     expect(map.navigate).not.toHaveBeenCalled();
   });
 
@@ -85,7 +87,16 @@ describe("the service worker", () => {
     const { tap, openWindow } = serviceWorker([asleep]);
     await tap({ path: "/ask/a1" });
     expect(asleep.focus).toHaveBeenCalledOnce();
+    expect(asleep.shown).toEqual([`${ORIGIN}/ask/a1`]);
     expect(openWindow).not.toHaveBeenCalled();
+  });
+
+  it("tells one page alone to show the target, so a page that slept has nothing to do later", async () => {
+    const [asleep, free, last] = [page("/", null), page("/", true), page("/", null)];
+    const { tap } = serviceWorker([asleep, free, last]);
+    await tap({ path: "/ask/a1" });
+    expect([asleep, free, last].map((each) => each.shown.length)).toEqual([0, 1, 0]);
+    expect(asleep.focus).not.toHaveBeenCalled();
   });
 
   it("keeps every other page of this origin, which cannot answer", async () => {
