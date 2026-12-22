@@ -485,9 +485,16 @@ const hookClientKey = (cardId: string) => `site-hook-client:${cardId}`;
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
-/** How often Cloudflare failed to make a service token, and when to try again. In `meta`, so it survives a restart. */
-const TokenWait = Schema.Struct({ attempts: Schema.Number, retryAt: Schema.Number });
-const decodeTokenWait = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWait));
+/**
+ * Per service token (its name in `secrets`) that Cloudflare failed to make: how often, and when to try again. One
+ * `meta` row (`TOKEN_WAITS_KEY`), so it survives a restart.
+ */
+const TokenWaits = Schema.Record(
+  Schema.String,
+  Schema.Struct({ attempts: Schema.Number, retryAt: Schema.Number }),
+);
+type TokenWaits = typeof TokenWaits.Type;
+const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWaits));
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -1491,6 +1498,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.storedToken(RELAY_TOKEN_SECRET);
   }
 
+  private tokenWaits(): TokenWaits {
+    return Option.getOrElse(
+      decodeTokenWaits(store.getMeta(this.ctx.storage.sql, store.TOKEN_WAITS_KEY)),
+      () => ({}),
+    );
+  }
+
+  /** Keeps the waits of the tokens that `needed` names. */
+  private putTokenWaits(waits: TokenWaits, needed: (secret: string) => boolean): void {
+    const kept = Object.entries(waits).filter(([secret]) => needed(secret));
+    const { sql } = this.ctx.storage;
+    if (kept.length > 0) store.putMeta(sql, store.TOKEN_WAITS_KEY, JSON.stringify(Object.fromEntries(kept)));
+    else store.deleteMeta(sql, store.TOKEN_WAITS_KEY);
+  }
+
   /**
    * A service token of kitshn, made once through the API token. It lives sealed in `secrets`, never in the state
    * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until the
@@ -1503,21 +1525,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const stored = await this.storedToken(secret);
     if (stored !== null || account === null) return stored;
     const { sql } = this.ctx.storage;
-    const waitKey = `token_retry:${secret}`;
-    const waited = Option.getOrNull(decodeTokenWait(store.getMeta(sql, waitKey)));
+    const waited = this.tokenWaits()[secret];
     const now = Date.now();
     let retryAt = waited?.retryAt ?? now;
     if (retryAt <= now)
       try {
         const value: RelayToken = await relayServiceToken(account, name);
         await writeSecret(sql, await key, secret, JSON.stringify(value));
-        if (waited !== null) store.deleteMeta(sql, waitKey);
+        if (waited !== undefined) this.putTokenWaits(this.tokenWaits(), (other) => other !== secret);
         return value;
       } catch (tokenError) {
         console.error(`v3 made no service token "${name}"; what needs it stays off`, tokenError);
         const attempts = (waited?.attempts ?? 0) + 1;
         retryAt = now + backoffMs(tokenError instanceof CloudflareError ? tokenError.status : 0, attempts);
-        store.putMeta(sql, waitKey, JSON.stringify({ attempts, retryAt } satisfies typeof TokenWait.Type));
+        this.putTokenWaits({ ...this.tokenWaits(), [secret]: { attempts, retryAt } }, () => true);
       }
     this.tokenRetryAt = Math.min(this.tokenRetryAt ?? retryAt, retryAt);
     return null;
@@ -1559,7 +1580,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
     const sql = this.ctx.storage.sql;
     const ids = new Map<string, string>();
-    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
+    const cards = hookTokenCards(graph, now, pauseModeOf(sql));
+    const needed = new Set([RELAY_TOKEN_SECRET, ...cards.map(hookTokenSecret)]);
+    const waits = this.tokenWaits();
+    if (Object.keys(waits).some((secret) => !needed.has(secret)))
+      this.putTokenWaits(waits, (secret) => needed.has(secret));
+    for (const cardId of cards) {
       const token = await this.ensureToken(hookTokenSecret(cardId), hookTokenName(cardId));
       if (token === null) continue;
       ids.set(cardId, token.id);

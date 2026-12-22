@@ -54,6 +54,8 @@ import {
   putPluginKv,
   putRoom,
   putWire,
+  stateRows,
+  TOKEN_WAITS_KEY,
   type Job,
   type Json,
   deleteWire,
@@ -3768,6 +3770,29 @@ describe("alarm", () => {
 
     it("tries a refusal again after an hour", async () => {
       expect(await (await noToken(403))(0)).toEqual({ tries: 1, next: HOUR, token: false });
+    });
+
+    it("keeps the waits out of an export, and drops the wait of a card that no hook calls any more", async () => {
+      const object = await seed();
+      await settled(object);
+      const waits = () => inDb(object, (sql) => getMeta(sql, TOKEN_WAITS_KEY));
+      const run = (hooks: Record<string, unknown>) =>
+        runInDurableObject(stub(object), async (instance, state) => {
+          const { sql } = state.storage;
+          sql.exec("DELETE FROM secrets");
+          instance.account.fail = "service_tokens";
+          const body = { active: { hooks } };
+          putCard(sql, legacyCard({ id: "hooked", kind: "site", placeId: null, roomId: "lab", body }));
+          await state.storage.deleteAlarm();
+          await instance.alarm();
+        });
+      await run({ x: { target: { kind: "card", cardId: "app", path: "/in" }, grantedBy: "ana" } });
+      expect(await waits()).toContain("site-hook-token:app");
+      const exported = await inDb(object, (sql) => JSON.stringify(stateRows(sql).meta));
+      expect(exported).not.toMatch(/session-relay-token|site-hook-token/);
+      await run({});
+      expect(await waits()).toContain("session-relay-token");
+      expect(await waits()).not.toContain("site-hook-token");
     });
   });
 
