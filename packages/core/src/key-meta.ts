@@ -31,7 +31,6 @@ export const ROTATE_URL_MAX = 2048;
  */
 export const EXPIRY_STAGES = ["ok", "expiring_window", "expiring_24h", "expired"] as const;
 export type ExpiryStage = (typeof EXPIRY_STAGES)[number];
-export const stageRank = (stage: ExpiryStage) => EXPIRY_STAGES.indexOf(stage);
 
 /** What the map shows of a key with an `expiresAt`. */
 export type ExpiryStatus = "ok" | "expiring" | "expired";

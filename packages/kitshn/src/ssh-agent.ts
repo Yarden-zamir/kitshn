@@ -264,16 +264,6 @@ export function ed25519KeyBlob(raw: Uint8Array): Uint8Array {
   return concatBytes(sshString("ssh-ed25519"), sshString(raw));
 }
 
-/** The 32 raw bytes of an Ed25519 key blob. Any other blob throws. */
-export function ed25519RawKey(keyBlob: Uint8Array): Uint8Array {
-  const reader = new SshReader(keyBlob);
-  if (reader.text() !== "ssh-ed25519") throw new Error("the key is no ssh-ed25519 key");
-  const raw = reader.string();
-  reader.end();
-  if (raw.byteLength !== 32) throw new Error("an Ed25519 public key has 32 bytes");
-  return raw;
-}
-
 /** The OpenSSH signature blob of 64 raw Ed25519 signature bytes. */
 export function ed25519Signature(raw: Uint8Array): Uint8Array {
   if (raw.byteLength !== 64) throw new Error("an Ed25519 signature has 64 bytes");

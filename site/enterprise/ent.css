@@ -66,94 +66,6 @@
   background: var(--accent);
 }
 
-/* Why: today on the left, with kitshn on the right. */
-.versus {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 1.2rem;
-  align-items: stretch;
-}
-.versus-col {
-  position: relative;
-  padding: 1.6rem 1.5rem 1.1rem;
-}
-.versus-col > .sticker {
-  position: absolute;
-  top: -0.75rem;
-  left: 1.2rem;
-  font-size: 0.75rem;
-}
-.versus-col.before {
-  background: var(--raised);
-}
-.versus-col ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.versus-col li {
-  position: relative;
-  padding: 0.45rem 0 0.45rem 2rem;
-  border-bottom: var(--bw) dashed var(--hairline);
-}
-.versus-col li:last-child {
-  border-bottom: 0;
-}
-.versus-col li::before {
-  position: absolute;
-  left: 0;
-  top: 0.55rem;
-  display: grid;
-  place-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  font-size: 0.7rem;
-  font-weight: 800;
-  border: var(--bw) solid var(--border);
-  border-radius: 50%;
-}
-.versus-col.before li {
-  color: var(--muted);
-}
-.versus-col.before li::before {
-  content: "✕";
-  color: #000000;
-  background: var(--pink);
-}
-.versus-col.after li::before {
-  content: "✓";
-  background: var(--green);
-  color: #000000;
-}
-.versus-col.after li {
-  font-weight: 600;
-}
-.versus-arrow {
-  align-self: center;
-  display: grid;
-  place-content: center;
-  width: 3rem;
-  height: 3rem;
-  font-size: 1.4rem;
-  font-weight: 800;
-  background: var(--accent);
-  border: var(--bw) solid var(--border);
-  border-radius: 50%;
-  box-shadow: var(--shadow);
-}
-.versus .after {
-  --delay: 120ms;
-}
-@media (max-width: 860px) {
-  .versus {
-    grid-template-columns: 1fr;
-  }
-  .versus-arrow {
-    justify-self: center;
-    transform: rotate(90deg);
-  }
-}
-
 /* Short facts in a grid. */
 .facts3 {
   display: grid;
@@ -185,76 +97,6 @@
 }
 .facts3 > :nth-child(3n) {
   --delay: 160ms;
-}
-
-/* Fails closed: the locks, one on top of the next. */
-.ent-split {
-  grid-template-columns: 1fr 1.1fr;
-}
-.ent-split.top-align {
-  align-items: start;
-}
-.layers {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: layer;
-}
-.layers li {
-  counter-increment: layer;
-  display: grid;
-  grid-template-columns: 2.2rem 1fr;
-  column-gap: 0.8rem;
-  margin-bottom: 0.55rem;
-  margin-left: calc(var(--i, 0) * 0.9rem);
-  padding: 0.7rem 1rem;
-}
-.layers li::before {
-  content: counter(layer);
-  grid-row: span 2;
-  display: grid;
-  place-content: center;
-  width: 2.2rem;
-  height: 2.2rem;
-  font-weight: 800;
-  background: var(--accent);
-  border: var(--bw) solid var(--border);
-  border-radius: 50%;
-}
-.layers b {
-  font-size: 1.02rem;
-}
-.layers span {
-  font-size: 0.92rem;
-  color: var(--muted);
-}
-.layers li:nth-child(2) {
-  --i: 1;
-  --delay: 60ms;
-}
-.layers li:nth-child(3) {
-  --i: 2;
-  --delay: 120ms;
-}
-.layers li:nth-child(4) {
-  --i: 3;
-  --delay: 180ms;
-}
-.layers li:nth-child(5) {
-  --i: 4;
-  --delay: 240ms;
-}
-.layers li:nth-child(6) {
-  --i: 5;
-  --delay: 300ms;
-}
-@media (max-width: 760px) {
-  .ent-split {
-    grid-template-columns: 1fr;
-  }
-  .layers li {
-    margin-left: calc(var(--i, 0) * 0.35rem);
-  }
 }
 
 /* Deploys: six checks in a row, joined by arrows. */
@@ -338,9 +180,6 @@
     top: auto;
     bottom: -1.15rem;
   }
-}
-.ent-ticks {
-  margin-top: 1.8rem;
 }
 
 /* AI agents: what an agent types, beside an Ask that waits on its /ask page. */
@@ -507,51 +346,6 @@
 .join pre b {
   color: var(--accent);
 }
-.join-steps {
-  margin: 0 0 0.6rem;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-}
-.join-steps li {
-  position: relative;
-  padding: 0.18rem 0 0.18rem 1.5rem;
-}
-.join-steps li::before {
-  content: "✓";
-  position: absolute;
-  left: 0;
-  color: var(--green);
-  font-weight: 800;
-}
-.join-steps b {
-  color: var(--code-ink);
-}
-
-/* Your account. */
-.yours {
-  display: grid;
-  gap: 1.2rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
-}
-.yours .card {
-  padding: 1.2rem 1.3rem 0.5rem;
-}
-.yours h3 {
-  font-size: 1.08rem;
-}
-.yours p {
-  font-size: 0.95rem;
-}
-.yours > :nth-child(2) {
-  --delay: 60ms;
-}
-.yours > :nth-child(3) {
-  --delay: 120ms;
-}
-.yours > :nth-child(4) {
-  --delay: 180ms;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .gate-verdict.pop {
@@ -562,12 +356,6 @@
   display: flex;
   margin-top: 0.6rem;
   font-size: 0.9rem;
-}
-@media (min-width: 761px) {
-  .ent-split.top-align > :first-child {
-    position: sticky;
-    top: 6rem;
-  }
 }
 .agents > * {
   min-width: 0;

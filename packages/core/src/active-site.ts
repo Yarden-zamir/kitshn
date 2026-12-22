@@ -198,7 +198,6 @@ export const HookTargetSchema = Schema.Union([
     method: Schema.optionalKey(HookMethod),
   }),
 ]);
-export type HookTarget = typeof HookTargetSchema.Type;
 
 export const HookConfigSchema = Schema.Struct({
   target: HookTargetSchema,

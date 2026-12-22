@@ -66,8 +66,7 @@ a.btn {
   font-weight: 600;
   letter-spacing: 0.08em;
 }
-.accounts-warning,
-.ep-token-warning {
+.accounts-warning {
   display: grid;
   gap: 6px;
   padding: 8px 10px;
@@ -76,8 +75,7 @@ a.btn {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
 }
-.accounts-warning .muted,
-.ep-token-warning .muted {
+.accounts-warning .muted {
   color: #19191b;
 }
 .accounts-note {
