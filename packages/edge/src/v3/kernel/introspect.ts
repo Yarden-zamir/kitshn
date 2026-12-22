@@ -450,7 +450,7 @@ const Audience = Schema.Struct({
   site: Schema.NullOr(
     Schema.Struct({
       public: Schema.Boolean,
-      /** Each person who signs in holds `use` on the Site, a Member or not. */
+      /** The Site admits each verified login, with or without a Member (`access/signed-in`). */
       anyLogin: Schema.optionalKey(Schema.Literal(true)),
       plainLogin: Schema.Array(Schema.String),
       passkeyLogin: Schema.Array(Schema.String),

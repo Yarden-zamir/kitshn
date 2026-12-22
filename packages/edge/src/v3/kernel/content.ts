@@ -17,6 +17,7 @@ import {
   higherLevel,
   isFullGrant,
   principalOf,
+  signedInLevel,
   type Card,
   type CardId,
   type Graph,
@@ -157,7 +158,7 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
         entry.verifier === "person" &&
         entry.externalId === login.email.toLowerCase() &&
         (!entry.needsPasskey || login.passkey),
-    )
+    ) || access.anyLogin
       ? "private"
       : false;
   }
@@ -176,7 +177,7 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
       grant.asks === null &&
       (!grant.needsPasskey || login.passkey),
   );
-  return holds ? "private" : false;
+  return holds || signedInLevel(graph, id, viewer.now) !== null ? "private" : false;
 }
 
 /**
@@ -190,11 +191,7 @@ function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): 
   const projection = currentProjection(sql);
   const graph = projection?.facts ?? loadGraph(sql);
   const cardId = card.id as CardId;
-  if (projection)
-    return (
-      hasActiveFeatures(activeConfigOf(card)) &&
-      projection.siteLogins(cardId, viewer.now, pauseModeOf(sql)).passkey !== null
-    );
+  if (projection) return projection.siteLogins(cardId, viewer.now, pauseModeOf(sql)).passkey !== null;
   return (
     siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseModeOf(sql)), viewer.now)
       .passkey !== null
@@ -577,7 +574,7 @@ export function siteLevel(
 const VISITOR_KEY = "site_visitor_key";
 
 /**
- * The principal of a login that no Member stands behind, on a site with `anyLogin`. Pages see it as the author of a
+ * The principal of a login that no Member stands behind, on a site with a Wire to `Anyone who signs in`. Pages see it as the author of a
  * row, so it is a keyed hash: it names no email, nobody can test a guess, and it differs per site.
  */
 function visitorPrincipal(sql: SqlStorage, cardId: CardId, email: string): MemberId {
@@ -592,8 +589,8 @@ function visitorPrincipal(sql: SqlStorage, cardId: CardId, email: string): Membe
 
 /**
  * The Active Site of a host and who calls it. A login whose email has no person leaf counts as anonymous: Access
- * proved an email, but no Member stands behind it. With `anyLogin` such a login is a visitor with `use` on this site
- * only, and a Member who signs in holds at least `use`.
+ * proved an email, but no Member stands behind it. A Wire to `Anyone who signs in` makes such a
+ * login a visitor with the level of that Wire on this site only, and a Member who signs in holds at least that level.
  */
 export function resolveActiveSite(
   sql: SqlStorage,
@@ -632,14 +629,16 @@ export function resolveActiveSite(
   const logins =
     projection?.siteLogins(cardId, viewer.now, pauseMode) ??
     siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseMode), viewer.now);
-  const anyLogin = logins.plain?.anyLogin === true;
-  /** The level of a signed-in Member; `anyLogin` raises a person, never a service token. */
+  const open = (index: Graph) => signedInLevel(index, cardId, viewer.now);
+  /** What each verified login holds here. A service token proves no person, so it gains nothing. */
+  const signedIn = lockdown ? null : projection ? projection.compileOffline(open) : open(graph);
   const memberLevel = (leaf: MemberId, passkey: boolean) => {
     const held = level(leaf, passkey);
-    return anyLogin && login !== null ? (held === null ? "use" : higherLevel(held, "use")) : held;
+    if (signedIn === null || login === null) return held;
+    return held === null ? signedIn : higherLevel(held, signedIn);
   };
   const visitor =
-    anyLogin && login !== null && leafId === null
+    signedIn !== null && login !== null && leafId === null
       ? visitorPrincipal(sql, cardId, login.email.toLowerCase())
       : null;
   const caller: SiteCaller =
@@ -651,9 +650,9 @@ export function resolveActiveSite(
           name: null,
           kind: "visitor",
           sets: [],
-          level: "use",
+          level: readClosed ? null : signedIn,
           passkey: false,
-          passkeyLevel: "use",
+          passkeyLevel: readClosed ? null : signedIn,
         }
       : leafId === null
         ? {
@@ -688,7 +687,7 @@ export function resolveActiveSite(
               passkeyLevel: readClosed ? null : memberLevel(leafId, true),
             };
           })();
-  const everyoneUses = anyLogin || (publicLevel !== null && atLeast(publicLevel, "use"));
+  const everyoneUses = signedIn === "use" || (publicLevel !== null && atLeast(publicLevel, "use"));
   return {
     kind: "site",
     cardId,

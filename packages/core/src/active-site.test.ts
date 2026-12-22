@@ -326,13 +326,6 @@ describe("sqlProblem", () => {
 describe("collection, query and upload configs", () => {
   const decode = (active: unknown) => Schema.decodeUnknownOption(ActiveConfigSchema)(active)._tag;
 
-  it("takes anyLogin as an option of a site, never as a feature of its own", () => {
-    expect(decode({ state: true, anyLogin: true })).toBe("Some");
-    expect(decode({ state: true, anyLogin: "use" })).toBe("None");
-    expect(hasActiveFeatures({ anyLogin: true })).toBe(false);
-    expect(machineDataProblem({ state: true, anyLogin: true })).toContain("anyLogin");
-  });
-
   it("enables visitor choices independently of named presence", () => {
     expect(decode({ live: true, visitorChoices: true })).toBe("Some");
     expect(decode({ visitorChoices: false })).toBe("Some");

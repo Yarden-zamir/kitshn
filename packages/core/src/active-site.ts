@@ -8,15 +8,16 @@ import {
   compileAccess,
   effectiveAudience,
   evaluateRule,
+  signedInLevel,
   isFullGrant,
   type AccessPolicy,
-  wantsAnyLogin,
   type CardId,
   type Graph,
   type Level,
   type MemberId,
   type PauseMode,
 } from "./client.ts";
+import { hasActiveFeatures, type ACTIVE_FEATURES } from "./active-features.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
@@ -56,8 +57,8 @@ export const ACCESS_LOGOUT_PATH = "/cdn-cgi/access/logout";
 export interface SiteLogins {
   /**
    * `<host>/_kitshn/login`: the Members of a full grant above what `everyone` holds that needs no passkey, and the people
-   * of such a grant that needs one, all with a plain login. Its token never proves a passkey. With `anyLogin` it admits
-   * every person who proves an email.
+   * of such a grant that needs one, all with a plain login. Its token never proves a passkey. A Wire to `Anyone who
+   * signs in` admits every person who proves an email.
    */
   readonly plain: AccessPolicy | null;
   /** `<host>/_kitshn/login/passkey`: the people of such a grant that needs a passkey, and no one else. */
@@ -69,9 +70,8 @@ export interface SiteLogins {
  * - A site that everyone views (a Bypass on the host, which names no one) gets a plain app while a Member holds a full
  *   `use` or `control` grant that needs no passkey, so `/_kitshn/me` tells a writer from a reader. It also admits the
  *   passkey writers with a plain login, so `/_kitshn/login` lets them in and the Worker sends them on to the passkey path.
- * - `anyLogin` on a site that everyone views gives it a plain app that admits every login. Without that view, as in
- *   `lockdown`, the option does nothing.
- * - A private site gets no plain app, because its host app already names the caller.
+ * - A Wire to `Anyone who signs in` on such a site gives it a plain app that admits every login.
+ * - A private site gets no plain app, because its host app already names the caller, and admits every login by such a Wire.
  * - An open site (everyone uses it) gets no app at all. Known limit: a `control` Member of an open site cannot sign in
  *   there; revisit when an open site needs `control` routes.
  * - Any other Active Site, also a private one or one in `lockdown`, gets a passkey app while a person holds a passkey
@@ -106,7 +106,7 @@ export function siteLogins(graph: Graph, cardId: CardId, access: AccessPolicy, n
     allow.length === 0 && !anyLogin
       ? null
       : { cardId, bypass: false, allow, ...(anyLogin ? { anyLogin: true as const } : {}) };
-  const anyLogin = access.bypass && wantsAnyLogin(card);
+  const anyLogin = access.bypass && signedInLevel(graph, cardId, now) !== null;
   const plainWriters = access.bypass ? entries(false) : [];
   const passkeyWriters = entries(true);
   return {
@@ -146,6 +146,12 @@ export const DEFAULT_MAX_ATTEMPTS = 10;
 export const MAX_MAX_ATTEMPTS = 50;
 /** The rate limit of a hook that sets none, on a site where `everyone` holds `use`. A private site has none. */
 export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
+/**
+ * `access/signed-in`: the writes of one UTC day on one Site by everybody with no Member. Anyone can make an email, so
+ * the total holds a flood to about a quarter of the 100,000 rows that the free plan writes a day (`v3-active-site.test.ts`
+ * measures a write). Members do not count.
+ */
+export const MAX_SIGNED_IN_WRITES_PER_DAY = 2_000;
 /** All visitors together may call one hook this many times its per-visitor limit in a window. */
 export const HOOK_TOTAL_FACTOR = 10;
 /** The op names that the rule checks for the grant of a hook, so a Wire with an op list can leave hooks out. */
@@ -1023,8 +1029,6 @@ export const ActiveConfigSchema = Schema.Struct({
   live: Schema.optionalKey(Schema.Boolean),
   /** Allow viewers to share an ephemeral choice per socket in an isolated live table. */
   visitorChoices: Schema.optionalKey(Schema.Boolean),
-  /** While everyone views the site, each person who signs in holds `use` on it, registered in kitshn or not. */
-  anyLogin: Schema.optionalKey(Schema.Boolean),
   /** Outgoing hooks at `/_kitshn/hook/<name>`. */
   hooks: Schema.optionalKey(
     Schema.Record(Schema.String, HookConfigSchema).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
@@ -1100,13 +1104,6 @@ export interface ShapeChange {
   deadline: number;
 }
 
-export const ACTIVE_FEATURES = [
-  "state",
-  "kv",
-  "live",
-  "visitorChoices",
-] as const satisfies readonly (keyof ActiveConfig)[];
-
 /**
  * The features that run in the kernel or on the `SiteDO` alarm, so only a site on place-edge has them. Known limit: a
  * site on a machine has state, KV, live, collections, queries and uploads only. Revisit when the daemon can call the
@@ -1118,7 +1115,6 @@ export const EDGE_ONLY_FEATURES = [
   "inbound",
   "notify",
   "crons",
-  "anyLogin",
 ] as const satisfies readonly (keyof ActiveConfig)[];
 
 /**
@@ -1146,18 +1142,7 @@ export const hasSiteSockets = (config: Readonly<Record<string, unknown>> | null 
 
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
-/** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */
-export const hasActiveFeatures = (config: ActiveConfig | null | undefined): config is ActiveConfig =>
-  config != null &&
-  (ACTIVE_FEATURES.some((feature) => config[feature] === true) ||
-    Object.keys(config.hooks ?? {}).length > 0 ||
-    Object.keys(config.collections ?? {}).length > 0 ||
-    Object.keys(config.queries ?? {}).length > 0 ||
-    config.uploads?.enabled === true ||
-    Object.keys(config.ops ?? {}).length > 0 ||
-    Object.keys(config.inbound ?? {}).length > 0 ||
-    config.notify?.enabled === true ||
-    Object.keys(config.crons ?? {}).length > 0);
+export { ACTIVE_FEATURES, hasActiveFeatures } from "./active-features.ts";
 
 /** The cards that the hooks of a config call. */
 export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>
@@ -1975,6 +1960,8 @@ export interface ActiveSiteBackend {
   write(write: KvWrite): Promise<KvWriteResult>;
   /** Takes a WebSocket upgrade of a proven viewer and answers 101. */
   live(request: Request, viewer: LiveViewer): Promise<Response>;
+  /** Counts one write of a caller with no Member; false once the day of the site holds `max` of them. */
+  countSignedInWrite(max: number): Promise<boolean>;
   /**
    * Counts one call against every bucket in a fixed window, in memory. False, and nothing counted, when any bucket is
    * full.

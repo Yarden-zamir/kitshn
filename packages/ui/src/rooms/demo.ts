@@ -465,6 +465,7 @@ export function demoGraph(now: number): GraphInput {
           [KERNEL_SETS.people, ["you", "dana", "sam"]],
           [KERNEL_SETS.machines, ["t3-studio", "pi-agent"]],
           [KERNEL_SETS.repos, ["riffle-repo"]],
+          [KERNEL_SETS.signedIn, []],
         ] as const
       ).map(([auto, memberIds]): Member => ({
         kind: "set",

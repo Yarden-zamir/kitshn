@@ -1037,6 +1037,9 @@ export type Addition =
  * name or drop it first.
  */
 export const ADDITIONS: readonly Addition[] = [
+  `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
+    VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',
+      '${JSON.stringify(KERNEL_SETS.signedIn.managedBy)}')`,
   TABLES.site_drops,
   TABLES.site_file_publications,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",

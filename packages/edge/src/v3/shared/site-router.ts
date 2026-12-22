@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
+  MAX_SIGNED_IN_WRITES_PER_DAY,
   queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
@@ -102,7 +103,7 @@ export interface SiteCaller {
   readonly name: string | null;
   /**
    * `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). `visitor` is a
-   * login that no Member stands behind (`anyLogin`): its ids name no Member, so it runs no op.
+   * login that no Member stands behind (a Wire to `Anyone who signs in`): its ids name no Member, so it runs no op.
    */
   readonly kind: "identity" | "visitor" | Verifier;
   /** The set Members that hold the leaf. */
@@ -122,7 +123,7 @@ export interface ActiveSiteVisit {
   readonly config: ActiveConfig;
   /** K-1504: any Pause refuses every runtime write; reads keep working. */
   readonly paused: boolean;
-  /** `everyone`, or each login (`anyLogin`), holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+  /** `everyone`, or anyone who signs in, holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
   readonly everyoneUses: boolean;
   /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
   readonly everyoneLevel: Level | null;
@@ -196,8 +197,9 @@ const passkeyRaises = (site: Site) =>
   site.caller.passkeyLevel !== null &&
   !can(site.caller.level, site.caller.passkeyLevel);
 
-/** An op runs under the Wires of a Member, and a visitor of `anyLogin` is none. */
-const noMember = () => fail(403, "refused", "Only a Member of this kitshn can use this button.");
+/** An op or a webhook runs for a Member, and a login with no Member is none. */
+const noMember = (what = "button") =>
+  fail(403, "refused", `Only a Member of this kitshn can use this ${what}.`);
 
 /** A 401 that sends a signed-in caller to prove a passkey (K-1723). */
 const provePasskey = (what: string) =>
@@ -1273,6 +1275,55 @@ async function limited(
   );
 }
 
+/** Whether the route of a write limits each caller itself. */
+function limitsItself(site: Site, method: string, path: string): boolean {
+  if (path === NOTIFY_PATH || path.startsWith(HOOK_ROUTE) || path.startsWith("recovery/")) return true;
+  const name = method === "POST" && path.startsWith("data/") ? path.slice("data/".length) : null;
+  return name !== null && own(site.config.collections, name)?.createRateLimit !== undefined;
+}
+
+/**
+ * `access/signed-in`: the limits of a write by a caller with no Member, for every route at once, so no route can miss
+ * them. A write that its route refuses for its origin or a Pause costs the caller nothing.
+ */
+async function limitSignedIn(
+  request: Request,
+  url: URL,
+  site: Site,
+  path: string,
+  backend: () => ActiveSiteBackend | null,
+): Promise<Response | null> {
+  if (site.caller.kind !== "visitor" || !MUTATING.has(request.method)) return null;
+  // A query reads, and a webhook takes no such caller or knows them by its secret only.
+  if (path.startsWith("query/") || path.startsWith(INBOUND_ROUTE)) return null;
+  if (site.paused || !sameSiteWrite(request, url)) return null;
+  const data = backend();
+  if (data === null) return noBackend();
+  if (!limitsItself(site, request.method, path)) {
+    const route = path.replace(/^autosave\//, "").split("/", 1)[0];
+    const refused = await limited(
+      data,
+      `!signed-in:${route}`,
+      visitorOf(request, site),
+      DEFAULT_PUBLIC_RATE_LIMIT,
+    );
+    if (refused !== null) return refused;
+  }
+  if (await data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY)) return null;
+  const now = Date.now();
+  return json(
+    {
+      error: {
+        code: "rate-limited",
+        message:
+          "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
+      },
+    },
+    429,
+    { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) },
+  );
+}
+
 /** The rate-limit visitor of a request: its principal, else its address (an IPv6 /64 counts as one). */
 const visitorOf = (request: Request, site: Site) =>
   site.caller.principalId ?? `ip:${ipBucket(request.headers.get("cf-connecting-ip"))}`;
@@ -1397,6 +1448,7 @@ async function inbound(
   let by: string | null;
   if (config.auth === "wire") {
     if (!site.caller.signedIn) return fail(401, "sign-in", "This webhook needs a signed-in kitshn caller.");
+    if (site.caller.kind === "visitor") return noMember("webhook");
     if (!can(site.caller.level, "use")) return refuse(site, "use");
     by = site.caller.principalId;
   } else {
@@ -1567,6 +1619,8 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       ? me(site, url, !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
+  const refused = await limitSignedIn(request, url, site, path, backend);
+  if (refused !== null) return refused;
   if (path === "recovery/init" || path === "recovery/status")
     return recovery(request, url, site, runtime, path === "recovery/init", true);
   if (path === "recovery/prepare" || path === "recovery/check")

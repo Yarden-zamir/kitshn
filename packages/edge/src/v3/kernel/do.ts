@@ -4,6 +4,7 @@ import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
+import { countSeats, holdsSignedInWire, seatsDue, seatsMissed, seatsUsed, signInStatus } from "./seats.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
@@ -88,6 +89,7 @@ import {
   holdsGrant,
   type Member,
   type Wire,
+  signedInOpen,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
@@ -2377,10 +2379,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private storedUsage(sql: SqlStorage, now: number) {
-    return (
+    const state =
       decodeUsage(store.getMeta(sql, USAGE_META_KEY)) ??
-      emptyUsage(now, this.usageAnalytics() === null ? "unconfigured" : "pending")
-    );
+      emptyUsage(now, this.usageAnalytics() === null ? "unconfigured" : "pending");
+    const { accessSeats: _, ...cloud } = state.cloud ?? {};
+    const seats = seatsUsed(sql, now);
+    if (seats === null) return { ...state, cloud: state.cloud && cloud };
+    return { ...state, cloud: { ...cloud, accessSeats: seats } };
   }
 
   /** `GET /api/usage`: daily quota estimates and the installation's last use of each operation. */
@@ -2399,7 +2404,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.usageAnalytics() !== null,
       JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "null") as StorageParts | null,
     );
-    return { ...summary, operationUsage: this.operationUsage.report(sql, now) };
+    const signIn = signInStatus(sql, graph, now);
+    return {
+      ...summary,
+      ...(signIn === null ? {} : { signIn }),
+      operationUsage: this.operationUsage.report(sql, now),
+    };
   }
 
   /**
@@ -2418,6 +2428,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.usageTickAt = now;
     const graph = loadGraph(sql);
     const pending = onlyCards(this.usage.take(now), (id) => graph.cards.has(id as CardId));
+    if (holdsSignedInWire(graph, now)) await this.countSeatsNow(now, true);
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
       config !== null && analyticsDue(stored, now)
@@ -2458,6 +2469,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error(`v3 usage push ${message.id} failed`, pushError);
       }
     }
+  }
+
+  /** `access/signed-in`: counts the sign-in seats, and runs the reconciler when that opens or closes the Sites. */
+  private async countSeatsNow(now: number, reconcile: boolean): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const account = this.accountApi();
+    if (account === null || !seatsDue(sql, now)) return;
+    const before = signedInOpen(seatsUsed(sql, now));
+    await countSeats(sql, account, now);
+    if (reconcile && before !== signedInOpen(seatsUsed(sql, now)) && holdsSignedInWire(loadGraph(sql), now))
+      await this.reconcileSoon();
+  }
+
+  /**
+   * A login that is newer than the last count may have taken a seat. A person with a Member could sign in anyway, so
+   * only one that a Wire to `Anyone who signs in` let in makes a new count, at most once a minute.
+   */
+  private noteSignIn(login: ContentLogin | null): void {
+    if (login === null) return;
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    if (!seatsMissed(sql, login.issuedAt) || !seatsDue(sql, now) || this.accountApi() === null) return;
+    const graph = loadGraph(sql);
+    if (findLeaf(graph, "person", login.email.toLowerCase()) !== null || !holdsSignedInWire(graph, now))
+      return;
+    this.ctx.waitUntil(this.countSeatsNow(now, true));
   }
 
   /** Whether counts in memory alone wake the alarm for a tick. The kernel tests that pin alarm times turn it off. */
@@ -3053,6 +3090,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private contentServed(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
+    this.noteSignIn(login);
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
       resolveContent(sql, request, {
         login,
@@ -3116,6 +3154,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       { login, now: Date.now(), proofs },
       service,
     );
+    this.noteSignIn(login);
     return answer.kind === "site" && this.goBacks.closed(answer.cardId) ? { kind: "closed" } : answer;
   }
 
@@ -6065,6 +6104,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.retryWorkerRoutes.clear();
       this.clearWorkerRouteBackoff(pending);
     }
+    if (holdsSignedInWire(loadGraph(sql), now)) await this.countSeatsNow(now, false);
     const relay = config.zoneId ? await this.ensureRelayToken() : null;
     const publishing = Boolean(config.zoneId || config.extraZones?.length);
     const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];

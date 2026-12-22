@@ -58,6 +58,8 @@ import {
   lost,
   line,
   type Aftermath,
+  KERNEL_SETS,
+  SIGNED_IN_LINE,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -893,7 +895,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
-          const suggestion = resolveSuggest(graph, input.suggest);
+          const suggestion = resolveSuggest(graph, input.suggest, onEdgeFirst && input.driver === "site");
           const roomId = suggestion.roomId ?? defaultRoom(graph);
           const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
@@ -968,6 +970,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deploy,
               first: { cardId, placeId: PLACE_EDGE_ID },
               bind,
+              ...(suggestion.wires.some((wire) => wire.memberId === KERNEL_SETS.signedIn.id && !wire.skipped)
+                ? { lines: [SIGNED_IN_LINE] }
+                : {}),
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,

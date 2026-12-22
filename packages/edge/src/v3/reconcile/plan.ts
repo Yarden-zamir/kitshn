@@ -6,7 +6,6 @@ import {
   type HostClaim,
   accessPathOrder,
   CONTENT_MFA_MS,
-  workloadDriver,
   hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -26,14 +25,7 @@ import {
   type PauseMode,
 } from "@kitshn/core/client";
 import type { Projection } from "../kernel/external-projection.ts";
-import {
-  activeConfigOf,
-  hasActiveFeatures,
-  LOGIN_PASSKEY_PATH,
-  LOGIN_PATH,
-  hookTokenCards,
-  siteLogins,
-} from "@kitshn/core/active-site";
+import { LOGIN_PASSKEY_PATH, LOGIN_PATH, hookTokenCards, siteLogins } from "@kitshn/core/active-site";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
 export const ACCESS_NAME_PREFIX = "kitshn ";
@@ -78,6 +70,8 @@ export interface PlanInput {
   readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
   /** `lockdown` drops every Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
+  /** `access/signed-in`: the account has seats for strangers. Missing: no Access policy lets in just anyone. */
+  readonly signedInOpen?: boolean;
   /** K-603: the Access team of the origin checks (`<team>.cloudflareaccess.com`). null: no rule gets a check. */
   readonly teamName: string | null;
   /** K-1623: the Access applications of the account. null: kitshn could not read them, so every tunnel holds. */
@@ -605,6 +599,7 @@ function planCloudflare(
     edgeScript,
     serviceTokenId,
     pauseMode,
+    signedInOpen = false,
     teamName,
     accessApps,
     tunnels,
@@ -642,6 +637,10 @@ function planCloudflare(
   const hostnames = new Set<string>();
   const conflicts: Array<{ hostname: string; cardId: CardId; reason: string }> = [];
 
+  /** Without seats for strangers the app stays, with only its named people, so whoever is in keeps what they have. */
+  const admitted = ({ anyLogin, ...access }: AccessPolicy): AccessPolicy =>
+    anyLogin && signedInOpen ? { ...access, anyLogin } : access;
+
   /** The Access application of one hostname of one card, and the policies of the card once. */
   const guard = (cardId: CardId, hostname: string): AccessPolicy => {
     let compiled = accessOf.get(cardId);
@@ -650,7 +649,15 @@ function planCloudflare(
         projection?.access(cardId, now, pauseMode) ?? compileAccess(graph, cardId, now, pauseMode);
       const hookTokenId = hookTargets.has(cardId) ? hookTokenIds.get(cardId) : undefined;
       const hookToken = hookTokenId === undefined ? [] : [hookTokenId];
-      const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, "", hookToken);
+      const policies = policiesOf(
+        cardId,
+        admitted(access),
+        serviceTokenId,
+        missingTokens,
+        heldCards,
+        "",
+        hookToken,
+      );
       objects.push(...policies);
       compiled = { access, policyKeys: policies.map((policy) => policy.key) };
       accessOf.set(cardId, compiled);
@@ -667,11 +674,8 @@ function planCloudflare(
         policyKeys: compiled.policyKeys,
       },
     });
-    const card = graph.cards.get(cardId);
     const logins = projection
-      ? card && workloadDriver(card) === "site" && hasActiveFeatures(activeConfigOf(card))
-        ? projection.siteLogins(cardId, now, pauseMode)
-        : { plain: null, passkey: null }
+      ? projection.siteLogins(cardId, now, pauseMode)
       : siteLogins(graph, cardId, compiled.access, now);
     /** A second app of the card on a path of its host, with policies of their own role prefix. */
     const loginApp = (
@@ -684,7 +688,14 @@ function planCloudflare(
       const cacheKey = `${cardId}:${scope}`;
       let keys = loginPolicyKeys.get(cacheKey);
       if (keys === undefined) {
-        const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, scope);
+        const policies = policiesOf(
+          cardId,
+          admitted(access),
+          serviceTokenId,
+          missingTokens,
+          heldCards,
+          scope,
+        );
         // K-1723: the Worker reads the passkey app's AUD as a passkey proof, so the app never gets a plain policy.
         if (path === LOGIN_PASSKEY_PATH && policies.some((policy) => policy.body.mfa_config === undefined))
           throw new Error(`The passkey login app of ${cardId} would admit a login without a passkey`);

@@ -52,6 +52,7 @@ import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@kitshn/core/client";
+import { utcDay } from "@kitshn/core/usage";
 import { RECEIPT_SCHEMAS, actorKey, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
@@ -156,6 +157,9 @@ export const DATA_SCHEMAS = [
     WHEN NOT EXISTS (SELECT 1 FROM site_receipts_uploads WHERE object=OLD.r2_key AND started=0)
       AND EXISTS (SELECT 1 FROM rows WHERE id=OLD.id OR instr(data_json,OLD.id)>0)
     BEGIN SELECT RAISE(ABORT,'A row still references this upload'); END`,
+  // `access/signed-in`: the one day counter. It must outlive the object, unlike the rate windows. The name keeps it from
+  // the SQL of a named query, as the staging table.
+  "CREATE TABLE IF NOT EXISTS site_receipts_signed_in (id INTEGER PRIMARY KEY CHECK(id = 1), day TEXT NOT NULL, writes INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
@@ -1217,6 +1221,20 @@ export class SiteData {
     return true;
   }
 
+  /** A refused write changes no row, so a flood past the limit costs none. */
+  countSignedInWrite(max: number): boolean {
+    return (
+      this.sql.all(
+        `INSERT INTO site_receipts_signed_in (id, day, writes) VALUES (1, ?1, 1)
+          ON CONFLICT (id) DO UPDATE SET day = excluded.day, writes = CASE day WHEN excluded.day THEN writes + 1 ELSE 1 END
+          WHERE day <> excluded.day OR writes < ?2
+          RETURNING writes`,
+        utcDay(Date.now()),
+        max,
+      ).length === 1
+    );
+  }
+
   #startWindow(key: string, now: number, ms: number): void {
     if (!this.#windows.has(key) && this.#windows.size >= MAX_RATE_WINDOWS) {
       for (const [each, window] of this.#windows)
@@ -1397,6 +1415,8 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   abstract readonly live: ActiveSiteBackend["live"];
   read = async (scope: string, key: string) => this.data.read(scope, key);
   write: ActiveSiteBackend["write"] = async (write) => this.data.write(write);
+  countSignedInWrite: ActiveSiteBackend["countSignedInWrite"] = async (max) =>
+    this.data.countSignedInWrite(max);
   rateLimit: ActiveSiteBackend["rateLimit"] = async (buckets, windowSec) =>
     this.data.rateLimit(buckets, windowSec);
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);

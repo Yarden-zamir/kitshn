@@ -1,4 +1,11 @@
-import { buildGraph, type CardId, type GraphInput, type JsonObject } from "@kitshn/core/client";
+import {
+  buildGraph,
+  KERNEL_SETS,
+  type CardId,
+  type GraphInput,
+  type JsonObject,
+  type WireId,
+} from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -80,6 +87,33 @@ describe("accessSummary", () => {
     expect(closed.rule).toBeNull();
     // The ops bot holds only some ops on the top Room.
     expect(closed.limited).toBeGreaterThan(0);
+  });
+
+  it("says that anyone who signs in gets in, on a public and on a private Site", () => {
+    const now = Date.now();
+    const input = demoGraph(now);
+    const others = input.wires.filter((wire) => wire.id !== "w-trek-everyone");
+    const everyone = input.wires.find((wire) => wire.id === "w-trek-everyone")!;
+    const signedIn = (level: "view" | "use") => ({
+      ...everyone,
+      id: "w-signed-in" as WireId,
+      who: KERNEL_SETS.signedIn.id,
+      level,
+    });
+    const summary = (wires: GraphInput["wires"]) => accessSummary(buildGraph({ ...input, wires }), SITE, now);
+    expect(summary([...others, everyone, signedIn("use")])).toMatchObject({
+      exposure: "mixed",
+      headline: expect.stringContaining("Anyone can view"),
+    });
+    expect(summary([...others, everyone, signedIn("use")]).headline).toContain(
+      "Anyone who signs in can use it.",
+    );
+    for (const level of ["view", "use"] as const)
+      expect(summary([...others, signedIn(level)])).toMatchObject({
+        exposure: "mixed",
+        headline: `Anyone who signs in can ${level} it.`,
+        rule: `Anyone who signs in: ${level}`,
+      });
   });
 });
 

@@ -9,6 +9,7 @@ const kernelTests = [
   "test/v3-kernel.test.ts",
   "test/v3-devices.test.ts",
   "test/v3-guests.test.ts",
+  "test/v3-signed-in.test.ts",
   "test/v3-recipe.test.ts",
   "test/v3-deploys.test.ts",
   "test/v3-first-deploy.test.ts",

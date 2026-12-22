@@ -45,9 +45,11 @@ import {
   ApprovedWireSchema,
   ASK_DURATIONS,
   EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
   LEVELS,
   MissingError,
   RunOnTargetSchema,
+  SIGNED_IN_LINE,
   canUsePasskey,
   callerLeaves,
   cardTarget,
@@ -1128,7 +1130,8 @@ export function requestedWireEffects(
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
-  if (recipient?.kind !== "leaf") {
+  if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
+  else if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
       receivesWire(grant, getLeaf(graph, id).verifier),
     );

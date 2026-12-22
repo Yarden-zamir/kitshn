@@ -114,7 +114,7 @@ const isLowerBound = (quota: UsageQuotaView) => quota.source === "local" && quot
 function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
   const percent = quota.percent ?? 0;
   // Storage above the free plan costs money and stops nothing, so it never turns coral.
-  const tier = !quota.daily && quota.tier > 80 ? 80 : quota.tier;
+  const tier = quota.key === "r2Bytes" && quota.tier > 80 ? 80 : quota.tier;
   const label = `${quota.label}${quota.daily ? " today" : ""}`;
   return (
     <li className={cx("usage-quota", tier >= 90 ? "critical" : tier >= 80 ? "warning" : null)}>

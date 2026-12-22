@@ -20,6 +20,7 @@ describe("free-plan quotas", () => {
       sqlRowsWritten: 100_000,
       doGbSeconds: 13_000,
       r2Bytes: 10_000_000_000,
+      accessSeats: 50,
     });
   });
 

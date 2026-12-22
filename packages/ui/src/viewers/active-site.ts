@@ -7,6 +7,7 @@ import {
   cardTarget,
   effectiveAudience,
   isFullGrant,
+  signedInLevel,
   type Card,
   type CardId,
   type Graph,
@@ -319,6 +320,7 @@ export function accessSummary(graph: Graph, cardId: CardId, now: number): Access
     level,
     who: [...best].filter(([, held]) => held === level).map(([who]) => who),
   })).filter((each) => each.who.length > 0);
+  const signedIn = signedInLevel(graph, cardId, now);
   if (everyone !== null && atLeast(everyone, "use"))
     return {
       exposure: "public",
@@ -332,21 +334,29 @@ export function accessSummary(graph: Graph, cardId: CardId, now: number): Access
     const openCreate =
       card !== undefined &&
       Object.values(activeOf(card).collections ?? {}).some((col) => col.rules?.create === "view");
-    const anyLogin = card !== undefined && activeOf(card).anyLogin === true;
     return {
       exposure: "mixed",
-      headline: anyLogin
-        ? openCreate
-          ? "Anyone can view and submit to open collections. Anyone who signs in can use it."
-          : "Anyone can view. Anyone who signs in can use it."
-        : openCreate
-          ? "Anyone can view and submit to open collections. Other changes need sign-in with use."
-          : "Anyone can view. Only signed-in Members with use can interact.",
+      headline:
+        signedIn === "use"
+          ? openCreate
+            ? "Anyone can view and submit to open collections. Anyone who signs in can use it."
+            : "Anyone can view. Anyone who signs in can use it."
+          : openCreate
+            ? "Anyone can view and submit to open collections. Other changes need sign-in with use."
+            : "Anyone can view. Only signed-in Members with use can interact.",
       rule: "Everyone: view",
       levels,
       limited,
     };
   }
+  if (signedIn !== null)
+    return {
+      exposure: "mixed",
+      headline: `Anyone who signs in can ${signedIn} it.`,
+      rule: `Anyone who signs in: ${signedIn}`,
+      levels,
+      limited,
+    };
   return {
     exposure: "private",
     headline: "Private: only wired Members can open it.",

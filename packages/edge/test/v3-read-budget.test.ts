@@ -1681,7 +1681,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   const daily = (metric: "rowsRead" | "rowsWritten") =>
     Object.entries(calls).reduce((sum, [key, count]) => sum + costs[key]![metric] * count, 0);
   const workerRequests = Object.values(http).reduce((a, b) => a + b, 0) + 99 * http.noop100 + hostCalls;
-  const day: Required<Omit<UsageTotals, "r2Bytes">> = {
+  const day: Required<Omit<UsageTotals, "r2Bytes" | "accessSeats">> = {
     sqlRowsRead: daily("rowsRead"),
     // Reserve an alarm write per wake, even when an existing alarm wins.
     sqlRowsWritten: daily("rowsWritten") + calls.coldWake,
@@ -1707,7 +1707,8 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     }),
   );
   for (const { key, limit, daily } of USAGE_QUOTAS) {
-    if (daily && key !== "r2Bytes") expect(day[key], key).toBeLessThanOrEqual(limit / 2);
+    if (daily && key !== "r2Bytes" && key !== "accessSeats")
+      expect(day[key], key).toBeLessThanOrEqual(limit / 2);
   }
 }, 60000);
 

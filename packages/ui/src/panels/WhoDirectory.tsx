@@ -1,7 +1,7 @@
 // The directory of the Who panel: a search, kind filter chips and the Members as a listbox. Arrow keys, Home and End
 // move the selection; Enter moves the focus to the Inspector. The automated sets (`all:*`, `place:*`) sit in a
 // collapsed Auto sets group, so the Groups that people made stay in view.
-import { EVERYONE_MEMBER_ID, isGuest, type Graph, type MemberId } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, isGuest, KERNEL_SETS, type Graph, type MemberId } from "@kitshn/core/client";
 import { useId, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
@@ -225,7 +225,9 @@ function Row(props: {
           )}
           {isGuest(member) && <Tag tone="violet">Guest</Tag>}
           {member.id === EVERYONE_MEMBER_ID && <Tag tone="green">PUBLIC</Tag>}
-          {member.kind === "set" && <Tag tone="violet">{member.memberIds.length}</Tag>}
+          {member.kind === "set" && member.id !== KERNEL_SETS.signedIn.id && (
+            <Tag tone="violet">{member.memberIds.length}</Tag>
+          )}
           {member.kind === "identity" && <Tag tone="accent">{member.leafIds.length}</Tag>}
           {account !== undefined && (
             <Tag tone="plain">

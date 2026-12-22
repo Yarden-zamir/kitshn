@@ -66,8 +66,6 @@ function testVisit({ cardId, config, identity = "use" }: ActiveTryOptions): Acti
   const level = testLevels.get(identity);
   if (level === undefined)
     throw new CliError(`KITSHN_TRY_AS takes one of ${[...testLevels.keys()].join(", ")}.`);
-  if (identity === "visitor" && config.anyLogin !== true)
-    throw new CliError("KITSHN_TRY_AS=visitor needs a site with anyLogin: true.");
   const visitor = identity === "visitor";
   const member = `local-${identity}` as MemberId;
   return {
@@ -75,7 +73,7 @@ function testVisit({ cardId, config, identity = "use" }: ActiveTryOptions): Acti
     cardId: cardId as CardId,
     config,
     paused: identity === "paused",
-    everyoneUses: config.anyLogin === true,
+    everyoneUses: visitor,
     everyoneLevel: anonymous || identity === "paused" ? "view" : null,
     logins: { plain: false, passkey: false },
     caller: {

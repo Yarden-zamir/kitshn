@@ -526,9 +526,8 @@ describe("local test identities", () => {
     },
   );
 
-  it("plays a visitor who signed in only on a site with anyLogin", async () => {
-    await expect(startActiveTry({ ...options("visitor"), config })).rejects.toThrow("anyLogin");
-    const preview = await startActiveTry({ ...options("visitor"), config: { ...config, anyLogin: true } });
+  it("plays a person who signed in and is no Member", async () => {
+    const preview = await startActiveTry({ ...options("visitor"), config });
     try {
       const me = await fetch("http://127.0.0.1:" + preview.port + "/_kitshn/me");
       expect(await me.json()).toMatchObject({ signedIn: true, name: null, kind: "visitor", level: "use" });

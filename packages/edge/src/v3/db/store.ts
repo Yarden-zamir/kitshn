@@ -89,6 +89,8 @@ export const OPERATION_USAGE_KEY = "operation_usage";
  * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
  */
 export const USAGE_META_KEY = "usage_state";
+/** The last count of the sign-in seats of the Cloudflare account (kernel/seats.ts). Another account has its own. */
+export const SEATS_META_KEY = "access_seats";
 export const ALARM_SETTINGS_KEY = "alarm_settings";
 /** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
 export const TOKEN_WAITS_KEY = "token_waits";
@@ -1698,6 +1700,7 @@ const LOCAL_META_KEYS = [
   BUCKET_MEASURED_KEY,
   OPERATION_USAGE_KEY,
   USAGE_META_KEY,
+  SEATS_META_KEY,
   ALARM_SETTINGS_KEY,
   "pages_dirty",
   "page_owners",

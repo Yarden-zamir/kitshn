@@ -10,7 +10,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
 - A caller is a principal. When an identity Member (an account) holds your email login and your phone token, both leaves are the same principal. Rows that you add on your phone are yours on your laptop too, and `:me` in a query is the same.
 - The built-in Member `everyone` stands for anonymous visitors:
   - `everyone` with `view`: anyone can read public data and submit rows where `rules.create` is `"view"`. For writes that need `use`, Members with a `use` Wire sign in at `/_kitshn/login`. `kitshn.login()` sends them there. A Wire that needs a passkey, such as the owner's Wire on the Room kitshn, also needs a passkey login: `/_kitshn/login` sends such a writer on to `/_kitshn/login/passkey`. A passkey login lasts 24 hours for the site's own routes (op buttons whose target Wire needs a passkey still require `/op/passkey` on the map). `kitshn.logout()` (`/_kitshn/logout`) signs out.
-  - `everyone` with `view` and `anyLogin: true` on the site: anyone who signs in holds `use`. See [Let anyone sign in](active-sites.md#let-anyone-sign-in).
+  - A Wire to **Anyone who signs in** (`all:signed-in`): each verified login holds its level, with or without a Member. See [Let anyone sign in](active-sites.md#let-anyone-sign-in).
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
 - `kitshn deploy` stages the files and activates the Active Site fields with the same release. A recipe with no Active Site field leaves the config of the card as it is.
@@ -31,7 +31,6 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `state: true` | `/_kitshn/state` | One shared JSON document. Readers need `view` and writers need `use`. |
 | `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys are readable with `view` and writable with `use`. Personal keys require sign-in and `use`. For editor-only writes, use a collection with `control` write rules. |
 | `visitorChoices: true` | `/_kitshn/live?table=<id>` | Visitors at one table share temporary picks. Each tab controls its own pick. |
-| `anyLogin: true` | `/_kitshn/login` | On a public Site, each person who signs in holds `use`, with or without an account in your kitshn. Edge only. |
 | `live: true` | `/_kitshn/live` | Live updates include presence. Connected viewers, including anonymous visitors on a public Site, can see the names and IDs of signed-in participants. Leave live updates off if those identities must stay private. |
 | `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
 | `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
@@ -92,24 +91,31 @@ site({
 
 ### Let anyone sign in
 
-By default only people of your kitshn can sign in to a public Site. Access refuses every other login. Set `anyLogin: true` when you want each request to have an author, but do not want to add each author first.
+By default only people of your kitshn can sign in to a Site. Access refuses every other login. Give the Site a Wire to **Anyone who signs in** when each request needs an author, but you do not want to add each author first.
+
+```sh
+kitshn access grant board all:signed-in --level use --permanent
+```
+
+On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: { kind: "member", name: "Anyone who signs in" }`. The Site needs rows with an owner rule, for example:
 
 ```ts
 site({
   output: "public",
-  anyLogin: true,
   collections: {
     requests: { rules: { create: "use", read: "author | control", update: "none", delete: "author | control" } },
   },
 });
 ```
 
-- **Who gets in.** Anyone who proves an email with a login method of your kitshn, such as an email code or GitHub. They hold `use` on this Site and nothing anywhere else. A Member who signs in keeps a higher level that they already hold.
-- **What opens.** Every route that needs `use`, such as shared state, KV writes, hooks and queries with `level: "use"`. Give owner-only data the rule `control`. Op buttons still need a Member.
-- **Who they are.** `/_kitshn/me` gives `kind: "visitor"`, `name: null` and a random-looking `principalId`. It is the same at each login on this Site and differs on other Sites. It shows no email to you or to the page, so ask for a contact in your form. If you add the person as a Member later, their earlier rows stay under the visitor ID.
-- **When it stops.** The option needs `everyone` with `view`. Without that Wire, and in Lockdown, it does nothing. You cannot block one visitor. Remove the option to close the login for all of them.
-
-A hook with no rate limit gets the public default. Set `createRateLimit` and `maxTotalBytes` too, because one person can own many emails.
+- **Who gets in.** Anyone who proves an email with a login method of your kitshn, such as an email code or GitHub. They get the level of the Wire on this Site and nothing anywhere else. A Member who signs in keeps a higher level that they already hold.
+- **What the Wire can give.** Full `view` or full `use`, on a Site that runs on Cloudflare. It cannot give `control` or single ops, and it cannot ask for a passkey or an approval. A Room or a machine cannot have such a Wire.
+- **Public or private.** With an `everyone` Wire of `view`, anyone reads the Site and a login adds the level of this Wire. Without one, visitors sign in before they see any page.
+- **What opens.** Every route that the level allows, such as shared state, KV writes, hooks and queries with `level: "use"`. Give owner-only data the rule `control`. Op buttons and inbound webhooks still need a Member.
+- **Who they are.** `/_kitshn/me` gives `kind: "visitor"`, `name: null` and a random-looking `principalId`. It is the same at each login on this Site and differs on other Sites. The page gets no email, so ask for a contact in your form. The owner of the Cloudflare account can see the emails in Zero Trust. If you add the person as a Member later, their earlier rows stay under the visitor ID.
+- **How much they can write.** Each person gets 30 writes a minute on each route. A `createRateLimit` or hook limit of your own replaces that. All of them together get 2,000 writes a day on each Site, so one busy person can use up the day for the others. Members have no such limit.
+- **Sign-in seats.** Cloudflare counts each new person as one of the 50 seats of the free plan. At 40 seats in use, kitshn closes these Sites to anyone who has no Member until seats are free. That keeps seats for your own people. While you have such a Site, **Usage** shows the count and says why the Sites are closed. A seat becomes free when the person stays away for a month, or when you remove them in Cloudflare Zero Trust. The Cloudflare token of kitshn needs **Access: Users Read** to count. Without a count, the Sites stay closed.
+- **When it stops.** At the end time of the Wire, when you remove it, and in Lockdown. You cannot block one visitor.
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
@@ -345,7 +351,7 @@ KITSHN_TRY_AS=view kitshn try --port 8787
 | `anonymous` | An anonymous visitor with `view` and no personal keys. |
 | `view` | A signed-in Member with read access. |
 | `use` | A signed-in Member who can write subject to the row and upload rules. |
-| `visitor` | A person who signed in to a Site with `anyLogin: true` and has no Member. |
+| `visitor` | A person with no Member who signed in through a `use` Wire to **Anyone who signs in**. |
 | `owner` | A Member with `control`. A rule of `none` still denies access. |
 | `expired` | A signed-in Member whose grant expired, with no other access. |
 | `paused` | A Member with `use` on a public site during a Pause. Reads work and writes return 503. |

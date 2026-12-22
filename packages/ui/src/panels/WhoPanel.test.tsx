@@ -123,6 +123,7 @@ describe("WhoPanel", () => {
     // A kind filter lists the automated sets with the others.
     expect(names(list)).toEqual([
       "agents",
+      "Anyone who signs in",
       "Deploy machines",
       "Docker",
       "family",
@@ -374,7 +375,7 @@ describe("WhoPanel", () => {
     const { list } = setup();
     const toggle = within(list).getByRole("button", { name: /Auto sets/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toContain("5");
+    expect(toggle.textContent).toContain("6");
     const groups = () => within(within(list).getByRole("group", { name: "Groups" })).getAllByRole("option");
     expect(groups().map((option) => option.querySelector("strong")?.textContent)).toEqual([
       "agents",
@@ -387,6 +388,7 @@ describe("WhoPanel", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const auto = within(within(list).getByRole("group", { name: "Auto sets" })).getAllByRole("option");
     expect(auto.map((option) => option.querySelector("strong")?.textContent)).toEqual([
+      "Anyone who signs in",
       "Docker",
       "Linux",
       "Machines",
