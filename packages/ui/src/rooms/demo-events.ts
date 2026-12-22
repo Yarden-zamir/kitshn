@@ -226,7 +226,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
         error:
           "It waits for a machine that can take the file: the version of kitshn on each online machine is too old. Update kitshn there.",
       },
-      photo("Summit at dawn.jpg", 4_812_300),
+      photo("Summit_at_dawn.jpg", 4_812_300),
     ),
     delivery(
       "sub-upload",
@@ -235,7 +235,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       4,
       "leased",
       { placeId: "studio" as CardId },
-      photo("Route day 3.pdf", 912_400),
+      photo("Route_day_3.pdf", 912_400),
     ),
     delivery(
       "sub-upload",
@@ -244,7 +244,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       18,
       "succeeded",
       { placeId: "studio" as CardId },
-      photo("Packing list.pdf", 48_200),
+      photo("Packing_list.pdf", 48_200),
     ),
     delivery(
       "sub-upload",
@@ -253,7 +253,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       40,
       "dropped",
       { attempt: 1, error: "The upload was deleted before the handler started." },
-      photo("Wrong file.png", 210_000),
+      photo("Wrong_file.png", 210_000),
     ),
   ];
   // A chain of handlers that publish stops at depth 4: a dead letter that its subscriber can replay.

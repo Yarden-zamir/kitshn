@@ -123,6 +123,15 @@ const deliveries = async (subscriptionId: string, email: string | null = null) =
     readonly executions: readonly { readonly state: string }[];
   }[];
 
+/** The states in the database, with what a list would hide. */
+const stored = (subscriptionId: string) =>
+  runInDurableObject(kernel(), (_, state) =>
+    state.storage.sql
+      .exec<{ state: string }>("SELECT state FROM deliveries WHERE subscription_id = ?", subscriptionId)
+      .toArray()
+      .map((row) => row.state),
+  );
+
 describe("the event of an upload", () => {
   it("comes once for each finished upload, also when the reply of the upload was lost", async () => {
     const { cardId, call, upload, publish } = await page("up-once");
@@ -291,6 +300,55 @@ describe("the file of a run", () => {
     expect(await claim(box)).toBeNull();
     expect(await deliveries(sub, bob)).toEqual([]);
     expect((await deliveries(sub)).map(({ state }) => state)).toEqual(["dead", "dead"]);
+    daemon.socket.close(1000);
+  });
+
+  it("goes to no subscriber with `use` once only `control` reads the uploads", async () => {
+    const { cardId, upload, publish } = await page("up-closing");
+    const box = await machine("up-closing-box");
+    const daemon = await box.daemon(V3_PROTOCOL);
+    const bob = "bob-up-closing@example.com";
+    const who = await person(bob);
+    await wire(cardId, who, "use");
+    await wire(box.id, who, "control", ["exec.run"]);
+    const sub = await subscribe(command(cardId, box.id, { concurrency: { mode: "queue", limit: 1 } }), bob);
+    await upload("first");
+    await upload("second");
+    await publish();
+    const lease = (await claim(box))!;
+    await made(
+      "site.configure",
+      { cardId, active: { uploads: { enabled: true, read: "control" } } },
+      "changeId",
+    );
+    expect((await download(box, lease)).status).toBe(403);
+    expect(
+      (await box.op("deliveries.heartbeat", { deliveryId: lease.deliveryId, attempt: lease.attempt })).data,
+    ).toMatchObject({ status: "canceled" });
+    expect(await claim(box)).toBeNull();
+    expect(await stored(sub)).toEqual(["dead", "dead"]);
+    daemon.socket.close(1000);
+  });
+
+  it("waits while the page goes back in time, and drops nothing", async () => {
+    const { cardId, upload, publish } = await page("up-back");
+    const box = await machine("up-back-box");
+    const daemon = await box.daemon(V3_PROTOCOL);
+    const sub = await subscribe(command(cardId, box.id));
+    await upload("back");
+    await publish();
+    const lease = (await claim(box))!;
+    const goingBack = (on: boolean) =>
+      runInDurableObject(kernel(), (instance) => {
+        const { goBacks } = instance as unknown as { goBacks: { closed(id: string): boolean } };
+        if (on) vi.spyOn(goBacks, "closed").mockImplementation((id) => id === cardId);
+        else vi.mocked(goBacks.closed).mockRestore();
+      });
+    await goingBack(true);
+    expect((await download(box, lease)).status).toBe(503);
+    expect(await stored(sub)).toEqual(["leased"]);
+    await goingBack(false);
+    expect(await download(box, lease)).toMatchObject({ status: 200, text: "back" });
     daemon.socket.close(1000);
   });
 
@@ -487,6 +545,8 @@ describe("who hears of an upload", () => {
       (await deliveries(id, email)).map(({ event }) => event.data["filename"]).toSorted(byName);
     expect(await names(sub, bob)).toEqual(["open.pdf"]);
     expect(await names(mine, null)).toEqual(["closed.pdf", "open.pdf"]);
+    // The list would hide the other one. It must not exist at all.
+    expect(await stored(sub)).toEqual(["pending"]);
 
     // The page closes its uploads: no name and no file from then on.
     await made(

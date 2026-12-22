@@ -146,6 +146,27 @@ describe("the file of an event", () => {
     },
   );
 
+  it.skipIf(!posix)(
+    "keeps a name that tries to leave the folder or to run as text inside the folder",
+    async () => {
+      const kept = tempFolder();
+      const name = "../../$(touch pwned).pdf";
+      const kitshn = world(
+        [
+          lease("d1", `cd ${kept} && printf %s "$KITSHN_FILE" > path && cat "$KITSHN_FILE" > bytes`, {
+            name,
+          }),
+        ],
+        hello,
+      );
+      await kitshn.run();
+      expect(kitshn.outcomes()).toEqual([{ _tag: "ack" }]);
+      expect(readdirSync(kept).toSorted()).toEqual(["bytes", "path"]);
+      expect(dirname(dirname(readFileSync(join(kept, "path"), "utf8")))).toBe(kitshn.folder);
+      expect(readdirSync(kitshn.data)).toEqual(["event-files"]);
+    },
+  );
+
   it("keeps the copy private, and removes it before the run completes", async () => {
     const kitshn = world([lease("d1", "")], hello);
     let seen: HandlerRun["file"] = null;
@@ -159,6 +180,8 @@ describe("the file of an event", () => {
       }
       return { _tag: "ack" };
     });
+    // A check that fails inside the handler shows as a retry.
+    expect(kitshn.outcomes()).toEqual([{ _tag: "ack" }]);
     expect(basename(seen!)).toBe("scan.pdf");
     expect(kitshn.left()).toEqual([]);
   });

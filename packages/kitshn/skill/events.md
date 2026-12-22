@@ -136,7 +136,7 @@ For each file that a visitor uploads to `inbox`, run a script on `box` with the 
 kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"},"runOn":"box","handler":{"kind":"command","run":"~/bin/sort-files \"$KITSHN_FILE\""}}'
 ```
 
-- `$KITSHN_FILE` is the path of a private copy with the name of the file. In a recipe function it is `ctx.file.path`. **Move or copy the file to keep it.** kitshn deletes the copy when the run ends, and each attempt gets a new one.
+- `$KITSHN_FILE` is the path of a private copy with the name that the page stored: every character except `A-Z`, `a-z`, `0-9`, `.`, `_` and `-` became `_`. In a recipe function it is `ctx.file.path`. **Move or copy the file to keep it.** kitshn deletes the copy when the run ends, and each attempt gets a new one.
 - The visitor chose the name and the content. Keep the quotes around `$KITSHN_FILE` (`"%KITSHN_FILE%"` on Windows), and check a file before you open or run it.
 - The event carries `uploadId`, `filename`, `contentType` and `sizeBytes`. `"match":{"contentType":"application/pdf"}` in `where` takes only files that the browser of the visitor calls PDF.
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
