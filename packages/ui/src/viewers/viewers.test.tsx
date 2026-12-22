@@ -153,7 +153,9 @@ describe("SessionViewer", () => {
     const { rerender } = render(<SessionViewer source={asked.source} label="Logs" />);
     asked.end({ kind: "asked", text: "Live logs wait for an approval.", askId: "ask 1" });
     expect(screen.getByText("WAITS FOR ASK")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask%201");
+    expect(screen.getByRole("link", { name: "Open the request ↗" }).getAttribute("href")).toBe(
+      "/ask/ask%201",
+    );
     expect(screen.getByRole("button", { name: "Restart" })).toBeTruthy();
     const output = controlled();
     rerender(<SessionViewer source={output.source} label="Output" againLabel={null} />);
@@ -201,7 +203,7 @@ describe("SessionViewer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open live logs Approval" }));
     const why = await screen.findByRole("dialog", { name: "Ask dana" });
     await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "  Debug the 503s ");
-    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    await userEvent.click(within(why).getByRole("button", { name: "Send request" }));
     expect(askSource).toHaveBeenCalledWith("Debug the 503s");
     expect(asked.starts).toHaveBeenCalledTimes(1);
     expect(plain.starts).not.toHaveBeenCalled();
@@ -331,7 +333,7 @@ describe("Inbox", () => {
       const names = () =>
         [...document.querySelectorAll(".decision .ask-entity-link")].map((each) => each.textContent);
       const first = names();
-      await userEvent.click(screen.getByRole("button", { name: "Next ask" }));
+      await userEvent.click(screen.getByRole("button", { name: "Next request" }));
       await screen.findByText("2 of 2");
       const second = names();
       view.unmount();
@@ -355,18 +357,18 @@ describe("Inbox", () => {
     expect(await screen.findByRole("heading", { name: /riffle/ })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Account" }));
     expect(shown()).toHaveLength(1);
-    await userEvent.click(await screen.findByRole("button", { name: /^Change access to Journal/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Change who can use Journal/ }));
     expect(shown()[0]!.textContent).toContain("1 of 2 approved");
     expect(shown()[0]!.textContent).not.toContain("riffle");
     unmount();
     // With no approval that waits, the account shows at once. An approval that arrives is a number, not a new screen.
     const { rerender } = render(<InboxPanel asks={[]} {...props} />);
-    expect(await screen.findByRole("button", { name: /^Change access to Journal/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Change who can use Journal/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approvals" })).toBeTruthy();
     rerender(<InboxPanel asks={asks} {...props} />);
     expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-pressed")).toBe("true");
     expect(shown()).toHaveLength(1);
-    expect(shown()[0]!.textContent).toContain("Change access to Journal");
+    expect(shown()[0]!.textContent).toContain("Change who can use Journal");
     await userEvent.click(screen.getByRole("button", { name: "Approvals (1)" }));
     expect(shown()[0]!.textContent).toContain("riffle");
   });
@@ -393,7 +395,7 @@ describe("Inbox", () => {
         onClose={() => {}}
       />,
     );
-    expect(screen.getByText("No asks wait for you.")).toBeTruthy();
+    expect(screen.getByText("No requests wait for you.")).toBeTruthy();
   });
 
   it("reviews a first deploy as /ask does: Room, Wires, access diff and Approve · Create", async () => {

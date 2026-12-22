@@ -195,7 +195,7 @@ describe("local Action drafts", () => {
     await dialog("Ask dana");
     await reload({ viewer: "claude-laptop" as MemberId });
     await dialog("Action unavailable");
-    expect(screen.queryByRole("button", { name: "Send Ask" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
     expect(runAction).not.toHaveBeenCalled();
   });
 
@@ -277,7 +277,7 @@ describe("Action discovery from the loaded map", () => {
     checkPassive();
   });
 
-  it("uses the existing detached transport and the exact card and Action name after Send Ask", async () => {
+  it("uses the existing detached transport and the exact card and Action name after Send request", async () => {
     const { runAction, checkPassive } = await fixture();
     runAction.mockImplementation(httpRunAction);
     const post = vi
@@ -289,8 +289,8 @@ describe("Action discovery from the loaded map", () => {
       const ask = await dialog("Ask dana");
       checkPassive();
       expect(post).not.toHaveBeenCalled();
-      fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
-      expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
+      fireEvent.click(ask.getByRole("button", { name: "Send request" }));
+      expect(await screen.findByRole("link", { name: "Open the request ↗" })).toBeTruthy();
       expect(post).toHaveBeenCalledExactlyOnceWith(
         "/op/action.search",
         expect.objectContaining({
@@ -329,18 +329,18 @@ describe("Action discovery from the loaded map", () => {
     const { input } = await search("shared search");
     fireEvent.keyDown(input, { key: "Enter" });
     const ask = await dialog("Ask dana");
-    fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
+    fireEvent.click(ask.getByRole("button", { name: "Send request" }));
     await reload({ graph: { ...graph, cards: graph.cards.filter((card) => card.id !== "shared") } });
     expect(screen.getByText("Sending request…")).toBeTruthy();
     await act(async () =>
       pending.resolve({ ok: false, askId: "request-1" as AskId, requestRecovery: "unavailable" }),
     );
     expect(await screen.findByText(/Save the Ask link/)).toBeTruthy();
-    expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Open the request ↗" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open Activity" })).toBeNull();
     expect(runAction).toHaveBeenCalledTimes(1);
     await reload({ viewer: "claude-laptop" as MemberId });
-    expect(screen.queryByRole("link", { name: "Open the Ask ↗" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the request ↗" })).toBeNull();
     await dialog("Action unavailable");
   });
 
@@ -351,15 +351,15 @@ describe("Action discovery from the loaded map", () => {
     const { input } = await search("shared search");
     fireEvent.keyDown(input, { key: "Enter" });
     const ask = await dialog("Ask dana");
-    fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
+    fireEvent.click(ask.getByRole("button", { name: "Send request" }));
     load.mockRejectedValueOnce(new Error("offline"));
     await reload({});
     await act(async () => pending.resolve({ ok: false, askId: "request-1" as AskId }));
     await reload({});
-    expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Open the request ↗" })).toBeTruthy();
     expect(runAction).toHaveBeenCalledTimes(1);
     await reload({ viewer: "claude-laptop" as MemberId });
-    expect(screen.queryByRole("link", { name: "Open the Ask ↗" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the request ↗" })).toBeNull();
     await dialog("Action unavailable");
   });
 

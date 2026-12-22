@@ -687,7 +687,7 @@ export function App({
     },
     [toMap],
   );
-  /** `+ New Member…` of a Wire editor: the wizard starts with that target and level. */
+  /** `+ Someone new…` of a Wire editor: the wizard starts with that target and level. */
   const newMemberFor = useCallback(
     (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
     [],

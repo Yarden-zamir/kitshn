@@ -453,9 +453,9 @@ export async function answerMove(source: AskSource, move: PendingMove, input: As
   try {
     await login;
     const result = await answerAsk(source, input, { passkey, keepalive: false });
-    if (!result.ok) return resultNotice(result) ?? "The Ask was not answered.";
+    if (!result.ok) return resultNotice(result) ?? "The request was not answered.";
   } catch (error) {
-    return `Could not answer the Ask: ${error instanceof Error ? error.message : String(error)}`;
+    return `Could not answer the request: ${error instanceof Error ? error.message : String(error)}`;
   }
   return `${approve ? "Approved" : "Denied"} the move of ${subjectName(move.subject)}.`;
 }

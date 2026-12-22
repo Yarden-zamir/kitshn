@@ -1,6 +1,14 @@
 // The Activity view in words: each entry of the History feed (`GET /api/history`) is one sentence that starts with who
-// did it. Operation names never show: a verb table names the ones people meet, and any other reads "worked on".
-import { DEPLOY_JOB_KINDS, type CardId, type Graph, type JobId, type RoomId } from "@kitshn/core/client";
+// did it. Operation names never show: `opWords` of @kitshn/core has the words, which the requests share.
+import {
+  DEPLOY_JOB_KINDS,
+  opWords,
+  wantWords,
+  type CardId,
+  type Graph,
+  type JobId,
+  type RoomId,
+} from "@kitshn/core/client";
 import {
   FAILED_JOB_STATES,
   type HistoryAskItem,
@@ -64,88 +72,6 @@ export interface Sentence {
 export const plainText = (parts: readonly Part[]) =>
   parts.map((part) => (typeof part === "string" ? part : "name" in part ? part.name : part.code)).join("");
 
-/** What somebody wants to do, and what they did, before the name of the card. */
-type Verb = readonly [want: string, did: string];
-const SETTINGS: Verb = ["change the settings of", "changed the settings of"];
-const DEPLOY: Verb = ["deploy", "deployed"];
-const REMOVE: Verb = ["take down", "took down"];
-const RESTART: Verb = ["restart", "restarted"];
-const ROLL_BACK: Verb = ["roll back", "rolled back"];
-const BACK_UP: Verb = ["back up", "backed up"];
-const RESTORE: Verb = ["restore", "restored"];
-const VALUES: Verb = ["change the values in", "changed the values in"];
-const READ_VALUES: Verb = ["read the values in", "read the values in"];
-const CONNECT: Verb = ["connect to", "connected to"];
-const PORT: Verb = ["open a port of", "opened a port of"];
-
-/** By op for an Ask or a change, and by kind for a Job. An unknown one gets `OTHER`, so no op name can show. */
-const VERBS: Readonly<Record<string, Verb>> = {
-  deploy: DEPLOY,
-  "compose.deploy": DEPLOY,
-  "cf-app.deploy": DEPLOY,
-  "release.deploy": DEPLOY,
-  "deploy.start": DEPLOY,
-  "deploy.ensure_card": DEPLOY,
-  "service.publish": DEPLOY,
-  "deploy.redeploy": ["redeploy", "redeployed"],
-  "github.rerun_on_allow": DEPLOY,
-  teardown: REMOVE,
-  "compose.remove": REMOVE,
-  "cf-app.teardown": REMOVE,
-  "service.remove": REMOVE,
-  "site.remove": REMOVE,
-  restart: RESTART,
-  "compose.restart": RESTART,
-  rollback: ROLL_BACK,
-  "compose.rollback": ROLL_BACK,
-  "site.rollback": ROLL_BACK,
-  backup: BACK_UP,
-  "backup.run": BACK_UP,
-  restore: RESTORE,
-  "backup.restore": RESTORE,
-  "service.start": ["start", "started"],
-  "service.stop": ["stop", "stopped"],
-  "exec.ssh": ["open a terminal on", "opened a terminal on"],
-  "exec.forward": PORT,
-  "ports.open_door": PORT,
-  "ports.set": PORT,
-  "ports.connect": CONNECT,
-  session: CONNECT,
-  "values.set": VALUES,
-  "values.delete": VALUES,
-  "secrets.set": VALUES,
-  "secrets.delete": VALUES,
-  "values.read": READ_VALUES,
-  "secrets.read": READ_VALUES,
-  "stores.env": READ_VALUES,
-  "card.set_data": ["edit", "edited"],
-  "card.move": ["move", "moved"],
-  "card.delete": ["delete", "deleted"],
-  "card.set_place": ["move", "moved"],
-  "card.set_tags": ["change the tags of", "changed the tags of"],
-  "card.set_capability": SETTINGS,
-  "card.remove_capability": SETTINGS,
-  "actions.configure": SETTINGS,
-  "accounts.configure": SETTINGS,
-  "proxy.configure": SETTINGS,
-  "site.configure": SETTINGS,
-  "place.set_ingress": SETTINGS,
-  "place.set_mesh": SETTINGS,
-  "proxy.issue_token": ["make a key for", "made a key for"],
-  "proxy.revoke_token": ["end a key of", "ended a key of"],
-  "github.link_repo": ["link a repository to", "linked a repository to"],
-  "wire.set": ["change who can use", "changed who can use"],
-  "wire.share": ["share", "shared"],
-  "wire.delete": ["remove access to", "removed access to"],
-  "room.create": ["create a Room in", "created a Room in"],
-  "machine.join": ["add a machine to", "added a machine to"],
-  "subscriptions.create": ["get notices from", "turned on notices from"],
-  "subscriptions.update": ["change the notices from", "changed the notices from"],
-  "subscriptions.delete": ["stop notices from", "turned off notices from"],
-};
-const OTHER: Verb = ["work on", "worked on"];
-const verbOf = (op: string): Verb => (Object.hasOwn(VERBS, op) ? VERBS[op]! : OTHER);
-
 /** Changes whose summary already reads as a sentence with names (`parseChangeSummary`). */
 const SAID_BY_SUMMARY: ReadonlySet<string> = new Set([
   "card.create",
@@ -196,7 +122,7 @@ function wanted(op: string, text: string, item: HistoryItem, graph: Graph): Part
   }
   if (op.startsWith("action."))
     return ["run ", actionPart(op.slice("action.".length), item, graph), " on ", object];
-  return [`${verbOf(op)[0]} `, object];
+  return [`${wantWords(op, { kind: item.cardId === null ? "room" : "card" })} `, object];
 }
 
 function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
@@ -245,7 +171,7 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
         ...rest.map((part) => (typeof part === "string" ? part : { name: part.label })),
       ];
   }
-  return [`${verbOf(op)[1]} `, objectOf(item, graph)];
+  return [`${opWords(op)[1]} `, objectOf(item, graph)];
 }
 
 /** A Job that never started keeps the reason as its summary; one that ran keeps its program. */
@@ -270,7 +196,7 @@ function jobParts(item: HistoryJobItem, graph: Graph, tense: 0 | 1 | 2): Part[] 
     const name = job.progress?.["action"];
     return [run, actionPart(typeof name === "string" ? name : undefined, item, graph), " on ", object];
   }
-  const [want, did] = verbOf(job.kind);
+  const [want, did] = opWords(job.kind);
   return [["", "", "started to "][tense]!, `${tense === 1 ? did : want} `, object];
 }
 

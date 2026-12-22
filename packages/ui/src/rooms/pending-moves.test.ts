@@ -187,7 +187,7 @@ describe("answerMove", () => {
     const prepare = vi.fn(() => Promise.reject(new OpTransportError(401, "Passkey confirmation cancelled.")));
     const { answer, source } = sourceWith(prepare);
     expect(await answerMove(source, keyed, approve)).toBe(
-      "Could not answer the Ask: Passkey confirmation cancelled.",
+      "Could not answer the request: Passkey confirmation cancelled.",
     );
     expect(answer).not.toHaveBeenCalled();
     await answerMove(source, keyed, { askId: move.ask.id, answer: "deny" });

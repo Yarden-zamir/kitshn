@@ -19,6 +19,7 @@ export * from "./guest.ts";
 export * from "./compile.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
+export * from "./op-words.ts";
 export * from "./oauth-consent.ts";
 export * from "./jobs.ts";
 export * from "./deploys.ts";

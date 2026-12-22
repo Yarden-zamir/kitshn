@@ -24,13 +24,15 @@ import {
   capabilityConfig,
   cardLook,
   isMachineCard,
+  targetKey,
+  wantWords,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { answerableAsks, askAudience, decodeSpec } from "./asks.ts";
+import { answerableAsks, askAudience, askTarget, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -38,7 +40,7 @@ import { changeDetail, history } from "./history.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
-import { READ_MAP, canReadState, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
+import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
 
@@ -314,7 +316,30 @@ export const isViewerIssueMuted = (
   now: number,
 ): boolean => isIssueMuted(viewerMutes(sql, viewer, now), kind, cardId, now);
 
-const askTitle = (graph: Graph, ask: store.Ask) => `${nameOf(graph, ask.caller)} asks to run ${ask.shape}`;
+/** The name of the card or Room of a request, or null when it is gone or `viewer` does not see it. */
+function askTargetName(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): string | null {
+  const target = askTarget(decodeSpec(ask.spec));
+  if (target === undefined) return null;
+  const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
+  const room = target.targetKind === "room" ? graph.rooms.get(target.targetId) : undefined;
+  if ((card === undefined && room === undefined) || !seesTarget(graph, viewer, target, now)) return null;
+  const name = card ? cardTitle(card) : `Room ${room!.name}`;
+  // A caller can write the name, so it cannot start a line of its own or turn the text around.
+  return name.replace(/[\p{Bidi_Control}\p{Cc}]/gu, " ");
+}
+
+/**
+ * What a request wants, in words: `agent-7 wants to deploy shop`. `name` is null for an approver who does not see the
+ * card or Room that they answer for.
+ */
+function askTitle(graph: Graph, ask: store.Ask, name: string | null): string {
+  const spec = decodeSpec(ask.spec);
+  const target = askTarget(spec);
+  const kind = target?.targetKind ?? "card";
+  const [first] = spec.requirements;
+  const part = first && target && targetKey(first) !== targetKey(target);
+  return `${nameOf(graph, ask.caller)} wants to ${wantWords(spec.op, { kind, part })} ${name ?? (kind === "card" ? "a card" : "a Room")}`;
+}
 const offlineTitle = (place: Card) => `${cardTitle(place)} is offline`;
 
 type NotificationEvent = {
@@ -367,7 +392,7 @@ function notifications(context: ParityContext): Response {
       kind: "ask",
       id: `ask:${ask.id}`,
       at: ask.createdAt,
-      title: askTitle(graph, ask),
+      title: askTitle(graph, ask, askTargetName(graph, ask, viewer, now)),
       askId: ask.id,
       muted: muted("ask"),
     })),
@@ -555,12 +580,7 @@ export function devicesOf(sql: SqlStorage, viewers: readonly MemberId[]): PushDe
  * The devices that hear of a new Ask: those of each leaf that can answer it (the rule of `answerableAsks`) and that did
  * not mute or snooze Asks.
  */
-export function askPushTargets(
-  sql: SqlStorage,
-  graph: Graph,
-  ask: store.Ask,
-  now: number,
-): PushDeviceTarget[] {
+function askPushTargets(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushDeviceTarget[] {
   return askAudience(graph, ask, now)
     .filter((viewer) => viewer !== ask.caller && activeMutes(readMutes(sql, viewer), now).ask === undefined)
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
@@ -571,25 +591,37 @@ const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 900;
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** The intent in an Ask push: the caller's own words are not trusted, so a push shows only their start. */
+/** The exact call and the intent in an Ask push show only their start: a tap shows all of both. */
+const PUSH_CALL_MAX = 200;
 const PUSH_INTENT_MAX = 80;
 
 /**
- * The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. It leads with the trusted text of the
- * call; the intent of the caller comes after it, cut short, so a long intent cannot push the real call off a lock
- * screen. A tap opens `path`, the Approval UI of the Ask, which shows the whole intent apart from the call.
+ * The pushes of a new Ask, in the shape that `packages/ui/public/sw.js` shows: one with the name of its card or Room for
+ * the approvers who see it, and one without for the others. The title says what the caller wants. The body leads with
+ * the trusted text of the call; the intent of the caller comes after it, cut short, so a long intent cannot push the
+ * real call off a lock screen. A tap opens `path`, the Approval UI of the Ask, which shows the whole intent apart from
+ * the call.
  */
-export function askPushMessage(graph: Graph, ask: store.Ask) {
-  const spec = decodeSpec(ask.spec);
-  const who = askTitle(graph, ask);
-  const body = spec.intent === null ? who : `${who}. They say: ${clip(spec.intent, PUSH_INTENT_MAX)}`;
-  return {
-    id: `ask:${ask.id}`,
-    tag: `ask:${ask.id}`,
-    title: clip(spec.text, PUSH_TITLE_MAX),
-    body: clip(body, PUSH_BODY_MAX),
-    path: `/ask/${encodeURIComponent(ask.id)}`,
-  };
+export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushBatch[] {
+  const { intent, text } = decodeSpec(ask.spec);
+  const call = clip(text, PUSH_CALL_MAX);
+  const id = `ask:${ask.id}`;
+  const byName = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
+    askTargetName(graph, ask, viewer, now),
+  );
+  return [...byName].map(([name, targets]) => ({
+    targets,
+    message: {
+      id,
+      tag: id,
+      title: clip(askTitle(graph, ask, name), PUSH_TITLE_MAX),
+      body: clip(
+        intent === null ? call : `${call}\nThey say: ${clip(intent, PUSH_INTENT_MAX)}`,
+        PUSH_BODY_MAX,
+      ),
+      path: `/ask/${encodeURIComponent(ask.id)}`,
+    },
+  }));
 }
 
 /**

@@ -476,6 +476,10 @@ export interface AskPlaceChoice {
   readonly composeGuard?: boolean;
 }
 
+/** What the approver answers for: the first requirement that waits for them. */
+export const askTarget = (spec: Pick<AskSpec, "pending" | "requirements">): Requirement | undefined =>
+  spec.pending[0]?.requirement ?? spec.requirements[0];
+
 /**
  * The Ask as the Approval UI reads it, with the names it shows, so `/ask/<askId>` renders without `/api/state`. Only
  * the caller and the approvers read it. A Member, card or Room that is gone shows its id. When the Ask carries
@@ -485,7 +489,7 @@ export interface AskPlaceChoice {
 export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
   const spec = decodeSpec(ask.spec);
   const caller = graph.members.get(ask.caller as MemberId);
-  const [main] = spec.pending.length > 0 ? spec.pending.map((entry) => entry.requirement) : spec.requirements;
+  const main = askTarget(spec);
   if (main === undefined) throw new Error(`Ask ${ask.id} has no requirement`);
   const card = main.targetKind === "card" ? (graph.cards.get(main.targetId as CardId) ?? null) : null;
   const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);

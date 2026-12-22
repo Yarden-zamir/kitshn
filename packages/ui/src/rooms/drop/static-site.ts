@@ -151,7 +151,7 @@ export async function resumeSite(ops: SiteOps, previous: ReleaseProgress, pages?
     );
     if (decision !== "retryExact")
       throw new PendingSite(
-        decision === "pending" ? "Waiting for approval." : "Review the Ask before continuing.",
+        decision === "pending" ? "Waiting for approval." : "Review the request before continuing.",
         row.cardId ? [row.cardId] : [],
         row.askId,
       );

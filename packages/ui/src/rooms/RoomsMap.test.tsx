@@ -939,7 +939,7 @@ describe("live Asks", () => {
       render(<App demo source={demoRoomsSource({ latencyMs: 0 })} />);
       await room("Games");
       await act(() => vi.advanceTimersByTimeAsync(3000));
-      const toast = await screen.findByText(/claude-laptop asks compose\.deploy on riffle/);
+      const toast = await screen.findByText(/claude-laptop wants to deploy riffle/);
       await userEvent.click(
         within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
       );

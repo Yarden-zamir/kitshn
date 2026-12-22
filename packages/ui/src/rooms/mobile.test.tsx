@@ -140,6 +140,32 @@ describe("phone map", () => {
     expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull();
     expect(await screen.findByRole("dialog", { name: "2 cards selected" })).toBeTruthy();
   });
+
+  it("offers the menu of the card in the bar while exactly one card is selected", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderApp();
+    await screen.findByRole("region", { name: "Room Games" });
+    const tile = (name: RegExp) => screen.getByRole("button", { name });
+    const items = () => screen.getAllByRole("menuitem").map((item) => item.textContent);
+    fireEvent.contextMenu(tile(/^minecraft/));
+    const own = items();
+    await userEvent.keyboard("{Escape}");
+
+    fireEvent.pointerDown(tile(/^minecraft/), finger(1, 50, 50));
+    await act(() => vi.advanceTimersByTime(400));
+    fireEvent.pointerUp(window, finger(1, 50, 50));
+    const bar = screen.getByRole("toolbar", { name: "Selection" });
+    fireEvent.pointerDown(tile(/^docs/), finger(1, 80, 80));
+    fireEvent.pointerUp(window, finger(1, 80, 80));
+    expect(within(bar).queryByRole("button", { name: /actions$/ })).toBeNull();
+    fireEvent.pointerDown(tile(/^docs/), finger(1, 80, 80));
+    fireEvent.pointerUp(window, finger(1, 80, 80));
+    await userEvent.click(within(bar).getByRole("button", { name: "minecraft actions" }));
+    expect(items()).toEqual(own);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open" }));
+    expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
+  });
 });
 
 describe("phone card drag", () => {

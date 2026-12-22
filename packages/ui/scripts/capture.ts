@@ -26,7 +26,7 @@ interface View {
  * `gated`: the output of another caller's Job on studio, which waits for your passkey. `history`: the History panel
  * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
  * `who`: the Who panel on sam. `who-lens`: sam focused on the map. `who-group`: family with `you` staged in, and the
- * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
+ * diff of it. `wizard`: the wizard "Add someone" on step 3, a person with a draft Wire on Games and its diff.
  * `create`: the topbar `+` menu. `new-page`: Put a page online. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
  * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
  * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `pending`: changes
@@ -351,7 +351,7 @@ async function shootWho(page: Page, shot: "who" | "who-auto" | "who-lens" | "who
   }
   if (shot === "wizard") {
     await panel.getByRole("button", { name: "+ Add member" }).click();
-    const wizard = page.getByRole("dialog", { name: /^New Member/ });
+    const wizard = page.getByRole("dialog", { name: /^Add someone/ });
     await wizard.getByRole("button", { name: /^Person/ }).click();
     await wizard.getByLabel("Email address").fill("Alex@Example.com");
     await wizard.getByRole("button", { name: /^Next: Grant access/ }).click();

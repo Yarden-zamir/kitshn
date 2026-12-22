@@ -230,7 +230,7 @@ describe("CardOps", () => {
     await userEvent.click(within(viewer).getByRole("button", { name: "Open the output Approval" }));
     const why = await screen.findByRole("dialog", { name: "Ask dana" });
     await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Check the save");
-    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    await userEvent.click(within(why).getByRole("button", { name: "Send request" }));
     await waitFor(() =>
       expect(jobs.attach).toHaveBeenCalledWith("valheim", "j1", "key-1", { intent: "Check the save" }),
     );
@@ -375,7 +375,7 @@ describe("CardOps", () => {
     fireEvent.change(ask.getByLabelText(/Why/), { target: { value: "New level" } });
     rerender(<CardOps {...props} now={props.now + 1} />);
     expect(props.runAction).not.toHaveBeenCalled();
-    fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
+    fireEvent.click(ask.getByRole("button", { name: "Send request" }));
     expect(props.runAction).toHaveBeenCalledExactlyOnceWith(
       "valheim",
       expect.objectContaining({ name: "migrate" }),
@@ -410,7 +410,7 @@ describe("CardOps", () => {
       within(why).getByRole("textbox", { name: "Why? · optional" }),
       "Backup before the patch",
     );
-    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    await userEvent.click(within(why).getByRole("button", { name: "Send request" }));
     expect(runAction).toHaveBeenCalledWith(
       "valheim",
       expect.objectContaining({ name: "save" }),
@@ -420,7 +420,7 @@ describe("CardOps", () => {
         intent: "Backup before the patch",
       },
     );
-    expect((await screen.findByRole("link", { name: "Open the Ask ↗" })).getAttribute("href")).toBe(
+    expect((await screen.findByRole("link", { name: "Open the request ↗" })).getAttribute("href")).toBe(
       "/ask/ask-9",
     );
     rerender(
@@ -429,7 +429,7 @@ describe("CardOps", () => {
         card={{ ...valheim, capabilities: { workload: valheim.capabilities.workload! } }}
       />,
     );
-    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask-9");
+    expect(screen.getByRole("link", { name: "Open the request ↗" }).getAttribute("href")).toBe("/ask/ask-9");
   });
 
   it("removes a Compose app with its volumes only after the confirm", async () => {
@@ -452,7 +452,7 @@ describe("CardOps", () => {
     const confirm = await screen.findByRole("dialog", { name: "Tear down docs?" });
     await userEvent.click(within(confirm).getByRole("button", { name: "Tear down" }));
     expect(source.teardown).toHaveBeenCalledWith("docs");
-    const link = await screen.findByRole("link", { name: "Open the Ask ↗" });
+    const link = await screen.findByRole("link", { name: "Open the request ↗" });
     expect(link.getAttribute("href")).toBe("/ask/ask-3");
     expect(onRemoved).not.toHaveBeenCalled();
   });

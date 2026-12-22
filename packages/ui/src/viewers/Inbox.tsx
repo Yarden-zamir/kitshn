@@ -10,7 +10,7 @@ import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
-import { targetName, type AskView } from "../ask/model.ts";
+import { wants, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -88,7 +88,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
       </div>
       <div className="inbox-pane" hidden={tab !== "asks"}>
         {reading ? (
-          <p className="ask-note">Loading the ask…</p>
+          <p className="ask-note">Loading the request…</p>
         ) : first ? (
           <AskApp
             askId={first}
@@ -100,14 +100,14 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
             deployOf={(props) => <DeployAsk {...props} />}
           />
         ) : (
-          <p className="muted ask-note">No asks wait for you.</p>
+          <p className="muted ask-note">No requests wait for you.</p>
         )}
       </div>
     </OverlayPanel>
   );
 }
 
-export const askLine = (ask: AskView) => `${ask.caller.name} asks ${ask.op} on ${targetName(ask)}`;
+export const askLine = (ask: AskView) => `${ask.caller.name} wants to ${wants(ask)}`;
 
 export function AskToast({
   ask,
@@ -123,7 +123,7 @@ export function AskToast({
       <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
         {ask ? (
           <>
-            <span className="label">New ask</span> {askLine(ask)}
+            <span className="label">New request</span> {askLine(ask)}
           </>
         ) : (
           "A request needs your review."

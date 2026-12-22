@@ -33,7 +33,7 @@ const outcomeOf = (result: PluginOpResult, done: string): Outcome => ({
 function AskLink({ askId }: { readonly askId: string }) {
   return (
     <a href={`/ask/${encodeURIComponent(askId)}`} target="_blank" rel="noreferrer">
-      Open the Ask ↗
+      Open the request ↗
     </a>
   );
 }

@@ -398,7 +398,7 @@ describe("selection", () => {
     const why = await screen.findByRole("dialog", { name: "Ask dana" });
     expect(within(why).getByText("Move 2 cards to Games")).toBeTruthy();
     await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Game night configs");
-    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    await userEvent.click(within(why).getByRole("button", { name: "Send request" }));
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("card.move", expect.objectContaining({ toRoomId: "games" }), {
         intent: "Game night configs",

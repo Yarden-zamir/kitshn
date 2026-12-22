@@ -49,7 +49,7 @@ describe("History", () => {
     expect(rows(panel)).toEqual(
       expect.arrayContaining([
         "Ran an Action on riffle",
-        "Asked to run compose.deploy on riffle",
+        "Asked to deploy riffle",
         "Backed up riffle",
         "Created Room Games",
       ]),
@@ -65,8 +65,8 @@ describe("History", () => {
     // caller canceled.
     await waitFor(() =>
       expect(rows(panel).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
-        "Asked to run exec.run on riffle",
-        "Asked to run values.set on config",
+        "Asked to change the values in config",
+        "Asked to run a command on riffle",
         "Backed up photos",
         "Deployed riffle",
         "Ran a command on riffle",
@@ -79,8 +79,8 @@ describe("History", () => {
     await waitFor(() =>
       expect(rows(panel)).toEqual([
         "Ran an Action on riffle",
-        "Asked to run compose.deploy on riffle",
-        "Asked to run exec.run on studio",
+        "Asked to deploy riffle",
+        "Asked to run a command on studio",
       ]),
     );
     await userEvent.click(within(panel).getByRole("button", { name: "Reset" }));
@@ -159,10 +159,8 @@ describe("History", () => {
       expect(within(run).getAllByText("EXIT 3", { exact: true }).length).toBeGreaterThan(1),
     );
 
-    const ask = within(panel).getByRole("listitem", { name: "Asked to run compose.deploy on riffle" });
-    await userEvent.click(
-      within(ask).getByRole("button", { name: "Details of Asked to run compose.deploy on riffle" }),
-    );
+    const ask = within(panel).getByRole("listitem", { name: "Asked to deploy riffle" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Details of Asked to deploy riffle" }));
     expect(within(ask).getByText("Caller's note")).toBeTruthy();
     expect(within(ask).getByRole("link", { name: "Open Approval ↗" }).getAttribute("href")).toBe(
       "/ask/ask-deploy",
@@ -181,9 +179,7 @@ describe("History", () => {
     const first = within(panel).getByRole("button", { name: "Details of Ran an Action on riffle" });
     expect(document.activeElement).toBe(first);
     await userEvent.keyboard("j");
-    expect(document.activeElement?.getAttribute("aria-label")).toBe(
-      "Details of Asked to run compose.deploy on riffle",
-    );
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Details of Asked to deploy riffle");
     await userEvent.keyboard("k");
     expect(document.activeElement).toBe(first);
     // ⌘K belongs to the app: it does not move the row.
@@ -411,7 +407,7 @@ describe("Settings", () => {
     await userEvent.click(within(devices).getByRole("button", { name: "Remove" }));
     expect(await within(panel).findByText("No device gets pushes.")).toBeTruthy();
 
-    const asks = await within(panel).findByRole("listitem", { name: "Asks" });
+    const asks = await within(panel).findByRole("listitem", { name: "Requests" });
     await userEvent.click(within(asks).getByRole("button", { name: "Snooze 1h" }));
     expect(await within(asks).findByText(/^Snoozed until/)).toBeTruthy();
     const feed = within(panel).getByRole("list", { name: "Feed" });

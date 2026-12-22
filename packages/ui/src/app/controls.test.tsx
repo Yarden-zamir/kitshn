@@ -97,7 +97,7 @@ describe("Member editor", () => {
     const { call } = renderApp();
     const who = await openWho();
     await userEvent.click(within(who).getByRole("button", { name: "+ Add member" }));
-    const form = await dialog("New Member");
+    const form = await dialog("Add someone");
     await userEvent.click(within(form).getByRole("button", { name: /Service token/ }));
     await userEvent.type(within(form).getByLabelText("Display name"), "ci-bot");
     await userEvent.type(within(form).getByLabelText("Service token client id"), "abc.access");
@@ -123,7 +123,7 @@ describe("Member editor", () => {
     const { call } = renderApp();
     const who = await openWho();
     await userEvent.click(within(who).getByRole("button", { name: "+ Add member" }));
-    const form = await dialog("New Member");
+    const form = await dialog("Add someone");
     await userEvent.click(within(form).getByRole("button", { name: /^Group/ }));
     await userEvent.type(within(form).getByLabelText("Display name"), "everyone");
     await userEvent.click(within(form).getByRole("checkbox", { name: /^family/ }));
@@ -433,7 +433,7 @@ describe("Inbox", () => {
     fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
     expect(await dialog("riffle")).toBeTruthy();
     push({ type: "ask.created", askId: "ask-deploy" });
-    const toast = await screen.findByText(/claude-laptop asks compose\.deploy on riffle/);
+    const toast = await screen.findByText(/claude-laptop wants to deploy riffle/);
     await userEvent.click(
       within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
     );
@@ -604,7 +604,7 @@ describe("card menu", () => {
     expect(within(move).queryByRole("button", { name: /^Add a Member/ })).toBeNull();
     await userEvent.click(within(move).getByRole("button", { name: /^Games/ }));
     // Games asks dana: an empty Why sends the move with no intent.
-    await userEvent.click(within(await dialog("Ask dana")).getByRole("button", { name: "Send Ask" }));
+    await userEvent.click(within(await dialog("Ask dana")).getByRole("button", { name: "Send request" }));
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
     // The move waits for dana as a pending Ask: its ghost shows in Games and the card stays.
     expect(await screen.findByRole("button", { name: /^riffle waits to move into Games/ })).toBeTruthy();
@@ -649,7 +649,7 @@ describe("topbar + menu", () => {
       "Something else",
     ]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Invite someone" }));
-    expect(await dialog("New Member")).toBeTruthy();
+    expect(await dialog("Add someone")).toBeTruthy();
   });
 
   it("defaults Add machine to Private for a passkey-gated owner, omits roomId for Private, and passes chosen roomId", async () => {

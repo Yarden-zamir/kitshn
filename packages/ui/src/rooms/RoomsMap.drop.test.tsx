@@ -449,7 +449,7 @@ describe("drops from outside the page", () => {
     fireEvent.drop(games, { dataTransfer: dt });
     if (name === "index.html")
       await userEvent.click(await screen.findByRole("button", { name: "Deploy Site" }));
-    const link = await screen.findByRole("link", { name: /Open the Ask/ });
+    const link = await screen.findByRole("link", { name: /Open the request/ });
     expect(link.getAttribute("href")).toBe("/ask/upload%201");
     expect(link.parentElement?.textContent).toContain("Continue in Activity");
     expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());

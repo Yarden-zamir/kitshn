@@ -1,4 +1,4 @@
-// The New Member wizard: one guided dialog that makes a person, a group (Member set), a GitHub repo, a service token,
+// The "Add someone" wizard: one guided dialog that makes a person, a group (Member set), a GitHub repo, a service token,
 // a machine identity, or pairs a device (`device.invite`). Step 1 picks the kind, step 2 its details, step 3 optional
 // first Wires with a live matrix diff, and step 4 shows the invite of a device. `member.set` runs first, then the
 // Wires; the made Member stays locked, so a retry after a failed Wire never makes a second one.
@@ -593,7 +593,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       `Pair ${invite.name}`
     ) : (
       <>
-        New Member
+        Add someone
         {targetPill && <span className="nmw-context">{targetPill}</span>}
       </>
     );
