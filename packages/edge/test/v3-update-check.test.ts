@@ -1,7 +1,6 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
-import { trackSql } from "../src/v3/db/cost.ts";
 import { IDENTITY_SCHEMA_VERSION, V3_VERSION_KEY } from "../src/v3/db/schema.ts";
 import { putCard, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -52,6 +51,7 @@ function kitshn() {
       putCard(storage.sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
       for (const [host, state, until] of [
         ["open.example.com", "live", Infinity],
+        ["renewed.example.com", "writing", Infinity],
         ["old.example.com", "live", 0],
         ["closed.example.com", "closed", Infinity],
       ] as const)
@@ -88,7 +88,7 @@ it("reports the map, the files, the alarm and the live public pages of the versi
     alarm: true,
     connected: 0,
     reached: 0,
-    pages: ["open.example.com"],
+    pages: ["open.example.com", "renewed.example.com"],
   });
   // An update can change the admin host, and the installer asks at the old one.
   expect((await ask(KEY, { KITSHN_HOST: "new.example.com" })).status).toBe(200);
@@ -104,7 +104,7 @@ it("looks like any unknown address without the key", async () => {
     ["x".repeat(43), {}],
     [KEY + "k", {}],
     ["", { KITSHN_CHECK_KEY: "" }],
-    [KEY, { KITSHN_CHECK_KEY: undefined }],
+    [KEY, { KITSHN_CHECK_KEY: undefined as never }],
     ["short", { KITSHN_CHECK_KEY: "short" }],
   ];
   for (const [key, changes] of tries) {
@@ -143,7 +143,7 @@ it("fails when the map of an owner does not load, although the graph does", asyn
 it("sees a script of the map that is lost", async () => {
   const { check } = kitshn();
   expect(await check({ ASSETS: assets("/assets/map.js") })).toMatchObject({ files: false, map: true });
-  expect(await check({ ASSETS: undefined })).toMatchObject({ files: false });
+  expect(await check({ ASSETS: undefined as never })).toMatchObject({ files: false });
 });
 
 it("sees that due work has no alarm", async () => {
@@ -193,43 +193,4 @@ it("names no page while an owner has stopped all pages", async () => {
   const bucket = settings.BUCKET!;
   await replaceControl(bucket, null, { owners: [], ownersId: "o", signedOutAt: 0, stopped: true });
   expect((await check()).pages).toEqual([]);
-});
-
-it("costs no more than one start of the kernel with one look at the map", async () => {
-  const { stub, seed } = kitshn();
-  await seed();
-  const cost = (
-    run: (instance: { fetch: unknown; updateCheck: () => Promise<unknown> }) => Promise<unknown>,
-  ) =>
-    runInDurableObject(stub, async (instance, state) => {
-      const meter = trackSql(state.storage.sql);
-      const { storage } = state;
-      const ctx = new Proxy(state, {
-        get: (target, name) => {
-          if (name !== "storage") {
-            const value = Reflect.get(target, name, target);
-            return typeof value === "function" ? value.bind(target) : value;
-          }
-          return new Proxy(storage, {
-            get: (_, part) => {
-              if (part === "sql") return meter.sql;
-              const value = Reflect.get(storage, part, storage);
-              return typeof value === "function" ? value.bind(storage) : value;
-            },
-          });
-        },
-      });
-      const original = (instance as unknown as { ctx: unknown }).ctx;
-      Object.assign(instance, { ctx });
-      try {
-        await run(instance as never);
-      } finally {
-        Object.assign(instance, { ctx: original });
-      }
-      return meter.cost();
-    });
-  const first = await cost((instance) => instance.updateCheck());
-  const next = await cost((instance) => instance.updateCheck());
-  console.log("update check", { first, next });
-  expect(next.rowsWritten).toBe(0);
 });

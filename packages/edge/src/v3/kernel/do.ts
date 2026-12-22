@@ -6172,7 +6172,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const machines = this.bridge()?.machinesSince(since) ?? { connected: 0, reached: 0 };
     const pages = sql
       .exec<{ host: string }>(
-        "SELECT host FROM public_pages WHERE host!='' AND state='live' AND until_ms>? ORDER BY host",
+        // A page that is written again still answers.
+        "SELECT host FROM public_pages WHERE host!='' AND state IN ('live','writing') AND until_ms>? ORDER BY host",
         now,
       )
       .toArray()

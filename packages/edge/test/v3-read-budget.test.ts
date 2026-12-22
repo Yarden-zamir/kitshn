@@ -1509,6 +1509,24 @@ async function measure(state: DurableObjectState, n: number) {
     start();
     await settle();
     expect(armed).toBeLessThanOrEqual(now);
+    // The check of an update: the start of a version, the look at the map that an owner takes, and each further try.
+    store.putWire(db, wire("owner"));
+    const mapped = start();
+    await settle();
+    mapped.mark("startOnly");
+    await mapped.app.fetch(
+      new Request("https://kit.example.com/api/state", {
+        headers: { [CALLER_HEADER]: JSON.stringify(owner) },
+      }),
+    );
+    mapped.mark("mapAfterStart");
+    const updated = start();
+    await settle();
+    updated.mark("start");
+    expect(await updated.app.updateCheck()).toMatchObject({ connected: 1, reached: 1, alarm: true });
+    updated.mark("firstCheck");
+    await updated.app.updateCheck();
+    updated.mark("nextCheck");
     return costs;
   } finally {
     clock.mockRestore();
@@ -1659,6 +1677,11 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(4);
     expect(costs[key]!.rowsWritten).toBe(0);
   }
+  // Going back must stay possible on a day with little of the limit left, so the check adds little to the map.
+  expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(costs.mapAfterStart!.rowsRead + 40);
+  expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(baseline.firstCheck!.rowsRead);
+  expect(costs.firstCheck!.rowsWritten).toBeLessThanOrEqual(2);
+  expect(costs.nextCheck!.rowsWritten).toBe(0);
   for (const key of ["inspect", "inspectMissing"]) expect(costs[key]!.rowsRead, key).toBeLessThan(20);
   expect(costs.publicFile).toEqual(costs.content);
   expect(costs.publicSite!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);

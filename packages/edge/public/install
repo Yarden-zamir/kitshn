@@ -18,6 +18,9 @@
 # second run keeps the value of the Worker), KITSHN_V3_BACKUP (0 or 1: backups, which also need KITSHN_BACKUP_KEY, K-1815;
 # off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of the secrets of cards, at least 32
 # characters; without it the script makes one, and a second run keeps the stored key unless KITSHN_SET_STORES_KEY=1).
+#
+# An update that breaks something that worked before goes back by itself. Exit status: 0 the update works, 3 the
+# previous version runs again, 4 the check failed and the new version stays, 1 the run stopped for another reason.
 set +x
 set -eu
 
@@ -30,7 +33,12 @@ MFA='{"allowed_authenticators":["biometrics","security_key"],"session_duration":
 TOKEN_LINK='https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22f7f0eda5697f475c90846e879bab8666%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2282c075da3f4647a2a03becd0fe240f8a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22a1c0fec57cf94af79479a6d827fa518c%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%224e5fd8ac327b4a358e48c66fcbeb856d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b05b28e839c54467a7d6cba5d3abb5a3%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c07321b023e944ff818fec44d8203567%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b89a480218d04ceb98b4fe57ca29dc1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2206f0526e6e464647bd61b63c54935235%22%2C%22type%22%3A%22edit%22%7D%5D&name=kitshn'
 
 say() { printf '%s\n' "$*"; }
-changed() { printf '  changed: %s\n' "$*"; }
+# changed: a change that stays when the update goes back. changed_worker: a change that goes with the version.
+changed() {
+  printf '  changed: %s\n' "$*"
+  printf '  %s\n' "$*" >>"$WORK/changed"
+}
+changed_worker() { printf '  changed: %s\n' "$*"; }
 kept() { printf '  ok:      %s\n' "$*"; }
 die() {
   printf 'kitshn: %s\n' "$*" >&2
@@ -377,6 +385,139 @@ check_worker() {
   current_settings=$(worker_settings "$current_worker")
   [ "$current_settings" = "$settings" ] || die "Worker $SCRIPT changed during setup. Review its settings and run setup again."
 }
+# An update asks the running version what works, before its first write and after its last one (docs/operations/delivery.md).
+CHECK_KEY=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_CHECK_KEY" and .type == "plain_text") | .text][0] // ""')
+# The version that serves all requests, as Cloudflare names it. Nothing when several share them.
+running() {
+  for pause in 2 2 last; do
+    if try GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments"; then
+      jq -r '.result.deployments[0].versions // [] | select(length == 1) | .[0].version_id // empty' "$WORK/out"
+      return
+    fi
+    [ "$pause" = last ] || sleep "$pause"
+  done
+}
+# ask FILE: the answer of the running version. The old address of the map works also while an update changes it.
+ask() {
+  http_status=$(curl -sS --max-time 15 -o "$1" -w '%{http_code}' "https://$saved_host/deploy/check" \
+    -H "x-kitshn-check-key: $CHECK_KEY" 2>/dev/null) || return 1
+  [ "$http_status" = 200 ] && jq -e '(.worker | type == "string") and (.pages | type == "array")' "$1" >/dev/null 2>&1
+}
+# visit FILE: asks each address of the JSON list in FILE once, as a visitor, 20 at a time. It prints "status address".
+visit() {
+  rm -rf "$WORK/visits"
+  mkdir "$WORK/visits"
+  number=0
+  for page in $(jq -r '.[] | strings | select(test("^[a-z0-9.-]+$"))' "$1"); do
+    number=$((number + 1))
+    curl -s --max-time 10 --max-filesize 1000000 -o "$WORK/visits/body$number" -w '%{http_code}' "https://$page/" \
+      </dev/null >"$WORK/visits/status$number" 2>/dev/null &
+    [ $((number % 20)) -ne 0 ] || wait
+  done
+  wait
+  number=0
+  for page in $(jq -r '.[] | strings | select(test("^[a-z0-9.-]+$"))' "$1"); do
+    number=$((number + 1))
+    printf '%s %s\n' "$(cat "$WORK/visits/status$number")" "$page"
+  done
+}
+# settle VERSION OTHER: asks for up to a minute, until VERSION does what worked before. OTHER is the version that it
+# replaces, or nothing. WHY says what fails. STILL says what failed before too, so it fails nothing here.
+settle() {
+  end=$(($(date +%s) + 60))
+  told=""
+  jq -c '.good // []' "$WORK/before" >"$WORK/todo"
+  while :; do
+    WHY="it does not answer the check"
+    STILL=""
+    if ask "$WORK/now"; then
+      WHY="Cloudflare still serves another version"
+      if [ "$(jq -r .worker "$WORK/now")" = "$1" ]; then
+        # A page that somebody closed since then does not count. A page that answered once needs no second visit.
+        jq -cs '.[0] - (.[0] - .[1].pages)' "$WORK/todo" "$WORK/now" >"$WORK/ask"
+        # Only these say that the page is gone. A 403 or a 429 can come from the bot protection of Cloudflare.
+        visit "$WORK/ask" | jq -Rnc '[inputs | split(" ") | select(.[0] | test("^(000|404|5..)?$")) | .[1]]' >"$WORK/open"
+        jq -cs '.[0] - (.[1] - .[2])' "$WORK/todo" "$WORK/ask" "$WORK/open" >"$WORK/left"
+        cp "$WORK/left" "$WORK/todo"
+        # Each line: what the check before calls it, and what fails. A second list holds what failed before too.
+        # shellcheck disable=SC2016 # jq variables
+        jq --arg version "$1" --arg other "$2" --slurpfile open "$WORK/open" --slurpfile past "$WORK/before" '
+          $past[0] as $before | [
+            (select(.map | not) | ["map", "the map does not load its data"]),
+            (select(.map and .kernel != $version and ($other == "" or .kernel == $other)) |
+              ["", "the map still runs in another version"]),
+            (select(.files | not) | ["files", "the map does not find its own files"]),
+            (select(.map and (.alarm | not)) | ["alarm", "work that is due has no alarm"]),
+            (select(.map and .reached == 0 and $before.connected > 0) |
+              ["", "none of the \($before.connected) connected machines came back"]),
+            ($open[0] | length | select(. > 0) |
+              ["", "\(.) of \($before.good | length) public pages no longer answer"])
+          ] |
+          [map(select($before[.[0]] != false)), map(select($before[.[0]] == false))] |
+          map(map(.[1]) | join(", "))' "$WORK/now" >"$WORK/verdict"
+        WHY=$(jq -r '.[0]' "$WORK/verdict")
+        STILL=$(jq -r '.[1]' "$WORK/verdict")
+      fi
+    fi
+    [ -n "$WHY" ] || return 0
+    [ "$(date +%s)" -lt "$end" ] || return 1
+    [ -n "$told" ] || say "  waiting: up to a minute, because $WHY"
+    told=1
+    sleep 3
+  done
+}
+# go_back [VERSION]: puts BACK, the version from before the first write, in place again. With VERSION it does so only
+# while VERSION runs. It returns 1 when another version stays, and never picks one itself.
+go_back() {
+  now=$(running)
+  did="$OLD_NAME still runs."
+  if [ "$now" != "$BACK" ]; then
+    if [ -z "$now" ] || { [ -n "${1:-}" ] && [ "$now" != "$1" ]; }; then
+      printf 'kitshn: somebody else changed the Worker, or Cloudflare does not say which version runs.\n' >&2
+      return 1
+    fi
+    # force: a secret that changed since then would stop it. immediate: an object may keep its old code for 5 minutes.
+    jq -nc --arg id "$BACK" '{strategy: "percentage", versions: [{version_id: $id, percentage: 100}],
+      annotations: {"workers/message": "kitshn went back"}, code_update_strategy: {mode: "immediate"}}' >"$WORK/body"
+    curl -sS -X POST "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments?force=true" \
+      -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+      --data-binary "@$WORK/body" >"$WORK/back" 2>/dev/null || :
+    # The answer can get lost, so only the version that runs now counts.
+    if [ "$(running)" != "$BACK" ]; then
+      printf 'kitshn: Cloudflare did not go back: %s\n' \
+        "$(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/back" 2>/dev/null)" >&2
+      return 1
+    fi
+    did="went back to $OLD_NAME with its settings and secrets.${backup_key:+ The backup key above is void.}"
+  fi
+  if [ -s "$WORK/changed" ]; then
+    say "These changes of this run are outside the Worker and stay:"
+    cat "$WORK/changed"
+  fi
+  if settle "$BACK" ""; then
+    back="It passes the same check."
+  else
+    back="It does not pass the check either: $WHY. Look at the logs of the Worker at $WORKER_PAGE/production/observability and at https://www.cloudflarestatus.com."
+  fi
+  printf 'kitshn: %s %s\n' "$did" "$back" >&2
+}
+# stays: what to do when the new version stays although its check failed.
+stays() {
+  printf 'kitshn: the new version stays. To choose another one, open %s/production/deployments.\n' "$WORKER_PAGE" >&2
+}
+# A run that stops after its first write to the Worker leaves the previous version, never half of an update.
+unfinished() {
+  code=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  printf 'kitshn: this run stopped before its end.\n' >&2
+  ( go_back ) || stays
+  rm -rf "$WORK"
+  exit "$code"
+}
+WORKER_PAGE="https://dash.cloudflare.com/$ACCOUNT/workers/services/view/$SCRIPT"
+OLD_NAME=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_VERSION") | .text][0] // "the previous version"')
+
 # K-811: the GitHub owners that may deploy, as account ids, which never change hands like a name can.
 DEPLOY_OWNER_IDS=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "DEPLOY_OWNER_IDS") | .text][0] // ""')
 if [ "${1:-}" != --google-login ] && [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
@@ -1157,6 +1298,9 @@ switch KITSHN_V3_DAEMON_UPGRADE "${KITSHN_V3_DAEMON_UPGRADE+set}" "${KITSHN_V3_D
 # K-1815: backups are opt-in, on a new install too, and turning them off keeps KITSHN_BACKUP_KEY.
 switch KITSHN_V3_BACKUP "${KITSHN_V3_BACKUP+set}" "${KITSHN_V3_BACKUP:-}" 0
 bind ACCESS_PASSKEY_AUD "$PASSKEY_AUD"
+known_key=$CHECK_KEY
+[ -n "$CHECK_KEY" ] || CHECK_KEY=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
+bind KITSHN_CHECK_KEY "$CHECK_KEY"
 # run_worker_first: the offline routes of live sites (K-1108) need the Worker before the map's assets.
 # html_handling none: the v3 Worker serves /ask.html for /ask/<askId>; the default would redirect it to /ask.
 metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --argjson migrations "$migrations" \
@@ -1172,9 +1316,12 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
     observability: {enabled: true},
     compatibility_date: $date,
     compatibility_flags: ["nodejs_compat"],
+    # Without it an active object keeps the old code for up to 5 minutes, and the check would ask that one.
+    code_update_strategy: {mode: "immediate"},
     assets: {jwt: $jwt, config: {not_found_handling: "single-page-application", html_handling: "none", run_worker_first: true}},
     bindings: [
       {type: "assets", name: "ASSETS"},
+      {type: "version_metadata", name: "CF_VERSION_METADATA"},
       {type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn"},
       {type: "durable_object_namespace", name: "SITE_DO", class_name: "SiteDO"},
       {type: "plain_text", name: "KITSHN_HOST", text: $host},
@@ -1203,17 +1350,49 @@ printf '%s' "$metadata" >"$WORK/metadata.json"
 store_token() {
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
     "$(jq -nc --arg token "$CLOUDFLARE_API_TOKEN" '{name:"CLOUDFLARE_API_TOKEN",text:$token,type:"secret_text"}')" >/dev/null
-  changed "stored the API token as the Worker secret CLOUDFLARE_API_TOKEN (K-406)"
+  changed_worker "stored the API token as the Worker secret CLOUDFLARE_API_TOKEN (K-406)"
 }
-# Asset staging can take minutes. Recheck before the first secret or script write.
+# What works now, and the version to go back to. Asset staging can take minutes, so this comes right before the writes.
+BACK=""
+backup_key=""
+if [ "$settings" != "{}" ]; then BACK=$(running); fi
+echo '{}' >"$WORK/before"
+if [ -n "$BACK" ] && [ -n "$known_key" ]; then
+  for pause in 2 2 last; do
+    if ask "$WORK/now" && [ "$(jq -r .worker "$WORK/now")" = "$BACK" ]; then
+      jq -c .pages "$WORK/now" >"$WORK/ask"
+      visit "$WORK/ask" | jq -Rnc --slurpfile now "$WORK/now" \
+        '$now[0] + {good: [inputs | split(" ") | select(.[0] | test("^[23]")) | .[1]]}' >"$WORK/before"
+      break
+    fi
+    [ "$pause" = last ] || sleep "$pause"
+  done
+fi
+needs=$(cat "$WORK/bundle/needs-reader" 2>/dev/null) || needs=""
+no_way=""
+if [ "$settings" = "{}" ]; then no_way="this is the first installation"
+elif [ -z "$needs" ]; then no_way="the version to install does not know the check"
+elif [ -z "$BACK" ]; then no_way="Cloudflare does not name one version that runs"
+elif [ "$(cat "$WORK/before")" = "{}" ]; then no_way="the version that runs does not answer the check"
+elif [ "$migrations" != null ]; then no_way="the Durable Object classes change"
+elif [ "$(binding_type KITSHN_STORES_KEY)" != secret_text ] || [ "${KITSHN_SET_STORES_KEY:-}" = 1 ]; then no_way="the master key changes"
+elif ! jq -e --argjson needs "$needs" '.reads >= $needs' "$WORK/before" >/dev/null; then no_way="the version that runs cannot read the data of the new one"
+fi
+# Recheck before the first secret or script write.
 check_worker
+if [ -n "$no_way" ]; then
+  say "  note:    this update cannot go back by itself, because $no_way."
+else
+  trap unfinished EXIT
+  trap 'exit 130' HUP INT TERM
+fi
 # Keep the existing map usable if the new publishing token cannot be stored.
 if [ "$adding_zone" = true ]; then store_token; fi
 i=0
 while [ "$i" -lt "$(printf '%s' "$SECRET_UPDATES" | jq length)" ]; do
   update=$(printf '%s' "$SECRET_UPDATES" | jq -c ".[$i]")
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" "$update" >/dev/null
-  changed "updated the Worker secret $(printf '%s' "$update" | jq -r .name)"
+  changed_worker "updated the Worker secret $(printf '%s' "$update" | jq -r .name)"
   i=$((i + 1))
 done
 http_status=$(curl -sS -o "$WORK/out" -w '%{http_code}' -X PUT "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT" \
@@ -1225,7 +1404,7 @@ if [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" != true ]; then
   errors=$(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/out" 2>/dev/null || head -c 300 "$WORK/out")
   die "the Worker upload failed ($http_status): $errors"
 fi
-changed "uploaded the Worker $SCRIPT"
+changed_worker "uploaded the Worker $SCRIPT"
 secrets=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets")
 if [ "$adding_zone" = false ]; then
   if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "CLOUDFLARE_API_TOKEN")' >/dev/null && [ "${KITSHN_SET_TOKEN:-}" != 1 ]; then
@@ -1244,7 +1423,7 @@ if [ -n "${KITSHN_GITHUB_APP_ID:-}" ] && { [ "$has_app" != true ] || [ "${KITSHN
     "$(jq -nc --arg id "$KITSHN_GITHUB_APP_ID" '{name:"GITHUB_APP_ID",text:$id,type:"secret_text"}')" >/dev/null
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
     "$(jq -nc --rawfile key "$KITSHN_GITHUB_APP_KEY" '{name:"GITHUB_APP_KEY",text:$key,type:"secret_text"}')" >/dev/null
-  changed "stored the GitHub App id and key as Worker secrets (K-718)"
+  changed_worker "stored the GitHub App id and key as Worker secrets (K-718)"
 elif [ "$has_app" = true ]; then
   kept "Worker secrets GITHUB_APP_ID and GITHUB_APP_KEY (set KITSHN_SET_GITHUB_APP=1 to replace them)"
 else
@@ -1255,7 +1434,7 @@ has_hook=$(printf '%s' "$secrets" | jq 'any(.[]; .name == "GITHUB_WEBHOOK_SECRET
 if [ -n "${KITSHN_GITHUB_WEBHOOK_SECRET:-}" ] && { [ "$has_hook" != true ] || [ "${KITSHN_SET_GITHUB_APP:-}" = 1 ]; }; then
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
     "$(jq -nc --arg secret "$KITSHN_GITHUB_WEBHOOK_SECRET" '{name:"GITHUB_WEBHOOK_SECRET",text:$secret,type:"secret_text"}')" >/dev/null
-  changed "stored the GitHub App webhook secret as the Worker secret GITHUB_WEBHOOK_SECRET (K-2118)"
+  changed_worker "stored the GitHub App webhook secret as the Worker secret GITHUB_WEBHOOK_SECRET (K-2118)"
 elif [ "$has_hook" = true ]; then
   kept "Worker secret GITHUB_WEBHOOK_SECRET (set KITSHN_SET_GITHUB_APP=1 to replace it)"
 else
@@ -1269,7 +1448,7 @@ else
   stores_key=${KITSHN_STORES_KEY:-$(head -c 32 /dev/urandom | base64 | tr -d '\n')}
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
     "$(printf '%s' "$stores_key" | jq -Rc '{name:"KITSHN_STORES_KEY",text:.,type:"secret_text"}')" >/dev/null
-  changed "stored the master key of the secrets of cards as the Worker secret KITSHN_STORES_KEY"
+  changed_worker "stored the master key of the secrets of cards as the Worker secret KITSHN_STORES_KEY"
 fi
 # K-1815: the key of the backup passwords, made once. Cloudflare never shows a secret again, so the owner keeps
 # this copy outside Cloudflare; without it nobody can read the backups.
@@ -1291,7 +1470,7 @@ else
   backup_key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
     "$(printf '%s' "$backup_key" | jq -Rc '{name:"KITSHN_BACKUP_KEY",text:.,type:"secret_text"}')" >/dev/null
-  changed "made the backup key (K-1815). Keep it in your password manager; kitshn shows it only now:"
+  changed_worker "made the backup key (K-1815). Keep it in your password manager; kitshn shows it only now:"
   say "           $backup_key"
   [ "$backup_flag" != 0 ] || say "  backups stay off until you run the bootstrap with KITSHN_V3_BACKUP=1 (K-1815)"
 fi
@@ -1330,6 +1509,35 @@ for zone_id in $zone_ids; do
   *) say "  warning: the check of the Configuration Rules of zone $zone_id failed ($status): $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out" 2>/dev/null || head -c 200 "$WORK/out")" ;;
   esac
 done
+
+if [ "$settings" != "{}" ] && [ -n "$needs" ]; then
+  # Cloudflare can name the old version for some seconds after the upload.
+  for pause in 2 2 2 2 last; do
+    new=$(running)
+    if [ -n "$new" ] && [ "$new" != "$BACK" ]; then break; fi
+    [ "$pause" = last ] || sleep "$pause"
+  done
+  settle "$new" "$BACK" || :
+  if [ -n "$WHY" ]; then
+    trap '' HUP INT TERM
+    trap 'rm -rf "$WORK"' EXIT
+    code=4
+    say ""
+    printf 'kitshn: the check of %s failed: %s.\n' "$(cat "$WORK/bundle/version")" "$WHY" >&2
+    if [ -n "$no_way" ]; then stays
+    elif go_back "$new"; then code=3
+    else stays; fi
+    exit "$code"
+  fi
+  trap - HUP INT TERM
+  trap 'rm -rf "$WORK"' EXIT
+  if [ -n "$STILL" ]; then
+    printf 'kitshn: installed %s, but as before this update, %s.\n' "$(cat "$WORK/bundle/version")" "$STILL" >&2
+    stays
+    exit 4
+  fi
+  kept "checked: the map works, connected machines: $(jq -r .connected "$WORK/now"), public pages that answer as before: $(jq -r '.good // [] | length' "$WORK/before")"
+fi
 
 say ""
 say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
