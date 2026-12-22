@@ -437,6 +437,13 @@ export function fitAttachment(plugins: readonly PluginReport[]): readonly Plugin
   return stripPluginExtras(withoutAccepts);
 }
 
+/** The `meta` key of when each machine that is away last reported, and the version it ran then. */
+export const LAST_REPORTS_KEY = "machine_last_reports";
+const LastReport = Schema.Struct({ at: Schema.Number, version: Schema.NullOr(Schema.String) });
+const decodeLastReports = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, LastReport)),
+);
+
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
@@ -750,14 +757,21 @@ export class ConnectBridge {
     return this.socketOf(placeId)?.attachment.user ?? null;
   }
 
-  // The last verified report is useful after disconnect. Hibernation may discard it. Never infer a timestamp.
-  private readonly seen = new Map<CardId, number>();
+  /** The last verified report of each machine that left: one stored row, since hibernation empties the memory. */
+  private seen: Readonly<Record<string, typeof LastReport.Type>> | null = null;
+  private lastReport(placeId: CardId): typeof LastReport.Type | null {
+    this.seen ??= Option.getOrElse(
+      decodeLastReports(store.getMeta(this.ctx.storage.sql, LAST_REPORTS_KEY)),
+      () => ({}),
+    );
+    return Object.hasOwn(this.seen, placeId) ? this.seen[placeId]! : null;
+  }
   connection(placeId: CardId): MachineConnection {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const a = attachmentOf(socket);
       if (socket.readyState === WebSocket.OPEN && a && a.phase !== "challenged") return evidence(a);
     }
-    return disconnected(this.seen.get(placeId) ?? null);
+    return disconnected(this.lastReport(placeId)?.at ?? null);
   }
   /** A keyless daemon can appear connected without any report (K-1708). */
   report(placeId: CardId): MachineReport {
@@ -781,7 +795,8 @@ export class ConnectBridge {
             plugins: [],
           };
     }
-    return { ...OFFLINE, connection: disconnected(this.seen.get(placeId) ?? null) };
+    const last = this.lastReport(placeId);
+    return { ...OFFLINE, version: last?.version ?? null, connection: disconnected(last?.at ?? null) };
   }
 
   /** The plugins that every connected v3 daemon reports, for the rules of external capabilities. */
@@ -1487,7 +1502,15 @@ export class ConnectBridge {
     if (others.length > 0) return;
     // A socket that never passed the challenge was never online, so its close starts no offline episode.
     if (attachment.phase !== "challenged") {
-      if (attachment.lastSeen) this.seen.set(attachment.placeId, attachment.lastSeen);
+      // Never infer a timestamp: a daemon that sent no report leaves the last one in place.
+      if (attachment.lastSeen) {
+        this.lastReport(attachment.placeId);
+        this.seen = {
+          ...this.seen,
+          [attachment.placeId]: { at: attachment.lastSeen, version: attachment.version },
+        };
+        store.putMeta(this.ctx.storage.sql, LAST_REPORTS_KEY, JSON.stringify(this.seen));
+      }
       this.wentOffline(attachment.placeId);
       this.publish([
         {

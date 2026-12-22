@@ -280,6 +280,29 @@ describe("ConnectBridge requests", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it("remembers when a machine left and what version it ran, also after hibernation", () => {
+    const placeId = id("vps");
+    const socket = {
+      readyState: WebSocket.CLOSED,
+      deserializeAttachment: () => ({ placeId, phase: "v3", version: "4.5.0", lastSeen: 123 }),
+    } as unknown as WebSocket;
+    const ctx = { storage: { sql }, getWebSockets: () => [] } as unknown as DurableObjectState;
+    const meta = new Map<string, string>();
+    const read = vi.spyOn(store, "getMeta").mockImplementation((_, key) => meta.get(key) ?? null);
+    const write = vi.spyOn(store, "putMeta").mockImplementation((_, key, value) => void meta.set(key, value));
+    const bridge = () => new ConnectBridge(ctx, { hosts: [], release: "test" }, () => {});
+    expect(bridge().report(placeId)).toMatchObject({ version: null, connection: { lastSeen: null } });
+    bridge().closed(socket);
+    expect(bridge().report(placeId)).toMatchObject({
+      protocol: "offline",
+      version: "4.5.0",
+      connection: { agent: "disconnected", lastSeen: 123 },
+    });
+    expect(bridge().connection(placeId).lastSeen).toBe(123);
+    read.mockRestore();
+    write.mockRestore();
+  });
+
   it("leaves no timer and no waiting call behind when the send to the daemon throws", async () => {
     vi.useFakeTimers();
     try {
