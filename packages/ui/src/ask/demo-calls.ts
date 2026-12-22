@@ -80,11 +80,11 @@ const CALLS: readonly Call[] = [
       lines: [
         line.decides("Workflows of this repository can deploy the app: example/shop"),
         line.decides("Previews deploy without a question for: everyone who can push to the repository"),
-        line.decides("Accounts that may deploy previews without a question: dana-example, sam-example"),
-        line.decides('Deploys the app itself from: refs/heads/main, "refs/tags/v*"'),
+        line.decides("Previews also deploy without a question for: dana-example, sam-example"),
+        line.decides('The app itself is deployed only from: refs/heads/main, "refs/tags/v*"'),
       ],
       undo: "call",
-      access: null,
+      access: "forever",
     },
   ],
   [

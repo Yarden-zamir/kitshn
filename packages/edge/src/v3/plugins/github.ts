@@ -601,17 +601,14 @@ function linkShows(fallback: PreviewTrustMode = "same-repo") {
       "Previews deploy without a question for",
       setting("previewTrust", (mode) =>
         (mode ?? fallback) === "strict"
-          ? said`only the owner of the repository and the accounts below`
+          ? said`the owner of the repository`
           : said`everyone who can push to the repository`,
       ),
     ),
-    trustedActors: decides(
-      "Accounts that may deploy previews without a question",
-      setting("trustedActors", list),
-    ),
+    trustedActors: decides("Previews also deploy without a question for", setting("trustedActors", list)),
     blockedActors: decides("Accounts whose previews always need a question", setting("blockedActors", list)),
     trustedRefs: decides(
-      "Deploys the app itself from",
+      "The app itself is deployed only from",
       setting("trustedRefs", (refs) => said`${refs ?? DEFAULT_TRUSTED_REFS}`),
     ),
     expectedRepoId: details("Only when the repository has the ID"),
@@ -705,7 +702,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           { ...cardTarget(input.cardId), level: "control" },
         ],
         shows: linkShows(config.verify.previewTrust),
-        after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: null }),
+        after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: "forever" }),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview names no repo.");
