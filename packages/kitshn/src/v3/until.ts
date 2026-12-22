@@ -1,18 +1,11 @@
 // `--until`: when access ends. The machine of the caller turns a day such as `friday` into one exact time, and that time
 // and its zone go with the request, so that the caller, the approver and the kernel all read the same date.
-import { isTimeZone } from "@kitshn/core/client";
 import { usage } from "../cli-error.ts";
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const HOURS: Readonly<Record<string, number>> = { h: 1, d: 24, w: 168 };
 const EXACT =
   /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
-
-/** The time zone of this machine, or undefined when it names none. */
-export const localTimeZone = (): string | undefined => {
-  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
-  return isTimeZone(timeZone) ? timeZone : undefined;
-};
 
 /** The next `day` here that is not over yet at `now`, at the given time or at its last second. */
 function nextDay(day: number, time: readonly [number, number] | null, now: number): number {
@@ -31,8 +24,9 @@ function nextDay(day: number, time: readonly [number, number] | null, now: numbe
   return at(days) > now ? at(days) : at(days + 7);
 }
 
-export function endTime(value: string, now: number): number {
-  const text = value.trim().toLowerCase();
+export function endTime(typed: string, now: number): number {
+  const value = typed.trim();
+  const text = value.toLowerCase();
   const span = /^([1-9]\d{0,3})([hdw])$/.exec(text);
   if (span) return Math.floor((now + Number(span[1]) * HOURS[span[2]!]! * 3_600_000) / 1000) * 1000;
   const named = /^([a-z]+)(?: +([01]?\d|2[0-3]):([0-5]\d))?$/.exec(text);
@@ -52,8 +46,14 @@ export function endTime(value: string, now: number): number {
   return time;
 }
 
-/** After an Ask, `3d` or a day may mean another time, and only the exact call fits its approval. */
-export const repeatHint = (typed: string | undefined, endsAt: number | null): string | null =>
-  typed === undefined || endsAt === null || EXACT.test(typed)
+/** What to change in a command before it runs again: later, `3d` or a day may mean another time. null: nothing. */
+export const exactUntil = (typed: string | undefined, endsAt: number | null): string | null =>
+  typed === undefined || endsAt === null || EXACT.test(typed.trim())
     ? null
-    : `After the approval, run the same command with --until ${new Date(endsAt).toISOString()} instead of --until ${JSON.stringify(typed)}, so that it asks for the same end.`;
+    : `with --until ${new Date(endsAt).toISOString()} instead of --until ${JSON.stringify(typed)}`;
+
+/** After an Ask, only the exact call fits its approval. */
+export const repeatHint = (typed: string | undefined, endsAt: number | null): string | null => {
+  const change = exactUntil(typed, endsAt);
+  return change && `After the approval, run the same command ${change}, so that it asks for the same end.`;
+};

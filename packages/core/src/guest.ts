@@ -111,6 +111,12 @@ export function isTimeZone(name: string): boolean {
   }
 }
 
+/** The time zone of this device, or undefined when it names none that kitshn takes. */
+export const localTimeZone = (): string | undefined => {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return isTimeZone(timeZone) ? timeZone : undefined;
+};
+
 /**
  * When access ends, as the caller, the approver and the answer all show it: the date, the time and the zone of the
  * caller. The parts are put together here, because runtimes punctuate a whole date differently.
