@@ -49,6 +49,7 @@ export interface KernelState {
   readonly uiLayout: Readonly<Record<string, unknown>>;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
+  readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;

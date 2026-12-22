@@ -44,6 +44,14 @@ Public static Sites and files with their own address can stay online for up to 4
 
 Remove public access on the map or choose **Lockdown** to close all public pages. Everyone who can see the Card can follow the change. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
 
+### Stop all public pages
+
+Add `/stop` to your map address, for example `https://kit.example.com/stop`. Sign in as an owner and choose **Stop all public pages**. This works even when the map will not load. Allow five seconds for public pages and files to close. Public apps on machines stay open.
+
+When the map is available, check which pages still have **Everyone** access. Resume Kitshn first if it is paused. Choose **Restart public pages** on the map and confirm with your passkey if asked. A page you made private stays private.
+
+During an outage, the last confirmed owners can stop pages. Someone who just lost ownership may still stop them until the change takes effect. Restart uses the current permissions for Pause. The stop survives the daily reset. A version from before this feature ignores the stop if you roll back.
+
 ## Share with someone who has never signed in
 
 On the map, choose **⋯ → Share → Invite someone** and type their email address. In a terminal, this one command adds the person and shares the Card:

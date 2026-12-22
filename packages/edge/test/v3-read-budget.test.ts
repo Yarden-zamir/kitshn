@@ -1325,6 +1325,9 @@ async function measure(state: DurableObjectState, n: number) {
     );
     db.exec("INSERT INTO capability_sync(card_id,capability,desired_version) VALUES('app0','workload',1)");
     expect(await cold.refresh()).toBe("grants");
+    // Direct fixture edits above include sign-out. Publish its cutoff before simulating
+    // a wake with only the machine and Wire deadlines outstanding.
+    await publishSeed(original);
     const restarted = start();
     await Promise.all(restarted.started);
     await restarted.ack();

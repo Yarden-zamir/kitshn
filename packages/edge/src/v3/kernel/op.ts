@@ -499,6 +499,7 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
   readonly checkSiteFiles?: CheckSiteFiles;
@@ -770,20 +771,28 @@ async function run(
     binding = planOrganization(storage.sql, call.input, now);
   }
   const planned = binding?.plan ?? null;
-  // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
-  // between the rule and the write. A join code is made here because hashing it awaits too.
+  // Local writes stay synchronous after the binding. A page restart rechecks the rule after rebuilding.
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
   const address = draft?.siteDrop?.hostname ? [draft.siteDrop.hostname] : [];
-  const text = draft
-    ? pageText(draft.name, pageAddresses(address), false)
-    : planned === null
-      ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
-          ...kernelAskContext(call.op, call.input),
-          ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
-            ? { notes: "[hidden]" }
-            : {}),
-        })
-      : organizeText(planned);
+  const restart = call.op === "pause.set" ? call.input.restartPages : undefined;
+  if (
+    restart &&
+    call.op === "pause.set" &&
+    (call.input.paused || call.input.lockdown || caller.plugin !== null)
+  )
+    throw invalid("Restart public pages separately from Pause.");
+  const text = restart
+    ? "Restart public pages"
+    : draft
+      ? pageText(draft.name, pageAddresses(address), false)
+      : planned === null
+        ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
+            ...kernelAskContext(call.op, call.input),
+            ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
+              ? { notes: "[hidden]" }
+              : {}),
+          })
+        : organizeText(planned);
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
@@ -1034,9 +1043,11 @@ async function run(
             ...(call.op === "change.undo"
               ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
               : {}),
-            ...(call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
-              ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
-              : {}),
+            ...(restart
+              ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
+              : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
+                ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
+                : {}),
             ...(save && draft?.siteDrop
               ? {
                   oneUse: true,
@@ -1113,6 +1124,49 @@ async function run(
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
   if (taken !== null) throw new OpFailure("refused", `Hostname ${taken.host} is already in use.`);
   const used = gated.approval;
+  if (restart && call.op === "pause.set") {
+    if (!plugins.restartPages) throw new OpFailure("offline", "Site storage is unavailable.");
+    if (paused) throw new OpFailure("paused", "Resume kitshn before restarting public pages.");
+    await plugins.restartPages(restart, () => {
+      if (isPaused(sql) || caller.current?.() === false)
+        throw new OpFailure("refused", "The map changed. Reload before restarting.");
+      const at = Date.now();
+      const fresh = gate(
+        storage,
+        loadGraph(sql),
+        caller,
+        {
+          op: call.op,
+          text,
+          hash,
+          requirements,
+          after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+          recheckOnly: true,
+        },
+        false,
+        at,
+      );
+      if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
+        throw new OpFailure("refused", "Access changed. Review the restart again.");
+      storage.transactionSync(() => {
+        if (used) markUsed(sql, used.id as AskId, at);
+        plugins.command?.dispatch(used?.id);
+      });
+    });
+    recordChange(
+      sql,
+      new Writer(sql),
+      caller.memberId,
+      "pause.set restart-pages",
+      Date.now(),
+      null,
+      "Use /stop to close public pages.",
+    );
+    return {
+      result: { ok: true, data: { paused: false } },
+      events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
+    } satisfies OpOutcome;
+  }
   if (call.op === "card.stage_icon") {
     if (image === null) throw new Error("Missing validated icon.");
     getCard(graph, call.input.cardId);

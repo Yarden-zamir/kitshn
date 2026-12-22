@@ -6,6 +6,8 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
+import { HOST_TTL_MS } from "../public-page.ts";
+import { control, replaceControl } from "../page-control.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -361,6 +363,7 @@ import {
   type AnyOpResult,
   type AskHint,
   type Caller,
+  OpFailure,
   type OpOutcome,
   type PluginCaller,
 } from "./op.ts";
@@ -4225,6 +4228,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...(this.pageStop
+          ? { pageStop: { ...this.pageStop, canRestart: holdsTopRoom(graph, memberId, "pause.set", now) } }
+          : {}),
         connections: Object.fromEntries(
           state.cards
             .filter(isMachineCard)
@@ -4352,6 +4358,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.identityEnabled(sql) &&
       sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
     if (signedOut()) return error(401, "refused", "Sign in again.");
+    if (url.pathname === STATE_PATH) {
+      try {
+        const gate = await control(this.releaseBucket() ?? undefined);
+        this.pageStop = gate?.value.stopped
+          ? { id: gate.value.id, closesAt: gate.changedAt + HOST_TTL_MS }
+          : null;
+      } catch {
+        /* Keep the last observed state while storage is unavailable. */
+      }
+    }
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -4470,7 +4486,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (path === "/mcp" && tool === null);
     if (!keepIdentity) {
       const seed = this.bootstrap(request);
-      if (seed) await seed;
+      if (seed) {
+        await seed;
+        this.startPages();
+      }
     }
     // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
     // only hands over the token, which is checked at each use.
@@ -4726,6 +4745,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return (
         topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
         signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+          this.startPages();
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());
         })
@@ -5364,6 +5384,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
       checkSiteFiles: this.checkSiteFiles,
+      restartPages: (id, authorize) => this.restartPages(id, authorize),
       onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
@@ -5607,6 +5628,45 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
+  private pageStop: { id: string; closesAt: number } | null = null;
+  private async restartPages(id: string, authorize: () => void) {
+    const bucket = this.releaseBucket();
+    if (!bucket) throw new OpFailure("offline", "Site storage is unavailable.");
+    const { sql } = this.ctx.storage;
+    try {
+      await this.syncPages();
+      this.ctx.storage.transactionSync(() => {
+        if (store.getMeta(sql, "page_rebuild") !== id) {
+          sql.exec("UPDATE public_pages SET due=0 WHERE state='live'");
+          store.putMeta(sql, "page_rebuild", id);
+        }
+        sql.exec("UPDATE public_pages SET due=0 WHERE state IN ('writing','closing')");
+      });
+      await this.syncPages();
+      await this.scheduleAlarm(null);
+      const prior = await control(bucket);
+      if (!prior?.value.stopped || prior.value.id !== id)
+        throw new OpFailure("refused", "The stop changed. Reload the map.");
+      if (
+        dirtyPages(sql) ||
+        sql
+          .exec(
+            "SELECT 1 FROM public_pages WHERE state IN ('writing','closing') OR (state='live' AND until_ms<=?) LIMIT 1",
+            Date.now(),
+          )
+          .toArray().length
+      )
+        throw new OpFailure("offline", "Some pages are still updating. Try again after they finish.");
+      authorize();
+      if (!(await replaceControl(bucket, prior, { ...prior.value, stopped: false })))
+        throw new OpFailure("refused", "The stop changed. Reload the map.");
+      this.pageStop = null;
+    } catch (error) {
+      if (error instanceof OpFailure || dailyLimit(error)) throw error;
+      throw new OpFailure("offline", "Could not confirm the restart. Reload the map to check.");
+    }
+  }
+
   private readonly pages = new PageWriter();
   private async syncPages() {
     const bucket = this.releaseBucket();
@@ -5672,14 +5732,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
     const [settings, time] = (store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "").split(":");
     const by = Number(time);
-    if (
-      settings === this.alarmSettings &&
-      Number.isFinite(by) &&
-      (!this.releaseBucket() || (nextPage(sql) ?? Infinity) >= by)
-    ) {
+    if (settings === this.alarmSettings && Number.isFinite(by)) {
       this.alarmBy = by;
       const armed = await this.ctx.storage.getAlarm();
-      if (armed !== null && unchanged) {
+      if (armed !== null && unchanged && (!this.releaseBucket() || armed <= (nextPage(sql) ?? Infinity))) {
         const expiry = store.nextWireExpiry(sql);
         if (armed <= by && (expiry === null || expiry >= armed)) return;
         // Keep a short scheduled retry for an expired Wire, but never skip a future deadline.

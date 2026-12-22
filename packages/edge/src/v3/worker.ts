@@ -35,6 +35,8 @@ import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
+import { control } from "./page-control.ts";
+import { stopRoute, stoppedPage } from "./stop.ts";
 import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
 import { hostObjects, siteLevel, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
@@ -846,17 +848,49 @@ function hostLookup<T>(
 }
 
 export function createSiteCache(now = () => Date.now(), openAssets = () => caches.open("kitshn-site-v1")) {
+  let stopped = false,
+    stopRead = 0,
+    restarts = 0;
+  const cachedStop = hostLookup<boolean>(now, () => true);
+  /** A page can close during a stop. So a Worker that sees the restart forgets every answer that it learned before. */
+  const sinceRestart =
+    <A extends unknown[], R>(lookup: (host: string, ...rest: A) => R) =>
+    (host: string, ...rest: A) =>
+      lookup(`${restarts} ${host}`, ...rest);
   return {
     openAssets,
     now,
-    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number; recheck?: number }>(
-      now,
-      (host) => host.kind !== "broken",
-      (host) => host.endsAt ?? Infinity,
+    restarts: () => restarts,
+    stopped: (bucket: R2Bucket | undefined, ctx?: SiteContext) =>
+      cachedStop(
+        "stop",
+        async () => {
+          try {
+            const read = ++stopRead;
+            const current = (await control(bucket))?.value.stopped ?? false;
+            if (read === stopRead) {
+              if (stopped && !current) restarts++;
+              stopped = current;
+            }
+          } catch {
+            /* Keep the last confirmed decision through an R2 outage. */
+          }
+          return stopped;
+        },
+        ctx,
+      ),
+    host: sinceRestart(
+      hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number; recheck?: number }>(
+        now,
+        (host) => host.kind !== "broken",
+        (host) => host.endsAt ?? Infinity,
+      ),
     ),
-    active: hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
-      now,
-      (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+    active: sinceRestart(
+      hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
+        now,
+        (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+      ),
     ),
     // Only static reads can recheck both the selected app and the sign-out cutoff in content().
     auth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(
@@ -882,6 +916,12 @@ function contentAudiences(
   return audiences ?? { login: [], passkey: [] };
 }
 
+function teamKeys(domain: string) {
+  let keys = contentKeys.get(domain);
+  if (!keys) contentKeys.set(domain, (keys = accessKeys(domain)));
+  return keys;
+}
+
 async function contentViewer(
   tokens: string[],
   url: URL,
@@ -892,9 +932,7 @@ async function contentViewer(
   ctx?: SiteContext,
 ) {
   if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
-  let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
-  if (keys === undefined)
-    contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
+  const keys = teamKeys(env.ACCESS_TEAM_DOMAIN);
   const auth = await lookup(
     url.hostname,
     () => stub.contentAuth(library === null ? url.hostname : null),
@@ -1086,6 +1124,7 @@ export async function serveHost(
     return Response.redirect(url.toString(), 308);
   }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
+  const restarts = cache.restarts();
   const lookup = () =>
     cache.host(
       url.hostname,
@@ -1099,17 +1138,24 @@ export async function serveHost(
       },
       ctx,
     );
+  /** Null while public pages are stopped, which needs no read. A stop can also land while R2 reads the file. */
+  const unlessStopped = async (read: () => Promise<Response>) => {
+    if (await cache.stopped(env.BUCKET, ctx)) return null;
+    const response = await read();
+    if (!(await cache.stopped(env.BUCKET, ctx))) return response;
+    await response.body?.cancel();
+    return null;
+  };
   const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
-    const response = await fromBucket(
-      request,
-      env,
-      hostObjects(host, url.pathname, true),
-      false,
-      cache.openAssets,
-      ctx,
+    const response = await unlessStopped(() =>
+      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx),
     );
-    if (cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)) {
+    if (response === null) return stoppedPage();
+    if (
+      cache.restarts() !== restarts ||
+      cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)
+    ) {
       const fresh = await lookup();
       if (fresh.kind !== "public-site" && fresh.kind !== "public-file")
         return serveHost(request, env, stub, ctx, cache);
@@ -1145,6 +1191,7 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
+
     const site = anonymousRead
       ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
       : await stub.activeSite(url.hostname, viewer, service);
@@ -1153,6 +1200,8 @@ export async function serveHost(
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
     }
     if (site.kind === "site") {
+      if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
+      if (cache.restarts() !== restarts) return serveHost(request, env, stub, ctx, cache);
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
         login: viewer,
@@ -1186,8 +1235,10 @@ export async function serveHost(
             : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
           viewer,
         );
-  if (answer.kind === "objects")
-    return fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+  if (answer.kind === "objects") {
+    const read = () => fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+    return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
+  }
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
@@ -1584,6 +1635,10 @@ export default {
 const routes = {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.hostname === env.KITSHN_HOST && url.pathname === "/stop") {
+      if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
+      return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD));
+    }
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
       return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
     let verify = verifiers.get(env);

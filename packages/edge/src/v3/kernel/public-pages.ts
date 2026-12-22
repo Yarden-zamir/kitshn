@@ -2,6 +2,7 @@ import { deleteMeta, getMeta, putMeta, holdsMembers } from "../db/store.ts";
 import { digest } from "../identity/session.ts";
 import { HOST_TTL_MS, pageKey, type Publication } from "../public-page.ts";
 import { publicPages, resolvePublicHost } from "./content.ts";
+import { planOwners, publishOwners } from "./page-owners.ts";
 import { unattendedGraph } from "./unattended.ts";
 
 const DAY = 86_400_000;
@@ -88,10 +89,12 @@ function plan(sql: SqlStorage, now: number, answered: ReadonlyMap<string, number
   // After an eviction nobody knows what this kernel answered before a change that no plan has seen yet. So its last
   // answer counts as given when this object started.
   const unknown = dirtyPages(sql) ? started : 0;
-  const wanted = publicPages(sql, unattendedGraph(sql), now);
+  const graph = unattendedGraph(sql);
+  const owners = planOwners(sql, now + RETRY);
+  const wanted = publicPages(sql, graph, now);
   const rows = new Map(
     sql
-      .exec<Row>("SELECT * FROM public_pages")
+      .exec<Row>("SELECT * FROM public_pages WHERE host!=''")
       .toArray()
       .map((row) => [row.host, row]),
   );
@@ -140,7 +143,7 @@ function plan(sql: SqlStorage, now: number, answered: ReadonlyMap<string, number
     changed ||= !page || old?.state === "closed" || old?.state === "draining" || old?.state === "closing";
   }
   deleteMeta(sql, "pages_dirty");
-  return { work, changed };
+  return { work, changed, owners };
 }
 
 async function apply(sql: SqlStorage, bucket: Bucket, host: string, page: Publication) {
@@ -187,10 +190,16 @@ export class PageWriter {
     // Each step of this run is due again after its end. So a step that fails slowly never repeats without a pause.
     const end = Date.now() + RETRY;
     while (left > 0 && Date.now() < end && (nextPage(sql) ?? Infinity) <= Date.now()) {
-      const { work, changed } = storage.transactionSync(() =>
+      const { work, changed, owners } = storage.transactionSync(() =>
         plan(sql, Date.now(), this.answered, this.started),
       );
       if (changed) notify();
+      if (owners)
+        try {
+          await publishOwners(sql, bucket, owners);
+        } catch (error) {
+          console.error("Page owners will retry", error);
+        }
       const entries = [...work].sort(([, a], [, b]) => Number(!!a.answer) - Number(!!b.answer));
       for (let i = 0; i < entries.length && left > 0 && !dirtyPages(sql); i += 6) {
         const batch = entries.slice(i, i + Math.min(left, 6));
