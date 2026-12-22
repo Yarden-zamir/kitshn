@@ -56,7 +56,7 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { activeSiteRevision, fileArrived, uploadRevision } from "./kernel/release-store.ts";
+import { fileArrived, uploadRevision } from "./kernel/release-store.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";

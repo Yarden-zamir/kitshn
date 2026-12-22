@@ -391,7 +391,8 @@ The command prints the request link and exits 3. Run the same command again afte
 
 - **Lost connection or stopped command.** Run the same command again. It continues with the same page.
 - **Declined request.** The same command sends a new request.
-- **The page is gone.** Somebody deleted its Card. Make another one with `--new`.
+- **No file arrived.** The Card, `kitshn show` and the address say "No file has arrived yet." If you may publish to it, they also say how. A new page that never went live leaves the map when its request is declined, withdrawn or expired. Undo in History brings the Card back. kitshn keeps a Card that somebody changed, and one that needed no approval.
+- **The page is gone.** Somebody deleted its Card after it was live. Make another one with `--new`.
 - **A workflow run.** It remembers no page, so name one with `--to`.
 
 ## Run a build on another machine: `kitshn run --sync`

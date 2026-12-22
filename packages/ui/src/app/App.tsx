@@ -2150,6 +2150,7 @@ function CardPanel({
       ...gateOpts,
       requireVisibleWire: true,
     }).kind !== "deny";
+  const empty = snapshot.emptySites?.includes(card.id) === true;
   const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
@@ -2278,6 +2279,12 @@ function CardPanel({
             History
           </Button>
         </div>
+        {empty && (
+          <p className="muted">
+            {NO_FILE}
+            {mayPublish && ` ${howToPublish(face.address ?? card.id, card.capabilities.workload?.config)}`}
+          </p>
+        )}
         {site && source.release && (
           <SiteRecovery
             key={snapshot.viewer}
@@ -2304,7 +2311,7 @@ function CardPanel({
           />
         )}
         {!routing && face.address !== null && <AddressPill address={face.address} status={status} />}
-        {!routing && face.address !== null && (
+        {!routing && !empty && face.address !== null && (
           <CardSitePreview
             card={card}
             address={face.address}
@@ -2441,12 +2448,6 @@ function CardPanel({
             label={`Logs of ${face.title}`}
             startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
-        )}
-        {snapshot.emptySites?.includes(card.id) && (
-          <p className="muted">
-            {NO_FILE}
-            {mayPublish && ` ${howToPublish(face.address ?? card.id, card.capabilities.workload?.config)}`}
-          </p>
         )}
         {mayPublish &&
           !snapshot.reservedSites?.includes(card.id) &&

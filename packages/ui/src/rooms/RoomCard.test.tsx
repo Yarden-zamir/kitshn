@@ -54,10 +54,10 @@ describe("a card without a file", () => {
     await screen.findByRole("region", { name: "Room Sites" });
     const app = tile(/^field-app/);
     expect(app.getAttribute("aria-label")).toContain("No file yet");
-    expect(within(app).getByText("No file yet")).toBeTruthy();
-    expect(within(app).getByRole("img", { name: "No file yet" }).classList.contains("unknown")).toBe(true);
+    expect(within(app).getByText("NO FILE")).toBeTruthy();
+    expect(app.classList.contains("sev-warning")).toBe(true);
     expect(app.textContent).not.toContain("field-app.example.com");
-    expect(within(tile(/^trek-site/)).queryByText("No file yet")).toBeNull();
+    expect(within(tile(/^trek-site/)).queryByText("NO FILE")).toBeNull();
   });
 });
 

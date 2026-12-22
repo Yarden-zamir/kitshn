@@ -377,13 +377,22 @@ export function TileFace(props: TileFaceProps) {
     warning ?? detail?.label ?? DOT_TEXT[dot],
     <Dot state={dot} label={warning ?? detail?.label ?? `${face.title} is ${dot}`} />,
   );
-  const kindTag = <span className="kind-tag">{noFile ?? detail?.label ?? lookOf(card)}</span>;
+  const kindTag = <span className="kind-tag">{detail?.label ?? lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
   const coralAlert = props.alerts !== undefined && alertBadge(props.alerts).tone === "coral";
   // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
   const alertsTag = alertsBadge(props.alerts, tips, w <= 2);
+  const noFileTag =
+    noFile !== null &&
+    tip(
+      tips,
+      noFile,
+      <span className="health-badge warning" role="img" aria-label={noFile}>
+        NO FILE
+      </span>,
+    );
   // The most important first: a tag that does not fit drops out from the end (rooms.css).
   const tags = (
     <>
@@ -392,6 +401,7 @@ export function TileFace(props: TileFaceProps) {
       {(w > 1 || !props.lensMarked) && (
         <>
           {coralAlert && alertsTag}
+          {noFileTag}
           {healthBadge(props.health, tips, w <= 2)}
           {!coralAlert && alertsTag}
         </>
@@ -410,8 +420,8 @@ export function TileFace(props: TileFaceProps) {
         {name}
         {activity ? (
           jobTag(activity, false)
-        ) : (noFile ?? detail) ? (
-          <span className="tile-sub">{noFile ?? detail?.label}</span>
+        ) : detail ? (
+          <span className="tile-sub">{detail.label}</span>
         ) : (
           driftTag(card, tips)
         )}
@@ -486,6 +496,7 @@ export function TileFace(props: TileFaceProps) {
         {(look.body === "live" || look.body === "image") && card.icon !== null && icon}
         {name}
         {kindTag}
+        {noFileTag}
         {healthBadge(props.health, tips, false)}
         {alertsBadge(props.alerts, tips, false)}
         {marks}
@@ -628,7 +639,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const noFile = useNoFile(card);
   const warning = usePlacementWarning(card) ?? noFile;
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
-  const severity = severityOf(props);
+  const severity = severityOf(props) ?? (noFile === null ? null : "warning");
   return (
     <>
       <div

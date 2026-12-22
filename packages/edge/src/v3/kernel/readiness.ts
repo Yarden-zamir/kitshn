@@ -21,7 +21,7 @@ import type { IntrospectSource } from "./introspect.ts";
 import { operationVerdict, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
-import { activeSiteRevision, uploadRevision } from "./release-store.ts";
+import { uploadRevision } from "./release-store.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import { previewWire } from "./wire-preview.ts";
