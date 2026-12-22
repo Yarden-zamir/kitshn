@@ -1,9 +1,8 @@
-import { builtinClient, workloadDriver, type Card } from "@kitshn/core/client";
+import { builtinClient, workloadDriver, type Card, isRecord } from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that stop the app but keep the card (`compose.remove` on its machine, `cf-app.teardown` on Cloudflare).
 import type { CardId, BuiltinOutput } from "@kitshn/core/client";
 import type { Diagnostics } from "@kitshn/edge/reads";
-import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 

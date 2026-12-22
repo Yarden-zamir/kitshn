@@ -20,6 +20,7 @@ import {
   type SiteReleaseState,
   type Verifier,
   type Wire,
+  isRecord,
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
 import { DURATION_ORDER, type DeployPart, type SharePart } from "../ask/model.ts";
@@ -145,9 +146,6 @@ export interface KernelAsk {
   readonly createdAt: number;
   readonly expiresAt: number;
 }
-
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** A failed read. `status` 404 means that the thing does not exist for this viewer. */
 export class KernelReadError extends Error {

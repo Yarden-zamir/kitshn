@@ -20,6 +20,9 @@ const kernelTests = [
   "test/v3-usage.test.ts",
 ];
 
+// The first test of a file also waits for the start of its Worker, which took more than 5 s on a slow runner.
+const testTimeout = 20_000;
+
 export default defineConfig({
   test: {
     projects: [
@@ -38,7 +41,7 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "v3-db", include: dbTests },
+        test: { name: "v3-db", include: dbTests, testTimeout },
       },
       {
         // WP2.1: the v3 kernel (router, Durable Object, alarm, WebSocket) with a stand-in identity verifier.
@@ -56,6 +59,7 @@ export default defineConfig({
         test: {
           name: "v3-kernel",
           include: kernelTests,
+          testTimeout,
         },
       },
       {
@@ -87,6 +91,7 @@ export default defineConfig({
           name: "v3-e2e",
           include: ["test/**/*.test.ts"],
           exclude: [...dbTests, ...kernelTests],
+          testTimeout,
         },
       },
     ],

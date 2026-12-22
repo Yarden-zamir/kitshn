@@ -18,8 +18,8 @@ import {
   type Card,
   type CardId,
   type ProxyMethod,
+  isRecord,
 } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export const ENDPOINT_CONFIGURE_OP = "proxy.configure";

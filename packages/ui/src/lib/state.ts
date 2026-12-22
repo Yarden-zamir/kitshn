@@ -1,7 +1,13 @@
 // The decoder of `GET /api/state` and the graph of a state. A module of its own, apart from kernel.ts: the `/ask`
 // page loads it only when it shows a move, so it must not sit in the entry chunk of that page (bundle-guard.ts).
-import { ISSUE_SEVERITIES, PAUSE_MODES, SITE_RELEASE_STATES, type GraphInput } from "@kitshn/core/client";
-import { isRecord, type KernelState } from "./kernel.ts";
+import {
+  ISSUE_SEVERITIES,
+  PAUSE_MODES,
+  SITE_RELEASE_STATES,
+  type GraphInput,
+  isRecord,
+} from "@kitshn/core/client";
+import { type KernelState } from "./kernel.ts";
 
 const records = (value: unknown, what: string): Record<string, unknown>[] => {
   if (!Array.isArray(value) || !value.every(isRecord)) throw new Error(`${what} is not a list of objects`);
