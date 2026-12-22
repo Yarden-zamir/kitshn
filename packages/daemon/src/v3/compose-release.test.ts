@@ -244,6 +244,45 @@ describe("compose releases", () => {
     expect(commandsOf(calls).at(-1)).toBe("docker compose -p shop-g logs --no-color --tail 10");
   });
 
+  it.each([
+    { strategy: "blue-green", slot: "b", runs: ["shop", "shop-g"], port: 0 },
+    { strategy: "blue-green", slot: "b", runs: ["shop-g"], port: null },
+    { strategy: "recreate", slot: null, runs: ["shop-b"], port: null },
+  ])("stops the slots $runs that a deleted data folder left behind ($strategy)", async (each) => {
+    const data = tempFolder();
+    const fake = docker();
+    const listed = fakeRunner((command) =>
+      each.runs.some((run) => command.endsWith(`project=${run}`)) ? { stdout: "cid\n" } : undefined,
+    );
+    const runner = {
+      ...fake.runner,
+      run: async (argv: readonly string[], options?: Parameters<typeof fake.runner.run>[1]) => {
+        if (argv[1] === "ps") return listed.runner.run(argv, options);
+        if (argv.at(-1) === "cid") return { code: 0, stdout: "[]", stderr: "" };
+        return fake.runner.run(argv, options);
+      },
+    };
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const port = each.port === null ? null : await freePort();
+    const result = (await host.call(
+      "compose.deploy",
+      at("shop", {
+        ...deployInput,
+        port,
+        strategy: each.strategy,
+        healthcheck: { path: "/up", intervalMs: 100, timeoutMs: 2000 },
+      }),
+    )) as { deploy: { slot: string | null } };
+    expect(result.deploy.slot).toBe(each.slot);
+    const commands = commandsOf(fake.calls);
+    const up = commands.findIndex((command) => command.includes(" up "));
+    for (const run of each.runs)
+      expect(
+        commands.lastIndexOf(`docker compose -p ${run} down --remove-orphans --timeout 15`),
+      ).toBeGreaterThan(up);
+    expect(commands.some((command) => command.includes("--volumes"))).toBe(false);
+  });
+
   it("keeps the running slot when the new one fails its health check", async () => {
     const data = tempFolder();
     const { runner, calls } = docker({ healthy: (project) => project !== "shop-g" });

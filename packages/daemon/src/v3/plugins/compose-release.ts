@@ -711,11 +711,15 @@ async function down(runner: Runner, project: string, emit: (text: string) => voi
 }
 
 /**
- * K-818: writable bind sources of any currently running containers of `cardId`, so a new release cannot bind a path
+ * The projects of `cardId` that run now. K-818: and the writable bind sources of their containers, so a new release cannot bind a path
  * strictly inside a folder that a still-running container can swap for a symlink between the guard and `up`. Fails
  * closed if Docker refuses `ps` or `inspect`.
  */
-async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<string[]> {
+async function runningProjects(
+  runner: Runner,
+  cardId: CardId,
+): Promise<{ readonly projects: readonly string[]; readonly writable: readonly string[] }> {
+  const projects: string[] = [];
   const mounts = new Set<string>();
   for (const proj of allProjects(cardId)) {
     const listed = await runner.run([
@@ -734,6 +738,7 @@ async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<str
       .map((line) => line.trim())
       .filter(Boolean);
     if (ids.length === 0) continue;
+    projects.push(proj);
     const inspected = await runner.run(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
     if (inspected.code !== 0)
       throw new Error(
@@ -766,7 +771,7 @@ async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<str
       }
     }
   }
-  return [...mounts];
+  return { projects, writable: [...mounts] };
 }
 
 /**
@@ -842,7 +847,9 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     source.release === null && source.cwd !== appFolder
       ? [source.cwd, dataDir, logDir, sockets]
       : [dataDir, logDir, sockets];
-  const allRunningWritable = await runningWritableBinds(runner, cardId);
+  const { projects: running, writable: allRunningWritable } = await runningProjects(runner, cardId);
+  // Slots that run with no record: somebody deleted the data folder of the daemon and connected the machine again.
+  const leftovers = previous === null ? running.filter((each) => each !== project) : [];
   const realSockets = realpathOnDisk(sockets);
   // Migrating a socket app from `recreate` (`fromSlot === null`, which binds `<sockets>`) to `blue-green` (which
   // binds `<sockets>/a` or `<sockets>/b`): stop the old `recreate` project before the late `sourceRisks` check and
@@ -914,7 +921,9 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     if (process.platform !== "win32") chmodSync(socketDir, 0o777);
   }
   // K-818: the bind and file sources once more, right before `up`: a link that changed since the guard is refused.
-  const lateWritable = stopRecreateForBlueGreen ? await runningWritableBinds(runner, cardId) : extraWritable;
+  const lateWritable = stopRecreateForBlueGreen
+    ? (await runningProjects(runner, cardId)).writable
+    : extraWritable;
   const late = unapproved(sourceRisks(interpolated, bindRoots, realpathOnDisk, lateWritable), allowed);
   if (late.length > 0) {
     clearPending();
@@ -1001,7 +1010,11 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   if (blueGreen && slot !== null) {
     if (slotPort === null) swapSocket(sockets, slot);
     else {
-      if (proxyUpstream(data, cardId) === null && fromSlot === null && previous !== null)
+      if (
+        proxyUpstream(data, cardId) === null &&
+        fromSlot === null &&
+        (previous !== null || leftovers.includes(fromProject))
+      )
         await down(runner, fromProject, emit, ["--timeout", "15"]);
       await bindProxy(data, cardId, plan.port!, slotPort);
     }
@@ -1028,8 +1041,8 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   clearPending();
   deps.onRecord?.();
 
-  if (blueGreen && project !== fromProject && previous !== null)
-    await down(runner, fromProject, emit, ["--timeout", "15"]);
+  const stops = blueGreen && project !== fromProject && previous !== null ? [fromProject] : leftovers;
+  for (const each of stops) await down(runner, each, emit, ["--timeout", "15"]);
   for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
 
   const meta = keptMeta();
