@@ -355,6 +355,7 @@ import {
   type Deployment,
   type IntrospectSource,
 } from "./introspect.ts";
+import { newerRequest } from "./first-deploy.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
@@ -2543,7 +2544,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Starts the rerun of the workflow run that an approved Ask waits on. It logs a failure and never throws. */
-  private approvedAsk(spec: AskSpec): void {
+  private approvedAsk(askId: AskId, spec: AskSpec): void {
     const run = spec.repoRun;
     if (run === undefined) return;
     let rerun: Promise<void> | null;
@@ -2554,8 +2555,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return;
     }
     if (rerun === null) return;
+    // Before GitHub answers: the new attempt may call first, and it is no start by hand (`askRefusal`).
+    const mark = (restarted: string) =>
+      this.ctx.storage.sql.exec(
+        `UPDATE asks SET spec=${restarted} WHERE id=? AND json_extract(spec,'$.repoRun.runId')=?`,
+        askId,
+        run.runId,
+      );
+    mark("json_set(spec,'$.repoRun.restarted',json('true'))");
     this.ctx.waitUntil(
       rerun.catch((rerunError: unknown) => {
+        mark("json_remove(spec,'$.repoRun.restarted')");
         console.error(`v3 rerun of ${run.repo} run ${run.runId} failed`, rerunError);
       }),
     );
@@ -4870,6 +4880,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(forwardedCaller.oidcEvent === undefined ? {} : { oidcEvent: forwardedCaller.oidcEvent }),
       ...(forwardedCaller.oidcRepoId === undefined ? {} : { oidcRepoId: forwardedCaller.oidcRepoId }),
       ...(forwardedCaller.oidcRunId === undefined ? {} : { oidcRunId: forwardedCaller.oidcRunId }),
+      ...(forwardedCaller.oidcRunAttempt === undefined
+        ? {}
+        : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };
@@ -5049,8 +5062,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (ask.caller !== memberId && !answersAsk(graph, ask, memberId, now))
       )
         return error(404, "not-found", "No such Ask.");
+      const newer = newerRequest(sql, ask);
       return Response.json(
-        askView(ask, graph, now, { viewer: memberId, machineStatus: (id) => this.machineStatus(id) }),
+        askView(ask, graph, now, {
+          viewer: memberId,
+          machineStatus: (id) => this.machineStatus(id),
+          newer:
+            newer !== null && (newer.caller === memberId || answersAsk(graph, newer, memberId, now))
+              ? newer.id
+              : null,
+        }),
       );
     }
     if (path === PLUGINS_PATH) {
@@ -5582,7 +5603,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
-      onApprovedAsk: (spec) => this.approvedAsk(spec),
+      onApprovedAsk: (askId, spec) => this.approvedAsk(askId, spec),
       checkSiteFiles: this.checkSiteFiles,
       restartPages: (id, authorize) => this.restartPages(id, authorize),
       onJobDone: (job) => this.jobDone(job),

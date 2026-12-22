@@ -11,7 +11,7 @@ The [pillars](../v3/pillars.md) set design goals. The [architecture](../v3/archi
 ## Core rules
 
 - **K-001** The repo owns the recipe and build. A recipe can suggest placement, hostnames and access. The kitshn graph determines which resources and grants the caller can use.
-- **K-002** A workflow in an allowed repository can deploy with GitHub OIDC. It needs no long-lived kitshn credential. The first deploy checks the destination and can ask for approval (K-819).
+- **K-002** A workflow in an allowed repository can deploy with GitHub OIDC. It needs no long-lived kitshn credential. The first deploy of each app asks an owner once, unless a Wire of the repository says otherwise (`deploys/new-app`).
 - **K-003** One SQLite Durable Object owns policy in the Cloudflare Worker. Each Active Site on the edge has its own data object. Machines do only machine work: tunnels, local sites, Compose deploys, commands and builds.
 - **K-004** A personal installation must fit the Cloudflare free plan. [Check account usage](bootstrap-and-budget.md#free-plan-budget) before claiming that a workload fits.
 - **K-005** Programs such as T3 Code integrate through the [local plugin socket](../v3/architecture.md#14-the-local-plugin-socket). Each integration owns its own `external:<plugin>` capability.

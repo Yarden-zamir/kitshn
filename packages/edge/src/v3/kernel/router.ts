@@ -100,6 +100,8 @@ export const ForwardedCaller = Schema.Struct({
   oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Which attempt of that run this is, when present. */
+  oidcRunAttempt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified GitHub actor login from OIDC, when present. */
   oidcActor: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified numeric GitHub actor ID from OIDC, when present. */
@@ -126,6 +128,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
     ...(identity.oidcHeadRef === undefined ? {} : { oidcHeadRef: identity.oidcHeadRef }),
     ...(identity.oidcRepoId === undefined ? {} : { oidcRepoId: identity.oidcRepoId }),
     ...(identity.oidcRunId === undefined ? {} : { oidcRunId: identity.oidcRunId }),
+    ...(identity.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: identity.oidcRunAttempt }),
     ...(identity.oidcActor === undefined ? {} : { oidcActor: identity.oidcActor }),
     ...(identity.oidcActorId === undefined ? {} : { oidcActorId: identity.oidcActorId }),
     ...(identity.oidcEvent === undefined ? {} : { oidcEvent: identity.oidcEvent }),

@@ -5,21 +5,15 @@ import {
   addressesOf,
   asTarget,
   canonicalJson,
-  canUsePasskey,
   configHostnames,
   endText,
   addressConfigs,
   ENROLL_REQUIREMENT,
-  effectiveWires,
-  evaluateAnswer,
   EVERYONE_MEMBER_ID,
-  getLeaf,
   invitationText,
-  isActive,
   isGuest,
   isRestrictedVerifier,
   KERNEL_SETS,
-  KITSHN_ROOM_ID,
   leavesOf,
   line,
   normalAddress,
@@ -27,7 +21,6 @@ import {
   personAt,
   PRIVATE_ROOM_ID,
   receivesWire,
-  roomTarget,
   showValue,
   signedInGrantProblem,
   signedInWireProblem,
@@ -52,6 +45,7 @@ import {
 } from "@kitshn/core";
 import { cardTitle, combinedRequirements, nameOf } from "./graph.ts";
 import type { Writer } from "./changes.ts";
+import { canAnswer, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
 
 export type Share = OpInput<"wire.share">;
@@ -223,22 +217,14 @@ export function shareVerdict(
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
-  const ask = { caller, requirements, requestedWire: shareGrant(share) };
-  const canAnswer = (approverId: MemberId) =>
-    [...leavesOf(graph, approverId)].some((id) => {
-      const answer = {
-        approver: id,
-        passkey: canUsePasskey(getLeaf(graph, id).verifier),
-        ask: { ...ask, approverId },
-        grant: null,
-      };
-      return evaluateAnswer(graph, answer, now).verdict === "run";
-    });
+  const ask = { caller, requestedWire: shareGrant(share) };
+  const answers = (approverId: MemberId) =>
+    canAnswer(graph, leavesOf(graph, approverId), { ...ask, approverId }, [requirements], now);
   const named = (asking[0]?.approvers ?? []).filter((who) =>
     asking.every((entry) => entry.approvers.includes(who)),
   );
   const [first] = [named, mapHolders(graph, now)]
-    .map((group) => group.filter(canAnswer))
+    .map((group) => group.filter(answers))
     .filter(({ length }) => length > 0);
   const missing = verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : [];
   const open = [...asking.map(({ requirement }) => requirement), ...missing];
@@ -251,16 +237,6 @@ export function shareVerdict(
     };
   return { verdict: "ask", pending: open.map((requirement) => ({ requirement, approvers: first })) };
 }
-
-/** The Members with a `control` Wire on the top Room that asks nobody. A permanent one comes first. */
-const mapHolders = (graph: Graph, now: number): MemberId[] => [
-  ...new Set(
-    effectiveWires(graph, roomTarget(KITSHN_ROOM_ID))
-      .filter((wire) => isActive(wire, now) && wire.level === "control" && wire.asks === null)
-      .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1))
-      .map((wire) => wire.who),
-  ),
-];
 
 const conditionsOf = (graph: Graph, wire: WireGrant & { readonly id?: WireId }) =>
   (wire.id && combinedRequirements(graph, wire.id)) ?? normalizeWireRequirements(wire);

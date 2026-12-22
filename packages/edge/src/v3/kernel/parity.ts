@@ -586,7 +586,8 @@ export function askPushMessage(graph: Graph, ask: store.Ask) {
   const body = spec.intent === null ? who : `${who}. They say: ${clip(spec.intent, PUSH_INTENT_MAX)}`;
   return {
     id: `ask:${ask.id}`,
-    tag: `ask:${ask.id}`,
+    // A newer request for the same app takes the place of the older one, also on a phone.
+    tag: `ask:${spec.app ?? ask.id}`,
     title: clip(spec.text, PUSH_TITLE_MAX),
     body: clip(body, PUSH_BODY_MAX),
     path: `/ask/${encodeURIComponent(ask.id)}`,

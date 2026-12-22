@@ -1,16 +1,23 @@
-// A first deploy asks again when an approver changed an earlier request for the same app and that answer no longer
-// counts. A caller with lasting access would otherwise deploy the suggestion that the approver changed (#721).
+// Who answers the first deploy of an app, and what an earlier answer still says about it. A run of a trusted repository
+// may ask for a new app with no Wire at all (docs/internals/deploys.md `deploys/new-app`). A first deploy asks again when an approver
+// changed an earlier request for the same app and that answer no longer counts: a caller with lasting access would
+// otherwise deploy the suggestion that the approver changed (#721).
 import {
   asTarget,
   EVERYONE_MEMBER_ID,
   callerLeaves,
-  canUsePasskey,
   canonicalJson,
+  cardTarget,
   covers,
+  DEPLOY_SET_NAME,
   effectiveAudience,
-  evaluateAnswer,
+  evaluateRule,
+  hasFullControl,
   isRestrictedVerifier,
+  KITSHN_ROOM_ID,
+  leavesOf,
   line,
+  roomTarget,
   showValue,
   type AskLine,
   type CardId,
@@ -19,7 +26,18 @@ import {
   type Requirement,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
+import { PluginError } from "../plugins/contract.ts";
 import { decodeSpec, type AskSpec } from "./asks.ts";
+import { joinedMachine } from "./gateway-routes.ts";
+import { combinedRequirements, reviewGraph } from "./graph.ts";
+import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
+import {
+  appsOfRepo,
+  matchingPlaces,
+  runOnText,
+  type PlaceCandidate,
+  type PlaceRuntimeInfo,
+} from "./placement.ts";
 import { defaultWires, suggestedWires } from "./suggest.ts";
 
 /** How each text of a first deploy starts. It names the card, so it finds every request for the same app. */
@@ -130,27 +148,246 @@ export function approverAgain(
       grant.asks !== null && leaves.has(grant.leafId) && covers(grant, need, passkey) ? [grant.asks] : [],
     ),
   );
-  const people = [...graph.members.values()].filter(
-    (member) =>
-      member.kind === "leaf" && member.id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(member.verifier),
-  );
   const calls = machines ? machines.map((machine) => [...requirements, machine]) : [requirements];
   const canApprove = (approverId: MemberId) =>
-    people.some((person) =>
-      calls.some(
-        (call) =>
-          evaluateAnswer(
-            graph,
-            {
-              approver: person.id,
-              passkey: person.kind === "leaf" && canUsePasskey(person.verifier),
-              ask: { caller: memberId, approverId, requirements: call },
-              grant: null,
-            },
-            now,
-          ).verdict === "run",
-      ),
-    );
+    canAnswer(graph, loginsOf(graph, approverId), { caller: memberId, approverId }, calls, now);
   const order = named.includes(earlier) ? [earlier, ...named] : [...named, earlier];
   return [...new Set(order)].find(canApprove) ?? null;
 }
+
+/** The leaves that may answer for a Member. Everyone stands for each login. */
+function loginsOf(graph: Graph, approverId: MemberId): MemberId[] {
+  const leaves = leavesOf(graph, approverId);
+  const asked = leaves.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : leaves;
+  return [...asked].filter((id) => {
+    const member = graph.members.get(id);
+    return member?.kind === "leaf" && id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(member.verifier);
+  });
+}
+
+// ── A new app of a trusted repository (`deploys/new-app`) ───────────────────────────────
+
+/** A first deploy by a production run of a trusted repository, of an app that kitshn finds by repository and app key. */
+export interface RepoApp {
+  /** `<number of the repository>:<app key>`. A name can look right, so it is not in here. */
+  readonly key: string;
+  readonly run: NonNullable<AskSpec["repoRun"]>;
+  /** Somebody started the first attempt of the run by hand. */
+  readonly dispatched: boolean;
+  /** The keyed hash of what the recipe asks for, without the release. */
+  readonly asked: string;
+  /** What the repository reads of its own request: nothing that it did not send. */
+  readonly text: string;
+  /** Only a machine that finished its join runs a LAN app. */
+  readonly lan: boolean;
+}
+
+/** The machines that can run the app of a request, and what each of them needs. undefined: the app runs on the edge. */
+export function machinesFor(
+  graph: Graph,
+  { placeCriteria, op, lan, full }: Pick<AskSpec, "placeCriteria" | "op"> & { lan: boolean; full: boolean },
+  statusOf: (placeId: CardId) => PlaceRuntimeInfo = () => ({ online: false, version: null, os: null }),
+): Requirement[] | undefined {
+  if (placeCriteria === undefined) return undefined;
+  let places: readonly PlaceCandidate[];
+  try {
+    places = matchingPlaces(graph, placeCriteria.runsOn, statusOf);
+  } catch (error) {
+    // A set or a machine that the recipe names is gone.
+    if (!(error instanceof PluginError)) throw error;
+    places = [];
+  }
+  return places
+    .filter((place) => !lan || joinedMachine(graph, place.id))
+    .map((place) => ({ ...cardTarget(place.id), level: "control", op: full ? null : op }));
+}
+
+/**
+ * Who answers for a new app when the Wires of the repository neither allow nor ask for all of it. An approver that one
+ * of its Wires names gets the request, and that decision never goes to somebody else. Only when no Wire names one, a
+ * person who controls the whole map gets it (`owner`). Either way it is somebody who can say yes to everything in it,
+ * one fitting machine included. Else `refused` says why, and nobody gets a question.
+ */
+export function newAppVerdict(
+  graph: Graph,
+  caller: MemberId,
+  requirements: readonly Requirement[],
+  machines: readonly Requirement[] | undefined,
+  now: number,
+):
+  | { readonly owner: boolean; readonly pending: { requirement: Requirement; approvers: MemberId[] }[] }
+  | { readonly refused: "no-machine" | "named" | "nobody" } {
+  if (machines?.length === 0) return { refused: "no-machine" };
+  const isMachine = (need: Requirement) => machines?.some((each) => each.targetId === need.targetId) === true;
+  const fixed = requirements.filter((need) => !isMachine(need));
+  const calls = machines ? machines.map((machine) => [...fixed, machine]) : [fixed];
+  const open = requirements.filter(
+    (need) => evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict !== "run",
+  );
+  const pick = (approvers: readonly MemberId[], owner: boolean) => {
+    const able = approvers.filter((approverId) => {
+      const logins = loginsOf(graph, approverId).filter((id) => !owner || isPerson(graph, id));
+      return canAnswer(graph, logins, { caller, approverId }, calls, now);
+    });
+    return able.length === 0
+      ? { refused: owner ? ("nobody" as const) : ("named" as const) }
+      : { owner, pending: open.map((requirement) => ({ requirement, approvers: able })) };
+  };
+  const parts = namedApprovers(
+    graph,
+    caller,
+    open.filter((need) => !isMachine(need)),
+    now,
+  );
+  const places = namedApprovers(graph, caller, machines ?? [], now);
+  if (parts.length + places.length === 0)
+    return pick(
+      mapHolders(graph, now).filter((id) => holdsMap(graph, id, now)),
+      true,
+    );
+  const named = [...new Set((parts.length > 0 ? parts : places).flat())];
+  return pick(
+    named.filter((id) => parts.every((part) => part.includes(id))),
+    false,
+  );
+}
+
+/** A Wire on the top Room for some ops only does not control the whole map. */
+const holdsMap = (graph: Graph, id: MemberId, now: number) =>
+  effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.some(
+    (grant) => grant.source.who === id && grant.asks === null && hasFullControl(grant),
+  );
+
+/**
+ * For each requirement that a Wire of the caller covers with an approval, the approvers that can give it alone. A Wire
+ * that combines requirements names its approvers too, but no single answer satisfies it, so its list is empty.
+ */
+function namedApprovers(
+  ordinary: Graph,
+  caller: MemberId,
+  requirements: readonly Requirement[],
+  now: number,
+): MemberId[][] {
+  // The rule leaves out a Wire with combined requirements. Its approver is named all the same.
+  const graph = reviewGraph(ordinary);
+  const leaves = callerLeaves(graph, caller);
+  return requirements.flatMap((need) => {
+    const asking = effectiveAudience(graph, asTarget(need), now).grants.filter((grant) => {
+      if (!leaves.has(grant.leafId) || !covers(grant, need, true)) return false;
+      const combined = combinedRequirements(graph, grant.source.wireId);
+      return combined ? combined.some((row) => row.kind === "approval") : grant.asks !== null;
+    });
+    if (asking.length === 0) return [];
+    return [
+      asking.flatMap((grant) =>
+        grant.asks === null || combinedRequirements(graph, grant.source.wireId) ? [] : [grant.asks],
+      ),
+    ];
+  });
+}
+
+/** What a repository reads when nobody gets its question. It names no Member, Room or card. */
+export function newAppRefusal(
+  reason: "no-machine" | "named" | "nobody",
+  { placeCriteria, lan }: Pick<AskSpec, "placeCriteria"> & { lan: boolean },
+): string {
+  const why = {
+    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run this new app. Add one to those sets first.${lan ? " A LAN app needs a machine that finished its join." : ""}`,
+    named:
+      "a Wire of this repository names an approver for this new app, and that approver cannot say yes to everything that it needs. An owner can give the approver what is missing, or remove that Wire.",
+    nobody:
+      "no person here can say yes to everything that this new app needs. An owner can check who controls the Room kitshn.",
+  }[reason];
+  return `Refused: ${why} Nobody was asked.`;
+}
+
+/** How well kitshn knows the repository, for the owner that answers. The number counts, because a name can look right. */
+export function knownRepo(graph: Graph, { repo, repoId }: RepoApp["run"]): AskLine {
+  const apps = appsOfRepo(graph, repoId);
+  const names = apps.slice(0, 3).map(showValue).join(", ");
+  const more = apps.length > 3 ? ` and ${apps.length - 3} more` : "";
+  return line.change(
+    apps.length === 0
+      ? `${showValue(repo)} has no app here yet. Check that the name is yours. Its GitHub number is ${repoId}.`
+      : `${showValue(repo)} already has ${names}${more} here, under the same GitHub number ${repoId}.`,
+  );
+}
+
+/** GitHub counts its runs up. The numbers can be longer than a JavaScript number holds. */
+export const newerRun = (a: RepoApp["run"], b: RepoApp["run"]) =>
+  a.runId === b.runId
+    ? (a.attempt ?? 1) > (b.attempt ?? 1)
+    : a.runId.length === b.runId.length
+      ? a.runId > b.runId
+      : a.runId.length > b.runId.length;
+
+/** The open requests for an app. The unary `+` keeps SQLite on the few open rows: an app keeps every old request. */
+export const openRequests = (sql: SqlStorage, app: string, now: number): store.Ask[] =>
+  sql
+    .exec<store.AskRow>(
+      "SELECT * FROM asks WHERE state = 'pending' AND expires_at > ? AND +json_extract(spec,'$.app') = ?",
+      now,
+      app,
+    )
+    .toArray()
+    .map(store.ask);
+
+/** The newest request for the app of `ask`, or null when this is the newest one. */
+export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null {
+  const { app } = decodeSpec(ask.spec);
+  if (app === undefined) return null;
+  const [row] = sql
+    .exec<store.AskRow>(
+      "SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      app,
+    )
+    .toArray();
+  return row === undefined || row.id === ask.id ? null : store.ask(row);
+}
+
+/**
+ * Whether somebody started this attempt by hand. A run that kitshn itself started again after an approval does not
+ * count: it would ask once more for an app that the owner refused in the same run.
+ */
+function byHand(sql: SqlStorage, { run, dispatched }: RepoApp): boolean {
+  const attempt = run.attempt ?? 1;
+  if (attempt === 1) return dispatched;
+  return (
+    sql
+      .exec(
+        `SELECT 1 FROM asks WHERE json_extract(spec,'$.repoRun.runId') = ?
+           AND json_extract(spec,'$.repoRun.restarted') IS NOT NULL AND json_extract(spec,'$.repoRun.attempt') = ? LIMIT 1`,
+        run.runId,
+        attempt - 1,
+      )
+      .toArray().length === 0
+  );
+}
+
+/**
+ * Why this run may not ask now, or null. A later run that already asks keeps its request, so a slow old run cannot put
+ * an older release in its place. And a no of the owner holds for the same request until somebody starts a run by hand.
+ */
+export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: number): string | null {
+  const hand = byHand(sql, app);
+  const open = openRequests(sql, app.key, now).map((ask) => decodeSpec(ask.spec));
+  if (!hand && open.some((spec) => spec.repoRun && newerRun(spec.repoRun, app.run)))
+    return "Refused: a newer run of this repository already asks for this app. A yes starts that run.";
+  if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
+  const [last] = sql
+    .exec<store.AskRow>(
+      `SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? AND state IN ('approved','denied')
+         AND json_extract(spec,'$.answer') IS NOT NULL AND json_extract(spec,'$.newApp.asked') = ?
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      app.key,
+      app.asked,
+    )
+    .toArray();
+  if (last?.state !== "denied") return null;
+  const { newApp, repoRun } = decodeSpec(store.ask(last).spec);
+  const again = hand && (repoRun?.runId !== app.run.runId || newerRun(app.run, repoRun));
+  return !newApp?.owner || again ? null : `Refused: ${NO_HOLDS}`;
+}
+
+export const NO_HOLDS =
+  "the owner said no to this app, so a new push does not ask again. Start the run again by hand, or change what the recipe asks for.";

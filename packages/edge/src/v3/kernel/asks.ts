@@ -79,6 +79,7 @@ import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
+import { isPerson } from "./person-gate.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -241,7 +242,29 @@ const AskSpec = Schema.Struct({
   ),
   /** Optional GitHub Actions workflow run to automatically rerun when the Ask is approved. */
   repoRun: Schema.optionalKey(
-    Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
+    Schema.Struct({
+      repo: Schema.String,
+      repoId: Schema.String,
+      runId: Schema.String,
+      attempt: Schema.optionalKey(Schema.Number),
+      /** kitshn started the next attempt of the run, so that attempt is no start by hand (first-deploy.ts). */
+      restarted: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  /** The new app of a repository that this first deploy is for (`RepoApp.key`): it has one open request at a time. */
+  app: Schema.optionalKey(Schema.String),
+  /** A newer request for `app` took the place of this one. */
+  replaced: Schema.optionalKey(Schema.Boolean),
+  /** No Wire of the repository allows or asks for all of this first deploy (`deploys/new-app`). */
+  newApp: Schema.optionalKey(
+    Schema.Struct({
+      /** No Wire names an approver, so a person who controls the whole map answers. */
+      owner: Schema.Boolean,
+      lan: Schema.Boolean,
+      asked: Schema.String,
+      /** What the repository reads instead of `text`, which names the Room. */
+      text: Schema.String,
+    }),
   ),
   /**
    * K-1780: the call that an approval starts at once, a detached Job with no stdin and no raw variable, so the caller
@@ -354,12 +377,18 @@ export function repoRunOf(
     readonly memberId: MemberId;
     readonly oidcRepoId?: string | null;
     readonly oidcRunId?: string | null;
+    readonly oidcRunAttempt?: string | null;
   },
 ): AskSpec["repoRun"] {
   const repo = callerRepo(graph, caller.memberId);
-  return repo !== null && caller.oidcRepoId && caller.oidcRunId
-    ? { repo, repoId: caller.oidcRepoId, runId: caller.oidcRunId }
-    : undefined;
+  if (repo === null || !caller.oidcRepoId || !caller.oidcRunId) return undefined;
+  const attempt = Number(caller.oidcRunAttempt);
+  return {
+    repo,
+    repoId: caller.oidcRepoId,
+    runId: caller.oidcRunId,
+    ...(Number.isSafeInteger(attempt) && attempt > 0 ? { attempt } : {}),
+  };
 }
 
 export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec) as store.Json;
@@ -464,6 +493,8 @@ export const answerNeedsPasskey = (
 export interface AskViewOptions {
   readonly viewer?: MemberId;
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
+  /** The newest request for the same app, when this one was replaced and the viewer may read that one. */
+  readonly newer?: string | null;
 }
 
 export interface AskPlaceChoice {
@@ -557,7 +588,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     }
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
-  return {
+  const view = {
     ...decision,
     review:
       viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
@@ -621,8 +652,42 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     state: askState(ask, now),
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
+    /** A newer request for the same app took the place of this one. `newer`: its id, for who may read it. */
+    replaced: spec.replaced === true,
+    newer: options?.newer ?? null,
   };
+  const own = ownRequest(ask, spec, viewer);
+  // A repository that asks learns nothing about the map from its own request.
+  return own === null
+    ? view
+    : {
+        ...view,
+        text: own.text,
+        approver: own.approver,
+        approverName: own.approver,
+        requirements: [],
+        pending: [],
+        cardId: null,
+        cardName: null,
+        roomId: null,
+        roomName: null,
+        choices: null,
+        chosenPlaceId: null,
+        deploy: null,
+        answeredBy: spec.answer === null ? null : own.approver,
+        answeredByName: spec.answer === null ? null : own.approver,
+      };
 }
+
+/** What stands for the names in the request of a new app when its own repository reads it, or null for anyone else. */
+export const ownRequest = (
+  ask: Pick<store.Ask, "caller">,
+  spec: Pick<AskSpec, "newApp">,
+  viewer: string | undefined,
+) =>
+  spec.newApp && viewer === ask.caller
+    ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
+    : null;
 
 /**
  * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
@@ -794,7 +859,7 @@ export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: 
   if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
   if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
-  if (approvers.has(viewer)) return true;
+  if (approvers.has(viewer)) return isPerson(graph, viewer) || !decodeSpec(ask.spec).newApp?.owner;
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
   const { requirements } = decodeSpec(ask.spec);
   const request = { caller: viewer, passkey: canUsePasskey(leaf.verifier), requirements };
@@ -1407,7 +1472,11 @@ export function decisionDetails(
   const privileged =
     viewer !== undefined &&
     (viewer !== ask.caller || (requestedGrant(spec) !== undefined && answersAsk(graph, ask, viewer, now))) &&
-    spec.requirements.every((need) => {
+    // The request of a new app names the other apps of its repository.
+    [
+      ...spec.requirements,
+      ...(spec.newApp?.owner ? [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const, op: null }] : []),
+    ].every((need) => {
       try {
         return (
           evaluateRule(graph, { caller: viewer, passkey: true, requirements: [need] }, now).verdict === "run"

@@ -205,6 +205,13 @@ export function deriveAppCardId(repoId: string, repo: string, key = "app"): Card
   return resourceId as CardId;
 }
 
+/** The names of the apps that this repository has here, by its GitHub number. */
+export const appsOfRepo = (graph: Graph, repoId: string): string[] =>
+  [...graph.cards.values()]
+    .filter((card) => previewOf(card) === null && runtimeConfig(card)?.["repoId"] === repoId)
+    .map(cardTitle)
+    .toSorted((a, b) => a.localeCompare(b));
+
 /** A repo rename keeps the production card. Site previews also record the repo ID and app key on activation. */
 export function findCardByRepoKey(graph: Graph, repoId: string, key: string): CardId | null {
   for (const card of graph.cards.values()) {

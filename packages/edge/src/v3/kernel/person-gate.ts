@@ -1,11 +1,18 @@
 // Some calls are for a person to decide, whatever Wires the caller holds (`personPasskey` of an op).
 import {
+  canUsePasskey,
   checkK105,
   covers,
   effectiveAudience,
+  effectiveWires,
+  evaluateAnswer,
   type evaluateRule,
   getLeaf,
+  isActive,
+  KITSHN_ROOM_ID,
   leavesOf,
+  roomTarget,
+  type AnswerRequest,
   type Graph,
   type MemberId,
   type Requirement,
@@ -49,3 +56,33 @@ export const askPerson = (
     approvers: peopleWhoHold(graph, requirement, now),
   })),
 });
+
+/**
+ * Whether one of these leaves can say yes to one of these calls at this moment, by the rule that judges the answer. A
+ * leaf that may use a passkey counts as if it did, because the answer can still ask for it.
+ */
+export const canAnswer = (
+  graph: Graph,
+  leaves: Iterable<MemberId>,
+  ask: Omit<AnswerRequest["ask"], "requirements">,
+  calls: readonly (readonly Requirement[])[],
+  now: number,
+): boolean =>
+  [...leaves].some((approver) => {
+    const passkey = canUsePasskey(getLeaf(graph, approver).verifier);
+    return calls.some(
+      (requirements) =>
+        evaluateAnswer(graph, { approver, passkey, ask: { ...ask, requirements }, grant: null }, now)
+          .verdict === "run",
+    );
+  });
+
+/** The Members with a `control` Wire on the top Room that asks nobody. A permanent one comes first. */
+export const mapHolders = (graph: Graph, now: number): MemberId[] => [
+  ...new Set(
+    effectiveWires(graph, roomTarget(KITSHN_ROOM_ID))
+      .filter((wire) => isActive(wire, now) && wire.level === "control" && wire.asks === null)
+      .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1))
+      .map((wire) => wire.who),
+  ),
+];

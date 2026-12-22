@@ -17,6 +17,7 @@ import {
   previewLink,
   PRIVATE_ROOM_ID,
   jsonSchemaProblem,
+  askBinding,
   type AskId,
   type ApprovedRoom,
   type ApprovedWire,
@@ -123,7 +124,7 @@ import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
-import { firstDeployText } from "./first-deploy.ts";
+import { firstDeployText, type RepoApp } from "./first-deploy.ts";
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
@@ -531,25 +532,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   });
 
   /**
-   * What a refused first deploy adds to its refusal: why its Room is the default one, and the least access that lets a
-   * repo deploy. It names only fixed fields, ops and the Private Room, never a value of the recipe or a Room that the
-   * caller may not see; the refusal itself names the targets as the caller may see them.
+   * What a refused first deploy adds to its refusal: why its Room is the default one, and how a repository gets asked
+   * for. It names only fixed fields and the Private Room, never a value of the recipe or a Room that the caller may not
+   * see; the refusal itself names the targets as the caller may see them.
    */
-  const firstDeployHint = (
-    graph: Graph,
-    caller: PluginCaller,
-    {
-      missingRoom,
-      roomId,
-      needs,
-      now,
-    }: {
-      missingRoom: string | null;
-      roomId: RoomId;
-      needs: { room: Requirement; zones: readonly Requirement[] };
-      now: number;
-    },
-  ): string => {
+  const firstDeployHint = (missingRoom: string | null, roomId: RoomId, namesCard: boolean): string => {
     const notes: string[] = [];
     if (missingRoom !== null) {
       notes.push(
@@ -561,17 +548,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         );
       notes.push("Name an existing Room in suggest.room, or remove it.");
     }
-    if (caller.oidcRepoId) {
-      const refused = (need: Requirement) => runs(graph, caller, need, now).verdict === "refuse";
-      const recovery = refused(needs.room)
-        ? roomId === PRIVATE_ROOM_ID
-          ? "The Private Room holds no Wires, so choose an existing deploy Room and name it in suggest.room."
-          : `For this deploy, an owner can give this repo a Wire on that Room with level control, only the op ${ENSURE_OP}, and an approver in asks. Each first deploy then waits for approval, and its Ask also covers the zone cards.`
-        : needs.zones.some(refused)
-          ? `For this deploy, an owner can give this repo a Wire on each listed zone card with level use and only the op ${ENSURE_OP}.`
-          : null;
-      if (recovery !== null) notes.push(recovery, "It needs no grant on the Room kitshn.");
-    }
+    if (namesCard)
+      notes.push(
+        "The recipe names a card that does not exist. Leave card out for a new app: kitshn then asks an owner once.",
+      );
     return notes.length === 0 ? "" : ` ${notes.join(" ")}`;
   };
   /** A refusal of a first deploy with `firstDeployHint` appended; every other failure passes as it is. */
@@ -955,16 +935,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
-          const explain = (error: unknown) =>
-            explained(
-              error,
-              firstDeployHint(graph, caller, {
-                missingRoom: suggestion.missingRoom,
-                roomId,
-                needs: { room: roomNeed, zones: zoneNeeds },
-                now,
-              }),
-            );
+          // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
+          const { releaseDigest: _release, ...recipe } = input;
+          const app: RepoApp | undefined =
+            repoRun === undefined || input.cardId != null || caller.preview || caller.cause !== undefined
+              ? undefined
+              : {
+                  key: `${repoRun.repoId}:${input.key}`,
+                  run: repoRun,
+                  dispatched: caller.oidcEvent === "workflow_dispatch",
+                  asked: await askBinding(await config.askKey(), `${ENSURE_OP} asked`, recipe),
+                  text: `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}", hostnames: ${hostnames.toSorted().join(", ") || "none"}`,
+                  lan,
+                };
+          const hint = app
+            ? ""
+            : firstDeployHint(suggestion.missingRoom, roomId, repoRun !== undefined && input.cardId != null);
+          const explain = (error: unknown) => explained(error, hint);
           if (onEdge) {
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
@@ -976,6 +963,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: { cardId, placeId: PLACE_EDGE_ID },
+              ...(app ? { app } : {}),
               bind,
               ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
               deferUse: true,
@@ -989,6 +977,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             placeId = PLACE_EDGE_ID;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
+            const fitting = candidates.filter((place) => !lan || joinedMachine(graph, place.id));
             const placeNeed = (id: CardId): Requirement =>
               hostAccess.length > 0
                 ? { ...cardTarget(id), level: "control", op: null }
@@ -1002,7 +991,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
             let askedPlace: PlaceCandidate | null = null;
             if (roomRuns && direct === null) {
-              askedPlace = candidates.find((place) => verdictOn(place) === "ask") ?? candidates[0] ?? null;
+              askedPlace = candidates.find((place) => verdictOn(place) === "ask") ?? fitting[0] ?? null;
               if (askedPlace === null)
                 throw new PluginError(
                   "invalid",
@@ -1024,8 +1013,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               first: {
                 cardId,
                 placeId: direct?.id ?? null,
-                machines: candidates.map((place) => placeNeed(place.id)),
+                machines: fitting.map((place) => placeNeed(place.id)),
               },
+              ...(app ? { app } : {}),
               bind,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
