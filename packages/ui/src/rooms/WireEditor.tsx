@@ -685,7 +685,7 @@ export function WireEditor(props: WireEditorProps) {
             )}
             {!props.invite && props.onNewMember && (
               <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
-                + New Member…
+                + Someone new…
               </Button>
             )}
           </div>

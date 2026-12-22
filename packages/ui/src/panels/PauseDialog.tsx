@@ -1,4 +1,4 @@
-// The Big Red Button (K-1504): Pause stops changes and new Asks, Lockdown also closes public cards behind Access, and
+// The Big Red Button (K-1504): Pause stops changes and new requests, Lockdown also closes public cards behind Access, and
 // Resume opens again. The banner says which mode holds for as long as it holds.
 import type { OpInput, OpResult, PauseMode } from "@kitshn/core/client";
 import { useState, useEffect } from "react";
@@ -18,7 +18,7 @@ const MODES: Record<
 > = {
   pause: {
     name: "Pause",
-    what: "Changes and new Asks wait until you resume. Public sites stay up.",
+    what: "Changes and new requests wait until you resume. Public sites stay up.",
     input: { paused: true, lockdown: false },
   },
   lockdown: {
@@ -198,7 +198,7 @@ export function PauseDialog({
               <Button variant="primary" disabled={busy} onClick={() => void send(RESUME)}>
                 Resume
               </Button>
-              <span className="muted">Changes, new Asks and public sites work again.</span>
+              <span className="muted">Changes, new requests and public sites work again.</span>
             </div>
             {choice(mode === "pause" ? "lockdown" : "pause", mode === "pause")}
           </>

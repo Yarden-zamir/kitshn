@@ -186,7 +186,7 @@ function ReleaseRow({
         "Request fresh approval",
       ];
     if (state === "denied")
-      return ["Approval declined", "Review the Ask before starting a different deployment.", ""];
+      return ["Approval declined", "Review the request before starting a different deployment.", ""];
     if (stopped)
       return [
         state === "expired" ? "Approval expired" : "Release changed",
@@ -218,7 +218,7 @@ function ReleaseRow({
     if (waiting)
       return [
         "Approval required",
-        "Open the Ask to review it. Check approval here to continue the same drop.",
+        "Open the request to review it. Check approval here to continue the same drop.",
         "Check approval",
       ];
     if (state === "staging" && !left)
@@ -384,7 +384,7 @@ function ReleaseRow({
         )}
         {askId && !revision && (
           <a href={"/ask/" + encodeURIComponent(askId)} target="_blank" rel="noreferrer">
-            Open Ask ↗
+            Open request ↗
           </a>
         )}
         {error && (

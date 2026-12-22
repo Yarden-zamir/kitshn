@@ -53,10 +53,10 @@ export interface AskWhyDialogProps {
   readonly onClose: () => void;
   /** Fields that the action needs before it sends, such as the params of an Action. */
   readonly children?: ReactNode;
-  /** An imported Action requires the Send Ask button. A private Why stays in this form. */
+  /** An imported Action requires the Send request button. A private Why stays in this form. */
   readonly explicitSend?: boolean;
   readonly transfer?: (hasIntent: boolean) => ReactNode;
-  /** False keeps Send Ask off, while `children` hold a value that does not fit. */
+  /** False keeps Send request off, while `children` hold a value that does not fit. */
   readonly ready?: boolean;
 }
 
@@ -104,7 +104,7 @@ export function AskWhyDialog({
             onClick={explicitSend ? send : undefined}
             disabled={!ready}
           >
-            Send Ask
+            Send request
           </Button>
         </>
       }

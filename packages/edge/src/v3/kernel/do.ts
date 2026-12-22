@@ -395,8 +395,7 @@ import {
   MAX_ISSUE_PUSH_BATCHES,
   MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
-  askPushMessage,
-  askPushTargets,
+  askPushes,
   deliveryPush,
   devicesOf,
   jobEndPush,
@@ -2282,16 +2281,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes a new Ask to the devices of its approvers (`askPushTargets`), so a tap opens `/ask/<askId>` on a phone. */
+  /** Pushes a new Ask to the devices of its approvers (`askPushes`), so a tap opens `/ask/<askId>` on a phone. */
   private async pushAsk(askId: AskId): Promise<void> {
     const sql = this.ctx.storage.sql;
     const ask = store.getAsk(sql, askId);
     if (ask === null) return;
     const graph = loadGraph(sql);
-    await this.deliverPush(askPushTargets(sql, graph, ask, Date.now()), askPushMessage(graph, ask), {
-      urgency: "high",
-      event: `ask:${askId}`,
-    });
+    await Promise.all(
+      askPushes(sql, graph, ask, Date.now()).map(({ targets, message }) =>
+        this.deliverPush(targets, message, { urgency: "high", event: `ask:${askId}` }),
+      ),
+    );
   }
 
   /** Pushes a failed job to the people who see it in the bell (`jobPushes`). */

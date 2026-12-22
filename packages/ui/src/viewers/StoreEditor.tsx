@@ -232,7 +232,7 @@ export function StoreEditor({
       if (!result.ok)
         setNotice(
           "askId" in result
-            ? `${action.title} waits for an approval. It runs once someone approves the Ask.`
+            ? `${action.title} waits for an approval. It runs once someone approves the request.`
             : (resultNotice(result) ?? `kitshn refused ${action.title}.`),
         );
       else {

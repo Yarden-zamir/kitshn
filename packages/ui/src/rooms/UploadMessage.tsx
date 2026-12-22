@@ -7,7 +7,7 @@ export function UploadMessage({ notice }: { readonly notice: string | UploadNoti
     <>
       {notice.message}{" "}
       <a className="upload-ask-link" href={askHref(notice.askId)} target="_blank" rel="noreferrer">
-        Open the Ask ↗
+        Open the request ↗
       </a>
     </>
   );

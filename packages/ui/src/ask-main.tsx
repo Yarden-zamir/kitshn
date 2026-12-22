@@ -45,7 +45,7 @@ const start = async () => {
       <ReloadPrompt />
       <OpenPrompt />
       {askId === null ? (
-        <p className="ask-note">This link has no ask.</p>
+        <p className="ask-note">This link has no request.</p>
       ) : new URLSearchParams(location.search).get("request") === "1" ? (
         <main className="ask">
           <Suspense fallback={<p className="ask-note">Loading request…</p>}>

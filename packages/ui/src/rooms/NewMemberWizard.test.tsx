@@ -67,7 +67,7 @@ function setup(
       {...props}
     />,
   );
-  const dialog = screen.getByRole("dialog", { name: /New Member/ });
+  const dialog = screen.getByRole("dialog", { name: /Add someone/ });
   const rerenderWith = (nextInput: GraphInput) =>
     view.rerender(
       <NewMemberWizard

@@ -21,7 +21,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import type { AskView } from "../ask/model.ts";
+import { wants, type AskView } from "../ask/model.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -348,10 +348,10 @@ export function WhoInspector(props: WhoInspectorProps) {
 
       {pending.length > 0 && (
         <div className="panel-note" role="note">
-          <strong>{plural(pending.length, "pending Ask")}</strong>
+          <strong>{plural(pending.length, "pending request")}</strong>
           {pending.map((ask) => (
             <p key={ask.id}>
-              {`${memberName(graph, ask.caller.id, ask.caller.name)} → ${ask.op} on ${ask.card?.name ?? ask.room?.name ?? "a Room"} · ${timeLeft(ask.expiresAt, now)} left`}
+              {`${memberName(graph, ask.caller.id, ask.caller.name)} wants to ${wants(ask)} · ${timeLeft(ask.expiresAt, now)} left`}
             </p>
           ))}
           <Button size="sm" onClick={props.onOpenInbox}>
@@ -1282,7 +1282,7 @@ function DangerZone(props: {
         <p role="alert">
           {member.kind === "identity" &&
             "Its sign-ins stay as Members of their own, without the Wires of the account. "}
-          {`${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending Asks do not come back.`}
+          {`${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending requests do not come back.`}
           {token && " kitshn also deletes its Cloudflare Access service token when an invite paired it."}
         </p>
         {self && (

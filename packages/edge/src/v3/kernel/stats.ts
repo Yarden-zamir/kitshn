@@ -17,8 +17,6 @@ import {
   STATS_WINDOWS,
   cardTarget,
   decodeStatsOpInput,
-  effectiveAudience,
-  callerLeaves,
   isStatsOpName,
   statsOps,
   ComposeStatsDataSchema,
@@ -44,7 +42,7 @@ import { askBinding } from "@kitshn/core";
 import { decodeOr } from "./decode.ts";
 import { loadGraph } from "./graph.ts";
 import { OpFailure, gate, pauseModeOf, type Caller, type OpOutcome, type PluginRun } from "./op.ts";
-import { READ_MAP, holdsTopRoom } from "./state.ts";
+import { seesTarget } from "./state.ts";
 
 /** The `plugin_kv` kind of the cards with a health problem; the scope key is the place. */
 export const CARD_HEALTH_KIND = "card-health";
@@ -516,13 +514,9 @@ export function cardIssuesOf(
   return result;
 }
 
-/** Whether a viewer sees a card: a reader of the whole map, or a Member that `effectiveAudience` gives it. */
-export function seesCard(graph: Graph, viewer: MemberId, cardId: CardId, now: number): boolean {
-  if (!graph.cards.has(cardId)) return false;
-  if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const leaves = callerLeaves(graph, viewer);
-  return effectiveAudience(graph, cardTarget(cardId), now).grants.some((grant) => leaves.has(grant.leafId));
-}
+/** Whether a viewer sees a card that exists (`seesTarget`). */
+export const seesCard = (graph: Graph, viewer: MemberId, cardId: CardId, now: number): boolean =>
+  graph.cards.has(cardId) && seesTarget(graph, viewer, cardTarget(cardId), now);
 
 /**
  * The health of the cards that a viewer sees, for `/api/state`. A row of a card that left its place, or went, is

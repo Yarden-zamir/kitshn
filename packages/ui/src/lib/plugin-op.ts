@@ -149,7 +149,7 @@ const refusalText = (result: PluginOpRefusal) =>
         ? " Matching code " + result.code
         : "")
     : "askId" in result
-      ? "This change waits for an approval. It runs once someone approves the Ask." +
+      ? "This change waits for an approval. It runs once someone approves the request." +
         (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
       : result.error.message;
 

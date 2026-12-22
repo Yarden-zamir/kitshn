@@ -137,6 +137,13 @@ export const holdsTopRoom = (graph: Graph, viewer: MemberId, op: string, now: nu
 /** The op whose holder on the top Room reads the whole map: every Room, card, Wire and Member. */
 export const READ_MAP = "state.read";
 
+/** Whether a viewer sees a card or Room: a reader of the whole map, or a Member that `effectiveAudience` gives it. */
+export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
+  if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
+  const leaves = callerLeaves(graph, viewer);
+  return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
+}
+
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
  * - cards and Rooms that a Wire gives the viewer or `everyone`, with the Room (and parent Room) of each such card;

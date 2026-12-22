@@ -206,7 +206,7 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
     throw new Error("private diagnostic");
   });
   render(<RequestInbox source={source} />);
-  fireEvent.click(await screen.findByRole("button", { name: /deploy on Blog/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Deploy Blog/ }));
   // A request that opens after a tap rests first.
   await enabled("Approve once");
   click("Deny");
@@ -336,7 +336,7 @@ it("shows the way to the next request only after this one has a result", async (
   await refresh();
   expect(approve()).toBeNull();
   click("Next (1)");
-  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("deploy on Wiki");
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Deploy Wiki");
   expect(approve()).toHaveProperty("disabled", true);
   await enabled("Approve once");
 });

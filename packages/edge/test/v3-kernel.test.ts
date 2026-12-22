@@ -9098,8 +9098,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const message = {
       id: `ask:${askId}`,
       tag: `ask:${askId}`,
-      title: "set the secret TOKEN of shop-vault (preview value: false)",
-      body: expect.stringContaining("asks to run secrets.set"),
+      title: expect.stringMatching(/ wants to change the values in shop-vault$/),
+      body: "set the secret TOKEN of shop-vault (preview value: false)",
       path: `/ask/${askId}`,
     };
     expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([
@@ -9120,6 +9120,42 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     // The re-send of the same call joins the pending Ask, so it pushes nothing new.
     expect((await op(object, shop, "secrets.set", storeSet)).body.askId).toBe(askId);
     expect(await pushes()).toHaveLength(2);
+  });
+
+  it("names the card in the push and the bell only for an approver who sees it", async () => {
+    const object = await seedShopVault();
+    const jwk = await generateVapidJwk();
+    const device = (id: string): PushDevice => ({
+      id,
+      endpoint: `https://push.example.com/${id}`,
+      keys: { p256dh: "p-key", auth: "a-key" },
+      label: null,
+      createdAt: 1,
+    });
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      // Both answer for acme, and the agent holds no Wire on the card.
+      deleteWire(sql, "w-agent-deployments");
+      writeDevices(sql, "ana", [device("ana")]);
+      writeDevices(sql, "agent", [device("agent")]);
+    });
+    expect((await op(object, shop, "secrets.set", storeSet)).status).toBe(202);
+    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+    await until(async () => (await pushes()).length === 2);
+    const pushed = new Map(
+      (await pushes()).map(({ endpoint, message }) => [
+        endpoint.split("/").at(-1),
+        (message as { title: string }).title,
+      ]),
+    );
+    expect(pushed.get("ana")).toMatch(/ wants to change the values in shop-vault$/);
+    expect(pushed.get("agent")).toMatch(/ wants to change the values in a card$/);
+    for (const who of ["ana", "agent"] as const) {
+      const bell = (await (await request(object, who, "/api/notifications")).json()) as {
+        events: { kind: string; title: string }[];
+      };
+      expect(bell.events.find((event) => event.kind === "ask")?.title).toBe(pushed.get(who));
+    }
   });
 
   it("reruns the waiting workflow run after any approved Ask of a GitHub Actions run", async () => {

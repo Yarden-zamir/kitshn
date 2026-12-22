@@ -150,6 +150,17 @@ describe("what cannot be undone", () => {
   });
 });
 
+it("says what an operation does and never its name", () => {
+  const long = `x\n${"y".repeat(120)}`;
+  const said = (over: Partial<AskView>) => sentenceOf(decided({}, { command: long, ...over })).text;
+  const room = { card: null, room: { id: "sites" as never, name: "Sites" } };
+  expect(said({ op: "secrets.set" })).toBe("Change the values in riffle");
+  expect(said({ op: "acme.frobnicate" })).toBe("Change riffle");
+  expect(said({ op: "release.deploy", ...room })).toBe("Deploy an app to Room Sites");
+  // Only the machine of the deploy waits for this approver.
+  expect(said({ op: "compose.deploy", part: true })).toBe("Deploy an app to riffle");
+});
+
 it("gives an access time only to a request that changes access", () => {
   const DAY = 86_400_000;
   expect(accessText("none")).toBeNull();

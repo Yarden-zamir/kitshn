@@ -635,7 +635,7 @@ export function demoPanelsSource({
             id: "ask:ask-deploy",
             kind: "ask",
             at: now - 5 * MINUTE,
-            title: "claude-laptop asks to run compose.deploy",
+            title: "claude-laptop wants to deploy riffle",
             muted: muted("ask"),
           },
           {

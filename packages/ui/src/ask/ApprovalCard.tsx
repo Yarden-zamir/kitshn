@@ -459,7 +459,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <Button
               size="sm"
               icon
-              aria-label="Previous ask"
+              aria-label="Previous request"
               disabled={position === 0}
               onClick={() => onGo(position - 1)}
             >
@@ -471,7 +471,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <Button
               size="sm"
               icon
-              aria-label="Next ask"
+              aria-label="Next request"
               disabled={position >= total - 1}
               onClick={() => onGo(position + 1)}
             >

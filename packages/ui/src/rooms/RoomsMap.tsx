@@ -3294,6 +3294,8 @@ export function RoomsMap(props: RoomsMapProps) {
     }
     setMapMenu({ label: "Map actions", items: canvasItems, anchor });
   };
+  /** The one card of a touch selection: its menu is also in the bar, away from the small `⋯` of the tile. */
+  const pickedCard = picking?.size === 1 ? graph.cards.get([...picking][0]!) : undefined;
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
@@ -3964,6 +3966,19 @@ export function RoomsMap(props: RoomsMapProps) {
           <div className="pick-bar" role="toolbar" aria-label="Selection">
             <strong>{picking.size === 1 ? "1 card selected" : `${picking.size} cards selected`}</strong>
             <span className="muted">Tap cards to add or remove</span>
+            {pickedCard && (
+              <Menu
+                label={`${cardFace(pickedCard).title} actions`}
+                // A choice acts on this card alone, so it also ends the selection.
+                items={cardItems(pickedCard).map((item) => ({
+                  ...item,
+                  onSelect: () => {
+                    setPicking(null);
+                    item.onSelect();
+                  },
+                }))}
+              />
+            )}
             <Button size="sm" onClick={() => setPicking(null)}>
               Cancel
             </Button>
