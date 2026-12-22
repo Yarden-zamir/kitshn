@@ -6,6 +6,7 @@ import {
   type WorkloadDriver,
   type CardLook,
   type Requirement,
+  isRecord,
 } from "@kitshn/core";
 import { DRIVERS } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
@@ -39,8 +40,6 @@ interface SchemaShape {
   readonly literal?: unknown;
 }
 const shapeOf = (schema: Schema.Top) => schema as unknown as SchemaShape;
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 /** Whether `value` decodes as the struct field `field`; with no value, whether the field may be left out. */
 const fits = (field: Schema.Top, ...value: [unknown?]) =>
   Schema.is(Schema.Struct({ value: field }) as unknown as Schema.Codec<unknown>)(
@@ -89,12 +88,12 @@ export function readinessProblem(input: Schema.Top, raw: unknown): string {
       } else if (!fitsAny(field, record[key])) problems.push(`${path}${key} has the wrong type or format`);
     }
   };
-  if (!isObject(raw)) problems.push("the input must be an object");
+  if (!isRecord(raw)) problems.push("the input must be an object");
   else {
     unlisted(raw, top, "at the top level");
     if (raw._passive !== true) problems.push("set _passive to true");
     const call = raw.call;
-    if (!isObject(call)) problems.push("call must be an object { op, input }");
+    if (!isRecord(call)) problems.push("call must be an object { op, input }");
     else {
       const op = call.op;
       const match = supported.find((each) => literal(each) === op);
@@ -111,7 +110,7 @@ export function readinessProblem(input: Schema.Top, raw: unknown): string {
             : `${String(op)} takes call ${fieldList(callFields)} with call.input ${fieldList(inputFields)}.`;
         unlisted(call, callFields, "from call");
         invalid(call, fieldsOf(Schema.Struct(rest)), "call.");
-        if (!isObject(call.input)) problems.push("call.input must be an object");
+        if (!isRecord(call.input)) problems.push("call.input must be an object");
         else {
           unlisted(call.input, inputFields, "from call.input");
           invalid(call.input, inputFields, "call.input.");

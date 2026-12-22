@@ -1,7 +1,7 @@
 // The moves that wait: pending `card.move` and `room.move` Asks, read from the exact Ask text (`<op> <canonical JSON
 // input>`, askText in packages/edge/src/v3/kernel/asks.ts), and the card and Folder moves of this tab that wait for the
 // Worker (pending-actions.ts). The map draws each one as a ghost at the destination with a connector from the origin.
-import type { Card, CardId, Graph, Room, RoomId } from "@kitshn/core/client";
+import { type Card, type CardId, type Graph, type Room, type RoomId, isRecord } from "@kitshn/core/client";
 import { statusAt, type AskView } from "../ask/model.ts";
 import { cardFace } from "./face.ts";
 import type { GhostNeed } from "./model.ts";
@@ -73,9 +73,6 @@ export interface Arrival {
 type MoveInput =
   | { readonly kind: "card"; readonly id: CardId; readonly to: RoomId }
   | { readonly kind: "folder"; readonly id: RoomId; readonly to: RoomId };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The input of a move Ask, or null when the Ask is no move or its text does not parse. */
 export function moveInput(ask: Pick<AskView, "op" | "command">): MoveInput | null {

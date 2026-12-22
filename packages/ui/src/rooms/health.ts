@@ -1,6 +1,7 @@
 // How the map shows the health of a Compose card (`cardHealth` of `/api/state`, kept live by `card.health`).
 import type { CardAlerts, CardHealth, CardProblem } from "@kitshn/core/client";
 import type { DotState } from "../primitives/Dot.tsx";
+import { plural } from "../lib/format.ts";
 
 export interface HealthBadge {
   /** The badge text of a tile of 2 or more cells. */
@@ -43,8 +44,6 @@ export const HEALTH_BADGES: Readonly<Record<CardProblem, HealthBadge | null>> = 
   },
   stopped: null,
 };
-
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /**
  * The badge of the alerts of a card (`cardAlerts` of `/api/state`): coral when a key expired or a check (an Action that

@@ -17,7 +17,7 @@ import {
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
-import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
+import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -384,6 +384,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (result.status === "stale") return;
     if (result.status === "error") {
       const { error } = result;
+      if (error instanceof PlanLimitError) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
       if (!initial) {

@@ -198,6 +198,24 @@ describe("free-plan usage", () => {
     expect(await storedRow(object)).toBeNull();
   });
 
+  it("distinguishes browser tabs from CLI calls to the same operation across a tick", async () => {
+    const object = await seed();
+    const browser = { headers: { "sec-fetch-site": "same-origin" } };
+    await request(object, "ana", "/api/state", browser);
+    await request(object, "ana", "/api/state");
+    expect(await storedRow(object)).toBeNull();
+    await tick(object, Date.now());
+    await request(object, "ana", "/api/state", browser);
+    const { body } = await usage(object);
+    expect(body.causes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "browser:state.read", hits: 2 }),
+        expect.objectContaining({ id: "cli:state.read", hits: 1 }),
+      ]),
+    );
+    expect(body.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
+  });
+
   it("reads under the rule of /api/diagnostics: an owner on a plain login, nobody else", async () => {
     const object = await seed();
     expect((await usage(object, "ana")).status).toBe(200);
@@ -214,19 +232,16 @@ describe("free-plan usage", () => {
         await sqlScope.run(scope, () => instance.usageTickNow(now, true));
         return scope.cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0);
       });
-    // A fixed noon: ticks ahead of the real clock reach the next UTC day after 23:30, and its counters start at zero.
-    const noon = Date.parse("2026-12-21T12:00:00Z");
-    // The first tick inserts the row and its primary key; every later tick updates one row.
-    expect(await written(noon)).toBeLessThanOrEqual(2);
+    // Forced ticks need no time travel. Advancing 30 minutes at 23:30 UTC resets the daily rows.
+    const now = Date.now();
+    expect(await written(now)).toBeLessThanOrEqual(2);
     await request(object, "ana", "/api/state");
-    expect(await written(noon + USAGE_TICK_MS)).toBe(1);
-    expect(await written(noon + 2 * USAGE_TICK_MS)).toBe(1);
+    expect(await written(now)).toBe(1);
+    expect(await written(now)).toBe(1);
     const stored = decodeUsage(await storedRow(object))!;
     expect(stored.ops["state.read"]?.[0]).toBe(2);
     await request(object, "ana", "/api/state");
-    const read = await runInDurableObject(stub(object), (instance) =>
-      instance.usageRead(noon + 2 * USAGE_TICK_MS),
-    );
+    const read = await runInDurableObject(stub(object), (instance) => instance.usageRead(now));
     expect(read.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
   });
 

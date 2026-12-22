@@ -3,6 +3,7 @@
 // Pause, level or row rule, and for hooks the hop count, rate limit, body cap and Turnstile) and hands storage, live,
 // queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
 // daemon serves the same routes.
+import { dailyLimit } from "../plan-limit.ts";
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
@@ -1123,6 +1124,7 @@ async function upload(
   try {
     recorded = await backend.recordUpload(record, maxTotalBytes, visitorOf(request, site));
   } catch (error) {
+    if (dailyLimit(error)) throw error;
     // A lost acknowledgement can mean the row committed. Never discard its object here.
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
     return fail(500, "internal", "kitshn could not record the file.");

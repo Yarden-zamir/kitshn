@@ -55,6 +55,7 @@ import {
   visitorRequest,
   type SiteSocket,
 } from "./site-active.ts";
+import { escapeHtml } from "@kitshn/core/publish";
 
 /** How many releases a site keeps, the current one included, for `site.rollback`. */
 export const SITE_KEEP_RELEASES = 3;
@@ -207,9 +208,6 @@ export function resolveSitePath(
   }
   return null;
 }
-
-const escapeHtml = (text: string) =>
-  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 function listingPage(folder: string, pathname: string): string {
   const entries = readdirSync(folder, { withFileTypes: true })

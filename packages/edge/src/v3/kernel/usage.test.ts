@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ANOMALY_COOLDOWN_MS, type UsageTotals } from "@kitshn/core/usage";
 import { sqlScope } from "../db/cost.ts";
 import {
@@ -32,7 +32,13 @@ import {
 
 const HOUR = 60 * 60 * 1000;
 const DAY0 = Date.parse("2026-12-21T00:00:00Z");
-const none: PendingUsage = { total: [0, 0, 0, 0], cards: new Map(), hosts: new Map(), ops: new Map() };
+const none: PendingUsage = {
+  causes: new Map(),
+  total: [0, 0, 0, 0],
+  cards: new Map(),
+  hosts: new Map(),
+  ops: new Map(),
+};
 const noHosts = new Map<string, string>();
 
 /** A state of `day` with `days` of quiet history, measured by the analytics unless `source` says otherwise. */
@@ -71,6 +77,28 @@ describe("UsageMeter", () => {
     expect(pending.cards.get("vault")).toEqual([1, 6, 2, 0]);
     expect(pending.hosts.get("app.example.com")).toEqual([1, 0, 0, 0]);
     expect(meter.take().total).toEqual([0, 0, 0, 0]);
+  });
+
+  it("ranks five causes by quota share and starts a fresh count at midnight", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(DAY0 - 1);
+    try {
+      const meter = new UsageMeter();
+      meter.run("content", null, () => sqlScope.getStore()!.cursors.push(fakeCursor(999_999, 0)));
+      clock.mockReturnValue(DAY0);
+      meter.run("alarm.start", null, () => sqlScope.getStore()!.cursors.push(fakeCursor(500, 0)), 0);
+      expect(meter.dirty).toBe(false);
+      for (const op of ["content", "ws.message", "alarm", "drops", "join"])
+        meter.run(op, null, () => sqlScope.getStore()!.cursors.push(fakeCursor(1, op === "drops" ? 11 : 0)));
+      const summary = usageSummary(emptyUsage(DAY0 - 1), meter.peek(), noHosts, DAY0, null, false);
+      expect(summary.causes).toHaveLength(5);
+      expect(summary.causes[0]?.id).toBe("machine:drops");
+      expect(summary.causes[1]).toMatchObject({ id: "alarm:alarm.start", rowsRead: 500, hits: 0 });
+      // A late alarm can still hold a timestamp from before midnight.
+      expect(meter.peek(DAY0 - 1).total).toEqual([5, 505, 11, 0]);
+      expect(meter.take().total).toEqual([5, 505, 11, 0]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("counts a run that throws, and marks nothing for a quiet alarm", () => {
@@ -153,7 +181,7 @@ describe("the stored row", () => {
         [i, i * 100, i, 0] as [number, number, number, number],
       ]),
     );
-    let state = mergePending(emptyUsage(DAY0), { ...none, cards, ops }, noHosts);
+    let state = mergePending(emptyUsage(DAY0), { ...none, cards, ops, causes: ops }, noHosts);
     for (let i = 0; i < 6; i++)
       state = usageTick({
         state,
@@ -373,6 +401,7 @@ describe("anomalies", () => {
 
   it("flags a runaway card and operation once the total matters, and repeats it only after its cooldown", () => {
     const pending: PendingUsage = {
+      causes: new Map(),
       total: [50_000, 3_000_000, 0, 0],
       cards: new Map([
         ["blog", [30_000, 2_500_000, 0, 0]],
@@ -434,6 +463,7 @@ describe("anomalies", () => {
       const result = usageTick({
         state,
         pending: {
+          ...none,
           total: [perTick, perTick * 40, perTick * 0.1, 0],
           cards: new Map([["site", [perTick * 0.9, perTick * 36, perTick * 0.09, 0]]]),
           ops: new Map([["content", [perTick * 0.9, perTick * 36, 0, 0]]]),
@@ -469,6 +499,7 @@ describe("anomalies", () => {
       const result = usageTick({
         state,
         pending: {
+          ...none,
           total: [i === 0 ? count : count - counts[i - 1]!, 0, 0, 0],
           cards: new Map([["loop", [i === 0 ? 0 : 750, 0, 0, 0]]]),
           ops: new Map(),
@@ -488,6 +519,7 @@ describe("anomalies", () => {
 
   it("flags nothing below the floor, however large the share", () => {
     const pending: PendingUsage = {
+      causes: new Map(),
       total: [1_000, 0, 0, 0],
       cards: new Map([["blog", [1_000, 0, 0, 0]]]),
       ops: new Map(),

@@ -4,7 +4,7 @@
 import { INTENT_ARG, ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
-import { askLink, type Credentials, type Fetch } from "./client.ts";
+import { askLink, checkPlan, type Credentials, type Fetch } from "./client.ts";
 import { AskedError, EXIT, isRecord, usage, type CliIo } from "./common.ts";
 
 /** Where `postMcp` sends: the kitshn server and the credentials of each call. */
@@ -42,6 +42,7 @@ export async function postMcp(target: McpTarget, message: unknown, signal?: Abor
   } catch {
     return fail(`/mcp answered HTTP ${response.status} with JSON that does not parse.`);
   }
+  checkPlan(response, parsed);
   if (!isJsonRpc(parsed)) {
     const error = isRecord(parsed) && isRecord(parsed["error"]) ? parsed["error"] : null;
     const reason = typeof error?.["message"] === "string" ? error["message"] : text.slice(0, 200);

@@ -48,6 +48,7 @@ import type { RoomsStore } from "./store.ts";
 import { reachedTargets, signInCandidates } from "./who-model.ts";
 import { AsksPicker, EXPIRY_PRESETS, OpsField, passkeyHelps } from "./WireEditor.tsx";
 import "./new-member-wizard.css";
+import { plural } from "../lib/format.ts";
 
 export type WizardKind = "person" | "identity" | "set" | "device" | "repo" | "token" | "place";
 type Expiry = (typeof EXPIRY_PRESETS)[number]["value"];
@@ -239,8 +240,6 @@ const newDraft = (target: Target, level: Level): DraftWire => ({
   asks: null,
   expiry: "permanent",
 });
-
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 export function NewMemberWizard(props: NewMemberWizardProps) {
   const { graph, snapshot, now, store, devices } = props;
