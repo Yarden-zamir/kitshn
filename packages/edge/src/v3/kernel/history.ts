@@ -49,7 +49,7 @@ import {
   type RowPatch,
   type StoredChange,
 } from "./changes.ts";
-import { cardTitle, nameOf, toCard, toMember, toRoom, toWire } from "./graph.ts";
+import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
 import { error } from "./router.ts";
 
 /** What the History reads of the map and the viewer. `reach`: the cards that the viewer reaches. */
@@ -250,7 +250,7 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
         rooms.push(entry.id);
         break;
       case "wires":
-        for (const wire of [entry.before, graph.wires.get(entry.id as never) ?? null])
+        for (const wire of [entry.before, reviewGraph(graph).wires.get(entry.id as never) ?? null])
           if (wire !== null) {
             (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
             words.push(nameOf(graph, wire.who), wire.level);
@@ -668,6 +668,12 @@ export function history(request: Request, source: HistoryContext): Response {
 
 // ── GET /api/changes/<id> ───────────────────────────────────────────────────
 
+/** With combined requirements, which `toWire` leaves out. */
+const wireRow = ({ requirements, ...wire }: store.Wire & { readonly requirements?: readonly unknown[] }) => ({
+  ...toWire(wire),
+  ...(requirements === undefined ? {} : { requirements }),
+});
+
 /** The live row of a patch entry, in the shape of the graph. */
 function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
   switch (entry.table) {
@@ -684,8 +690,8 @@ function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
     case "card_capabilities":
       return store.getCapability(sql, entry.cardId, entry.capability as CapabilityKey);
     case "wires": {
-      const row = store.getWire(sql, entry.id);
-      return row === null ? null : toWire(row);
+      const row = store.recordedWire(sql, entry.id);
+      return row === null ? null : wireRow(row);
     }
     case "members": {
       const row = store.getMember(sql, entry.id);
@@ -707,7 +713,7 @@ function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
     case "card_capabilities":
       return entry.before;
     case "wires":
-      return toWire(entry.before);
+      return wireRow(entry.before);
     case "members":
       return toMember(entry.before.member as store.Member, entry.before.memberIds);
   }
@@ -762,7 +768,7 @@ export async function changeDetail(
         ? "This change wrote no rows."
         : next.size > 0
           ? "A later change modified the same rows."
-          : patch.some((entry) => entry.before === null && hasDependents(graph, entry))
+          : patch.some((entry) => entry.before === null && hasDependents(sql, graph, entry))
             ? "Later changes depend on rows this change created."
             : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
   const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();

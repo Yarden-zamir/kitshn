@@ -1,7 +1,21 @@
 // The one place that says "this tab has to reload" (lib/reload.ts), on the map and on the Approval page.
 import { useEffect, useSyncExternalStore } from "react";
-import { askReload, cancelReload, reloadAnyway, reloadView, watchPage, watchReload } from "../lib/reload.ts";
+import {
+  askReload,
+  cancelReload,
+  type ReloadReason,
+  reloadAnyway,
+  reloadView,
+  watchPage,
+  watchReload,
+} from "../lib/reload.ts";
 import { Button } from "./Button.tsx";
+
+const LABEL: Readonly<Record<ReloadReason, string>> = {
+  version: "New version",
+  login: "Sign in again",
+  rules: "Access rules changed",
+};
 
 export function ReloadPrompt({ reload }: { readonly reload?: () => void }) {
   useEffect(() => watchPage(reload), [reload]);
@@ -22,7 +36,7 @@ export function ReloadPrompt({ reload }: { readonly reload?: () => void }) {
         </>
       ) : (
         <Button size="sm" variant="primary" onClick={askReload}>
-          {reason === "login" ? "Sign in again" : "New version"} <span aria-hidden="true">↻</span>
+          {LABEL[reason]} <span aria-hidden="true">↻</span>
         </Button>
       )}
     </div>

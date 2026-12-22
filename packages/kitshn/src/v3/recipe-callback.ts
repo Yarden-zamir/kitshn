@@ -78,6 +78,8 @@ await finish();
 export interface RecipeRuntime {
   readonly kind: "bun" | "node";
   readonly path: string;
+  /** This Node did not say its version in time, so it may be too old. */
+  readonly unproven?: true;
 }
 
 const MIN_NODE_MAJOR = 24;
@@ -87,8 +89,22 @@ const nodeVersionCache = new Map<
   { readonly mtimeMs: number; readonly size: number; readonly ino: number; readonly supported: boolean }
 >();
 
-/** Whether `path` is Node 24 or later (`registerHooks` + type stripping). Cached per binary stat to avoid re-spawning. */
-export function isSupportedNode(path: string, timeoutMs: number = NODE_VERSION_TIMEOUT_MS): boolean {
+/** What `path --version` prints: "" when it fails, null when it gives no answer in time. */
+export function nodeVersion(path: string, timeoutMs: number = NODE_VERSION_TIMEOUT_MS): string | null {
+  const result = spawnSync(path, ["--version"], {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return null;
+  return result.status === 0 ? result.stdout.trim() : "";
+}
+
+/**
+ * Whether `path` is Node 24 or later (`registerHooks` + type stripping), or null when it gave no answer. An answer is
+ * cached per binary stat to avoid re-spawning.
+ */
+export function isSupportedNode(path: string, version: typeof nodeVersion = nodeVersion): boolean | null {
   let stat: ReturnType<typeof statSync>;
   try {
     stat = statSync(path);
@@ -103,28 +119,27 @@ export function isSupportedNode(path: string, timeoutMs: number = NODE_VERSION_T
     cached.ino === stat.ino
   )
     return cached.supported;
-  const result = spawnSync(path, ["--version"], {
-    encoding: "utf8",
-    timeout: timeoutMs,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  // Fail open (uncached) on a transient probe timeout so a slow cold-start never bulk-dead-letters queued deliveries;
-  // the per-attempt child still enforces Node 24+ via `process.versions.node`.
-  if (result.error !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return true;
-  const match = result.status === 0 ? /^v(\d+)\./.exec(result.stdout.trim()) : null;
+  const answer = version(path);
+  if (answer === null) return null;
+  const match = /^v(\d+)\./.exec(answer);
   const supported = match !== null && Number.parseInt(match[1]!, 10) >= MIN_NODE_MAJOR;
   if (nodeVersionCache.size >= 32) nodeVersionCache.clear();
   nodeVersionCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, supported });
   return supported;
 }
 
-/** The runtime of a recipe function on this machine: Bun on PATH or in its install folder, else Node 24+; null for none. */
+/**
+ * The runtime of a recipe function on this machine: Bun on PATH or in its install folder, else Node 24+; null for none.
+ * A Node that gave no answer comes last, so a slow machine still runs its deliveries. The child checks its own version.
+ */
 export function recipeRuntime(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
   executable: (path: string) => boolean = isExecutable,
-  nodeSupported: (path: string) => boolean = executable === isExecutable ? isSupportedNode : () => true,
+  nodeSupported: (path: string) => boolean | null = executable === isExecutable
+    ? isSupportedNode
+    : () => true,
 ): RecipeRuntime | null {
   const windows = platform === "win32";
   const pathApi = windows ? win32 : posix;
@@ -138,12 +153,16 @@ export function recipeRuntime(
     ]),
   ];
   const suffix = windows ? ".exe" : "";
+  let unproven: RecipeRuntime | null = null;
   for (const kind of ["bun", "node"] as const)
     for (const folder of folders) {
       const path = pathApi.join(folder, kind + suffix);
-      if (executable(path) && (kind === "bun" || nodeSupported(path))) return { kind, path };
+      if (!executable(path)) continue;
+      const supported = kind === "bun" || nodeSupported(path);
+      if (supported) return { kind, path };
+      if (supported === null) unproven ??= { kind, path, unproven: true };
     }
-  return null;
+  return unproven;
 }
 
 function isExecutable(path: string): boolean {

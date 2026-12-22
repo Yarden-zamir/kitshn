@@ -18,6 +18,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import { OpFailure, type Caller } from "./op.ts";
 import { fingerprint } from "./asks.ts";
+import * as store from "../db/store.ts";
 import { reserveSite } from "./release-store.ts";
 
 type Create = OpInput<"card.create">;
@@ -134,7 +135,14 @@ export function fileProblem(files: Draft["siteDrop"]["files"]) {
   return null;
 }
 
-export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint8Array, card?: Card | null) {
+export function dropMatches(
+  sql: SqlStorage,
+  graph: Graph,
+  drop: DropRow,
+  draft: Draft,
+  key: Uint8Array,
+  card?: Card | null,
+) {
   if (!graph.rooms.has(drop.room)) return false;
   if (
     drop.card_id &&
@@ -145,7 +153,7 @@ export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint
       canonicalJson(card.capabilities.workload?.config ?? null) !==
         canonicalJson(draft.capabilities.workload) ||
       card.capabilities.data ||
-      graph.wiresOn.get("card:" + card.id)?.length)
+      store.wireCount(sql, "card", card.id) > 0)
   )
     return false;
   return dropAudience(key, graph, drop.caller, drop.room, Date.now()) === drop.audience;

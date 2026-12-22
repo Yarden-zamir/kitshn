@@ -823,9 +823,9 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("coldLease");
     const content = () =>
       cold.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null);
-    expect(content().kind).toBe("objects");
+    expect((await content()).kind).toBe("objects");
     cold.mark("coldContent");
-    expect(content().kind).toBe("objects");
+    expect((await content()).kind).toBe("objects");
     cold.mark("content");
     expect(cold.app.publicHost("site0.example.com").kind).toBe("public-file");
     cold.mark("publicFile");
@@ -1033,7 +1033,8 @@ async function measure(state: DurableObjectState, n: number) {
     await Promise.all(graphWake.started);
     graphWake.mark("probeWake");
     expect(
-      graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null).kind,
+      (await graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null))
+        .kind,
     ).toBe("objects");
     graphWake.mark("snapshotContent");
     store.putMeta(db, "pause_mode", "off");

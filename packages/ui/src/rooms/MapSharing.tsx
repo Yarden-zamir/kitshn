@@ -40,14 +40,16 @@ export function useMapSharing(
   );
   useEffect(() => {
     if (!client || !(login instanceof Identity)) return;
-    const stop = login.subscribe(client.recover);
+    const unseen = whenVisible(client.recover);
+    const stop = login.subscribe(unseen.run);
     window.addEventListener("focus", client.recover);
-    window.addEventListener("online", client.recover);
-    client.recover();
+    window.addEventListener("online", unseen.run);
+    unseen.run();
     return () => {
       stop();
+      unseen.cancel();
       window.removeEventListener("focus", client.recover);
-      window.removeEventListener("online", client.recover);
+      window.removeEventListener("online", unseen.run);
     };
   }, [client, login]);
   useEffect(() => {
@@ -96,11 +98,13 @@ export function useSharingSurface(read?: ReadAccess) {
       if (!signal.aborted && sequence === token)
         setLoaded(snapshot ? { client, map, snapshot, signal } : "failed");
     };
-    const stop = login.subscribe(load);
+    const unseen = whenVisible(() => void load());
+    const stop = login.subscribe(unseen.run);
     window.addEventListener("focus", load);
-    void load();
+    unseen.run();
     return () => {
       controller.abort();
+      unseen.cancel();
       stop();
       window.removeEventListener("focus", load);
     };

@@ -31,6 +31,7 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "deploy",
   "release",
   "device",
+  "identity",
   "backup",
   "plugins",
   "state",

@@ -197,6 +197,8 @@ export function Decision(props: DecisionProps) {
     if (blocked) setDetailsOpen(true);
   }, [Boolean(blocked)]);
 
+  // It stays after your own approval, while the request waits for the others.
+  const shared = progress && progress.total > 1 ? progress : null;
   const lines = musts
     .filter((must) => must.tone === "coral")
     .reduce((sum, must) => sum + must.lines.length, 0);
@@ -332,14 +334,18 @@ export function Decision(props: DecisionProps) {
                 {blocked}
               </p>
             )}
-            {props.counts !== null && (
+            {(props.counts !== null || shared) && (
               <div className="decision-counts">
-                <span>Approval counts</span>
-                {props.counts}
-                {props.proof}
-                {progress && progress.total > 1 && (
+                {props.counts !== null && (
+                  <>
+                    <span>Approval counts</span>
+                    {props.counts}
+                    {props.proof}
+                  </>
+                )}
+                {shared && (
                   <Tag tone="info">
-                    {progress.done} of {progress.total} approved
+                    {shared.done} of {shared.total} approved
                   </Tag>
                 )}
               </div>
