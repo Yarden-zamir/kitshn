@@ -475,7 +475,11 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       { cardId: cardId!, requestId, manifest },
       {
         call,
-        upload: async (input) => uploadOne(client, input, await source.body(input.path), settle),
+        upload: async (input) => {
+          // Newer versions from elsewhere replaced this one long ago, so these files go live once more.
+          same = false;
+          return uploadOne(client, input, await source.body(input.path), settle);
+        },
         sleep,
         note: say,
       },
