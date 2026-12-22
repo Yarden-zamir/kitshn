@@ -259,14 +259,15 @@ Two changes with recoverable actions protect visitors’ data and files. Sites w
 
 ## Go back to an earlier time
 
-After a wrong delete, take the data of an app back to any time of the last 30 days. Open the page of the app on the map, choose "Go back to…", pick a time and confirm with your passkey. The app closes for a moment and opens with its data of that time. "Undo" on the same page brings the later data back for 30 days.
+After a wrong delete, take the data of an app back to any time of the last 30 days. Open the page of the app on the map, choose "Go back to…", pick a time and confirm with your passkey. The app closes for up to half a minute and opens with its data of that time. "Undo" on the same page brings the later data back for 30 days.
 
 - Only the database of this one app changes: keys, rows, the shared document and the list of uploads. Access, address, release and settings stay as they are now.
-- Hook calls, scheduled calls and new-row events that waited at that time come back as a list on the page. None of them runs by itself. Choose "Run" or "Drop" for each one, with your passkey. The list says when a call went out already. If kitshn cannot be sure, it says that the call may have gone out. A call that runs keeps its delivery ID.
+- What went out stays out. A hook call, a scheduled call or a new-row event goes on by itself only if it waited at that time and still waits now. At most 200 new-row events go on, oldest first. `site.deliveries` shows how each other hook call ended, or that it may have gone out before. `site.replay` sends one again.
+- Undo continues the queue as it stood when the app closed, without the calls that went out since. Calls that you made after the chosen time leave with the later data, and Undo brings them back too.
 - Uploaded files are not part of the history. If a file of that time is gone, the page names it.
 - Schedules follow the settings of now. Runs that were missed do not happen.
 - A second change replaces the Undo of the first. You can still go back to a time before it.
-- An agent with `control` can ask with `site.go_back` and `site.undo_go_back`. A person approves it with a passkey. `site.time` shows how it goes. The agent can read the waiting work with `site.waiting`, but only a person runs or drops it.
+- An agent with `control` can ask with `site.go_back` and `site.undo_go_back`. A person approves it with a passkey. `site.time` shows how it goes. History names who asked, and the result once the app is open again.
 - An app on a machine cannot do this, because `site.db` keeps no history. Use a [backup of the machine](places.md) there.
 
 While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Retry-After: 5`. Its page files still open. Afterwards, an action that a page submitted before the change reads as `unknown`. Read the data again before you send it once more.

@@ -380,7 +380,6 @@ const FORBIDDEN_WORDS: ReadonlySet<string> = new Set([
 const FORBIDDEN_TEXT = [
   "hook_deliveries",
   "site_outbox",
-  "site_waiting",
   "site_usage",
   "site_import_epoch",
   "site_shapes",

@@ -265,11 +265,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
   return {
     kind: "site",
     ops: {
-      ...siteTimeOps({
-        time: config.time,
-        waiting: (cardId) => backendOf(cardId).waitingWork(),
-        decide: (cardId, id, action) => backendOf(cardId).decideWaiting(id, action),
-      }),
+      ...siteTimeOps(config),
       configure: callOp({
         description:
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",

@@ -632,6 +632,8 @@ export type WebhookAnswer = {
 const tellsIdentity = (path: string) =>
   path === STATE_PATH || path === STORE_CHECKS_PATH || identityPath(path);
 
+const UNDO_ON_PAGE = "Use Undo on the page of the app.";
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
@@ -993,7 +995,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private publishSiteSubmissionServed(event: SiteSubmission, change?: number): SubmissionReply {
-    // The app keeps the event. It then waits for a person with the rest of the old data.
+    // The app keeps the event. Its settle step decides whether the event goes on.
     if (this.goBacks.closed(event.siteId, change)) throw new Error(SITE_CLOSED);
     if (!this.events().subscribed("site.submitted")) return "ack";
     const { siteId, id, time, collection, rowId, cause } = event;
@@ -3493,7 +3495,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           crons: crons.map(([name, cron]) => ({ name, schedule: cron.schedule })),
         };
       },
-      changed: (cardId, record) => this.siteTimeChanged(cardId, record),
+      ended: (cardId, record) => this.siteTimeEnded(cardId, record),
+      // Open tabs read each step, so none of them has to ask again and again.
+      changed: () => this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
       wake: (at) => this.scheduleAlarm(at),
     }));
   }
@@ -3503,10 +3507,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return Promise.reject(new Error("Site storage is unavailable."));
   }
 
-  /** Open tabs read each step, so none of them has to ask again and again. History says when the app did not go back. */
-  private siteTimeChanged(cardId: CardId, record: GoBackRecord): void {
-    if (record.state === "failed") this.recordChange(record.by as MemberId, `site.go_back_failed ${cardId}`);
-    else this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  /** History says who asked when it starts, and what came of it only now. */
+  private siteTimeEnded(cardId: CardId, record: GoBackRecord): void {
+    const { state, to } = record;
+    const summary =
+      state === "open"
+        ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
+        : `site.${state === "undone" ? "undid_go_back" : "go_back_failed"} ${cardId}`;
+    const sql = this.ctx.storage.sql;
+    try {
+      commit(sql, new Writer(sql), record.by as MemberId, summary, Date.now(), null, UNDO_ON_PAGE);
+    } catch (error) {
+      // An app must not stay closed for a line in History.
+      console.error(`v3 site ${cardId}: History has no result of the change of the time`, error);
+    }
   }
 
   /** What the `site` plugin asks and starts. */
@@ -3538,7 +3552,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               `${op} ${cardId} ${new Date(record.to).toISOString()}`,
               record.startedAt,
               null,
-              "Use Undo on the page of the app.",
+              UNDO_ON_PAGE,
             ),
           };
         });

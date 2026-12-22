@@ -98,8 +98,6 @@ type DeliveryRow = {
   created_by: string | null;
   created_at: number;
   updated_at: number;
-  /** 1 until its first attempt leaves, also across a Replay. null: queued before kitshn kept it. */
-  unsent: number | null;
 };
 
 const PENDING = "status IN ('queued', 'retrying')";
@@ -236,6 +234,8 @@ function parseViewer(header: string | null): LiveViewer | null {
 export class SiteDO extends DurableObject {
   /** Queued calls with an attempt under way, so an alarm and a flush never send one twice at the same time. */
   private readonly inflight = new Set<string>();
+  /** The first new-row event can be on its way to the kernel. */
+  private publishing = false;
   /** The KV keys, rows, queries, uploads and live events of the site (`shared/site-data.ts`). */
   private readonly store: SiteData;
   /** The app goes back to an earlier time (`site/go-back.ts`). */
@@ -258,7 +258,7 @@ export class SiteDO extends DurableObject {
       storage: ctx.storage,
       data: this.store,
       history: () => this.history(),
-      inflight: () => this.inflight,
+      out: () => ({ calls: this.inflight, event: this.publishing }),
       wake: () => this.schedule(),
       bucket: (env as { BUCKET?: R2Bucket }).BUCKET ?? null,
     });
@@ -280,17 +280,6 @@ export class SiteDO extends DurableObject {
   /** RPC of the kernel: one step of going back (`kernel/site-go-back.ts`). */
   async goBack(step: GoBackStep) {
     return this.time.run(step);
-  }
-
-  /** RPC: the work that came back with old data and waits for a person. */
-  async waitingWork() {
-    void this.data;
-    return this.time.waiting();
-  }
-
-  async decideWaiting(id: string, action: "run" | "drop") {
-    void this.data;
-    return this.time.decide(id, action, () => this.queueFull());
   }
 
   async read(scope: string, key: string): Promise<KvEntry | null> {
@@ -466,8 +455,6 @@ export class SiteDO extends DurableObject {
       sql.exec("ALTER TABLE hook_deliveries ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0");
     if (!cols.some((c) => c["name"] === "request_id"))
       sql.exec("ALTER TABLE hook_deliveries ADD COLUMN request_id TEXT");
-    if (!cols.some((c) => c["name"] === "unsent"))
-      sql.exec("ALTER TABLE hook_deliveries ADD COLUMN unsent INTEGER");
     sql.exec(`CREATE TRIGGER IF NOT EXISTS hook_requeued AFTER UPDATE OF status ON hook_deliveries
       WHEN NEW.status='queued' AND NEW.confirmed=1 BEGIN UPDATE hook_deliveries SET confirmed=0 WHERE id=NEW.id; END`);
     // Keep a bounded, redacted outcome after the operator log rotates.
@@ -524,8 +511,8 @@ export class SiteDO extends DurableObject {
       } else if (this.queueFull()) return null;
       sql.exec(
         `INSERT INTO hook_deliveries (id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
-         target_place, payload_json, envelope, created_by, created_at, updated_at, request_id, unsent)
-       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+         target_place, payload_json, envelope, created_by, created_at, updated_at, request_id)
+       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         call.siteId,
         call.hook,
@@ -746,6 +733,7 @@ export class SiteDO extends DurableObject {
     const pending = nextSubmission(sql);
     const safety = pending !== null && pending <= now ? now + SAFETY_ALARM_MS : null;
     if (safety !== null) await this.ctx.storage.setAlarm(safety);
+    this.publishing = true;
     try {
       await Promise.all([
         ...due.map((row) => this.attempt(row, change)),
@@ -754,7 +742,7 @@ export class SiteDO extends DurableObject {
           sql,
           (event) => this.resolver().publishSiteSubmission(event, change),
           ATTEMPTS_PER_RUN,
-        ),
+        ).finally(() => (this.publishing = false)),
       ]);
     } finally {
       await this.schedule(safety);
@@ -803,20 +791,19 @@ export class SiteDO extends DurableObject {
     let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error" | "completed">;
     let target = { card: row.target_card, place: row.target_place };
     let hold: number | null = null;
-    let closed = false;
     try {
       const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false, change);
-      // The app can have closed while the answer was under way, and it counted this call as not sent.
-      closed = resolution.ok ? this.time.closed : resolution.code === SITE_CLOSED;
-      if (resolution.ok && !closed) {
+      if (resolution.ok && this.time.closed) {
+        // The app closed while the answer was under way. The call still waits, so it must not go out now.
+        hold = holdMs(SITE_CLOSED);
+        outcome = { ok: false, retryable: true, status: null, error: CHANGES_TIME };
+      } else if (resolution.ok) {
         target = { card: resolution.targetCard, place: resolution.targetPlace };
         const dispatch = {
           ...resolution.dispatch,
           // Each attempt names its call, so a target can drop a second copy (delivery is at least once).
           headers: { ...resolution.dispatch.headers, [DELIVERY_ID_HEADER]: row.id },
         };
-        if (row.unsent === 1)
-          this.ctx.storage.sql.exec("UPDATE hook_deliveries SET unsent = 0 WHERE id = ?", row.id);
         outcome = await deliver(
           dispatch,
           row.payload_json,
@@ -824,9 +811,6 @@ export class SiteDO extends DurableObject {
           this.fetcher(),
           envelopeOfRow(row.envelope),
         );
-      } else if (resolution.ok) {
-        hold = holdMs(SITE_CLOSED);
-        outcome = { ok: false, retryable: true, status: null, error: CHANGES_TIME };
       } else {
         hold = holdMs(resolution.code);
         if (resolution.held !== undefined)
@@ -846,8 +830,7 @@ export class SiteDO extends DurableObject {
       // Held calls (paused / offline / token-pending) do not spend retry attempts, but expire after 7 days so a
       // permanently offline target cannot fill the site's pending queue forever.
       const MAX_HOLD_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-      // A call that came back with old data can be older than that, and a person still decides on it.
-      if (hold !== null && (closed || now - row.created_at < MAX_HOLD_AGE_MS)) {
+      if (hold !== null && now - row.created_at < MAX_HOLD_AGE_MS) {
         // The status and attempts stay; update target_card/target_place so a moved card still flushes on reconnect.
         this.ctx.storage.sql.exec(
           `UPDATE hook_deliveries SET next_retry_at = ?, last_error = ?, target_card = ?, target_place = ?,
@@ -1018,8 +1001,6 @@ export function cloudflareSiteBackend(
     | "uploadStats"
     | "exportSite"
     | "importSite"
-    | "waitingWork"
-    | "decideWaiting"
   >;
   return {
     read: (scope, key) => stub.read(scope, key),
@@ -1051,8 +1032,6 @@ export function cloudflareSiteBackend(
     uploadStats: () => stub.uploadStats(),
     exportSite: () => stub.exportSite(),
     importSite: (snapshot) => stub.importSite(snapshot),
-    waitingWork: () => stub.waitingWork(),
-    decideWaiting: (id, action) => stub.decideWaiting(id, action),
     live: (request, viewer) => {
       // Only the upgrade headers pass: the object trusts the viewer header, so the client's headers stay behind.
       const headers = new Headers({ [VIEWER_HEADER]: JSON.stringify(viewer) });

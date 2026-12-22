@@ -13,7 +13,6 @@ import type {
   SiteChange,
   SiteRow,
   SitesSource,
-  WaitingWork,
 } from "../viewers/active-site.ts";
 
 const MINUTE = 60_000;
@@ -120,20 +119,6 @@ export interface DemoSitesOptions {
 const DAY = 24 * 60 * MINUTE;
 /** How long the demo app stays in each step while its time changes. */
 const STEP_MS = 1_600;
-/** The work that waited in the demo app at every earlier time. */
-const demoWaiting = (to: number): WaitingWork[] => [
-  {
-    id: "w-1",
-    kind: "call",
-    name: "signup",
-    since: to - 2 * MINUTE,
-    targetCard: "riffle",
-    fate: to + 3 * MINUTE,
-  },
-  { id: "w-2", kind: "schedule", name: "signup", since: to - MINUTE, targetCard: "riffle", fate: "unsure" },
-  { id: "w-3", kind: "event", name: "guestbook", since: to - MINUTE / 2, targetCard: null, fate: "unsent" },
-];
-
 export function demoSites({
   wait,
   graph,
@@ -176,7 +161,6 @@ export function demoSites({
 
   /** The change of the time, and the rows that its Undo brings back. */
   let change: { last: SiteChange; before: SiteRow[] } | null = null;
-  let waiting: WaitingWork[] = [];
   const closed = () => change !== null && ["closing", "restoring", "checking"].includes(change.last.state);
   /** The steps of the Worker, on a timer. */
   const changeTime = async (cardId: CardId, kind: "back" | "undo", to: number, then: SiteRow[]) => {
@@ -196,6 +180,7 @@ export function demoSites({
       undo: null,
       problem: null,
       shapeProblem: null,
+      left: 0,
       missing: null,
     };
     const before = rows;
@@ -207,17 +192,23 @@ export function demoSites({
     }
     await new Promise((resolve) => setTimeout(resolve, STEP_MS));
     rows = then;
-    waiting = kind === "back" ? demoWaiting(to) : [];
     change = {
       last: {
         ...base,
         state: kind === "back" ? "open" : "undone",
         endedAt: Date.now(),
         undo: kind === "back" ? { at: now, until: now + 30 * DAY } : null,
+        left: kind === "back" ? 2 : 0,
         missing: kind === "back" ? { names: ["hut-booking.pdf"], count: 1 } : { names: [], count: 0 },
       },
       before,
     };
+    record(
+      cardId,
+      kind === "back"
+        ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
+        : `site.undid_go_back ${cardId}`,
+    );
     changed();
   };
 
@@ -332,16 +323,6 @@ export function demoSites({
       if (change?.last.change !== id || change.last.undo === null)
         throw new PluginOpRefused("There is nothing to undo here any more.");
       void changeTime(cardId, "undo", change.last.undo.at, change.before);
-    },
-    async waiting(cardId) {
-      await wait();
-      site(cardId);
-      return waiting;
-    },
-    async decideWaiting(cardId, id) {
-      await wait();
-      site(cardId);
-      waiting = waiting.filter((each) => each.id !== id);
     },
     async exportData(cardId) {
       await wait();

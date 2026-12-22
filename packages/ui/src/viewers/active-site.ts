@@ -43,7 +43,6 @@ export type {
 /** `site.time`: whether the app can go back in time, and its last change. */
 export type SiteTimeView = BuiltinOutput<"site.time">;
 export type SiteChange = NonNullable<SiteTimeView["last"]>;
-export type WaitingWork = BuiltinOutput<"site.waiting">["waiting"][number];
 export type HookConfig = NonNullable<ActiveConfig["hooks"]>[string];
 export type CollectionConfig = NonNullable<ActiveConfig["collections"]>[string];
 export type QueryConfig = NonNullable<ActiveConfig["queries"]>[string];
@@ -111,8 +110,6 @@ export interface SitesSource {
   /** `site.go_back`: starts and answers at once. `time` shows how it goes. `to` is a time in milliseconds. */
   readonly goBack: (cardId: CardId, to: number) => Promise<void>;
   readonly undoGoBack: (cardId: CardId, change: number) => Promise<void>;
-  readonly waiting: (cardId: CardId, call?: ReadCall) => Promise<readonly WaitingWork[]>;
-  readonly decideWaiting: (cardId: CardId, id: string, action: "run" | "drop") => Promise<void>;
   readonly exportData: (cardId: CardId) => Promise<SiteSnapshot>;
   readonly importData: (cardId: CardId, snapshot: SiteImport) => Promise<{ kv: number; rows: number }>;
 }
@@ -218,14 +215,6 @@ export const httpSites: SitesSource = {
   },
   async undoGoBack(cardId, change) {
     await call("site.undo_go_back", { cardId, change }, { passkey: true });
-  },
-  async waiting(cardId, opts) {
-    const data = await call("site.waiting", { cardId }, opts);
-    if (!isRecord(data) || !Array.isArray(data.waiting)) return fail("site.waiting");
-    return data.waiting as readonly WaitingWork[];
-  },
-  async decideWaiting(cardId, id, action) {
-    await call("site.waiting_decide", { cardId, id, action }, { passkey: true });
   },
   exportData: async (cardId) => decodeSnapshot(await call("site.export", { cardId })),
   async importData(cardId, snapshot) {

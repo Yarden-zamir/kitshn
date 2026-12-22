@@ -1,5 +1,4 @@
-// "Earlier data" on the page of an app: go back to an earlier time, Undo, and the work that came back with the old
-// data (#674). The Worker owns the steps (`kernel/site-go-back.ts`), so this shows its record and nothing else.
+// "Earlier data" on the page of an app: go back to an earlier time, and Undo (#674). The Worker owns the steps (`kernel/site-go-back.ts`), so this shows its record and nothing else.
 import type { CardId } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
 import { fullTime, plural } from "../lib/format.ts";
@@ -10,7 +9,7 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
-import type { SiteChange, SitesSource, WaitingWork } from "../viewers/active-site.ts";
+import type { SiteChange, SitesSource } from "../viewers/active-site.ts";
 import "./site-time.css";
 
 const MINUTE = 60_000;
@@ -34,11 +33,7 @@ export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
   const [asking, setAsking] = useState<"back" | "undo" | null>(null);
   // The Worker tells open tabs about each step (`liveTick`), so a closed app needs no timer here.
   const { state, reload, unlock, why } = useLoad(
-    async (call: ReadCall) => {
-      const time = await sites.time(cardId, call);
-      const waits = time.last !== null && CLOSED[time.last.state] === undefined;
-      return { ...time, waiting: waits ? await sites.waiting(cardId, call) : [] };
-    },
+    (call: ReadCall) => sites.time(cardId, call),
     `${viewer}/${cardId}`,
     liveTick,
   );
@@ -57,7 +52,7 @@ export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
         </Button>
       </div>
     );
-  const { unable, earliest, waiting } = state.data;
+  const { unable, earliest } = state.data;
   if (unable !== null) return null;
   // A change that is over and has nothing left to offer is a line in History.
   const shown = last !== null && (closed || last.undo !== null || now - (last.endedAt ?? now) < DAY);
@@ -76,16 +71,6 @@ export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
         </Button>
       </div>
       {shown ? <LastChange last={last} /> : <p>A wrong delete? Take the data back, up to 30 days.</p>}
-      {waiting.length > 0 && (
-        <Waiting
-          work={waiting}
-          decide={async (id, action) => {
-            await sites.decideWaiting(cardId, id, action);
-            reload();
-          }}
-          reload={reload}
-        />
-      )}
       {asking === "back" && (
         <GoBackDialog
           earliest={earliest}
@@ -131,7 +116,7 @@ const tagOf = ({ state, kind }: SiteChange): readonly [TagTone, string] => {
     case "failed":
       return ["coral", kind === "undo" ? "Not undone" : "Did not go back"];
     default:
-      return ["warning", "Closed for a moment"];
+      return ["warning", "Closed for now"];
   }
 };
 
@@ -151,6 +136,9 @@ function LastChange({ last }: { readonly last: SiteChange }) {
           The app shows its data of <strong>{fullTime(last.to)}</strong>, and what people wrote since it
           opened. Taken back by {last.by} on {when(last.startedAt)}.
           {last.undo && <> Undo works until {when(last.undo.until)}.</>}
+          {last.undo && last.left > 0 && (
+            <> It also brings back {plural(last.left, "call")} that waited and left with the later data.</>
+          )}
         </p>
       )}
       {last.state === "undone" && (
@@ -184,80 +172,12 @@ function LastChange({ last }: { readonly last: SiteChange }) {
   );
 }
 
-const KIND: Record<WaitingWork["kind"], string> = { call: "Hook", schedule: "Schedule", event: "New row" };
-const fateText = (fate: WaitingWork["fate"]) =>
-  fate === "unsent"
-    ? "It never went out."
-    : fate === "unsure"
-      ? "It may have gone out already."
-      : `It went out on ${when(fate)}, before the app went back.`;
-
-function Waiting({
-  work,
-  decide,
-  reload,
-}: {
-  readonly work: readonly WaitingWork[];
-  readonly decide: (id: string, action: "run" | "drop") => Promise<void>;
-  readonly reload: () => void;
-}) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const act = async (id: string, action: "run" | "drop") => {
-    setBusy(id);
-    setProblem(null);
-    try {
-      await decide(id, action);
-    } catch (error) {
-      setProblem(messageOf(error));
-      // Someone else can have decided on it.
-      reload();
-    } finally {
-      setBusy(null);
-    }
-  };
-  return (
-    <div className="site-time-waiting">
-      <p>
-        <strong>{plural(work.length, "call")} waited at that time.</strong> Nothing runs until you say so.
-      </p>
-      {problem !== null && <p role="alert">{problem}</p>}
-      <ul aria-label="Waiting work">
-        {work.map((each) => (
-          <li key={each.id}>
-            <div>
-              <Tag tone="stone">{KIND[each.kind]}</Tag> <strong className="mono">{each.name}</strong>
-              <p className="muted">
-                Waited since {when(each.since)}. {fateText(each.fate)}
-              </p>
-            </div>
-            <div className="site-time-row">
-              {(["run", "drop"] as const).map((action) => (
-                <Button
-                  key={action}
-                  size="sm"
-                  disabled={busy !== null}
-                  aria-label={`${action === "run" ? "Run" : "Drop"} ${each.name} of ${fullTime(each.since)}`}
-                  onClick={() => void act(each.id, action)}
-                >
-                  {action === "run" ? "Run" : "Drop"}
-                </Button>
-              ))}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 const Always = () => (
   <>
-    <li>The app closes for a moment. Access, address, release and settings stay as they are now.</li>
     <li>
-      Mails and webhooks that went out stay sent. Those that waited then come back as a list. None runs by
-      itself.
+      The app closes for up to half a minute. Access, address, release and settings stay as they are now.
     </li>
+    <li>What went out stays out. No mail or webhook goes out a second time.</li>
     <li>Uploaded files are not part of it. A file that was deleted since then stays deleted.</li>
   </>
 );
@@ -328,7 +248,10 @@ function GoBackDialog({
         </p>
       )}
       <ul>
-        <li>Everything written after that time leaves the app. Undo brings it back for 30 days.</li>
+        <li>
+          Everything written after that time leaves the app. Undo brings it back for 30 days, with the calls
+          that wait now.
+        </li>
         <Always />
       </ul>
     </Confirm>

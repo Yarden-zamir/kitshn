@@ -2,6 +2,7 @@ import type { CardId, MemberId } from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import {
+  ADMISSION_MS,
   GO_BACK_STATES,
   HISTORY_MS,
   SiteGoBacks,
@@ -13,7 +14,7 @@ import {
 } from "./site-go-back.ts";
 
 const NOW = 2_000_000_000_000;
-const way = { bookmark: "b-before", at: 1, until: NOW + 1, to: 0 };
+const way = { bookmark: "b-before", at: 1, until: NOW + 1 };
 const record = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackRecord => ({
   seq: 2,
   kind: "back",
@@ -23,24 +24,25 @@ const record = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackR
   startedAt: NOW,
   endedAt: null,
   target: null,
-  floor: 0,
-  fates: {},
-  unsentAfter: null,
+  carry: null,
   undo: null,
   before: way,
+  stuck: null,
   tries: 1,
   retryAt: NOW,
   problem: null,
   shapeProblem: null,
+  left: 0,
   missing: null,
   ...change,
 });
-const plan = { undo: "b-undo", target: "b-then", floor: 7, fates: {} };
+const carry = { waits: { calls: [], events: [] }, ended: {}, taken: null };
+const plan = { undo: "b-undo", target: "b-then", carry };
 const REPLIES: Record<string, GoBackReply | null> = {
   silence: null,
   closed: { step: "closed", plan },
   restored: { step: "restored" },
-  settled: { step: "settled", waiting: 0, shapeProblem: null },
+  settled: { step: "settled", left: 0, shapeProblem: null },
   reopened: { step: "reopened" },
   files: { step: "files", missing: { names: [], count: 0 } },
   problem: { step: "problem", problem: "No." },
@@ -86,8 +88,9 @@ describe("after", () => {
   });
 
   it("keeps the way back of now, and the one before counts again after a failure", () => {
-    const closed = after(record("closing"), REPLIES["closed"]!, NOW);
-    expect(closed.undo).toEqual({ bookmark: "b-undo", at: NOW, until: NOW + HISTORY_MS, to: closed.to });
+    const closed = after(record("closing", { startedAt: NOW - 9_000 }), REPLIES["closed"]!, NOW);
+    // Cloudflare keeps the bookmark for 30 days, so the count starts no later than it.
+    expect(closed.undo).toEqual({ bookmark: "b-undo", at: NOW, until: NOW - 9_000 + HISTORY_MS });
     expect(wayBack(closed, NOW)).toBeNull();
     const checking = after(closed, REPLIES["restored"]!, NOW);
     const open = after(checking, REPLIES["settled"]!, NOW);
@@ -96,6 +99,41 @@ describe("after", () => {
     // Data that cannot open must not leave the owner without a way back.
     expect(wayBack({ ...checking, tries: 3 }, NOW)?.bookmark).toBe("b-undo");
     expect(wayBack(after(record("closing"), REPLIES["problem"]!, NOW), NOW)).toEqual(way);
+  });
+
+  it("waits with the restore for the last call that the kernel let in", () => {
+    const next = (startedAt: number) =>
+      after(record("closing", { startedAt }), REPLIES["closed"]!, NOW).retryAt! - NOW;
+    expect([next(NOW), next(NOW - 3_000), next(NOW - 12_000)]).toEqual([
+      ADMISSION_MS,
+      ADMISSION_MS - 3_000,
+      0,
+    ]);
+  });
+
+  it("goes on with a change that does not open when its Undo fails", () => {
+    const stuck = record("checking", { seq: 1, carry, undo: { ...way, bookmark: "b-undo" }, tries: 3 });
+    const undo = (state: GoBackState) => record(state, { kind: "undo", stuck, tries: 5 });
+    for (const failed of [
+      after(undo("closing"), null, NOW),
+      after(undo("closing"), REPLIES["problem"]!, NOW),
+      after(undo("restoring"), REPLIES["problem"]!, NOW),
+    ]) {
+      expect(failed.state).toBe("reopening");
+      for (const reply of ["reopened", "problem"])
+        expect(after(failed, REPLIES[reply]!, NOW)).toEqual({
+          ...stuck,
+          seq: 2,
+          tries: 0,
+          problem: "The Undo did not work. kitshn tries again to open the data of that time.",
+        });
+      // The Undo happened after all: from here on it stands for itself.
+      expect(after(failed, REPLIES["restored"]!, NOW)).toMatchObject({
+        kind: "undo",
+        state: "checking",
+        stuck: null,
+      });
+    }
   });
 
   it("offers nothing to undo after an Undo", () => {
@@ -129,6 +167,7 @@ describe("a change that starts during a wait", () => {
   /** The rows of `plugin_kv`, which is all that the class reads and writes. */
   function kernel(send: (step: GoBackStep) => GoBackReply, wake = async () => {}) {
     vi.useFakeTimers({ now: NOW });
+    SiteGoBacks.admissionMs = 0;
     const rows = new Map<string, ArrayBuffer>();
     const sql = {
       exec(query: string, _kind: string, key: string, blob: ArrayBuffer) {
@@ -145,6 +184,7 @@ describe("a change that starts during a wait", () => {
       transaction: (body) => body(),
       now: () => Date.now(),
       site: () => ({ shapes: {}, indexes: [], crons: [] }),
+      ended: () => {},
       changed: (_, next) => void changed.push(`${next.state} ${lastChange(next, NOW, String)!.problem}`),
       wake,
       send: async (_, step) => send(step),
@@ -160,7 +200,7 @@ describe("a change that starts during a wait", () => {
       case "restore":
         return { step: "restored" };
       case "settle":
-        return { step: "settled", waiting: 0, shapeProblem: null };
+        return { step: "settled", left: 0, shapeProblem: null };
       case "files":
         return { step: "files", missing: { names: [], count: 0 } };
       case "reopen":

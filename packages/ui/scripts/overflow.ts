@@ -107,11 +107,11 @@ async function goBack(page: Page, stop: "choose" | "closed" | "open" | "undo" | 
   await time.getByRole("button", { name: "Go back to…" }).click();
   if (stop === "choose") return;
   await page.getByRole("button", { name: "Go back with passkey" }).click();
-  await time.getByText("Closed for a moment").waitFor();
+  await time.getByText("Closed for now").waitFor();
   if (stop === "closed") return;
-  await time.getByRole("list", { name: "Waiting work" }).waitFor();
+  await time.getByText("Went back", { exact: true }).waitFor();
   await time.evaluate((region) => region.scrollIntoView({ block: "start" }));
-  // The demo makes a new request meanwhile, and its toast would cover the list.
+  // The demo makes a new request meanwhile, and its toast would cover the text.
   const dismiss = page.locator(".toast").getByRole("button", { name: "Dismiss" });
   if (await dismiss.isVisible()) await dismiss.click();
   if (stop === "open") return;

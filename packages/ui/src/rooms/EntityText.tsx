@@ -12,6 +12,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { createContext, use, type ReactNode } from "react";
+import { CHANGE_WORDS } from "@kitshn/core/history";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
@@ -368,11 +369,13 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       if (parts.length === 2) return [`Configured ${op.split(".")[0]} on `, cardPart(parts[1]!)];
       break;
     case "site.go_back":
+    case "site.went_back":
       if (parts.length === 3)
-        return ["Took the data back in ", cardPart(parts[1]!), ` to ${fullTime(Date.parse(parts[2]!))}`];
+        return [`${CHANGE_WORDS[op]} in `, cardPart(parts[1]!), ` to ${fullTime(Date.parse(parts[2]!))}`];
       break;
     case "site.undo_go_back":
-      if (parts.length === 3) return ["Undid going back in ", cardPart(parts[1]!)];
+    case "site.undid_go_back":
+      if (parts.length >= 2) return [`${CHANGE_WORDS[op]} in `, cardPart(parts[1]!)];
       break;
     case "site.go_back_failed":
       if (parts.length === 2) return ["Could not change the time of ", cardPart(parts[1]!)];

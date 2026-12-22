@@ -82,7 +82,6 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
       "site.sql",
       "site.go_back",
       "site.undo_go_back",
-      "site.waiting_decide",
     ],
     externalSync: true,
   }),

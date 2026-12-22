@@ -4,17 +4,27 @@
 //
 //   closing ── restoring ── checking ── open ── (Undo: closing … undone)
 //      └─────────┴── reopening ── failed (the data did not change)
+//
+// An app opens only with data that went through its own `checking`. So an Undo that starts while the data does not open
+// and then fails goes back to `checking` of the change that it wanted to undo.
 import type { CardId, MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { CHANGES_TIME, type SiteLastChange, type TimeChange } from "../plugins/site-time.ts";
-import type { ClosePlan, Fate, GoBackReply, GoBackStep, MissingFiles } from "../site/go-back.ts";
+import type { Carry, GoBackReply, GoBackStep, MissingFiles } from "../site/go-back.ts";
 
 const KIND = "site-go-back";
 /** Cloudflare keeps the history of a database this long. */
 export const HISTORY_MS = 30 * 24 * 60 * 60 * 1000;
 /** A step that did not answer by then runs again. The longest one waits 12 seconds for calls that are out. */
 const STEP_MS = 40_000;
+/** A longer wait leaves the next step to the alarm. */
+const LONG_WAIT_MS = 10_000;
+/**
+ * The Worker acts on an answer of the kernel for 5 seconds (`HOST_TTL_MS` in worker.ts), and its call can take a moment
+ * to arrive. The restore waits for the last one, because the app itself cannot tell that its restored data is old.
+ */
+export const ADMISSION_MS = 8_000;
 const RETRY_MS = [1_000, 2_000, 5_000, 15_000, 60_000];
 /** Nothing changed yet, so the app opens again instead of waiting for longer. */
 const CLOSE_TRIES = 5;
@@ -41,8 +51,6 @@ interface WayBack {
   /** When the app closed: the data of that moment comes back. */
   readonly at: number;
   readonly until: number;
-  /** The time that the app went back to. Calls made after it exist only in the data that Undo brings back. */
-  readonly to: number;
 }
 
 export interface GoBackRecord {
@@ -61,19 +69,24 @@ export interface GoBackRecord {
   readonly endedAt: number | null;
   /** Where the data comes from: known at the start only for an Undo. */
   readonly target: string | null;
-  readonly floor: number;
-  readonly fates: Readonly<Record<string, Fate>>;
-  readonly unsentAfter: number | null;
+  /** What the settle step needs to know of the data before. */
+  readonly carry: Carry | null;
   readonly undo: WayBack | null;
   /** The way back of the change before. It counts again when this one fails. */
   readonly before: WayBack | null;
+  /** The change whose data does not open and that this Undo replaces. It goes on when the Undo fails. */
+  readonly stuck: GoBackRecord | null;
   readonly tries: number;
   readonly retryAt: number | null;
   readonly problem: string | null;
   readonly shapeProblem: string | null;
+  /** The hook calls that waited in the data before and left with it. */
+  readonly left: number;
   /** null: not looked yet, or the look failed. */
   readonly missing: MissingFiles | null;
 }
+
+const UNDO_FAILED = "The Undo did not work. kitshn tries again to open the data of that time.";
 
 /** The app is closed: its data answers nobody, and none of its calls go out. */
 const CLOSED: ReadonlySet<GoBackState> = new Set(["closing", "restoring", "checking", "reopening"]);
@@ -97,6 +110,8 @@ export interface GoBackDeps {
   send(cardId: CardId, step: GoBackStep): Promise<GoBackReply>;
   /** The settings of the app now, or null when it is not an app on place-edge any more. */
   site(cardId: CardId): SiteNow | null;
+  /** The app is open again. Runs in the transaction that writes the record, so History has the result exactly once. */
+  ended(cardId: CardId, record: GoBackRecord): void;
   /** Something that people see changed: the state, a problem, or the files that are gone. */
   changed(cardId: CardId, record: GoBackRecord): void;
   /** Plans the alarm for `retryAt`. */
@@ -114,16 +129,16 @@ const timeout = <T>(work: Promise<T>, ms: number): Promise<T> => {
 };
 
 /** The app stays closed for longer than a moment, and nobody knows yet why. */
-const stuck = (record: GoBackRecord) =>
+const isStuck = (record: GoBackRecord) =>
   record.state !== "closing" && CLOSED.has(record.state) && record.tries >= STUCK_TRIES;
 /** The reason why the app reopens is for later, when it is open. Until then this counts. */
-const problemOf = (record: GoBackRecord) => (stuck(record) ? "The app does not open yet." : record.problem);
+const problemOf = (record: GoBackRecord) => (isStuck(record) ? "The app does not open yet." : record.problem);
 
 /** The point that Undo returns to now, or null. */
 export function wayBack(record: GoBackRecord | null, now: number): WayBack | null {
   if (record === null) return null;
   const way =
-    record.state === "open" || (record.state === "checking" && stuck(record))
+    record.state === "open" || (record.state === "checking" && isStuck(record))
       ? record.undo
       : record.state === "failed"
         ? record.before
@@ -150,11 +165,14 @@ export function lastChange(
     undo: way && { at: way.at, until: way.until },
     problem: problemOf(record),
     shapeProblem: record.shapeProblem,
+    left: record.left,
     missing: record.missing,
   };
 }
 
 export class SiteGoBacks {
+  /** Tests that are about other steps shorten it. */
+  static admissionMs = ADMISSION_MS;
   readonly #deps: GoBackDeps;
   /** The apps with an unfinished change, read once per life of the object, so the hot paths cost no row. */
   #busy: Map<string, GoBackRecord> | null = null;
@@ -195,7 +213,7 @@ export class SiteGoBacks {
   /**
    * The app is closed for a change of the time. Memory only. A call that goes out by itself names the last `change` that
    * its data went through. Right after a restore that is an earlier one, and such a call stays closed also when this
-   * question arrives after the app opened: the call stands in the list for a person.
+   * question arrives after the app opened: the settle step decided about it meanwhile.
    */
   closed(cardId: string, change?: number): boolean {
     const record = this.#unfinished().get(cardId);
@@ -254,15 +272,15 @@ export class SiteGoBacks {
       startedAt: now,
       endedAt: null,
       target: "undo" in change ? way!.bookmark : null,
-      floor: 0,
-      fates: {},
-      unsentAfter: "undo" in change ? way!.to : null,
+      carry: null,
       undo: null,
       before: way,
+      stuck: last !== null && CLOSED.has(last.state) ? last : null,
       tries: 0,
       retryAt: now,
       problem: null,
       shapeProblem: null,
+      left: 0,
       missing: null,
     };
     const done = this.#deps.transaction(() => {
@@ -294,7 +312,7 @@ export class SiteGoBacks {
         const record = this.#unfinished().get(cardId);
         if (record === undefined || record.retryAt === null) return;
         const wait = record.retryAt - this.#deps.now();
-        if (wait > 5_000) {
+        if (wait > LONG_WAIT_MS) {
           await this.#deps.wake(record.retryAt);
           if (this.#unfinished().get(cardId) === record) return;
         } else if (wait > 0) {
@@ -332,8 +350,12 @@ export class SiteGoBacks {
         console.warn(`v3 site ${cardId}: no answer while ${record.state}`, String(error));
     }
     if (this.#unfinished().get(cardId) !== sent) return;
-    const next = after(sent, reply, now());
-    this.#write(cardId, next);
+    const next = after(sent, reply, now(), SiteGoBacks.admissionMs);
+    this.#deps.transaction(() => {
+      store.putPluginKv(this.#deps.sql, KIND, cardId, encode(next));
+      if (CLOSED.has(record.state) && !CLOSED.has(next.state)) this.#deps.ended(cardId, next);
+    });
+    this.#remember(cardId, next);
     if (
       next.state !== record.state ||
       next.missing !== record.missing ||
@@ -359,13 +381,12 @@ function stepOf(cardId: CardId, record: GoBackRecord, site: SiteNow): GoBackStep
         step: "settle",
         seq,
         siteId: cardId,
-        floor: record.floor,
-        fates: record.fates,
-        unsentAfter: record.unsentAfter,
+        carry: record.carry!,
+        undo: record.undo!.bookmark,
         ...site,
       };
     case "reopening":
-      return { step: "reopen", seq, armed: record.undo !== null };
+      return { step: "reopen", seq, armed: record.undo !== null, settled: record.stuck === null };
     case "open":
     case "undone":
     case "failed":
@@ -374,7 +395,12 @@ function stepOf(cardId: CardId, record: GoBackRecord, site: SiteNow): GoBackStep
 }
 
 /** The next record after one step. `reply` null: no answer came, so nobody knows whether the step happened. */
-export function after(record: GoBackRecord, reply: GoBackReply | null, now: number): GoBackRecord {
+export function after(
+  record: GoBackRecord,
+  reply: GoBackReply | null,
+  now: number,
+  admissionMs = ADMISSION_MS,
+): GoBackRecord {
   const move = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackRecord => ({
     ...record,
     state,
@@ -388,12 +414,24 @@ export function after(record: GoBackRecord, reply: GoBackReply | null, now: numb
   };
   switch (record.state) {
     case "closing":
-      if (reply?.step === "closed") return move("restoring", closedWith(record, reply.plan, now));
-      if (reply?.step === "problem") return ended(record, "failed", now, { problem: reply.problem });
+      if (reply?.step === "closed") {
+        const { undo, target, carry } = reply.plan;
+        return move("restoring", {
+          target,
+          carry,
+          // Counted from the start, because the point of the bookmark is never earlier than that.
+          undo: { bookmark: undo, at: now, until: record.startedAt + HISTORY_MS },
+          retryAt: Math.max(now, record.startedAt + admissionMs),
+        });
+      }
+      if (reply?.step === "problem" && record.stuck === null)
+        return ended(record, "failed", now, { problem: reply.problem });
       // Nothing can have changed yet: give the app back instead of keeping it closed.
-      return record.tries >= CLOSE_TRIES ? move("reopening", { problem: "The app did not answer." }) : again;
+      return reply?.step === "problem" || record.tries >= CLOSE_TRIES
+        ? move("reopening", { problem: "The app did not answer." })
+        : again;
     case "restoring":
-      if (reply?.step === "restored") return move("checking");
+      if (reply?.step === "restored") return move("checking", { stuck: null });
       if (reply?.step === "problem") return move("reopening", { problem: reply.problem });
       // The restore can be under way, so the app stays closed until it says which data it holds.
       return again;
@@ -401,6 +439,7 @@ export function after(record: GoBackRecord, reply: GoBackReply | null, now: numb
       if (reply?.step === "settled")
         return ended(record, record.kind === "undo" ? "undone" : "open", now, {
           shapeProblem: reply.shapeProblem,
+          left: reply.left,
           problem: null,
           // One more step looks for files that are gone. The app is open already.
           tries: 0,
@@ -408,8 +447,12 @@ export function after(record: GoBackRecord, reply: GoBackReply | null, now: numb
         });
       return again;
     case "reopening":
-      if (reply?.step === "reopened" || reply?.step === "problem") return ended(record, "failed", now, {});
-      if (reply?.step === "restored") return move("checking", { problem: null });
+      if (reply?.step === "restored") return move("checking", { problem: null, stuck: null });
+      if (reply?.step === "reopened" || reply?.step === "problem")
+        return record.stuck === null
+          ? ended(record, "failed", now, {})
+          : // The app knows the number of the Undo by now, so the change before goes on under that one.
+            { ...record.stuck, seq: record.seq, tries: 0, retryAt: now, problem: UNDO_FAILED };
       return again;
     case "open":
     case "undone":
@@ -418,13 +461,6 @@ export function after(record: GoBackRecord, reply: GoBackReply | null, now: numb
       return record.tries >= FILE_TRIES ? { ...record, retryAt: null } : again;
   }
 }
-
-const closedWith = (record: GoBackRecord, plan: ClosePlan, now: number): Partial<GoBackRecord> => ({
-  target: plan.target,
-  floor: plan.floor,
-  fates: plan.fates,
-  undo: { bookmark: plan.undo, at: now, until: now + HISTORY_MS, to: record.to },
-});
 
 /** The app is open. What only the steps needed goes. */
 const ended = (
@@ -437,7 +473,7 @@ const ended = (
   state,
   endedAt: now,
   target: null,
-  fates: {},
+  carry: null,
   retryAt: null,
   ...(state === "failed" ? { undo: null } : { before: null }),
   ...change,

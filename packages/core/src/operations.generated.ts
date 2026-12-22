@@ -2183,6 +2183,7 @@ export type AdapterOperations = {
         readonly undo: { readonly at: number; readonly until: number } | null;
         readonly problem: string | null;
         readonly shapeProblem: string | null;
+        readonly left: number;
         readonly missing: { readonly names: globalThis.ReadonlyArray<string>; readonly count: number } | null;
       } | null;
     };
@@ -2194,23 +2195,6 @@ export type AdapterOperations = {
   readonly "site.uploads_stats": {
     readonly input: { readonly cardId: string };
     readonly output: { readonly count: number; readonly totalBytes: number };
-  };
-  readonly "site.waiting": {
-    readonly input: { readonly cardId: string };
-    readonly output: {
-      readonly waiting: globalThis.ReadonlyArray<{
-        readonly id: string;
-        readonly kind: "call" | "schedule" | "event";
-        readonly name: string;
-        readonly since: number;
-        readonly targetCard: string | null;
-        readonly fate: number | "unsent" | "unsure";
-      }>;
-    };
-  };
-  readonly "site.waiting_decide": {
-    readonly input: { readonly cardId: string; readonly id: string; readonly action: "run" | "drop" };
-    readonly output: {};
   };
   readonly "ssh-agent.identities": {
     readonly input: { readonly cardId: string };

@@ -35,7 +35,7 @@ import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
-import { hostObjects, siteLevel, type ContentAnswer } from "./kernel/content.ts";
+import { hostObjects, siteLevel, type ActiveSiteAnswer, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
 import {
   createV3Verifier,
@@ -71,6 +71,7 @@ import {
   LOGIN_PASSKEY_PATH,
   LOGOUT_PATH,
   uploadsPrefix,
+  type ActiveSiteBackend,
   type CronSchedule,
   type ShapeChange,
   type SiteIndex,
@@ -799,7 +800,7 @@ const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 /** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
 const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
-const HOST_TTL_MS = 5_000;
+export const HOST_TTL_MS = 5_000;
 const HOST_LIMIT = 256;
 
 type SiteContext = Pick<ExecutionContext, "waitUntil">;
@@ -853,9 +854,10 @@ export function createSiteCache(now = Date.now, openAssets = () => caches.open("
   return {
     openAssets,
     host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(now, (host) => host.kind !== "broken"),
-    active: hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
+    now,
+    active: hostLookup<{ readonly at: number; readonly site: ActiveSiteAnswer }>(
       now,
-      (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+      ({ site }) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
     ),
     // Only static reads can recheck both the selected app and the sign-out cutoff in content().
     auth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(
@@ -1064,6 +1066,18 @@ const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
   delete: (key) => bucket.delete(key),
 });
 
+/** Every call to the app waits for the check, and opens the app anew: a restart breaks what was opened before it. */
+const checkedFirst = (open: () => ActiveSiteBackend, check: () => Promise<void>): ActiveSiteBackend =>
+  new Proxy({} as ActiveSiteBackend, {
+    get:
+      (_, name) =>
+      async (...args: unknown[]) => {
+        await check();
+        const backend = open();
+        return Reflect.apply(Reflect.get(backend, name) as () => unknown, backend, args);
+      },
+  });
+
 /** Pages try again after a 503, and so does whoever sends a webhook. */
 const siteClosed = () =>
   Response.json(
@@ -1122,9 +1136,12 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
-    const site = anonymousRead
-      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
-      : await stub.activeSite(url.hostname, viewer, service);
+    const ask = async () => ({
+      at: cache.now(),
+      site: (await stub.activeSite(url.hostname, viewer, service)) as ActiveSiteAnswer,
+    });
+    const admission = anonymousRead ? await cache.active(url.hostname, ask, ctx) : await ask();
+    const { site } = admission;
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
@@ -1132,10 +1149,22 @@ export async function serveHost(
     if (site.kind === "closed") return siteClosed();
     if (site.kind === "site") {
       const sites = env.SITE_DO;
+      let { at } = admission;
+      // A slow upload or a kept answer can outlast the moment that it was true. The app cannot tell by itself that its
+      // data was just restored, so the kernel counts on it that no older answer lets a call in (`ADMISSION_MS`).
+      const stillOpen = async () => {
+        if (cache.now() - at <= HOST_TTL_MS) return;
+        const again = await ask();
+        if (again.site.kind === "closed") throw new Error(SITE_CLOSED);
+        at = again.at;
+      };
       const answered = routeActiveSite(request, site, {
         login: viewer,
         ...(ctx ? { waitUntil: (work: Promise<unknown>) => ctx.waitUntil(work) } : {}),
-        backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
+        backend: () =>
+          sites === undefined
+            ? null
+            : checkedFirst(() => cloudflareSiteBackend(sites, site.cardId), stillOpen),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
         bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),

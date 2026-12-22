@@ -157,8 +157,6 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "site.time",
   "site.undo_go_back",
   "site.uploads_stats",
-  "site.waiting",
-  "site.waiting_decide",
   "ssh-agent.identities",
   "ssh-agent.sign",
   "state.access",
