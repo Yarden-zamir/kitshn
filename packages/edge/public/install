@@ -76,6 +76,14 @@ fetch_jq() {
   PATH=$WORK:$PATH
 }
 
+# The tools of Git Bash break this script. The PowerShell entry (install.ps1) brings its own, without uname.
+case "$(uname -s 2>/dev/null)" in
+MINGW* | MSYS* | CYGWIN*)
+  die "setup does not run in Git Bash. Open PowerShell and run this:
+  & ([scriptblock]::Create(([Net.WebClient]::new().DownloadString('https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.ps1'))))
+For setup without questions, run this script in WSL." ;;
+esac
+
 missing=""
 packages=""
 for tool in curl jq tar base64; do

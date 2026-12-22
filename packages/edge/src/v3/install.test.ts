@@ -1157,9 +1157,14 @@ describe("the install and join scripts", () => {
   });
 });
 
+const FAKE_BODIES: Record<string, string> = {
+  curl: 'echo corrupt > "$4"',
+  uname: "echo MINGW64_NT-10.0-26100",
+};
+
 /**
- * Runs a script with a PATH of one folder: links to the real `tools`, empty programs named `fakes` (package managers),
- * and an `id` that answers `uid`.
+ * Runs a script with a PATH of one folder: links to the real `tools`, programs named `fakes` (package managers do
+ * nothing), and an `id` that answers `uid`.
  */
 function runWithTools(script: string, args: string[], tools: string[], fakes: string[], uid = 1000) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-tools-"));
@@ -1169,8 +1174,7 @@ function runWithTools(script: string, args: string[], tools: string[], fakes: st
       symlinkSync(real, join(dir, tool));
     }
     for (const fake of fakes) {
-      const body = fake === "curl" ? 'echo corrupt > "$4"' : "";
-      writeFileSync(join(dir, fake), "#!/bin/sh\n" + body, { mode: 0o755 });
+      writeFileSync(join(dir, fake), "#!/bin/sh\n" + (FAKE_BODIES[fake] ?? ""), { mode: 0o755 });
     }
     writeFileSync(join(dir, "id"), `#!/bin/sh\necho ${uid}\n`, { mode: 0o755 });
     return spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env: { PATH: dir, HOME: dir } });
@@ -1178,6 +1182,15 @@ function runWithTools(script: string, args: string[], tools: string[], fakes: st
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+it.each([[["--interactive"]], [[]]])("sends Git Bash to the PowerShell command of the site (%j)", (args) => {
+  const site = readFileSync(join(import.meta.dirname, "../../../../site/install/index.html"), "utf8");
+  const command = /<code>&amp; (.*)<\/code>/.exec(site)![1]!;
+  const run = runWithTools(installPath, args, [], ["uname"]);
+  expect(run.status).toBe(1);
+  expect(run.stdout).toBe("");
+  expect(run.stderr).toContain(`Open PowerShell and run this:\n  & ${command}\n`);
+});
 
 describe("a missing tool of the install script", () => {
   it("rejects a corrupt temporary jq before asking for account details", () => {
