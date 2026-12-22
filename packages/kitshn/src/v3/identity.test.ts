@@ -116,6 +116,20 @@ it("names the same server on expiry without replaying the operation", async () =
   expect(f.calls).toEqual([]);
 });
 
+it("reads an Ask with the login that the same person renewed, and never with that of another", async () => {
+  const asked = (state: string) => () => Response.json({ ok: true, data: { askId: "a1", state, next: "" } });
+  for (const other of [false, true]) {
+    const f = fixture(asked("pending"), asked("approved"));
+    const handle = "b".repeat(43);
+    const renewed = { ...identity, handle, person: other ? { ...person, member: "other" } : person };
+    const io = { ...f.io, sleep: async () => f.save({ ...tokens, identity: renewed }) };
+    expect(await runCli(["asks", "wait", "a1"], io)).toBe(other ? 3 : 0);
+    expect(f.calls.map((call) => call.headers.get("kitshn-login"))).toEqual(
+      other ? [identity.handle] : [identity.handle, handle],
+    );
+  }
+});
+
 it("negotiates HTTPS login without transferring a passkey and pins the verified Member", async () => {
   const f = fixture(
     () => Response.json(identity),

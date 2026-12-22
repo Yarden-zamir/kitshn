@@ -419,7 +419,10 @@ export async function cacheIdentity(
 ): Promise<string | null> {
   if (io.credentials !== undefined) return null;
   const token = serviceToken(io.env);
-  if (token !== null) return io.env["KITSHN_ATTEST"] ? null : `token:${token["cf-access-client-id"]}`;
+  if (token !== null)
+    return io.env["KITSHN_ATTEST"] || io.env["KITSHN_ATTEST_FILE"]
+      ? null
+      : `token:${token["cf-access-client-id"]}`;
   if (hasOidc(io.env)) return null;
   const tokens = await login.read(origin);
   if (tokens?.identity) {

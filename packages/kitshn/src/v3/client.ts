@@ -13,6 +13,7 @@ import {
   type OpOutput,
 } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
+import { attestOf } from "../attest-source.ts";
 import { CliError, fail } from "../cli-error.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore, type LoginTokens } from "./login.ts";
 
@@ -51,7 +52,13 @@ export interface CallOptions {
 export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 
 /** kitshn, or something in front of it such as Access, answered HTTP with no op result. */
-export class HttpAnswerError extends CliError {}
+export class HttpAnswerError extends CliError {
+  readonly status: number | undefined;
+  constructor(message: string, options?: ErrorOptions & { readonly status?: number }) {
+    super(message, options);
+    this.status = options?.status;
+  }
+}
 export class TransientHttpError extends HttpAnswerError {}
 
 export class DailyLimitError extends HttpAnswerError {}
@@ -65,9 +72,13 @@ export function checkPlan(response: Response, body?: unknown) {
 /** A write reached the transport and receipt recovery could not confirm its outcome. */
 export class UnconfirmedCommandError extends HttpAnswerError {}
 
-/** The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token. */
+/**
+ * The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token.
+ * `askRead`: the call only reads an Ask, so it may go with a login that the same person renewed meanwhile.
+ */
 export type Credentials = (call?: {
   readonly passkey?: boolean;
+  readonly askRead?: boolean;
 }) => Promise<Readonly<Record<string, string>>>;
 
 export interface OpClient {
@@ -120,14 +131,18 @@ function toAnswer(value: unknown): OpAnswer | null {
 }
 
 // A login store can be waiting on the system keychain when an approval wait ends.
-async function callHeaders(headers: Credentials, passkey: boolean, signal?: AbortSignal) {
-  if (!signal) return headers({ passkey });
+async function callHeaders(
+  headers: Credentials,
+  call: NonNullable<Parameters<Credentials>[0]>,
+  signal?: AbortSignal,
+) {
+  if (!signal) return headers(call);
   signal.throwIfAborted();
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
   try {
-    return await Promise.race([headers({ passkey }), aborted.promise]);
+    return await Promise.race([headers(call), aborted.promise]);
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
@@ -146,7 +161,11 @@ export function opClient(
 ): OpClient {
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
-    const authHeaders = await callHeaders(headers, options.passkey ?? false, options.signal);
+    const authHeaders = await callHeaders(
+      headers,
+      { passkey: options.passkey ?? false, askRead: name === "ask.read" },
+      options.signal,
+    );
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
     const auth = new Headers(authHeaders);
@@ -178,8 +197,6 @@ export function opClient(
       options.signal?.throwIfAborted();
       try {
         const transportFailure = (error: unknown): never => {
-          if (name === "ask.read" && options.signal && !options.signal.aborted)
-            throw new TransientHttpError("Could not read the Ask.", { cause: error });
           if (parent && !hasCommandReceipt(name))
             return fail("Lost request reply. Verify the target before acting again.");
           if (name === "release.upload" && !options.signal?.aborted && error instanceof TypeError)
@@ -197,6 +214,7 @@ export function opClient(
           const text = personal ? "" : await response.text().catch(() => "");
           throw new AnswerError(
             `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
+            { status: response.status },
           );
         }
         const raw: unknown = await response.json().catch((error: unknown) => {
@@ -242,7 +260,9 @@ export function opClient(
         if (parent && answer && !answer.ok && "askId" in answer)
           return fail("Request still pending after exact retry.");
         if (answer === null)
-          throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+          throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`, {
+            status: response.status,
+          });
         return answer;
       } catch (error) {
         if (
@@ -303,22 +323,19 @@ export const hasOidc = (env: Readonly<Record<string, string | undefined>>) =>
 /**
  * The credentials of the CLI: a service token, else the GitHub Actions OIDC token of the repo (the `github` verifier),
  * else the `kitshn login` of a person in `login`. The OIDC token lasts about 5 minutes, so a long deploy asks for a
- * new one every 4. `KITSHN_ATTEST` goes with the service token of its machine: Access lets the machine in, and kitshn
- * acts as the attested subject alone.
+ * new one every 4. An attestation (`attest`, read again for each call) goes with the service token of its machine: Access
+ * lets the machine in, and kitshn acts as the attested subject alone.
  */
 export function credentials(
   server: string,
   env: Readonly<Record<string, string | undefined>>,
   fetcher: Fetch = fetch,
   login: LoginStore | null = null,
+  attest = attestOf(env),
 ): Credentials {
   const token = serviceToken(env);
-  const attest = env["KITSHN_ATTEST"] ?? "";
-  if (token !== null) {
-    const headers = attest === "" ? token : { ...token, [ATTEST_HEADER]: attest };
-    return async () => headers;
-  }
-  if (attest !== "") return fail("KITSHN_ATTEST needs the service token of its machine in KITSHN_TOKEN.");
+  if (token !== null) return async () => (attest === null ? token : { ...token, [ATTEST_HEADER]: attest() });
+  if (attest !== null) return fail("KITSHN_ATTEST needs the service token of its machine in KITSHN_TOKEN.");
   const url = env["ACTIONS_ID_TOKEN_REQUEST_URL"];
   const requestToken = env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
   if (!url || !requestToken) {

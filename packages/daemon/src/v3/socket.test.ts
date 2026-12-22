@@ -1254,7 +1254,11 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     const s = await setup(null);
     const { token } = await signAttestation(s.key!, claim, NOW);
     const server = "https://kit.example";
-    const client = opClient(server, async () => ({}), daemonFetch(s.path, server, token));
+    const client = opClient(
+      server,
+      async () => ({}),
+      daemonFetch(s.path, server, () => token),
+    );
     expect(await client.call("room.create", {}, { requestId: "create-room" })).toEqual({
       ok: true,
       data: { cardId: "new" },

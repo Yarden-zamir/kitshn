@@ -3,6 +3,9 @@
 /** A step that cannot go on. The deploy of one app ends with it; the apps that do not need it go on (K-820). */
 export class CliError extends Error {}
 
+/** A refusal: the same call again gets the same answer. */
+export class RefusedError extends CliError {}
+
 export const fail = (text: string): never => {
   throw new CliError(text);
 };
