@@ -61,14 +61,6 @@ export type EdgePluginInfo = PluginsList["edgePlugins"][number];
 export type MachinePluginsInfo = PluginsList["machines"][number];
 export type RuntimeInfo = PluginsList["runtime"];
 
-/** The answer of `POST /api/machines/<placeId>/reset-key` (K-1706). Shown once: the Worker keeps only its hash. */
-export interface RekeyCode {
-  readonly code: string;
-  readonly expiresAt: number;
-  /** `kitshn rekey <code>`, to run on the machine. */
-  readonly command: string;
-}
-
 export interface LibraryItem {
   readonly id: CardId;
   readonly kind: string;
@@ -177,8 +169,6 @@ export interface PanelsSource {
   readonly changeDetail: (changeId: string) => Promise<ChangeDetail>;
   readonly jobs: () => Promise<readonly Job[]>;
   readonly machines: () => Promise<readonly Machine[]>;
-  /** Forgets the key of a machine and closes its connection; the machine waits for `kitshn rekey <code>`. */
-  readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
   /** Lets kitshn detach the address from this Worker. The next diagnosis says how it went. */
   readonly takeOver: (host: string, worker: string) => Promise<void>;
   /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
@@ -465,7 +455,7 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
 }
 
 /**
- * Sends an owner route that is no op, such as `machines/<placeId>/reset-key` or `sessions/sign-out-all`. When the Wire on the top
+ * Sends an owner route that is no op, such as `sessions/sign-out-all`. When the Wire on the top
  * Room needs a passkey, it sends the same route again through the passkey Access app (K-1723).
  */
 async function ownerAct(route: string, body?: unknown): Promise<unknown> {
@@ -515,18 +505,6 @@ export const httpPanelsSource: PanelsSource = {
     }),
   async takeOver(host, worker) {
     await ownerAct(`addresses/${host}/take-over`, { worker });
-  },
-  async resetKey(placeId) {
-    const route = `machines/${encodeURIComponent(placeId)}/reset-key`;
-    const data = await ownerAct(route);
-    if (
-      !isRecord(data) ||
-      typeof data.code !== "string" ||
-      typeof data.expiresAt !== "number" ||
-      typeof data.command !== "string"
-    )
-      throw new Error(`/api/${route}: no rekey code`);
-    return { code: data.code, expiresAt: data.expiresAt, command: data.command };
   },
   async diagnostics() {
     const body = await getJson("/api/diagnostics");

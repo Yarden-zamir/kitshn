@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import { JoinDialog, type JoinDialogProps } from "./JoinDialog.tsx";
+import { JoinDialog, mayConnectAgain, type JoinDialogProps } from "./JoinDialog.tsx";
 import { JOIN_BAR, joinStatus, progressAt, SLOW_CONNECT_MS } from "./join-progress.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -143,5 +143,106 @@ describe("JoinDialog", () => {
     expect(screen.getByLabelText("SSH install command").textContent).toContain("kitshn.exe");
     expect(screen.getByText(/administrator PowerShell/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+  });
+});
+
+describe("Connect again", () => {
+  const STUDIO = "studio" as CardId;
+  const base = demoGraph(NOW);
+  /** The demo map after `key` came to studio; null: nobody holds the machine. */
+  const withKey = (publicKey: string | null): GraphInput => ({
+    ...base,
+    cards: base.cards.map((card) =>
+      card.id === STUDIO
+        ? capabilityCard({
+            id: STUDIO,
+            roomId: card.roomId,
+            name: "studio",
+            capabilities: {
+              place: {
+                kind: "machine",
+                machine: { key: publicKey === null ? { kind: "waiting" } : { kind: "public", publicKey } },
+              },
+            },
+          })
+        : card,
+    ),
+  });
+
+  function open(viewer = "you", key: string | null = "old") {
+    const run = vi.fn(async () => ({
+      ok: true,
+      data: { token: "kjt_abc", expiresAt: NOW + 3_600_000, roomId: "machines", placeId: STUDIO },
+    }));
+    const element = (input: GraphInput, live: Record<string, PlaceLive>, missing: readonly string[] = []) => {
+      const graph = buildGraph(input);
+      const snapshot: RoomsSnapshot = {
+        graph: input,
+        pauseMode: "off",
+        viewer: viewer as MemberId,
+        admin: viewer === "you",
+        layout: EMPTY_LAYOUT,
+        recipeNeeds: {},
+        cardHealth: {},
+        cardAlerts: {},
+        siteReleases: {},
+        liveMachines: live,
+        placements: Object.fromEntries(
+          missing.map((id) => [id, { lastDeploy: null, deployed: false, busy: false, missing: true }]),
+        ),
+      };
+      return (
+        <JoinDialog
+          again={graph.cards.get(STUDIO)}
+          graph={graph}
+          snapshot={snapshot}
+          now={NOW}
+          run={run as unknown as JoinDialogProps["run"]}
+          origin="https://kit.example.com"
+          onClose={vi.fn()}
+        />
+      );
+    };
+    const view = render(element(withKey(key), key === null ? {} : { studio: LIVE }));
+    return { run, show: (...args: Parameters<typeof element>) => view.rerender(element(...args)) };
+  }
+
+  it("waits for a new key, not for the computer that is still connected, then names the apps to deploy", async () => {
+    const { run, show } = open();
+    await userEvent.click(screen.getByRole("button", { name: "Make join command" }));
+    expect(run).toHaveBeenCalledWith("machine.join", { placeId: STUDIO });
+    expect((await screen.findByLabelText("Join command")).textContent).toContain("kjt_abc");
+    expect(screen.getByText("studio stays connected until you run the command.")).toBeTruthy();
+    expect(value()).toBeLessThanOrEqual(JOIN_BAR.command.cap);
+    // The old computer still reports: nothing joined.
+    show(withKey("old"), { studio: LIVE });
+    expect(screen.queryByText(/kitshn 3\.1\.0/)).toBeNull();
+    show(withKey("new"), {});
+    expect(value()).toBeGreaterThanOrEqual(JOIN_BAR.registered.floor);
+    show(withKey("new"), { studio: LIVE }, ["riffle"]);
+    expect(value()).toBe(100);
+    expect(screen.getByText("Deploy these apps again:")).toBeTruthy();
+    expect(screen.getByText("riffle")).toBeTruthy();
+  });
+
+  it("cuts a lost computer off only when somebody says so, and says what stops", async () => {
+    const { run } = open();
+    await userEvent.click(screen.getByRole("switch", { name: /Lost or stolen/ }));
+    expect(screen.getByText(/stops trusting the old computer at once/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Cut off and make command" }));
+    expect(run).toHaveBeenCalledWith("machine.join", { placeId: STUDIO, cutOff: true });
+  });
+
+  it("offers no cut off when no computer holds the machine", () => {
+    open("you", null);
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("is there for who controls the card only", () => {
+    const graph = buildGraph(base);
+    const snapshot = { viewer: "you", admin: true, pauseMode: "off" } as unknown as RoomsSnapshot;
+    expect(mayConnectAgain(graph, snapshot, STUDIO, NOW)).toBe(true);
+    const sam = { ...snapshot, viewer: "sam" as MemberId };
+    expect(mayConnectAgain(graph, sam, STUDIO, NOW)).toBe(false);
   });
 });

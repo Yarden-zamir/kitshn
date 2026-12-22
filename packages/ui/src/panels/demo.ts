@@ -289,7 +289,6 @@ export function demoPanelsSource({
       title: "PR #88 Fix feed paging",
     },
   ];
-  let rekeys = 0;
   let tookOver = false;
   const cards = () => graph().cards;
 
@@ -455,14 +454,6 @@ export function demoPanelsSource({
     async takeOver() {
       await wait();
       tookOver = true;
-    },
-    async resetKey(placeId) {
-      await wait();
-      if (!cards().some((card) => card.id === placeId && isMachineCard(card)))
-        throw new Error(`No machine ${placeId}.`);
-      rekeys += 1;
-      const code = `kjr_demo${String(rekeys).padStart(4, "0")}`;
-      return { code, expiresAt: Date.now() + HOUR, command: `kitshn rekey ${code}` };
     },
     async plugins() {
       await wait();

@@ -89,6 +89,7 @@ const ASKS = [
   "ask-delete-secret",
   "ask-move-many",
   "ask-go-back",
+  "ask-connect-again",
 ];
 const REQUESTS = ["request-share", "request-verify"];
 
@@ -613,6 +614,22 @@ const CHECKS: readonly Check[] = [
       await join.getByLabel("Join command", { exact: true }).waitFor();
       if (step === "online")
         await join.getByLabel("SSH install command", { exact: true }).waitFor({ timeout: 30_000 });
+    }),
+  ),
+  ...(["form", "lost", "command", "online", "card"] as const).map((step) =>
+    map(`connect-again-${step}`, async (page) => {
+      const panel = await openCard(page, "studio");
+      await panel.getByRole("button", { name: "Connect again…" }).click();
+      const join = page.getByRole("dialog", { name: "Connect studio again" });
+      if (step === "lost") await join.getByRole("switch").check();
+      if (step === "form" || step === "lost") return;
+      await join.getByRole("button", { name: "Make join command" }).click();
+      await join.getByLabel("Join command", { exact: true }).waitFor();
+      if (step === "command") return;
+      await join.getByText("Not on this computer yet").waitFor({ timeout: 30_000 });
+      if (step === "online") return;
+      await join.getByRole("button", { name: "Open machine" }).click();
+      await openCard(page, "riffle");
     }),
   ),
   map("room-matrix", async (page) => {

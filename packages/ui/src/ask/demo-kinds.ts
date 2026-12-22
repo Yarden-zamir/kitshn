@@ -234,6 +234,30 @@ export function demoKindAsks(now: number): AskView[] {
     },
     {
       ...base,
+      id: "ask-connect-again" as AskId,
+      caller: agent,
+      card: { id: "studio" as CardId, name: "studio" },
+      room: { id: "machines" as RoomId, name: "Machines" },
+      op: "machine.join",
+      oneUse: true,
+      review: "demo-connect-again",
+      command: "let another computer take the place of the machine studio",
+      intent: "studio got a new disk. The new system needs the place of the old one.",
+      decision: {
+        headline: null,
+        lines: [
+          line.final("The present computer loses its access as soon as another one uses the code."),
+          line.final("The other computer gets everything that this machine may do."),
+          line.change(
+            "The card keeps its Room, Wires, apps and schedules. The apps themselves are not copied.",
+          ),
+        ],
+        undo: { lost: "Undo does not let the present computer back in. That takes a new code." },
+        access: "forever",
+      },
+    },
+    {
+      ...base,
       id: "ask-go-back" as AskId,
       caller: agent,
       card: { id: "trek-site" as CardId, name: "trek-site" },

@@ -80,6 +80,7 @@ export function decodeState(body: unknown): KernelState {
           !isRecord(value) ||
           (value.lastDeploy !== null && typeof value.lastDeploy !== "string") ||
           (value.tunnelReported !== undefined && typeof value.tunnelReported !== "boolean") ||
+          (value.missing !== undefined && typeof value.missing !== "boolean") ||
           typeof value.busy !== "boolean" ||
           typeof value.deployed !== "boolean",
       ))

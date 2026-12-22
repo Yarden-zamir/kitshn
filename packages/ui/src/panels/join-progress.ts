@@ -1,6 +1,7 @@
 // The live steps of a machine join in the join dialog, from the map's own live state: the place card that the trade of
 // the code writes (`graph.changed`), then the daemon's first status (`place.status`). Nothing here polls.
-import type { CardId, Graph, PlaceLive } from "@kitshn/core/client";
+import type { Card, CardId, Graph, PlaceLive } from "@kitshn/core/client";
+import { isRecord } from "../lib/kernel.ts";
 
 /**
  * `command`: the code exists and waits for the machine. `registered`: the machine traded it, so its place card is on
@@ -25,11 +26,24 @@ export const SLOW_CONNECT_MS = 35_000;
 /** The daemon and tunnel install takes about this long after the trade, before the first connection try. */
 const INSTALL_MS = 12_000;
 
+/** The key of the computer that holds this machine card; null when none does. Each join brings a new key. */
+export function machineKey(card: Card | undefined): string | null {
+  const machine = card?.capabilities.place?.config["machine"];
+  const key = isRecord(machine) && isRecord(machine.key) ? machine.key.publicKey : null;
+  return typeof key === "string" ? key : null;
+}
+
+/** `oldKey`: the key of the computer before, when the machine connects again. */
 export function joinStage(
   graph: Pick<Graph, "cards">,
   liveMachines: Readonly<Record<string, PlaceLive>> | undefined,
   placeId: CardId,
+  oldKey?: string | null,
 ): JoinStage {
+  if (oldKey !== undefined) {
+    const key = machineKey(graph.cards.get(placeId));
+    if (key === null || key === oldKey) return "command";
+  }
   if (liveMachines !== undefined && Object.hasOwn(liveMachines, placeId)) return "online";
   return graph.cards.has(placeId) ? "registered" : "command";
 }

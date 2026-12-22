@@ -1,7 +1,8 @@
 // `+ Add machine` (Machines panel, `+ New` menu, ⌘K): `machine.join` mints a one-time join code for a new machine whose
 // place card lands in the chosen Room, then shows the join command once, for Linux / macOS or for Windows, and follows
-// the join live (join-progress.ts) until the machine is online, with an optional SSH step after.
-import type { CardId, Graph, OpInput, PlaceLive, RoomId } from "@kitshn/core/client";
+// the join live (join-progress.ts) until the machine is online, with an optional SSH step after. "Connect again" on a
+// machine is the same dialog for a card that exists: another computer takes it over.
+import type { Card, CardId, Graph, OpInput, PlaceLive, RoomId } from "@kitshn/core/client";
 import { type ReactNode, useEffect, useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -11,15 +12,25 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { Switch } from "../primitives/Toggle.tsx";
 import { GateTag } from "../rooms/ActionGate.tsx";
+import { CardChip } from "../rooms/EntityText.tsx";
 import { RoomSelect } from "../rooms/RoomDirectory.tsx";
+import { cardFace } from "../rooms/face.ts";
 import { kernelGate } from "../rooms/impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import type { RoomsStore } from "../rooms/store.ts";
 import "./join-dialog.css";
-import { type JoinStage, joinStage, joinStatus, progressAt, sshInstallCommand } from "./join-progress.ts";
+import {
+  type JoinStage,
+  joinStage,
+  joinStatus,
+  machineKey,
+  progressAt,
+  sshInstallCommand,
+} from "./join-progress.ts";
 import { when } from "./load.tsx";
 import { joinCommand, windowsJoinCommand } from "./source.ts";
 
@@ -32,6 +43,8 @@ type Join =
       readonly expiresAt: number;
       readonly roomId: RoomId;
       readonly placeId: CardId;
+      /** The key that the card had before the code (`joinStage`); only when the machine connects again. */
+      readonly oldKey?: string | null;
     };
 
 type JoinOs = "unix" | "windows";
@@ -54,7 +67,16 @@ const joinInput = (name: string, roomId: RoomId): OpInput<"machine.join"> => ({
   ...(roomId === PRIVATE_ROOM_ID ? {} : { roomId }),
 });
 
+/** Whether the viewer may let another computer take over this machine, also behind an approval or a passkey. */
+export const mayConnectAgain = (graph: Graph, snapshot: RoomsSnapshot, placeId: CardId, now: number) =>
+  kernelGate(graph, snapshot.viewer, { op: "machine.join", input: { placeId } }, now, {
+    complete: snapshot.admin,
+    pauseMode: snapshot.pauseMode,
+  }).kind !== "deny";
+
 export interface JoinDialogProps {
+  /** The machine that connects again; without it, a new machine joins. */
+  readonly again?: Card | undefined;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
@@ -68,7 +90,8 @@ export interface JoinDialogProps {
 }
 
 /** Asks for an optional name and a Room, then shows the join command once. Closing drops the code for good. */
-export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, onClose }: JoinDialogProps) {
+export function JoinDialog(props: JoinDialogProps) {
+  const { again, graph, snapshot, now, run, origin, onOpenMachine, onClose } = props;
   const rooms = mapRooms(graph);
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   const gateFor = (roomId: RoomId) =>
@@ -87,14 +110,23 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
   const [join, setJoin] = useState<Join>({ status: "form", error: null });
   // The new machine is often the one that opens this dialog, so its OS is the first guess.
   const [os, setOs] = useState<JoinOs>(() => (navigator.userAgent.includes("Windows") ? "windows" : "unix"));
-  const gate = gateFor(roomId);
+  const [cutOff, setCutOff] = useState(false);
+  const input: OpInput<"machine.join"> =
+    again === undefined
+      ? joinInput(name.trim(), roomId)
+      : { placeId: again.id, ...(cutOff ? { cutOff } : {}) };
+  const gate =
+    again === undefined
+      ? gateFor(roomId)
+      : kernelGate(graph, snapshot.viewer, { op: "machine.join", input }, now, gateOpts);
   const ready = join.status === "form" && gate.kind !== "deny";
 
   const mint = async () => {
     setJoin({ status: "sending" });
+    const more = again === undefined ? {} : { oldKey: machineKey(again) };
     try {
-      const result = await run("machine.join", joinInput(name.trim(), roomId));
-      if (result.ok) setJoin({ status: "shown", ...result.data });
+      const result = await run("machine.join", input);
+      if (result.ok) setJoin({ status: "shown", ...result.data, ...more });
       // The store shows the Ask notice; close so a second click cannot open a duplicate Ask.
       else if ("askId" in result) onClose();
       else setJoin({ status: "form", error: resultNotice(result) });
@@ -105,13 +137,22 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
 
   const command = join.status === "shown" ? JOIN_COMMAND[os](origin, join.token) : null;
   const landed = join.status === "shown" ? graph.rooms.get(join.roomId) : undefined;
-  const stage = join.status === "shown" ? joinStage(graph, snapshot.liveMachines, join.placeId) : null;
+  const stage =
+    join.status === "shown" ? joinStage(graph, snapshot.liveMachines, join.placeId, join.oldKey) : null;
   const live = join.status === "shown" ? snapshot.liveMachines?.[join.placeId] : undefined;
+  const title = again === undefined ? null : cardFace(again).title;
+  const connected = again !== undefined && snapshot.liveMachines?.[again.id] !== undefined;
+  const missing =
+    stage === "online" && again !== undefined
+      ? [...graph.cards.values()].filter(
+          (card) => card.placeId === again.id && snapshot.placements?.[card.id]?.missing,
+        )
+      : [];
   return (
     <Dialog
       open
       onClose={onClose}
-      heading="Add a machine"
+      heading={title === null ? "Add a machine" : `Connect ${title} again`}
       footer={
         join.status === "shown" ? (
           stage === "online" && onOpenMachine !== undefined ? (
@@ -128,8 +169,8 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
         ) : (
           <>
             <Button onClick={onClose}>Cancel</Button>
-            <Button type="submit" form={FORM_ID} variant="primary" disabled={!ready}>
-              Make join command
+            <Button type="submit" form={FORM_ID} variant={cutOff ? "danger" : "primary"} disabled={!ready}>
+              {cutOff ? "Cut off and make command" : "Make join command"}
             </Button>
           </>
         )
@@ -137,14 +178,27 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
     >
       {command !== null && join.status === "shown" && stage !== null ? (
         <div className="ops-panel">
-          <JoinProgress stage={stage} />
+          <JoinProgress
+            stage={stage}
+            waiting={
+              title === null
+                ? undefined
+                : cutOff
+                  ? `The old computer is cut off. ${title} is offline until you run the command.`
+                  : connected
+                    ? `${title} stays connected until you run the command.`
+                    : `${title} is offline until you run the command.`
+            }
+          />
           <JoinCommand
             open={stage === "command"}
             intro={
               <>
                 Remote commands run as the user who runs this installer. Keep the code private. Use it before{" "}
-                {when(join.expiresAt)}. The machine lands in {landed ? roomLabel(graph, landed) : join.roomId}
-                .
+                {when(join.expiresAt)}.{" "}
+                {title === null
+                  ? `The machine lands in ${landed ? roomLabel(graph, landed) : join.roomId}.`
+                  : `The computer that runs it becomes ${title}.`}
               </>
             }
           >
@@ -168,7 +222,18 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
               <CopyButton text={command} label="Copy the join command" />
             </div>
           </JoinCommand>
-          {live !== undefined && <MachineOnline live={live} />}
+          {stage !== "command" && live !== undefined && <MachineOnline live={live} />}
+          {missing.length > 0 && (
+            <div className="join-ssh">
+              <span className="label">Not on this computer yet</span>
+              <p className="ops-meta">Deploy these apps again:</p>
+              <div className="ops-row">
+                {missing.map((card) => (
+                  <CardChip key={card.id} card={card} />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <form
@@ -179,23 +244,29 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
             if (ready) void mint();
           }}
         >
-          <Field
-            label="Name (optional)"
-            value={name}
-            maxLength={80}
-            placeholder="studio"
-            autoFocus
-            onChange={(event) => setName(event.target.value)}
-          />
-          <div className="new-card-section">
-            <span className="label">Room</span>
-            <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} />
-          </div>
-          <p className="matrix-note">
-            {roomId === PRIVATE_ROOM_ID
-              ? "Private inherits the Wires of the top Room, kitshn."
-              : "The machine takes the Wires of its Room."}
-          </p>
+          {again !== undefined ? (
+            <ConnectAgain card={again} connected={connected} cutOff={cutOff} onCutOff={setCutOff} />
+          ) : (
+            <>
+              <Field
+                label="Name (optional)"
+                value={name}
+                maxLength={80}
+                placeholder="studio"
+                autoFocus
+                onChange={(event) => setName(event.target.value)}
+              />
+              <div className="new-card-section">
+                <span className="label">Room</span>
+                <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} />
+              </div>
+              <p className="matrix-note">
+                {roomId === PRIVATE_ROOM_ID
+                  ? "Private inherits the Wires of the top Room, kitshn."
+                  : "The machine takes the Wires of its Room."}
+              </p>
+            </>
+          )}
           {gate.kind !== "allow" && <GateTag gate={gate} />}
           {join.status === "form" && join.error !== null && (
             <p className="matrix-alert" role="alert">
@@ -205,6 +276,44 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
         </form>
       )}
     </Dialog>
+  );
+}
+
+/** What happens to the machine, and the choice for a computer that somebody else may hold. */
+function ConnectAgain(props: {
+  readonly card: Card;
+  readonly connected: boolean;
+  readonly cutOff: boolean;
+  readonly onCutOff: (cutOff: boolean) => void;
+}) {
+  const { card, connected, cutOff, onCutOff } = props;
+  const { title } = cardFace(card);
+  return (
+    <>
+      <p>
+        You get one command. The computer that runs it becomes <strong>{title}</strong>, with the same Room,
+        access, apps and history.
+      </p>
+      <p>
+        {connected && !cutOff && `${title} stays connected until then. `}
+        Apps on the same computer keep running. On another computer, deploy them again.
+      </p>
+      {machineKey(card) !== null && (
+        <>
+          <Switch
+            label="Lost or stolen? Cut the old computer off now"
+            checked={cutOff}
+            onChange={(event) => onCutOff(event.currentTarget.checked)}
+          />
+          {cutOff && (
+            <p className="matrix-alert">
+              kitshn stops trusting the old computer at once. {title} and its apps are offline until another
+              computer joins.
+            </p>
+          )}
+        </>
+      )}
+    </>
   );
 }
 
@@ -230,7 +339,14 @@ function useTick(stop: boolean): number {
  * The live steps and the bar. Within a stage the bar creeps toward its cap (`progressAt`); a real step jumps to the next
  * floor in 350 ms, and online sweeps to 100% in 400 ms, faster at the end (join-dialog.css).
  */
-function JoinProgress({ stage }: { readonly stage: JoinStage }) {
+function JoinProgress({
+  stage,
+  waiting,
+}: {
+  readonly stage: JoinStage;
+  /** The status line while the command waits, in place of the one for a new machine. */
+  readonly waiting?: string | undefined;
+}) {
   // When the dialog first saw this stage; React's "adjust state while rendering" keeps it in step with `stage`.
   // Once online, the bar stays at 100% if the daemon briefly drops while the dialog is still open.
   const [since, setSince] = useState(() => ({
@@ -249,7 +365,9 @@ function JoinProgress({ stage }: { readonly stage: JoinStage }) {
   const status =
     since.wasOnline && stage !== "online"
       ? "The machine went offline; waiting for it to reconnect…"
-      : joinStatus(effectiveStage, elapsed);
+      : effectiveStage === "command" && waiting !== undefined
+        ? waiting
+        : joinStatus(effectiveStage, elapsed);
   const motion = effectiveStage === "online" ? "finish" : since.jumped && elapsed < 1000 ? "jump" : "creep";
   return (
     <div className="join-live">

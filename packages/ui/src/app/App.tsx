@@ -95,7 +95,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, lookName, lookOf } from "../rooms/face.ts";
-import { Placements, placementWarning } from "../rooms/placement.ts";
+import { NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
@@ -132,7 +132,7 @@ import { BackupsPanel } from "../panels/BackupsPanel.tsx";
 import { HistoryPanel, type HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
 import { PlaceDetail } from "../panels/MachineDetail.tsx";
-import { JoinDialog } from "../panels/JoinDialog.tsx";
+import { JoinDialog, mayConnectAgain } from "../panels/JoinDialog.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
 import { PluginsPanel } from "../panels/PluginsPanel.tsx";
 import {
@@ -247,7 +247,7 @@ const PANELS = {
     label: "Machines",
     icon: "machine",
     admin: true,
-    keywords: "join add machine daemon reset key rekey",
+    keywords: "join add machine daemon connect again new computer lost stolen",
   },
   plugins: {
     section: "System",
@@ -401,7 +401,8 @@ export function App({
   /** The open dialog of `+` that makes a card: from a page, from an app, or from a preset. */
   const [starting, setStarting] = useState<Start | "card" | null>(null);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
-  const [joining, setJoining] = useState(false);
+  /** `new`, or the machine that connects again. */
+  const [joining, setJoining] = useState<"new" | CardId | null>(null);
   /** The `+` menu of the topbar: creation and publishing actions. */
   const [createMenu, setCreateMenu] = useState<MenuAnchor | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
@@ -998,7 +999,7 @@ export function App({
       label: "Add a machine",
       icon: "machine",
       keywords: "new machine join server computer",
-      run: () => setJoining(true),
+      run: () => setJoining("new"),
     },
     {
       id: "new-member",
@@ -1160,6 +1161,10 @@ export function App({
     })),
   ];
 
+  const connectAgain = (placeId: CardId) =>
+    ready !== null && snapshot !== null && mayConnectAgain(ready, snapshot, placeId, now)
+      ? () => setJoining(placeId)
+      : undefined;
   const entityNav: EntityNav = {
     onOpenCard(cardId) {
       const target = ready?.cards.get(cardId);
@@ -1426,6 +1431,7 @@ export function App({
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
                 onOpenSettings={() => openPanel("settings")}
                 onResume={() => setPauseOpen(true)}
+                onConnectAgain={connectAgain}
                 onOpenRoom={(roomId) => {
                   toMap();
                   map.current?.focusRoom(roomId);
@@ -1486,7 +1492,8 @@ export function App({
             {panel === "machines" && (
               <MachinesPanel
                 source={source.panels}
-                onAdd={() => setJoining(true)}
+                onAdd={() => setJoining("new")}
+                onConnectAgain={connectAgain}
                 graph={ready}
                 nav={entityNav}
                 onRemove={(cardId) => store.run("card.delete", { cardId })}
@@ -1589,11 +1596,12 @@ export function App({
                 nav={entityNav}
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
+                onConnectAgain={isMachineCard(card) ? connectAgain(card.id) : undefined}
                 onNewMember={newMemberFor}
                 onIntegrate={(target) => {
                   closeCardPanel();
                   if (target === "plugins" || target === "machines") openPanel(target);
-                  else setJoining(true);
+                  else setJoining("new");
                 }}
                 onClose={closeCardPanel}
               />
@@ -1673,18 +1681,19 @@ export function App({
         )}
         {ready && snapshot && joining && (
           <JoinDialog
+            again={joining === "new" ? undefined : ready.cards.get(joining)}
             graph={ready}
             snapshot={snapshot}
             now={now}
             run={store.run}
             origin={window.location.origin}
             onOpenMachine={(placeId) => {
-              setJoining(false);
+              setJoining(null);
               const room = ready.cards.get(placeId)?.roomId;
               if (room !== undefined) map.current?.focusRoom(room);
               openCardPanel(placeId);
             }}
-            onClose={() => setJoining(false)}
+            onClose={() => setJoining(null)}
           />
         )}
         {ready && snapshot && editedMember && (
@@ -2110,6 +2119,7 @@ interface CardPanelProps {
   /** Opens the History on this card. */
   readonly onHistory: () => void;
   readonly onAppRemoved: (cardId: CardId) => void;
+  readonly onConnectAgain: (() => void) | undefined;
   /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
   readonly onNewMember: (target: Target, level: Level) => void;
   readonly onClose: () => void;
@@ -2135,6 +2145,7 @@ function CardPanel({
   nav,
   onHistory,
   onAppRemoved,
+  onConnectAgain,
   onIntegrate,
   onNewMember,
   onClose,
@@ -2302,6 +2313,7 @@ function CardPanel({
             History
           </Button>
         </div>
+        {mismatch === NOT_HERE && <p className="muted">{howToReturn(card)}</p>}
         {empty && (
           <p className="muted">
             {NO_FILE}
@@ -2341,6 +2353,7 @@ function CardPanel({
             nav={nav}
             admin={snapshot.admin}
             statsRead={statsRead(graph, snapshot.viewer, card.id, "place.stats", now)}
+            onConnectAgain={onConnectAgain}
             onRemove={async (cardId) => {
               const result = await store.run("card.delete", { cardId });
               if (result.ok) onClose();

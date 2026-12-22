@@ -694,7 +694,13 @@ export const kernelOps = {
     description:
       "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff ends the access of the present computer at once.",
     ask: { text: "{join}[ named {name}][ to the Room {roomId}]" },
-    after: { undo: "call", access: "forever" },
+    after: ({ placeId }) => ({
+      undo:
+        placeId === undefined
+          ? "call"
+          : { lost: "Undo does not let the present computer back in. That takes a new code." },
+      access: "forever",
+    }),
   }),
   "ask.answer": defineOp({
     input: Schema.Union([

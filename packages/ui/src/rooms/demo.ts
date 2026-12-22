@@ -24,7 +24,9 @@ import {
   type Wire,
   type WireId,
   PLACE_EDGE_ID,
+  isMachineCard,
   resourceLogs,
+  workloadDriver,
   type CardIssue,
   type JsonObject,
   type PlaceLive,
@@ -262,11 +264,20 @@ export function demoGraph(now: number): GraphInput {
             kind: "machine",
             status: "online",
             address: "studio.example.com",
+            machine: { key: { kind: "public", publicKey: "demo-key-studio" } },
           },
           actions: STUDIO_ACTIONS,
         },
       }),
-      card("pi", "machines", { capabilities: { place: { kind: "machine", status: "offline" } } }),
+      card("pi", "machines", {
+        capabilities: {
+          place: {
+            kind: "machine",
+            status: "offline",
+            machine: { key: { kind: "public", publicKey: "demo-key-pi" } },
+          },
+        },
+      }),
       // A machine on a private network: no Cloudflare object, and its cards stay on loopback and the mesh until a
       // Wire of everyone opens their LAN port.
       card("attic", "office", {
@@ -941,11 +952,31 @@ export function demoRoomsSource({
     );
   };
 
+  /** Another computer, or none yet, holds the machine: none of its apps is there. */
+  const withComputer = (placeId: string, key: JsonObject): RoomsSnapshot => {
+    const placements = { ...snapshot.placements };
+    for (const each of snapshot.graph.cards)
+      if (each.placeId === placeId && workloadDriver(each) !== null)
+        placements[each.id] = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    const cards = snapshot.graph.cards.map((each): Card => {
+      const place = each.capabilities.place;
+      if (each.id !== placeId || place === undefined) return each;
+      const config = { ...place.config, machine: { key } };
+      return { ...each, capabilities: { ...each.capabilities, place: { ...place, config } } };
+    });
+    return {
+      ...snapshot,
+      graph: { ...snapshot.graph, cards },
+      ...(key["kind"] === "public" ? { placements } : {}),
+    };
+  };
+
   /**
    * A demo join plays out as a real one, so the join dialog shows each step: the machine trades the code (its place
    * card lands), its daemon connects, and later `kitshn ssh install` makes SSH ready.
    */
   const demoJoin = (placeId: string, roomId: string, name: string) => {
+    const old = snapshot.graph.cards.find((each) => each.id === placeId);
     const status = (sshReady: boolean) =>
       emit({
         type: "place.status",
@@ -953,6 +984,14 @@ export function demoRoomsSource({
         status: { version: "3.0.0-demo", os: "linux x64", plugins: ["compose", "sites"], sshReady },
       });
     setTimeout(() => {
+      if (old !== undefined) {
+        record(
+          withComputer(placeId, { kind: "public", publicKey: `demo-key-${joinCodes}` }),
+          { summary: `machine.connect_again ${name} ${placeId}`, memberName: "you", cards: [placeId] },
+          null,
+        );
+        return emit({ type: "place.status", placeId, status: null });
+      }
       const place = card(placeId, roomId, { name, capabilities: { place: { kind: "machine" } } });
       const next = { ...snapshot, graph: { ...snapshot.graph, cards: [...snapshot.graph.cards, place] } };
       record(next, { summary: `machine.join ${name} ${placeId}`, memberName: "you", cards: [placeId] }, null);
@@ -1334,6 +1373,28 @@ export function demoRoomsSource({
     }
     if (call.name === "machine.join") {
       // As the Worker: a one-time code, and no change until the machine joins.
+      const again = call.input.placeId;
+      const machine = snapshot.graph.cards.find((each) => each.id === again);
+      if (again !== undefined) {
+        if (machine === undefined || !isMachineCard(machine))
+          return refuse("not-found", `No machine ${again}.`);
+        joinCodes += 1;
+        const name = cardFace(machine).title;
+        if (call.input.cutOff) {
+          record(
+            withComputer(again, { kind: "waiting" }),
+            { summary: `machine.cut_off ${name} ${again}`, memberName: "you", cards: [again] },
+            null,
+          );
+          emit({ type: "place.status", placeId: again, status: null });
+        }
+        demoJoin(again, machine.roomId, name);
+        const token = `kjt_demo${String(joinCodes).padStart(4, "0")}`;
+        return {
+          ok: true,
+          data: { token, expiresAt: Date.now() + HOUR, roomId: machine.roomId, placeId: machine.id },
+        };
+      }
       const roomId = call.input.roomId ?? PRIVATE_ROOM_ID;
       if (!snapshot.graph.rooms.some((room) => room.id === roomId))
         return refuse("not-found", `No Room ${roomId}.`);
