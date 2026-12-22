@@ -351,7 +351,9 @@ it("shows what is final or open of an account request, and the sentence of the W
   } as const;
   render(<RequestPrompt request={{ ...request, decision }} onRespond={vi.fn()} onClose={vi.fn()} />);
   expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(decision.headline);
-  expect(screen.getByRole("region", { name: "Cannot be undone" }).textContent).toContain("The old key stops.");
+  expect(screen.getByRole("region", { name: "Cannot be undone" }).textContent).toContain(
+    "The old key stops.",
+  );
   expect(screen.getByRole("region", { name: "Open to the internet" })).toBeTruthy();
   expect(screen.getByText("Access forever")).toBeTruthy();
   expect(screen.queryByText("Can be undone")).toBeNull();

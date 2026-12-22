@@ -41,8 +41,7 @@ export const BY_HISTORY = { undo: "history", access: "none" } as const satisfies
 export const BY_CALL = { undo: "call", access: "none" } as const satisfies Aftermath;
 /** An op of an outside plugin, which no code of kitshn vouches for. */
 export const UNSTATED = { undo: null, access: null } as const satisfies Aftermath;
-export const lost = (what: string) =>
-  ({ undo: { lost: what }, access: "none" }) as const satisfies Aftermath;
+export const lost = (what: string) => ({ undo: { lost: what }, access: "none" }) as const satisfies Aftermath;
 
 /**
  * What one effect line of an Ask tells the approver. `final`: something goes or happens for good. `public`: something
