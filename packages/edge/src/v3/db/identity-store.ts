@@ -202,7 +202,10 @@ export function changeIdentity(
         JSON.stringify(change.trust.providers),
       );
     }
-    dropGuestsWithoutShare(sql);
+    dropGuestsWithoutShare(
+      sql,
+      [...seen].flatMap((id) => current.get(id)?.who ?? []),
+    );
     const after = identitySnapshot(sql);
     if (policy.authorize(before, after) !== true) throw new Error("Identity change refused");
     return after;

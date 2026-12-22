@@ -297,8 +297,9 @@ export class InfrastructureManager {
             syncZoneCards(sql, [name]);
             store.putMeta(sql, ZONES, JSON.stringify([...zones, zone]));
           } else {
+            const holders = store.holdersOfCard(sql, id);
             store.deleteCard(sql, id);
-            store.dropGuestsWithoutShare(sql);
+            store.dropGuestsWithoutShare(sql, holders);
             store.putMeta(sql, ZONES, JSON.stringify(zones.filter((z) => z.name !== name)));
           }
           if (!checkK105(loadGraph(sql), Date.now()).ok) throw new Problem("conflict");

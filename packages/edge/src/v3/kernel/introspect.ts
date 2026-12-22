@@ -330,6 +330,7 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   id: room.id,
   name: room.name,
   parentRoomId: room.parentRoomId,
+  publicView: everyoneViews(effectiveAudience(scope.graph, roomTarget(room.id), scope.now)),
   wires: roomWires(scope, room),
 });
 

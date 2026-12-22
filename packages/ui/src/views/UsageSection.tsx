@@ -30,11 +30,11 @@ function analyticsNote(usage: UsageSummary): string | null {
     case "unconfigured":
       return "Cloudflare analytics are off, so these bars show only what kitshn counts in its own Durable Object, a lower bound. Worker requests, duration and Active Sites need the Cloudflare API token of the Worker.";
     case "pending":
-      return "Waiting for the first Cloudflare analytics poll. kitshn polls at most every 15 minutes.";
+      return "Waiting for the first Cloudflare analytics poll. kitshn polls every 15 minutes during activity and hourly when quiet.";
     case "missing-permission":
       return `${message ?? "The Cloudflare API token cannot read analytics."} Add Account Analytics: Read to it; kitshn tries again in a few hours.${zoneNote}`;
     case "error":
-      return `${message ?? "Cloudflare analytics failed."} kitshn tries again in 15 minutes.`;
+      return `${message ?? "Cloudflare analytics failed."} kitshn tries again at the next poll.`;
   }
 }
 

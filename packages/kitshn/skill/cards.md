@@ -51,6 +51,7 @@ kitshn access grant menu dana@example.com --level view --until friday
 - **Send the invitation yourself.** The answer holds a text for each person, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
 - **`--until` takes** `3d`, `friday`, `"friday 18:00"` or an exact time such as `2099-01-01T12:00Z`. A day means the end of that day on your machine. The answer shows the date, the time and the time zone.
 - **Name several people** in one command to share with all of them. One Undo takes everything back.
+- **Running it twice does no harm.** The same command with the same end changes nothing and prints the invitation again. A guest who comes back later finds what they wrote in an Active Site.
 
 To keep a person after their shares end, an owner makes them a full Member. They then also get everything that **All people** can open. In **Who**, select the guest and choose **Make a full Member**. In a terminal, use the `memberId` from `kitshn ls --kind member dana@example.com`:
 

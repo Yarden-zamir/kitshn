@@ -1,13 +1,20 @@
 // `kitshn access grant <card> <address>...`: shares a card with people in one change (`wire.share`), and creates a guest
 // for each address that nobody has.
-import { endText, type CardId, type MemberId, type OpInput, type OpOutput } from "@kitshn/core/client";
+import {
+  endText,
+  localTimeZone,
+  type CardId,
+  type MemberId,
+  type OpInput,
+  type OpOutput,
+} from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
 import { exact, type AccessCommand } from "./access.ts";
 import type { WaitForApproval } from "./access-cli.ts";
 import { askLink, UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { dataOf, EXIT, safeText, type CliIo } from "./common.ts";
 import type { readState } from "./remote.ts";
-import { localTimeZone, repeatHint } from "./until.ts";
+import { exactUntil, repeatHint } from "./until.ts";
 
 type Share = Extract<AccessCommand, { kind: "share" }>;
 type Recipient = OpInput<"wire.share">["who"][number];
@@ -101,7 +108,7 @@ export async function shareAccess(
     return EXIT.ok;
   }
 
-  const requestId = crypto.randomUUID();
+  let requestId = crypto.randomUUID();
   let answer: OpAnswer<OpOutput<"wire.share">>;
   try {
     answer = await client.call("wire.share", input, { requestId });
@@ -111,7 +118,9 @@ export async function shareAccess(
       if (waitMs > 0) {
         io.err(`Waiting for approval: ${link}`);
         await waitForApproval("wire.share", answer.askId, waitMs);
-        answer = await client.call("wire.share", input);
+        // A call of its own, so its receipt tells what became of the share and not of the Ask.
+        requestId = crypto.randomUUID();
+        answer = await client.call("wire.share", input, { requestId });
       } else {
         json({ kind: "asked", askId: answer.askId, link });
         io.err("One approval covers the people and their access. Nothing is shared yet.");
@@ -121,8 +130,12 @@ export async function shareAccess(
     }
   } catch (error) {
     if (!(error instanceof UnconfirmedCommandError)) throw error;
-    // The client already looked for the receipt. A repeat could share twice.
-    io.err(`The reply was lost. Check kitshn access ${safeText(input.targetId)} before you share again.`);
+    // The client already looked for the receipt. The same share again writes nothing when this one arrived.
+    const change = exactUntil(flags.until, input.endsAt);
+    io.err(
+      `The reply was lost. Run the same command again${change ? ` ${change}` : ""}. It changes nothing if the share is already there.`,
+    );
+    io.err(`Request ${requestId}`);
     json({ kind: "unknown", requestId });
     return EXIT.failed;
   }
@@ -132,15 +145,25 @@ export async function shareAccess(
     );
   const shared = dataOf(client, "wire.share", answer) as OpOutput<"wire.share">;
 
-  line(`Shared ${end}. Undo takes it all back (change ${shared.changeId}).`);
-  for (const { address, memberId, created, invitation } of shared.wires) {
+  const changed = shared.wires.some((wire) => !wire.existing);
+  line(
+    changed
+      ? `Shared ${end}. Undo takes back what this command shared (change ${shared.changeId}).`
+      : `Nothing changed. This share is already there, ${end}.`,
+  );
+  for (const { address, memberId, created, existing, invitation } of shared.wires) {
     line("");
-    line(`${address ?? memberId}${created ? " is a new guest" : ""}`);
+    line(`${address ?? memberId}${created ? " is a new guest" : existing ? " already has this access" : ""}`);
     if (invitation !== null) {
       line("Send them this invitation. kitshn sends no email.");
       for (const text of invitation.split("\n")) line(`  ${text}`);
     }
   }
-  json({ kind: "shared", changeId: shared.changeId, link: shared.link, people: shared.wires });
+  json({
+    kind: "shared",
+    changeId: changed ? shared.changeId : null,
+    link: shared.link,
+    people: shared.wires,
+  });
   return EXIT.ok;
 }

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHARE_MAX } from "@kitshn/core/client";
+import { localTimeZone, REQUEST_HEADER, SHARE_MAX } from "@kitshn/core/client";
 import { decodeOpInput } from "@kitshn/core";
 import { runCli } from "./cli.ts";
 import { COMMAND_SPECS } from "./commands.ts";
-import { endTime, localTimeZone } from "./until.ts";
+import { endTime } from "./until.ts";
 
 const zone = process.env["TZ"];
 beforeEach(() => {
@@ -28,6 +28,8 @@ describe("--until", () => {
     expect(at("Fri")).toBe("2026-12-25T22:59:59.000Z");
     expect(at("friday 18:00")).toBe("2026-12-25T17:00:00.000Z");
     expect(at("2026-12-25T18:00+01:00")).toBe("2026-12-25T17:00:00.000Z");
+    expect(at(" 2026-12-25T18:00+01:00 ")).toBe("2026-12-25T17:00:00.000Z");
+    expect(at(" friday ")).toBe("2026-12-25T22:59:59.000Z");
   });
 
   it("means today while the day or its time is not over, else the next one", () => {
@@ -81,10 +83,14 @@ const shared = {
       memberId: "g1",
       address: "dana@example.com",
       created: true,
+      existing: false,
       invitation: invitation("dana@example.com"),
     },
   ],
 };
+/** A reply that never arrives, and a kitshn that has no receipt of the call either. */
+const lost = Symbol("lost");
+const noReceipt = { ok: false, error: { code: "not-found", message: "No receipt for this request." } };
 const ok = (data: unknown) => ({ ok: true, data });
 const asked = { ok: false, askId: "ask-1" };
 const reads = [catalog, ok(state)];
@@ -92,7 +98,7 @@ const reads = [catalog, ok(state)];
 async function cli(args: string, replies: unknown[]) {
   const out: string[] = [],
     err: string[] = [];
-  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const calls: { path: string; body: Record<string, unknown>; requestId: string | undefined }[] = [];
   const code = await runCli(["access", "grant", ...args.split(" ")], {
     cwd: ".",
     env: { KITSHN_SERVER: "https://kit.example.com" },
@@ -103,15 +109,24 @@ async function cli(args: string, replies: unknown[]) {
     sleep: async () => {},
     fetch: async (url, init) => {
       const body = (await new Response(init.body).json()) as Record<string, unknown>;
-      calls.push({ path: url.pathname, body });
-      return Response.json(
-        replies.shift() ?? { ok: false, error: { code: "unexpected", message: "extra call" } },
-      );
+      const requestId = new Headers(init.headers).get(REQUEST_HEADER) ?? undefined;
+      calls.push({ path: url.pathname, body, requestId });
+      const reply = replies.shift();
+      if (reply === lost) throw new TypeError("connection lost");
+      return Response.json(reply ?? { ok: false, error: { code: "unexpected", message: "extra call" } });
     },
   });
   expect(replies).toHaveLength(0);
-  const shares = calls.filter((call) => call.path === "/op/wire.share").map((call) => call.body);
-  return { code, shares, paths: calls.map((c) => c.path), text: out.join("\n"), error: err.join("\n") };
+  const made = calls.filter((call) => call.path === "/op/wire.share");
+  const shares = made.map((call) => call.body);
+  return {
+    code,
+    shares,
+    requestIds: made.map((call) => call.requestId),
+    paths: calls.map((c) => c.path),
+    text: out.join("\n"),
+    error: err.join("\n"),
+  };
 }
 
 describe("access grant with an address", () => {
@@ -203,6 +218,46 @@ describe("access grant with an address", () => {
     expect(r.shares).toHaveLength(2);
     expect(r.shares[1]).toEqual(r.shares[0]);
     expect(r.text).toContain("Sign in with dana@example.com.");
+  });
+
+  it("says to run the same command again, with the exact end, when the reply is lost", async () => {
+    const r = await cli("menu dana@example.com --level view --until 3d", [...reads, lost, noReceipt]);
+    const endsAt = new Date(Number(r.shares[0]?.["endsAt"])).toISOString();
+    expect(r.code).toBe(1);
+    expect(r.error).toContain("Run the same command again");
+    expect(r.error).toContain(`--until ${endsAt}`);
+    expect(r.error).toContain(`Request ${r.requestIds[0]}`);
+    const existing = { ...shared.wires[0], created: false, existing: true };
+    const again = await cli(`menu dana@example.com --level view --until ${endsAt}`, [
+      ...reads,
+      ok({ ...shared, changeId: "0", wires: [existing] }),
+    ]);
+    expect(again.shares).toEqual(r.shares);
+    expect(again.text).toContain("Nothing changed");
+    expect(again.text).toContain("dana@example.com already has this access");
+    expect(again.text).not.toContain("Undo");
+  });
+
+  it("names the request of the call after the approval when its reply is lost", async () => {
+    const approved = ok({
+      askId: "ask-1",
+      op: "wire.share",
+      state: "approved",
+      job: null,
+      used: false,
+      expiresAt: Date.now() + 60_000,
+      answer: { duration: "once" },
+      nextAction: { kind: "retryExact" },
+    });
+    const r = await cli("menu dana@example.com --level view --permanent --wait-for-approval 60 --json", [
+      ...reads,
+      asked,
+      approved,
+      lost,
+      noReceipt,
+    ]);
+    expect(r.requestIds[1]).not.toBe(r.requestIds[0]);
+    expect(JSON.parse(r.text)).toMatchObject({ kind: "unknown", requestId: r.requestIds[1] });
   });
 
   it("says what to do when kitshn is too old, and refuses a wrong or repeated address before any call", async () => {

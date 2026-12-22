@@ -598,6 +598,8 @@ export const kernelOps = {
           address: Schema.NullOr(Schema.String),
           /** Whether this change created the person. */
           created: Schema.Boolean,
+          /** Whether they had exactly this Wire already, which the change then leaves alone. */
+          existing: Schema.Boolean,
           /** The text to send to this person. kitshn sends no mail. */
           invitation: Schema.NullOr(Schema.String),
         }),
@@ -607,7 +609,7 @@ export const kernelOps = {
       link: Schema.String,
     }),
     description:
-      "Share a Room or card with one or more people in one change and one approval. who names each by memberId, or by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself.",
+      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, or by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
     ask: {
       text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
     },

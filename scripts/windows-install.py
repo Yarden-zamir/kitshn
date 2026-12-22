@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -125,6 +126,9 @@ with tempfile.TemporaryDirectory(prefix="Windows setup ") as directory, HTTPServ
     (root / "install").write_text(shell, encoding="utf-8", newline="\r\n")
     (root / "entry.ps1").write_text(entry, encoding="utf-8", newline="\r\n")
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    git_bash = subprocess.run([r"C:\Program Files\Git\bin\sh.exe", "-s", "--", "--interactive"],
+                              input=shell.encode(), capture_output=True)
+    assert git_bash.returncode == 1 and b"Open PowerShell" in git_bash.stderr and not writes, git_bash
     run(root, "n", "setup cancelled before making changes")
     run(root, "y", "Installed kitshn smoke at https://kitshn.example.com")
     run(root, "y", "Installed kitshn smoke at https://kitshn.studio.workers.dev", domain="")

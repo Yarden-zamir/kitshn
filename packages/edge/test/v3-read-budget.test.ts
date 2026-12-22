@@ -2,6 +2,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import {
+  type CardId,
+  type MemberId,
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
   KEEPALIVE_MS,
@@ -11,13 +13,18 @@ import {
   POLICY_REFRESH_MS,
 } from "@kitshn/core";
 import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
+import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/parity.ts";
+import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
+import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { commit } from "../src/v3/kernel/op.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
@@ -76,7 +83,11 @@ function seed(sql: SqlStorage, n: number) {
     );
     store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
     store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: id, level: "view" }));
-    sql.exec("INSERT INTO cf_objects(kind,key) VALUES('access_app',?)", id);
+    sql.exec(
+      "INSERT INTO cf_objects(kind,key,applied) VALUES('access_app',?,?)",
+      id + ":" + id + ".example.com",
+      JSON.stringify({ aud: "aud-" + id }),
+    );
   }
   store.putCard(sql, card("vault", { roomId: "team", capabilities: { values_meta: config } }));
   for (let i = 0; i < 12; i++) {
@@ -747,6 +758,248 @@ it("recovers Access evidence when a graph change supersedes a cold provider read
   });
 });
 
+class AlarmInstallation extends Installation {
+  override offlineZones = true;
+  backup = false;
+  protected override backupKey() {
+    return this.backup ? "test-key" : null;
+  }
+  protected override dropBucket() {
+    return { delete: async () => {} };
+  }
+  reserve(now: number) {
+    this.dropQueue(this.ctx.storage.sql).reserve(
+      {
+        id: "drop",
+        placeId: "m0" as CardId,
+        filename: "file",
+        size: 1,
+        sha256: "a".repeat(64),
+        sender: "owner",
+        createdAt: now,
+        expiresAt: now + DAY,
+      },
+      now,
+    );
+  }
+}
+
+type WakeOptions = { backup?: boolean; analytics?: boolean; reconcile?: boolean };
+function alarmTest(
+  run: (fixture: {
+    wake: (settings?: WakeOptions) => Promise<AlarmInstallation>;
+    state: DurableObjectState;
+    sql: SqlStorage;
+    armed: () => number | null;
+    set: ReturnType<typeof vi.fn<(at: number) => Promise<void>>>;
+    drain: () => Promise<void>;
+    advance: (ms: number) => void;
+  }) => Promise<void>,
+) {
+  return runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    store.putWire(sql, wire("owner"));
+    store.putCard(
+      sql,
+      card("m0", {
+        roomId: "team",
+        capabilities: { place: { kind: "machine", machine: { clientId: "c0" } } },
+      }),
+    );
+    store.putCard(
+      sql,
+      card("app", { roomId: "team", placeId: "m0", capabilities: { workload: { driver: "compose" } } }),
+    );
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let armed: number | null = null;
+    const set = vi.fn(async (at: number) => {
+      armed = at;
+    });
+    const get = vi.spyOn(state.storage, "getAlarm").mockImplementation(async () => armed);
+    const schedule = vi.spyOn(state.storage, "setAlarm").mockImplementation((at) => set(Number(at)));
+    const tasks: Promise<unknown>[] = [];
+    const drain = async () => {
+      while (tasks.length) await Promise.all(tasks.splice(0));
+    };
+    const startup = vi.spyOn(state, "blockConcurrencyWhile").mockImplementation((fn) => {
+      const task = fn();
+      tasks.push(task);
+      return task;
+    });
+    const wait = vi.spyOn(state, "waitUntil").mockImplementation((task) => {
+      tasks.push(task);
+    });
+    const wake = async ({ backup = false, analytics = false, reconcile = false }: WakeOptions = {}) => {
+      const app = new AlarmInstallation(state, env);
+      app.offlineZones = !reconcile;
+      app.backup = backup;
+      if (analytics) {
+        app.analytics = { accountId: "test", token: "test", zoneIds: [] };
+        app.analyticsFetch = async () =>
+          Response.json({
+            data: { viewer: { accounts: [{ workers: [], objects: [], periodic: [], r2: [] }] } },
+          });
+      }
+      await drain();
+      return app;
+    };
+    try {
+      await run({
+        wake,
+        state,
+        sql,
+        armed: () => armed,
+        set,
+        drain,
+        advance: (ms) => {
+          now += ms;
+          armed = null;
+        },
+      });
+    } finally {
+      for (const spy of [wait, startup, schedule, get, clock]) spy.mockRestore();
+    }
+  });
+}
+
+it("replans when backup availability changes with the same bindings and release", () =>
+  alarmTest(async ({ wake, sql }) => {
+    const backups = () =>
+      sql.exec("SELECT 1 FROM action_schedules WHERE action_name='backup'").toArray().length;
+    await wake();
+    expect(backups()).toBe(0);
+    await wake({ backup: true });
+    expect(backups()).toBe(1);
+    await wake();
+    expect(backups()).toBe(0);
+  }));
+
+it("keeps alarm settings local to the object", () =>
+  alarmTest(async ({ wake, sql }) => {
+    await wake();
+    expect(store.getMeta(sql, "alarm_settings")).not.toBeNull();
+    expect(store.stateRows(sql).meta.some((row) => row.key === "alarm_settings")).toBe(false);
+  }));
+
+it("restores the earliest token and object retries after a deploy loses the alarm", () =>
+  alarmTest(async ({ wake, sql, armed, advance }) => {
+    const restart = () => wake({ reconcile: true });
+    await restart();
+    const token = Date.now() + 12 * 60_000;
+    const object = Date.now() + 5 * 60_000;
+    store.putMeta(
+      sql,
+      store.TOKEN_WAITS_KEY,
+      JSON.stringify({
+        "session-relay-token": { attempts: 5, retryAt: token + 60_000 },
+        "site-hook-token:app": { attempts: 5, retryAt: token },
+      }),
+    );
+    advance(0);
+    await restart();
+    expect.soft(armed()).toBe(token);
+    sql.exec("INSERT INTO cf_objects(kind,key,retry_at) VALUES('dns','retry.example.com',?)", object);
+    advance(0);
+    await restart();
+    expect(armed()).toBe(object);
+  }));
+
+it("repairs a failed offline notification alarm on the next wake", () =>
+  alarmTest(async ({ wake, armed, set, drain }) => {
+    const app = await wake();
+    set.mockRejectedValueOnce(new Error("failed alarm"));
+    app.machineWentOffline("m0" as CardId, Date.now());
+    await drain();
+    expect(armed()).toBeGreaterThan(Date.now() + MACHINE_OFFLINE_GRACE_MS);
+    await wake();
+    expect(armed()).toBe(Date.now() + MACHINE_OFFLINE_GRACE_MS);
+  }));
+
+it("keeps an interrupted sweep due when another request arms a later alarm", () =>
+  alarmTest(async ({ wake, sql, armed, advance, drain }) => {
+    const app = await wake();
+    let before: number | null = null;
+    let after: number | null = null;
+    vi.spyOn(app, "pushOfflineMachines").mockImplementationOnce(async () => {
+      // While the alarm is awaiting I/O another request takes a drop slot.
+      app.reserve(Date.now());
+      await drain();
+      before = armed();
+      // The sweep then commits an earlier deadline and stops before the final scheduling pass.
+      noteMachineOffline(sql, "m0" as CardId, Date.now());
+      await wake();
+      after = armed();
+    });
+    advance(0);
+    await app.alarm();
+    expect(before).toBe(Date.now() + DROP_UPLOAD_STALE_MS);
+    expect(after).toBeLessThanOrEqual(Date.now() + MACHINE_OFFLINE_GRACE_MS);
+  }));
+
+it("arms stale upload cleanup as soon as a drop reserves a slot", () =>
+  alarmTest(async ({ wake, armed, drain }) => {
+    const app = await wake();
+    app.reserve(Date.now());
+    await drain();
+    expect(armed()).toBe(Date.now() + DROP_UPLOAD_STALE_MS);
+  }));
+
+it("schedules the active tick during the first mutation of a cold object", () =>
+  alarmTest(async ({ wake, armed }) => {
+    const app = await wake({ analytics: true });
+    const result = await app.fetch(
+      new Request("https://kit.example.com/op/room.create", {
+        method: "POST",
+        headers: { [CALLER_HEADER]: JSON.stringify(owner) },
+        body: JSON.stringify({ name: "New", parentRoomId: "team" }),
+      }),
+    );
+    expect(result.status).toBe(200);
+    expect(armed()).toBe(Date.now() + USAGE_TICK_MS);
+  }));
+
+it("keeps the hourly tick while only machines renew their policy", () =>
+  alarmTest(async ({ wake, armed, advance, state }) => {
+    const { socket, sent, revision } = socketFixture();
+    vi.spyOn(state, "getTags").mockReturnValue([DAEMON_TAG, placeTag("m0")]);
+    vi.spyOn(state, "getWebSockets").mockImplementation((tag) =>
+      tag === DAEMON_TAG || tag === placeTag("m0") ? [socket] : [],
+    );
+    const message = (app: AlarmInstallation, data: object) =>
+      app.webSocketMessage(socket, JSON.stringify({ revision: revision(), ...data }));
+    const due = Date.now() + IDLE_USAGE_MS;
+    const app = await wake({ analytics: true });
+    await message(app, { type: "policy-refresh" });
+    await message(app, { type: "policy-applied", supportsLeaseExtend: true });
+    advance(POLICY_REFRESH_MS);
+    const cold = await wake({ analytics: true });
+    await message(cold, { type: "policy-refresh" });
+    expect(sent.at(-1)?.type).toBe("policy-lease");
+    await cold.alarm();
+    expect(armed()).toBe(due);
+  }));
+
+it("polls analytics when an active tick wakes a hibernated object", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.usageTickNow(Date.now(), true);
+    advance(USAGE_TICK_MS);
+    const cold = await wake({ analytics: true });
+    const poll = vi.spyOn(cold, "analyticsFetch");
+    await cold.alarm();
+    expect(poll).toHaveBeenCalled();
+    expect(decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt).toBe(Date.now());
+  }));
+
 async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;
   const db = original.sql;
@@ -757,7 +1010,11 @@ async function measure(state: DurableObjectState, n: number) {
   let now = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
-  const alarms = vi.fn(async () => null);
+  let armed: number | null = null;
+  const alarms = vi.fn(async () => armed);
+  const scheduled = vi.fn(async (at: number) => {
+    armed = at;
+  });
   function start() {
     // A forwarding handle models a new SqlStorage after hibernation, including its WeakMap identity.
     const measured = trackSql(
@@ -769,7 +1026,7 @@ async function measure(state: DurableObjectState, n: number) {
       sql: measured.sql,
       transactionSync: original.transactionSync.bind(original),
       getAlarm: alarms,
-      setAlarm: async () => {},
+      setAlarm: scheduled,
     };
     const started: Promise<unknown>[] = [];
     const overrides = {
@@ -821,14 +1078,18 @@ async function measure(state: DurableObjectState, n: number) {
     const warm = start();
     await Promise.all(warm.started);
     warm.mark("wake");
+    expect(scheduled).toHaveBeenCalledOnce();
+    expect(armed).not.toBeNull();
     expect(await warm.refresh()).toBe("grants");
     await warm.ack();
     warm.mark("fullPolicy");
     expect(await warm.refresh()).toBe("policy-lease");
     expect(sent).toEqual([{ type: "policy-lease", revision: revision(), expiresAt: now + LEASE_MS }]);
     warm.mark("warmLease");
+    scheduled.mockClear();
     const cold = start();
     await Promise.all(cold.started);
+    expect(scheduled).not.toHaveBeenCalled();
     cold.mark("coldWake");
     expect(await cold.refresh()).toBe("policy-lease");
     cold.mark("coldLease");
@@ -842,13 +1103,38 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("publicFile");
     expect(cold.app.publicHost("site1.example.com").kind).toBe("public-site");
     cold.mark("publicSite");
-    cold.app.contentAudiences("site1.example.com");
+    expect(cold.app.contentAudiences("site1.example.com")).toEqual({ login: [], passkey: [] });
     cold.app.signedOutAt();
     cold.mark("separateAuth");
     cold.app.contentAuth("site1.example.com");
     cold.mark("contentAuth");
+    expect(cold.app.contentAudiences("APP1.example.com")).toEqual({ login: ["aud-app1"], passkey: [] });
+    cold.mark("matchingAuth");
     cold.app.contentAuth(null);
     cold.mark("libraryAuth");
+    const bridge = (cold.app as unknown as { bridge(): ConnectBridge }).bridge();
+    const graph = loadGraph(state.storage.sql);
+    cold.mark("reloadGraph");
+    sent.length = 0;
+    await bridge.pushGrants(graph, now, true);
+    cold.mark("reconcilePolicy");
+    expect(sent).toEqual([]);
+    cold.mark("reconcileAck");
+    // Login checks still force a full policy. The cold path reads the Access apps once and
+    // the next rebuild reuses just the database rows, never the verdict.
+    expect(await cold.refresh({ checkAccess: true })).toBe("grants");
+    await cold.ack();
+    cold.mark("coldFull");
+    expect(await cold.refresh({ checkAccess: true })).toBe("grants");
+    await cold.ack();
+    cold.mark("warmFull");
+    expect(costs.coldFull!.rowsRead).toBeLessThan(170);
+    expect(costs.warmFull!.rowsRead).toBeLessThan(50);
+    db.exec("UPDATE cf_objects SET error='retry' WHERE key='app1:app1.example.com'");
+    expect(await cold.refresh()).toBe("grants");
+    await cold.ack();
+    cold.mark("changedFull");
+    expect(costs.changedFull!.rowsRead).toBeGreaterThanOrEqual(119);
     const request = async (path: string, input?: unknown, id?: string) => {
       const response = await cold.app.fetch(
         new Request("https://kit.example.com/" + path, {
@@ -900,11 +1186,22 @@ async function measure(state: DurableObjectState, n: number) {
     expect(costs.checks!.rowsRead).toBeLessThan(160);
     expect(costs.checks!.rowsWritten).toBe(0);
 
-    await request("op/stores.check", {
+    const oldInput = {
       cardId: "app0",
       env: { LIMIT: { kind: "value", type: "int", from: "vault" } },
-    });
+    };
+    const first = await request("op/stores.check", oldInput);
     cold.mark("oldCheck");
+    expect(await request("op/stores.check", oldInput)).toEqual(first);
+    cold.mark("repeatCheck");
+    expect(costs.repeatCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    expect(costs.oldCheck!.rowsRead).toBeLessThan(35);
+    const plain = { cardId: "app0" };
+    expect(await request("op/stores.check", plain)).toEqual(first);
+    cold.mark("plainCheck");
+    expect(await request("op/stores.check", plain, "new-request")).toEqual(first);
+    cold.mark("repeatPlainCheck");
+    expect(costs.repeatPlainCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
     expect(await request("api/history")).toHaveProperty("items");
     cold.mark("history");
     alarms.mockClear();
@@ -942,6 +1239,7 @@ async function measure(state: DurableObjectState, n: number) {
       ["devices", "device/machines"],
       ["access", "op/state.access", { cardId: "app0", _passive: true }],
       ["inspect", "op/release.inspect", { cardId: "site1" }],
+      ["inspectMissing", "op/release.inspect", { cardId: "site1", requestId: "absent" }],
     ] as const) {
       await request(path, input);
       cold.mark(name);
@@ -975,7 +1273,7 @@ async function measure(state: DurableObjectState, n: number) {
       () => store.putWire(db, wire("other")),
       () => store.putPluginKv(db, "daemon-exposures", "m0/compose", new TextEncoder().encode("[]").buffer),
       () => db.exec("UPDATE jobs SET progress='{\"sessions\":[]}' WHERE id='live'"),
-      () => db.exec("UPDATE cf_objects SET error='offline' WHERE key='app0'"),
+      () => db.exec("UPDATE cf_objects SET error='offline' WHERE key='app0:app0.example.com'"),
       () => db.exec("INSERT INTO gateway_routes VALUES('m0','app1','m1','[]',0)"),
       () => db.exec("DELETE FROM gateway_routes"),
       () => db.exec("INSERT INTO client_connections VALUES('client','app1','owner',0,'pending','{}')"),
@@ -1016,11 +1314,32 @@ async function measure(state: DurableObjectState, n: number) {
     await restarted.ack();
     expect(await restarted.refresh({ revision: 1 })).toBe("grants");
     await restarted.ack();
-    store.putWire(db, wire("timed", { endsAt: now + POLICY_REFRESH_MS + LEASE_MS + 1 }));
+    // A changed policy must be delivered, even after a wake or a lost acknowledgement.
+    store.putWire(db, wire("changed"));
+    sent.length = 0;
+    const resumed = (restarted.app as unknown as { bridge(): ConnectBridge }).bridge();
+    await resumed.pushGrants(loadGraph(db), now, true);
+    expect(sent[0]?.type).toBe("grants");
+    sent.length = 0;
+    await resumed.pushGrants(loadGraph(db), now, true);
+    expect(sent[0]?.type).toBe("grants");
+    await restarted.ack();
+    const endsAt = now + POLICY_REFRESH_MS + LEASE_MS + 1;
+    store.putWire(db, wire("timed", { endsAt }));
     expect(await restarted.refresh()).toBe("grants");
     await restarted.ack();
     expect(await restarted.refresh()).toBe("grants");
 
+    armed = endsAt + DAY;
+    await Promise.all(start().started);
+    expect(armed).toBe(endsAt);
+    armed = null;
+    await Promise.all(start().started);
+    expect(armed).toBe(endsAt);
+    // An idle tick consumes an alarm at its promised time, with no revocation due.
+    // Removing the timed Wire leaves that alarm intact, as in production.
+    store.deleteWire(db, "timed");
+    loadGraph(db); // Rebuild the snapshot once for the changed graph.
     const sweep = trackSql(db);
     const batch = state.storage.transactionSync(() => store.pruneHistory(sweep.sql, now + DAY));
     expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
@@ -1051,6 +1370,8 @@ async function measure(state: DurableObjectState, n: number) {
     store.putMeta(db, "pause_mode", "off");
     store.putMeta(db, "signed_out_at", "0");
     graphWake.app.offlineZones = true;
+    now = endsAt;
+    armed = null;
     await graphWake.app.alarm();
     await Promise.all(graphWake.started);
     graphWake.mark("alarmFirst");
@@ -1093,6 +1414,41 @@ async function measure(state: DurableObjectState, n: number) {
     );
     expect(upload.status, await upload.text()).toBe(200);
     graphWake.mark("upload");
+    // Same person but a changed value. The old caller cannot reuse a check across sign-out or expiry.
+    const check = (caller = owner, input: unknown = oldInput, headers: Record<string, string> = {}) =>
+      graphWake.app.fetch(
+        new Request("https://kit.example.com/op/stores.check", {
+          method: "POST",
+          headers: { [CALLER_HEADER]: JSON.stringify(caller), ...headers },
+          body: JSON.stringify(input),
+        }),
+      );
+    expect(await (await check()).json()).toMatchObject({ ok: true, data: { keys: [{ status: "valid" }] } });
+    expect((await check({ ...owner, externalId: "app1@example.com" })).status).not.toBe(200);
+    expect((await check(owner, oldInput, { "x-kitshn-no-ask": "invalid" })).status).toBe(400);
+    store.putValue(db, { cardId: "vault", key: "LIMIT", value: "invalid", encrypted: false });
+    expect(await (await check()).json()).toMatchObject({ ok: true, data: { keys: [{ status: "invalid" }] } });
+    store.putMeta(db, "signed_out_at", "1");
+    expect((await check()).status).toBe(401);
+    store.putMeta(db, "signed_out_at", "0");
+    store.deleteWire(db, "other");
+    store.deleteWire(db, "changed");
+    store.putWire(db, wire("owner", { endsAt: now + 1 }));
+    expect((await check()).status).toBe(200);
+    expect((await check()).status).toBe(200);
+    graphWake.mark("beforeExpiry");
+    expect((await check()).status).toBe(200);
+    graphWake.mark("repeatBeforeExpiry");
+    expect(costs.repeatBeforeExpiry).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    now++;
+    expect((await check()).status).not.toBe(200);
+    // An expired Wire may already be waiting for a retry. Only repair an alarm beyond it.
+    armed = now + 30_000;
+    await Promise.all(start().started);
+    expect(armed).toBe(now + 30_000);
+    armed = now + DAY;
+    await Promise.all(start().started);
+    expect(armed).toBeLessThanOrEqual(now);
     return costs;
   } finally {
     clock.mockRestore();
@@ -1175,6 +1531,22 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
     expect(store.getJob(sql, "held")).not.toBeNull();
   }));
 
+it("only accepts audiences for this host, including adopted Access apps with a path", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (app, state) => {
+    for (const [key, aud] of [
+      ["app:card:APP.Example.com/protected", "yes"],
+      ["app:card:other.example.com/app.example.com", "wrong-host"],
+      ["policy:card:app.example.com", "policy"],
+      ["app::app.example.com", "missing-card"],
+    ] as const)
+      state.storage.sql.exec(
+        "INSERT INTO cf_objects(kind,key,applied) VALUES('cf-access',?,?)",
+        key,
+        JSON.stringify({ aud }),
+      );
+    expect(app.contentAudiences("app.example.com")).toEqual({ login: ["yes"], passkey: [] });
+  }));
+
 it("keeps an aged five-machine installation under the daily SQLite budget", async () => {
   const run = (n: number) =>
     runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
@@ -1201,18 +1573,34 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(4);
     expect(costs[key]!.rowsWritten).toBe(0);
   }
+  for (const key of ["inspect", "inspectMissing"]) expect(costs[key]!.rowsRead, key).toBeLessThan(20);
   expect(costs.publicFile).toEqual(costs.content);
   expect(costs.publicSite!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);
   expect(costs.contentAuth).toEqual(costs.separateAuth);
+  expect(costs.contentAuth!.rowsRead).toBeLessThanOrEqual(4);
+  expect(costs.matchingAuth!.rowsRead).toBeLessThanOrEqual(10);
   expect(costs.libraryAuth!.rowsRead).toBeLessThanOrEqual(1);
   for (const key of ["publicSite", "publicFile", "contentAuth", "libraryAuth"])
     expect(costs[key]!.rowsWritten).toBe(0);
   expect(costs.wake!.rowsWritten).toBe(0);
+  expect(costs.coldWake!.rowsWritten).toBe(0);
   expect(costs.coldContent!.rowsRead).toBeLessThanOrEqual(5);
   expect(costs.snapshotContent!.rowsRead).toBeLessThanOrEqual(6);
   for (const key of ["coldSessionHealth", "coldLinkAudit"])
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(2);
   const refreshes = (machines * DAY) / POLICY_REFRESH_MS;
+  const ticks = DAY / IDLE_USAGE_MS;
+  const idle = (metric: "rowsRead" | "rowsWritten") =>
+    refreshes * (costs.coldWake![metric] + costs.coldLease![metric]) +
+    ticks *
+      (costs.alarmFirst![metric] +
+        machines * (costs.reconcilePolicy![metric] + costs.reconcileAck![metric])) +
+    costs.retention![metric] +
+    (metric === "rowsWritten" ? ticks : 0); // One setAlarm per tick.
+  console.log(
+    "Idle SQL",
+    JSON.stringify({ rowsRead: idle("rowsRead"), rowsWritten: idle("rowsWritten"), ticks }),
+  );
   // 21 Dec 2026. Use the individual counts (their sum exceeds the rounded HTTP estimate).
   // Keep the older test's extra edits and reads too. The obsolete tab is a separate incident below.
   const http = {
@@ -1234,9 +1622,12 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   const hostCalls = 22_000;
   const messages = 19_500;
   const alarms = 340;
+  expect(costs.coldWake!.rowsRead).toBeLessThanOrEqual(7);
+  expect(idle("rowsRead")).toBeLessThan(90_000);
+  expect(idle("rowsWritten")).toBeLessThan(600);
   const calls = {
     ...http,
-    wake: 25_000,
+    coldWake: 25_000,
     coldLease: refreshes,
     fullPolicy: 200,
     coldSessionHealth: messages - refreshes - 200,
@@ -1255,19 +1646,24 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   const day: Required<Omit<UsageTotals, "r2Bytes">> = {
     sqlRowsRead: daily("rowsRead"),
     // Reserve an alarm write per wake, even when an existing alarm wins.
-    sqlRowsWritten: daily("rowsWritten") + calls.wake,
+    sqlRowsWritten: daily("rowsWritten") + calls.coldWake,
     workerRequests,
     doRequests: workerRequests + alarms + Math.ceil(messages / 20),
     doGbSeconds: 480, // observed account duration. workerd does not report billed active time.
   };
   const staleTab = 62_000;
+  // Even if each legacy request wakes the object and misses, it must fit the daily row allowance.
+  expect(day.sqlRowsRead + staleTab * (costs.coldWake!.rowsRead + costs.oldCheck!.rowsRead)).toBeLessThan(
+    USAGE_QUOTAS.find((q) => q.key === "sqlRowsRead")!.limit,
+  );
   console.log(
     "Daily budget",
     JSON.stringify({
       day,
       staleTab: {
         requests: staleTab,
-        reads: costs.oldCheck!.rowsRead * staleTab,
+        allMissReads: costs.oldCheck!.rowsRead * staleTab,
+        repeatReads: costs.repeatCheck!.rowsRead,
         writes: costs.oldCheck!.rowsWritten * staleTab,
       },
     }),
@@ -1277,6 +1673,40 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   }
 }, 60000);
 
+it("reads nothing more for guests in a change that ends no share, and two rows by key in one that does", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, { storage }) => {
+    const { sql } = storage;
+    seed(sql, 1);
+    const change = (edit: (writer: Writer) => void) => {
+      loadGraph(sql);
+      const meter = trackSql(sql);
+      storage.transactionSync(() => {
+        const writer = new Writer(meter.sql);
+        edit(writer);
+        commit(meter.sql, writer, "owner" as MemberId, "test", Date.now(), null);
+      });
+      return meter.cost().rowsRead;
+    };
+    const rename = (name: string) =>
+      change((writer) => writer.cardRow("app0", { ...store.getCard(sql, "app0")!, name }));
+    const before = rename("Without guests");
+    const guests = Array.from({ length: 20 }, (_each, i) => "guest" + i);
+    for (const id of guests) {
+      const externalId = id + "@example.com";
+      store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId, body: { guest: true } });
+      store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: "app0", level: "view" }));
+    }
+    // Every change loads the new graph: three rows for the Member and the Wire of each guest, however many Wires exist.
+    const loaded = 3 * guests.length;
+    expect(rename("With guests") - before).toBeLessThanOrEqual(loaded + 5);
+    const ended = change((writer) => writer.wire("app1", null));
+    expect(ended - before).toBeLessThanOrEqual(loaded + 10);
+    change((writer) => writer.wire("guest0", null));
+    expect(store.getMember(sql, "guest0")).toBeNull();
+    expect(store.getMember(sql, "guest1")).not.toBeNull();
+  });
+});
+
 it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
     const db = state.storage.sql;
@@ -1285,7 +1715,19 @@ it("uses partial indexes for service recovery, placements, active History and As
         .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + query)
         .toArray()
         .map((row) => row.detail);
+    for (const listing of [
+      "site_releases WHERE caller='owner' AND card_id='site1'",
+      "site_releases INDEXED BY site_visible WHERE caller='owner'",
+    ])
+      expect(
+        plan(
+          `SELECT revision FROM ${listing} AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50`,
+        ).join(" "),
+      ).toContain("site_visible");
     const queries = {
+      cf_retry: "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
+      asks_release:
+        "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
       jobs_placement:
         "SELECT id FROM jobs WHERE " +

@@ -23,6 +23,7 @@ import {
   effectiveWires,
   isActive,
   isGuest,
+  mayHoldDuty,
   isRestrictedVerifier,
   opPatternCovers,
   asTarget,
@@ -157,6 +158,8 @@ const AskSpec = Schema.Struct({
   /** When the login behind `callerPasskey` was made. */
   callerPasskeyAt: Schema.optionalKey(Schema.Number),
   askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
+  /** The caller may run the call, and asks because an approver changed an earlier request (first-deploy.ts). */
+  again: Schema.optionalKey(Schema.Boolean),
   review: Schema.optionalKey(Schema.String),
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
@@ -253,6 +256,8 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      /** When an approval was given. Missing on one from before this field. */
+      at: Schema.optionalKey(Schema.Number),
       /** The login of a page's approver, since a day approval outlives the call. */
       login: Schema.optionalKey(Schema.String),
       passkey: Schema.optionalKey(Schema.Boolean),
@@ -381,6 +386,21 @@ export function unusedApproval(
     .toArray();
   return row === undefined ? null : store.getAsk(sql, row.id);
 }
+
+/** Whether this caller already made exactly this call on an approval, so its outcome tells the caller nothing new. */
+export const ranOnApproval = (
+  sql: SqlStorage,
+  key: { readonly caller: MemberId; readonly op: string; readonly argsHash: string },
+): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
+         AND json_extract(spec, '$.usedAt') IS NOT NULL LIMIT 1`,
+      key.caller,
+      key.op,
+      key.argsHash,
+    )
+    .toArray().length > 0;
 
 export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   sql.exec("UPDATE asks SET spec = json_set(spec, '$.usedAt', ?) WHERE id = ?", now, id);
@@ -765,6 +785,7 @@ export type AskView = ReturnType<typeof askView>;
 export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
   const leaf = graph.members.get(viewer);
   if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
+  if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
   if (approvers.has(viewer)) return true;
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
@@ -1047,6 +1068,7 @@ export function reviewKey(
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,
+    ...(spec.again ? { again: true } : {}),
     ...(spec.requestedWire ? { requestedWire: spec.requestedWire } : {}),
     ...(spec.share ? { holders: shareHolders(graph, spec.share) } : {}),
     pending: spec.pending,

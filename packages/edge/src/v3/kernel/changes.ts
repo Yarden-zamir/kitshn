@@ -161,6 +161,8 @@ export const rowKey = (entry: Pick<RowPatch, "table" | "id">) => `${entry.table}
 export class Writer {
   readonly patch: RowPatch[] = [];
   readonly #seen = new Set<string>();
+  /** The Members that this change took a Wire from, and the guests that it wrote. */
+  readonly #losers = new Set<string>();
   readonly #capabilities = new Map<string, { -readonly [K in keyof CapabilityPatch]: CapabilityPatch[K] }>();
   readonly #sql: SqlStorage;
 
@@ -284,6 +286,8 @@ export class Writer {
     const before = store.recordedWire(this.#sql, id) as WireState | null;
     if (same(before, next, (wire) => ({ ...wire, ops: wire.ops?.toSorted() ?? null }))) return;
     this.#record({ table: "wires", id, before });
+    if (before !== null) this.#losers.add(before.who);
+    if (before?.asks) this.#losers.add(before.asks);
     if (next?.requirements !== undefined)
       store.insertExtendedWire(this.#sql, next, parseWireRequirements(next.requirements));
     else if (next !== null) store.putWire(this.#sql, next);
@@ -298,8 +302,10 @@ export class Writer {
     const memberIds = store.membersOf(sql, id);
     const before = member === null ? null : { member, memberIds };
     if (same(before, next, (state) => ({ ...state, memberIds: state.memberIds.toSorted() }))) return;
-    const guest = before === null && next?.member.kind === "leaf" && store.isGuestBody(next.member.body);
-    this.#record({ table: "members", id, before, ...(guest ? { guest } : {}) });
+    const isGuest = next?.member.kind === "leaf" && store.isGuestBody(next.member.body);
+    this.#record({ table: "members", id, before, ...(isGuest && before === null ? { guest: true } : {}) });
+    // Undo of "make them a full Member" can leave a guest whose shares ended meanwhile.
+    if (isGuest) this.#losers.add(id);
     if (next === null) {
       store.deleteMember(sql, id);
       return;
@@ -314,7 +320,7 @@ export class Writer {
    * share that ends in any of them takes its guest along, and Undo brings both back.
    */
   dropGuestsWithoutShare() {
-    for (const id of store.guestsWithoutShare(this.#sql)) this.member(id, null);
+    for (const id of store.guestsWithoutShare(this.#sql, this.#losers)) this.member(id, null);
   }
 
   /** Writes the `before` state of a patch row back. */

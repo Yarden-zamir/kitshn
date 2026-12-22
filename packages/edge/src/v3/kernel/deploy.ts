@@ -114,6 +114,7 @@ import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
+import { firstDeployText } from "./first-deploy.ts";
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
@@ -937,7 +938,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             .filter((part): part is string => part !== null)
             .join("; ");
           const text =
-            `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
+            `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}` +
             (containmentText === "" ? "" : `; ${containmentText}`);
           let placeId: CardId | null = null;
@@ -965,6 +966,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               askable: zoneNeeds,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
+              first: { cardId, placeId: PLACE_EDGE_ID },
               bind,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -1009,6 +1011,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               placeCriteria: runsOn === undefined ? {} : { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
+              first: {
+                cardId,
+                placeId: direct?.id ?? null,
+                machines: candidates.map((place) => placeNeed(place.id)),
+              },
               bind,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -1028,6 +1035,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               );
           }
 
+          const key = await config.askKey();
           // The gate awaited, so check the current graph again before the write; nothing below awaits until it.
           refusePaused();
           const current = loadGraph(sql);
@@ -1186,7 +1194,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
-            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime }));
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
             if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
             commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
             return placed;
@@ -1395,7 +1403,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             if (wires.length === 0) return;
             const writer = new Writer(sql);
-            skipped.push(...writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now }));
+            skipped.push(
+              ...writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now, key: null }),
+            );
             commit(
               sql,
               writer,
@@ -1444,8 +1454,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           if (hasPendingRetirement(sql, previewId))
             throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
+          const holders = store.holdersOfCard(sql, previewId);
           store.deleteCard(sql, previewId);
-          store.dropGuestsWithoutShare(sql);
+          store.dropGuestsWithoutShare(sql, holders);
           deleteCardSiteMeta(sql, previewId);
           trackSiteCard(sql, previewId, existing, null, Date.now());
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
