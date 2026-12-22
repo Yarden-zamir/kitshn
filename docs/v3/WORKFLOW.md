@@ -23,11 +23,13 @@ A design is an issue of about one page with the label `design`: what was measure
 
 ## Implement
 
-Give each domain one writer and each writer a worktree with a named branch. Changes to the same files wait for each other. A request to implement includes pushing the branch and keeping its pull request current.
+Give each domain one writer and each writer a worktree with a named branch. A request to implement includes pushing the branch and keeping its pull request current.
 
-1. Start from the current `main`. Never work in a shared checkout, on the default branch or on a detached HEAD.
+Name the files when you assign work. If two changes edit the same files, stack the second branch on the first, so that one author sees both and nobody resolves the same conflict twice. Keep all other changes independent. There is no merge queue, because GitHub offers it only to organizations.
+
+1. Start from the current `main`, or from the branch you stack on. Never work in a shared checkout, on the default branch or on a detached HEAD.
 2. Push the first useful commit and open a draft that links the issue. Push each coherent step, and always before a pause or handback. Read the staged diff for secrets, private data and unrelated files first.
-3. Run the tests and type checks of the code you touch. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
+3. Run the test files of the code you touch, and `pnpm run check:static` before each push. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
 4. Keep the description true for the current head: what changes for a user, decisions with reasons, evidence, risks. A visual change shows current screenshots on desktop and phone, light and dark. Use synthetic data.
 5. If a push or a pull request fails, read the remote state before you try again. Report a block at once with the exact error.
 

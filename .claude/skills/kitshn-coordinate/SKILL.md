@@ -24,14 +24,12 @@ Set the effort each time, because a child without one inherits yours. Both imple
 
 ## Briefs
 
-A child sees only its brief. Give it the goal, the reason, the paths worth reading, the limits and the proof you expect. Leave the method to it. Let its final message start with `FINAL REPORT`.
+Every child already loads the user's global instructions, `AGENTS.md` and these skills. It sees nothing of your conversation. Write only what it cannot know, and leave the method to it. If a rule belongs in two briefs, put it into the workflow instead.
 
 - **Design review:** the path of the design and of the repository, read only. "Raise a few points worth thinking about before this gets built: wrong problem, wrong premise, something important breaks, two designs collide, a bolder option. No nits. At most three points for each design, or 'fine as is'."
 - **Implement:** `isolation: "worktree"` and the design issue as the source of truth. Add what the issue cannot say: findings with `path:line`, neighbours who edit nearby files, the branch name. Say that a better way to the same outcome is welcome if the pull request explains it.
 - **Full review:** the fixed revision and its base, the promises that matter most, and the ways to break them: refusal, interruption, stale state, retry. Keep your own findings out, so that the second reading is independent. Ask for confirmed defects with a reproduction, apart from risks.
 - **Flake:** `isolation: "worktree"`, the test, the link of the run, the UTC time and what the log shows. Ask for a reproduction before the fix, for the other tests with the same cause, and for a table of what was found, fixed and left. Start it when you see the flake, not when the wave is done.
-
-Children run single test files and leave whole suites to CI. A machine with many agents otherwise spends its time on the same suites.
 
 ## Back and forth
 
@@ -42,7 +40,7 @@ If a child was interrupted, read its worktree and remote branch before you give 
 ## Merge a wave
 
 1. Order the pull requests that are ready. Test the combination on a draft branch `train/<date>` when they touch the same files.
-2. Merge each reviewed head with `pull_request_merge` and `expectedHeadSha`. Keep `Co-authored-by` for people who contributed commits.
+2. Merge each reviewed head with `pull_request_merge` and `expectedHeadSha`. A stack merges from the bottom and needs `stack: true`. Keep `Co-authored-by` for people who contributed commits.
 3. Wait for the release on `main`. Compare `/deploy/version`, then use each change once as its user.
 4. Close replaced pull requests with thanks and a link. Close the draft branch. Remove finished worktrees after `scripts/prune-worktrees.sh --dry-run`.
 
