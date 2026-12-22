@@ -1003,6 +1003,19 @@ it("serves a deadline that passed together with a usage tick", () =>
     expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
   }));
 
+it("ends a Wire that expired just before a usage tick, also while a later run is owed", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake({ analytics: true });
+    await app.alarm();
+    const endsAt = Date.now() + IDLE_USAGE_MS - 10;
+    store.putWire(sql, wire("timed", { level: "view", targetKind: "card", targetId: "app", endsAt }));
+    await app.syncPages();
+    await app.scheduleAlarm(Date.now() + IDLE_USAGE_MS + 30_000);
+    advance(IDLE_USAGE_MS);
+    await app.alarm();
+    expect(store.nextWireExpiry(sql)).toBeNull();
+  }));
+
 it("polls analytics when an active tick wakes a hibernated object", () =>
   alarmTest(async ({ wake, advance, sql }) => {
     const app = await wake({ analytics: true });
