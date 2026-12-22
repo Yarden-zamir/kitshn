@@ -675,7 +675,7 @@ export type AdapterOperations = {
             readonly id: string;
             readonly name: string;
             readonly parentRoomId: string | null;
-            readonly publicView: boolean;
+            readonly publicView?: boolean;
             readonly wires: globalThis.ReadonlyArray<{
               readonly requirements?: globalThis.ReadonlyArray<
                 | { readonly kind: "approval"; readonly memberId: string }
@@ -709,7 +709,7 @@ export type AdapterOperations = {
             readonly id: string;
             readonly name: string;
             readonly parentRoomId: string | null;
-            readonly publicView: boolean;
+            readonly publicView?: boolean;
             readonly wires: globalThis.ReadonlyArray<{
               readonly requirements?: globalThis.ReadonlyArray<
                 | { readonly kind: "approval"; readonly memberId: string }
@@ -3197,7 +3197,7 @@ export type AdapterOperations = {
         readonly id: string;
         readonly name: string;
         readonly parentRoomId: string | null;
-        readonly publicView: boolean;
+        readonly publicView?: boolean;
         readonly wires: globalThis.ReadonlyArray<{
           readonly requirements?: globalThis.ReadonlyArray<
             | { readonly kind: "approval"; readonly memberId: string }
