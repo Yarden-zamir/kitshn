@@ -1,6 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
-// remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
+// remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
+import { causeLabel, type UsageSummary } from "@kitshn/core/usage";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
@@ -31,6 +32,7 @@ import { showSkill, skillText } from "../skill.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
   askLink,
+  checkPlan,
   credentials,
   hasOidc,
   serviceToken,
@@ -2078,6 +2080,43 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       sh: values.sh,
     };
     switch (command) {
+      case "usage": {
+        if (rest.length) return usage("Use kitshn usage [--json].");
+        const response = await fetcher(new URL("/api/usage", server), {
+          method: "GET",
+          headers: await auth(),
+          redirect: "error",
+          credentials: "omit",
+        });
+        const body: unknown = await response.json().catch(() => null);
+        checkPlan(response, body);
+        if (response.status === 403) return fail("Reading usage requires control of the top Room.");
+        if (!response.ok) return fail(`Cannot read usage (HTTP ${response.status}).`);
+        const report = body as UsageSummary;
+        if (!Array.isArray(report?.quotas) || !Array.isArray(report.causes))
+          return fail("This server does not report usage by caller.");
+        if (values.json) io.out(JSON.stringify(report));
+        else {
+          const count = (n: number) => n.toLocaleString("en-US");
+          io.out(`Free plan · ${safeText(report.day)} UTC`);
+          for (const quota of report.quotas) {
+            if (!quota.daily) continue;
+            const used = quota.used === null ? "not measured" : count(quota.used);
+            const share = quota.percent === null ? "" : ` (${quota.percent}%)`;
+            io.out(
+              `${safeText(quota.label)} · ${used} / ${count(quota.limit)}${quota.unit === "GB-s" ? " GB-s" : ""}${share}`,
+            );
+          }
+          io.out("Top causes counted by kitshn");
+          if (!report.causes.length) io.out("Nothing counted yet today.");
+          for (const row of report.causes) {
+            io.out(
+              `${safeText(causeLabel(row.id))} · ${count(row.rowsRead)} rows read · ${count(row.rowsWritten)} written · ${count(row.hits)} requests`,
+            );
+          }
+        }
+        return EXIT.ok;
+      }
       case "access":
         return await access(client, mcp, io, rest, values, identity);
       case "ready":

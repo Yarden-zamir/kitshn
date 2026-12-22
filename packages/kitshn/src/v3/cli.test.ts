@@ -28,6 +28,64 @@ afterEach(async () => {
   await server?.close();
 });
 
+it.each([["usage"], ["op", "state.read"], ["tool", "list"]])(
+  "shows the daily reset for %s on one local line",
+  async (...args) => {
+    const resetAt = "2027-01-01T00:00:00.000Z";
+    const code = await cli(args, () => ({
+      status: 503,
+      headers: {},
+      json: { ok: false, error: { code: "daily-limit", message: "raw upstream error", resetAt } },
+    }));
+    expect(code).toBe(EXIT.failed);
+    expect(err).toHaveLength(1);
+    expect(err[0]).toContain(
+      new Date(resetAt).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }),
+    );
+    expect(err[0]).not.toMatch(/\n|raw upstream/);
+  },
+);
+
+it("keeps a write unconfirmed with its receipt when the daily reset blocks both replies", async () => {
+  const code = await cli(["op", "pause.set", '{"paused":true}'], () => ({
+    status: 503,
+    json: { ok: false, error: { code: "daily-limit", resetAt: "2027-01-01T00:00:00.000Z" } },
+  }));
+  expect(code).toBe(EXIT.failed);
+  expect(server.calls.map((c) => c.path)).toEqual(["/op/pause.set", "/op/command.status"]);
+  expect(err[0]).toMatch(/daily free-plan limit.*No reply.*command.status/);
+  expect(err[0]).toContain(server.calls[0]!.headers[REQUEST_HEADER.toLowerCase()]);
+});
+
+it("shows usage by caller to owners", async () => {
+  const causes = [{ id: "browser:stores.check", hits: 62000, rowsRead: 2100000, rowsWritten: 0 }];
+  const quotas = [
+    { daily: true, label: "SQL rows read", used: 2100000, limit: 5000000, percent: 42 },
+    { daily: true, label: "Durable Object duration", used: null, limit: 13000, percent: null, unit: "GB-s" },
+    { daily: false, label: "R2 storage" },
+  ];
+  expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes, quotas } }))).toBe(EXIT.ok);
+  expect(server.calls.map((call) => call.path)).toEqual(["/api/usage"]);
+  expect(out).toEqual([
+    "Free plan · 2026-12-21 UTC",
+    "SQL rows read · 2,100,000 / 5,000,000 (42%)",
+    "Durable Object duration · not measured / 13,000 GB-s",
+    "Top causes counted by kitshn",
+    "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
+  ]);
+});
+it("keeps a usage refusal private", async () => {
+  expect(await cli(["usage"], () => refuse("private detail"))).toBe(EXIT.failed);
+  expect(out).toEqual([]);
+  expect(err).toEqual(["kitshn: Reading usage requires control of the top Room."]);
+});
+
 function files(entries: Record<string, string>) {
   for (const [path, text] of Object.entries(entries)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });

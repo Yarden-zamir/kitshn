@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   callOp,
+  checkPlan,
+  onPlanLimit,
   OpTransportError,
   preparePasskeyOnClick,
   probePasskeySession,
@@ -44,6 +46,26 @@ it("opts in only marked HTTPS map reads to identity dispatch", async () => {
     "1",
     null,
   ]);
+});
+
+it("only pauses the map for a marked daily limit with a valid UTC reset", () => {
+  const show = vi.fn();
+  const stop = onPlanLimit(show);
+  const check = (status: number, reset: string) =>
+    checkPlan(
+      new Response(null, {
+        status,
+        headers: { "x-kitshn-plan-reset": reset },
+      }),
+    );
+  const time = "2027-01-01T00:00:00.000Z";
+  check(500, time);
+  check(503, "");
+  check(503, "2027-01-01T12:00:00.000Z");
+  expect(show).not.toHaveBeenCalled();
+  expect(() => check(503, time)).toThrow(/daily free-plan limit/);
+  expect(show).toHaveBeenCalledWith(Date.parse(time));
+  stop();
 });
 
 describe("callOp", () => {

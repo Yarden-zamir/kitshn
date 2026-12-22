@@ -10,6 +10,7 @@ import {
   PLACE_EDGE_ID,
   POLICY_REFRESH_MS,
 } from "@kitshn/core";
+import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -41,6 +42,7 @@ const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
 const owner = { verifier: "person", externalId: "owner@example.com", passkey: false, preview: false };
 const config = { allowInPreviews: false };
 function seed(sql: SqlStorage, n: number) {
+  for (let i = 1; i < 21; i++) store.putRoom(sql, { id: "room" + i, name: "Room " + i, parentRoomId: null });
   store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
   store.putMember(sql, {
     id: "owner",
@@ -50,6 +52,7 @@ function seed(sql: SqlStorage, n: number) {
     body: {},
   });
   store.putWire(sql, wire("owner"));
+  store.putMember(sql, { id: "device", kind: "leaf", verifier: "token", externalId: "device", body: {} });
   for (let i = 0; i < machines; i++) {
     store.putCard(
       sql,
@@ -60,7 +63,7 @@ function seed(sql: SqlStorage, n: number) {
     );
     store.putPluginKv(sql, "daemon-exposures", "m" + i + "/compose", new TextEncoder().encode("[]").buffer);
   }
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 119; i++) {
     const id = "app" + i;
     store.putCard(
       sql,
@@ -840,7 +843,9 @@ async function measure(state: DurableObjectState, n: number) {
         new Request("https://kit.example.com/" + path, {
           headers: {
             ...(id ? { [REQUEST_HEADER]: id } : {}),
-            [CALLER_HEADER]: JSON.stringify(owner),
+            [CALLER_HEADER]: JSON.stringify(
+              path === "device/machines" ? { ...owner, verifier: "token", externalId: "device" } : owner,
+            ),
             "content-type": "application/json",
           },
           ...(input ? { method: "POST", body: JSON.stringify(input) } : {}),
@@ -884,12 +889,52 @@ async function measure(state: DurableObjectState, n: number) {
     expect(costs.checks!.rowsRead).toBeLessThan(160);
     expect(costs.checks!.rowsWritten).toBe(0);
 
+    await request("op/stores.check", {
+      cardId: "app0",
+      env: { LIMIT: { kind: "value", type: "int", from: "vault" } },
+    });
+    cold.mark("oldCheck");
     expect(await request("api/history")).toHaveProperty("items");
     cold.mark("history");
     alarms.mockClear();
     expect(await request("op/state.read", {})).toMatchObject({ ok: true });
     expect(alarms).not.toHaveBeenCalled();
     cold.mark("stateRead");
+    store.createAsk(
+      db,
+      {
+        id: "pending-1",
+        caller: "owner",
+        approver: "owner",
+        target: "app0",
+        shape: "card",
+        argsHash: "sample",
+        expiresAt: now + DAY,
+        spec: {
+          op: "diagnostics.read",
+          text: "Inspect app",
+          requirements: [{ targetKind: "card", targetId: "app0", level: "control", op: "diagnostics.read" }],
+          pending: [],
+          usedAt: null,
+          intent: null,
+          requestedDuration: "once",
+          answer: null,
+        },
+      },
+      now,
+    );
+    for (const [name, path, input] of [
+      ["pending", "api/asks/pending"],
+      ["mine", "api/asks/mine"],
+      ["ask", "api/asks/pending-1"],
+      ["askRead", "op/ask.read", { askId: "pending-1" }],
+      ["devices", "device/machines"],
+      ["access", "op/state.access", { cardId: "app0", _passive: true }],
+      ["inspect", "op/release.inspect", { cardId: "site1" }],
+    ] as const) {
+      await request(path, input);
+      cold.mark(name);
+    }
     const publish = vi.spyOn(cold.app, "publish");
     const close = vi.spyOn(cold.app as unknown as { disconnectActiveSites(): void }, "disconnectActiveSites");
     const push = vi.spyOn(cold.app as unknown as { pushGrants(): void }, "pushGrants");
@@ -991,6 +1036,51 @@ async function measure(state: DurableObjectState, n: number) {
       graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null).kind,
     ).toBe("objects");
     graphWake.mark("snapshotContent");
+    store.putMeta(db, "pause_mode", "off");
+    store.putMeta(db, "signed_out_at", "0");
+    graphWake.app.offlineZones = true;
+    await graphWake.app.alarm();
+    await Promise.all(graphWake.started);
+    graphWake.mark("alarmFirst");
+    now += 60_000;
+    await graphWake.app.alarm();
+    await Promise.all(graphWake.started);
+    graphWake.mark("alarm");
+    const release = (await request("op/release.deploy", {
+      cardId: "site1",
+      requestId: "daily",
+      manifest: {
+        key: "app",
+        move: true,
+        hostnames: ["site1.example.com"],
+        files: [
+          {
+            path: "index.html",
+            contentType: "text/html",
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+          },
+        ],
+      },
+    })) as { data: { revision: string } };
+    graphWake.mark("deploy");
+    const upload = await graphWake.app.fetch(
+      new Request("https://kit.example.com/op/release.upload", {
+        method: "POST",
+        headers: {
+          [CALLER_HEADER]: JSON.stringify(owner),
+          "x-kitshn-input": JSON.stringify({
+            cardId: "site1",
+            revision: release.data.revision,
+            path: "index.html",
+          }),
+          "content-length": "5",
+          "content-type": "application/octet-stream",
+        },
+        body: "hello",
+      }),
+    );
+    expect(upload.status, await upload.text()).toBe(200);
+    graphWake.mark("upload");
     return costs;
   } finally {
     clock.mockRestore();
@@ -1111,29 +1201,67 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   for (const key of ["coldSessionHealth", "coldLinkAudit"])
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(2);
   const refreshes = (machines * DAY) / POLICY_REFRESH_MS;
-  const calls = {
-    wake: 3000,
-    coldLease: 3000,
-    warmLease: refreshes - 3000,
-    fullPolicy: 200,
-    coldContent: 500,
-    content: 10000,
-    publicSite: 10000,
-    contentAuth: 1000,
-    map: 500,
+  // 21 Dec 2026. Use the individual counts (their sum exceeds the rounded HTTP estimate).
+  // Keep the older test's extra edits and reads too. The obsolete tab is a separate incident below.
+  const http = {
+    upload: 5300,
+    pending: 1700,
+    mine: 1400,
+    map: 1300,
+    askRead: 800,
+    devices: 500,
+    inspect: 480,
+    ask: 360,
+    access: 340,
     checks: 500,
     history: 100,
     stateRead: 100,
     noop100: 10,
     write: 100,
+  };
+  const hostCalls = 22_000;
+  const messages = 19_500;
+  const alarms = 340;
+  const calls = {
+    ...http,
+    wake: 25_000,
+    coldLease: refreshes,
+    fullPolicy: 200,
+    coldSessionHealth: messages - refreshes - 200,
+    coldContent: 500,
+    content: 10_500,
+    publicSite: 10_000,
+    contentAuth: hostCalls - 21_000,
+    alarmFirst: 96, // include a usage tick every 15 minutes
+    alarm: alarms - 96,
     retention: 4,
   };
   const daily = (metric: "rowsRead" | "rowsWritten") =>
     Object.entries(calls).reduce((sum, [key, count]) => sum + costs[key]![metric] * count, 0);
-  console.log("Daily SQL", daily("rowsRead"), daily("rowsWritten"));
-  expect(daily("rowsRead")).toBeLessThan(1_500_000);
-  // Include headroom for index maintenance, alarm writes and eventual receipt deletion.
-  expect(daily("rowsWritten") * 10 + calls.wake).toBeLessThan(100_000);
+  const workerRequests = Object.values(http).reduce((a, b) => a + b, 0) + 99 * http.noop100 + hostCalls;
+  const day: Required<Omit<UsageTotals, "r2Bytes">> = {
+    sqlRowsRead: daily("rowsRead"),
+    // Reserve an alarm write per wake, even when an existing alarm wins.
+    sqlRowsWritten: daily("rowsWritten") + calls.wake,
+    workerRequests,
+    doRequests: workerRequests + alarms + Math.ceil(messages / 20),
+    doGbSeconds: 480, // observed account duration. workerd does not report billed active time.
+  };
+  const staleTab = 62_000;
+  console.log(
+    "Daily budget",
+    JSON.stringify({
+      day,
+      staleTab: {
+        requests: staleTab,
+        reads: costs.oldCheck!.rowsRead * staleTab,
+        writes: costs.oldCheck!.rowsWritten * staleTab,
+      },
+    }),
+  );
+  for (const { key, limit, daily } of USAGE_QUOTAS) {
+    if (daily && key !== "r2Bytes") expect(day[key], key).toBeLessThanOrEqual(limit / 2);
+  }
 }, 60000);
 
 it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>

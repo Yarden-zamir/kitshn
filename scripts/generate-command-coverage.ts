@@ -218,6 +218,11 @@ const coverage: Record<string, Coverage> = {
     "Read the decision, missing requirements and unconfirmed effects.",
     "No permission reservation, approval, upload or route probe. Unknown means stop and verify.",
   ],
+  "app:usage": [
+    "Reads today's free-plan usage and the top five causes.",
+    "Check the UTC day, caller groups and operation counts.",
+    "Requires control of the top Room. Local counts can miss work before hibernation.",
+  ],
   "app:whoami": [
     "Reads the current caller and server.",
     "Check the returned server and Member ID.",

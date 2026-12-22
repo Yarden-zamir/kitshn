@@ -1,6 +1,7 @@
 // The Cloudflare free plan of this kitshn in the Health view: one bar per quota, the anomalies with their culprit, and
 // the busiest cards and operations of today. The Worker measures it (`GET /api/usage`); the view only shows it.
 import type { CardId, Graph } from "@kitshn/core/client";
+import { causeLabel } from "@kitshn/core/usage";
 import type { UsageAnomaly, UsageQuotaView, UsageRow, UsageSummary } from "@kitshn/core/usage";
 import { useId, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -81,6 +82,28 @@ export function UsageSection(props: {
       {usage.quotas.some(isLowerBound) && (
         <span className="muted usage-source">≥ Counted by kitshn itself. The account may use more.</span>
       )}
+      <section className="usage-top" aria-label="Top causes today">
+        <h4 className="label">What used the plan today</h4>
+        <span className="muted usage-source">
+          Local estimates, ranked by share of the busiest quota for each activity.
+        </span>
+        {usage.causes?.length ? (
+          <ol className="usage-top-rows">
+            {usage.causes.map((row) => (
+              <li key={row.id} className="usage-top-row usage-cause">
+                <strong className="usage-top-name">{causeLabel(row.id)}</strong>
+                <span className="usage-top-stats mono">
+                  <span>{count(row.rowsRead)} rows read</span>
+                  <span>{count(row.rowsWritten)} written</span>
+                  <span>{count(row.hits)} requests</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="muted usage-top-empty">Nothing counted yet today.</p>
+        )}
+      </section>
       <div className="usage-tops-bar">
         <Button size="sm" aria-expanded={open} aria-controls={topsId} onClick={() => setOpen((was) => !was)}>
           {open ? "Hide top cards & operations" : "Top cards & operations today"}
