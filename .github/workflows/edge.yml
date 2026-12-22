@@ -696,10 +696,14 @@ jobs:
           KITSHN_HOST: ${{ vars.KITSHN_HOST }}
           KITSHN_OLD_HOST: ${{ vars.KITSHN_OLD_HOST }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$KITSHN_HOST" ] || [ -z "$KITSHN_OWNER_EMAILS" ]; then
-            echo "kitshn-edge environment secrets/vars are not set; skipping deploy."
+          if [ -z "$CLOUDFLARE_API_TOKEN$KITSHN_HOST$KITSHN_OWNER_EMAILS" ]; then
+            echo "The kitshn-edge environment holds nothing, so this repository deploys nothing."
             exit 0
           fi
+          # One that is lost must not let edge move without a check.
+          for name in CLOUDFLARE_API_TOKEN KITSHN_HOST KITSHN_OWNER_EMAILS; do
+            if [ -z "${!name}" ]; then echo "The kitshn-edge environment has no $name."; exit 1; fi
+          done
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
           test "$KITSHN_SHA" = "$GITHUB_SHA"
           expected="${KITSHN_SHA:0:12}"
@@ -742,14 +746,14 @@ jobs:
         run: |
           case "$CHECK" in
             3) what="kitshn went back. The previous version runs again." ;;
-            *) what="The new version still runs." ;;
+            *) what="kitshn did not go back, so look at the version that runs." ;;
           esac
           echo "$what The step before this one says what failed. \`edge\` stays, so no other installation gets this version." |
             tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
 
-  # Every other installation takes `edge`, so it moves only after this version works in ours. An installation without
-  # secrets here deploys nothing and moves `edge` at once.
+  # Every other installation takes `edge`, so it moves only after this version works in ours. A repository
+  # without any deployment setting, such as a fork, deploys nothing and moves `edge` at once.
   promote:
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.publish.result == 'success' &&

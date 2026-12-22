@@ -1007,11 +1007,20 @@ test("edge moves only after the deployment worked, only forward, and also where 
       expect(stale.calls).not.toContain("upload edge");
     },
   );
-  // An installation without the secrets of a deployment, such as a fork.
-  sandbox("exit 1", (dir) => {
-    const skipped = install(dir, { CLOUDFLARE_API_TOKEN: "" });
-    expect([skipped.status, skipped.calls, skipped.check]).toEqual([0, "", ""]);
-  });
+  // A repository without any setting of a deployment, such as a fork. One lost setting is no fork.
+  const none = { CLOUDFLARE_API_TOKEN: "", KITSHN_HOST: "", KITSHN_OWNER_EMAILS: "" };
+  for (const [env, status] of [
+    [none, 0],
+    ...Object.keys(none).map((name) => [{ [name]: "" }, 1] as const),
+    [{ ...none, KITSHN_HOST: "fixture.invalid" }, 1],
+  ] as const)
+    sandbox("exit 1", (dir) => {
+      const skipped = install(dir, env);
+      expect([skipped.status, skipped.calls, skipped.check], JSON.stringify(env)).toEqual([status, "", ""]);
+      expect(skipped.output).toContain(
+        status === 0 ? "this repository deploys nothing" : "The kitshn-edge environment has no ",
+      );
+    });
 });
 
 // What GitHub knows: the commits after this one, and the commits that have a release.
@@ -1077,7 +1086,7 @@ test("a version that failed its check is installed once, and ends in a step that
   expect(wentBack.env).toEqual({ CHECK: "${{ steps.install.outputs.check }}" });
   for (const [check, text] of [
     ["3", "kitshn went back. The previous version runs again."],
-    ["4", "The new version still runs."],
+    ["4", "kitshn did not go back, so look at the version that runs."],
   ] as const)
     sandbox("exit 1", (dir) => {
       const said = shell(dir, ["-c", wentBack.run!], {
