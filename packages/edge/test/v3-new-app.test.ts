@@ -9,11 +9,14 @@ import {
   getCard,
   putCard,
   putMember,
+  putMeta,
   putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
 import { card, legacyCard } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
+import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
@@ -436,6 +439,34 @@ describe("one open request for each app", () => {
     expect(await respond(object, first)).toMatchObject({ ok: false, error: { code: "invalid" } });
     expect(await respond(object, third)).toMatchObject({ ok: true });
     expect(await runInDurableObject(stub(object), (instance) => instance.reruns)).toEqual(["777 3"]);
+  });
+
+  it("shows one notification for each app on a phone, and it says what somebody wants", async () => {
+    const object = await seed();
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      const keys = { p256dh: "p-key", auth: "a-key" };
+      const endpoint = "https://push.example.com/phone";
+      writeDevices(sql, "ana", [{ id: "phone", endpoint, keys, label: null, createdAt: 1 }]);
+    });
+    const ids = [
+      await asked(object, run(1), release("a")),
+      await asked(object, run(2), release("b")),
+      await asked(object, run(2), { key: "admin" }),
+    ];
+    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+    await expect.poll(async () => (await pushes()).length).toBe(3);
+    const push = (id: string | undefined, key: string) => ({
+      id: `ask:${id}`,
+      tag: `ask:777:${key}`,
+      title: "acme/shop wants to deploy an app to Room Deployments",
+    });
+    expect((await pushes()).map((each) => each.message)).toMatchObject([
+      push(ids[0], "app"),
+      push(ids[1], "app"),
+      push(ids[2], "admin"),
+    ]);
   });
 
   it("keeps one request when nothing changed, for the newest run", async () => {

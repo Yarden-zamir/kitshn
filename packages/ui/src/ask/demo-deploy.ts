@@ -79,6 +79,17 @@ export function demoDeployAsks(now: number): AskView[] {
     {
       ...base,
       id: "ask-first-deploy" as AskId,
+      // A new app of a repository with no Wire: the owner answers (`deploys/new-app`).
+      decision: {
+        ...base.decision,
+        lines: [
+          line.change('Create Compose app "app" at pantry.example.com.'),
+          line.change(
+            "example/pantry has no app here yet. Check that the name is yours. Its GitHub number is 123456789.",
+          ),
+          ...base.decision.lines,
+        ],
+      },
       caller: { id: "pantry-repo" as MemberId, name: "example/pantry", verifier: "repo" },
       card: { id: "pantry" as CardId, name: "pantry" },
       room: { id: "private" as RoomId, name: "Private" },
