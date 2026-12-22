@@ -48,7 +48,7 @@ import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main
 import { PluginHost } from "./plugin.ts";
 import { V3_PROTOCOL } from "./protocol.ts";
 import { servePlugins } from "./socket.ts";
-import { C, tempFolder, until } from "./testkit.ts";
+import { C, holdTimers, tempFolder, until } from "./testkit.ts";
 
 describe("the command of a daemon v3 start", () => {
   it("defaults to the paths of kitshn 2, so a machine updated across the cutover keeps its identity", () => {
@@ -473,9 +473,14 @@ describe("the external plugins that may register", () => {
 
 const machine = { server: "https://kit.example", machineId: "m1", clientId: "cid", clientSecret: "sec" };
 
+/** How long the commands wait for the daemon. `joined` holds this limit, so it never passes. */
+const STATUS_WAIT_MS = 500;
+
 /** A joined machine in a temporary folder, and the io of one command that records its output and its calls. */
 function joined(env: Record<string, string> = {}, answers: Record<string, unknown> = {}) {
   const folder = tempFolder();
+  // A daemon that answers late still answers, and a socket with no daemon refuses at once.
+  holdTimers(STATUS_WAIT_MS);
   writeFileSync(join(folder, "machine.json"), JSON.stringify(machine));
   const out: string[] = [];
   const err: string[] = [];
@@ -487,6 +492,7 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     write: () => {},
+    statusTimeoutMs: STATUS_WAIT_MS,
     // No `kitshn login`, and never the keychain of the machine that runs the tests.
     login: { read: async () => null, write: async () => "test" },
     fetch: async (url, init) => {
@@ -1003,13 +1009,15 @@ describe("kitshn status (no kitshn 2 socket)", () => {
 
   it("finds a running daemon v3 of this machine for kitshn rekey, on any of its sockets", async () => {
     const m = joined();
-    expect(await runningV3Daemon("linux", {}, m.folder, "m1", 500)).toBeNull();
+    expect(await runningV3Daemon("linux", {}, m.folder, "m1", STATUS_WAIT_MS)).toBeNull();
     await serveDaemon(m.folder);
     const own = join(m.folder, "plugins.sock");
-    expect(await runningV3Daemon("linux", {}, m.folder, "m1", 500)).toBe(own);
-    expect(await runningV3Daemon("linux", { KITSHN_PLUGINS_SOCKET: own }, tempFolder(), "m1", 500)).toBe(own);
+    expect(await runningV3Daemon("linux", {}, m.folder, "m1", STATUS_WAIT_MS)).toBe(own);
+    expect(
+      await runningV3Daemon("linux", { KITSHN_PLUGINS_SOCKET: own }, tempFolder(), "m1", STATUS_WAIT_MS),
+    ).toBe(own);
     // The daemon of another machine does not take this key.
-    expect(await runningV3Daemon("linux", {}, m.folder, "m2", 500)).toBeNull();
+    expect(await runningV3Daemon("linux", {}, m.folder, "m2", STATUS_WAIT_MS)).toBeNull();
   });
 
   it("exits 1 when no daemon answers, and when the machine has not joined", async () => {

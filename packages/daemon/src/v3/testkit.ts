@@ -99,7 +99,7 @@ const clear = (handle?: Handle) => {
  * work on a busy machine. Every other timer stays real, so give the deadline an `ms` that no other timer uses.
  */
 export function holdTimers(ms: number) {
-  const held: HeldTimers = new Map();
+  const held: HeldTimers = heldTimers.get(ms) ?? new Map();
   heldTimers.set(ms, held);
   Object.assign(globalThis, {
     setTimeout: hold(realTimers.setTimeout, false),
