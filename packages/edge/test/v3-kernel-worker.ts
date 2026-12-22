@@ -68,7 +68,7 @@ const verify: Verify = async (request) => {
  * is still running for one test takes the owner list or a host from the next test, which then waits for a retry.
  */
 export function ownPages(bucket: R2Bucket, id: DurableObjectId): R2Bucket {
-  const scope = (key: string) => (key.startsWith(PUBLIC_ROOT) ? `test-pages/${id}/${key}` : key);
+  const scope = (key: string) => (key.startsWith(PUBLIC_ROOT) ? `test-pages/${id.toString()}/${key}` : key);
   return new Proxy(bucket, {
     get(target, name) {
       if (name === "get" || name === "put")
