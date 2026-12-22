@@ -757,6 +757,53 @@ describe("migrateV3", () => {
       }),
   );
 
+  it("keeps guests out of All people on a store from before guests, and lets a full Member in", () =>
+    withDb((sql, storage) => {
+      const person = (id: string, name: string, guest = false) =>
+        putMember(sql, {
+          id,
+          kind: "leaf",
+          verifier: "person",
+          externalId: id,
+          body: { name, ...(guest && { guest }) },
+        });
+      // The triggers of schema 12, which know no guest.
+      for (const trigger of [
+        "members_kernel_sets_insert",
+        "member_edges_no_guest",
+        "members_guest_is_person",
+        "members_guest_leaves_sets",
+      ])
+        sql.exec("DROP TRIGGER " + trigger);
+      sql.exec(`CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.verifier = 'person'
+        BEGIN INSERT INTO member_edges VALUES ('all:people', NEW.id); END`);
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      person("old", "Old");
+      const version = getMeta(sql, "v3_schema_version");
+      migrateV3(storage);
+      expect(getMeta(sql, "v3_schema_version")).toBe(version);
+      const people = () => [...store.membersOf(sql, "all:people")];
+      person("dana", "dana@example.com", true);
+      person("full", "Full");
+      expect(people()).toEqual(["full", "old"]);
+      putMember(sql, set("group"));
+      expect(() => addMemberEdge(sql, "group", "dana")).toThrow("a guest joins no set or identity");
+      expect(() =>
+        putMember(sql, {
+          id: "bot",
+          kind: "leaf",
+          verifier: "token",
+          externalId: "bot",
+          body: { guest: true },
+        }),
+      ).toThrow("only a person");
+      // The mark alone decides: a rename keeps them out, and without it they are in.
+      person("dana", "Dana", true);
+      expect(people()).toEqual(["full", "old"]);
+      person("dana", "Dana");
+      expect(people()).toEqual(["dana", "full", "old"]);
+    }));
+
   it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
     withDb((sql, storage) => {
       sql.exec("DELETE FROM meta WHERE key='v3_additions'");

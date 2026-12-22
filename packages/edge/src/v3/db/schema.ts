@@ -573,34 +573,49 @@ const PLACE_EDGE_TRIGGERS = [
  * The leaves that each kernel set holds, as an SQL condition on the row `row`. A machine's leaf names its place card;
  * an attested sub-identity (`<placeId>/<plugin>:<subject>`) is a `place` leaf too, but no machine.
  */
-const KERNEL_SET_RULES = [
-  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
+const OTHER_KERNEL_SETS = [
   [
     KERNEL_SETS.machines.id,
     (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`,
   ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
 ] as const;
+const isGuestRow = (row: string) => `(json_extract(${row}.body, '$.guest') IS 1)`;
+/** `access/guest`: a guest gets nothing that nobody shared with them, so People leaves them out. */
+const KERNEL_SET_RULES = [
+  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person' AND NOT ${isGuestRow(row)}`],
+  ...OTHER_KERNEL_SETS,
+] as const;
+/** The rules of schema 12, from before guests. `GUEST_ADDITIONS` replaces their triggers. */
+const SHIPPED_SET_RULES = [
+  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
+  ...OTHER_KERNEL_SETS,
+] as const;
+type SetRules = readonly (readonly [string, (row: string) => string])[];
 // Approval previews and the membership triggers must select the same automatic sets.
 const membershipQuery = KERNEL_SET_RULES.map(
   ([id, holds]) => `SELECT '${id}' AS id FROM subject WHERE ${holds("subject")}`,
 ).join(" UNION ALL ");
-export const automaticMemberships = (sql: SqlStorage, verifier: string, externalId: string) =>
+export const automaticMemberships = (sql: SqlStorage, verifier: string, externalId: string, guest: boolean) =>
   sql
     .exec<{ id: string }>(
-      "WITH subject(verifier, external_id) AS (VALUES (?, ?)) " + membershipQuery,
+      "WITH subject(verifier, external_id, body) AS (VALUES (?, ?, ?)) " + membershipQuery,
       verifier,
       externalId,
+      JSON.stringify(guest ? { guest } : {}),
     )
     .toArray()
     .map((row) => row.id);
 
 const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));
-const addToKernelSets = KERNEL_SET_RULES.map(
-  ([id, holds]) =>
-    `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
+const addToKernelSets = (rules: SetRules) =>
+  rules
+    .map(
+      ([id, holds]) =>
+        `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
      WHERE ${holds("NEW")} AND EXISTS (SELECT 1 FROM members WHERE id = '${id}');`,
-).join("\n");
+    )
+    .join("\n");
 
 /**
  * Automated sets (`managed_by`): the kernel keeps the members of `all:*` with these triggers, so every path that makes
@@ -616,18 +631,44 @@ const AUTO_SET_TRIGGERS = [
   `CREATE TRIGGER members_deploy_set_delete BEFORE DELETE ON members WHEN OLD.id = '${DEPLOY_SET_ID}'
    BEGIN ${fail("the set Deploy machines stays")}; END`,
   `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
-   BEGIN ${addToKernelSets} END`,
+   BEGIN ${addToKernelSets(SHIPPED_SET_RULES)} END`,
   `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id ON members
    WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id)
    BEGIN
      DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
-     ${addToKernelSets}
+     ${addToKernelSets(SHIPPED_SET_RULES)}
    END`,
-  ...KERNEL_SET_RULES.map(
+  ...SHIPPED_SET_RULES.map(
     ([id, holds]) =>
       `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', m.id FROM members m
        WHERE m.kind = 'leaf' AND ${holds("m")}`,
   ),
+];
+
+/** `access/guest`: People follows the mark of a guest, and no path puts a guest in a set or an identity. */
+const GUEST_ADDITIONS = [
+  "DROP TRIGGER IF EXISTS members_kernel_sets_insert",
+  `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
+   BEGIN ${addToKernelSets(KERNEL_SET_RULES)} END`,
+  "DROP TRIGGER IF EXISTS members_kernel_sets_update",
+  `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id, body ON members
+   WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id
+     OR ${isGuestRow("NEW")} IS NOT ${isGuestRow("OLD")})
+   BEGIN
+     DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
+     ${addToKernelSets(KERNEL_SET_RULES)}
+   END`,
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_guest BEFORE INSERT ON member_edges
+   WHEN EXISTS (SELECT 1 FROM members m WHERE m.id = NEW.member_id AND ${isGuestRow("m")})
+   BEGIN ${fail("a guest joins no set or identity")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS members_guest_is_person BEFORE INSERT ON members
+   WHEN ${isGuestRow("NEW")} AND NEW.verifier IS NOT 'person'
+   BEGIN ${fail("only a person is a guest")}; END`,
+  // Only Undo of "make them a full Member" comes here, and it first refuses with the name of the set.
+  `CREATE TRIGGER IF NOT EXISTS members_guest_leaves_sets BEFORE UPDATE OF body ON members
+   WHEN ${isGuestRow("NEW")} AND NOT ${isGuestRow("OLD")}
+     AND EXISTS (SELECT 1 FROM member_edges e WHERE e.member_id = NEW.id AND e.set_id NOT IN (${kernelSetIds}))
+   BEGIN ${fail("a guest joins no set or identity")}; END`,
 ];
 
 /** A subscription goes with the card or Room that it is about, as a Wire does. */
@@ -1000,6 +1041,7 @@ export const ADDITIONS: readonly Addition[] = [
     WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
+  ...GUEST_ADDITIONS,
   // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
   // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
   {

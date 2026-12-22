@@ -183,6 +183,8 @@ const MemberView = Schema.Struct({
   memberIds: Schema.Array(Schema.String),
   /** Who keeps the members of an automated set (`all:people`, `place:docker`); null for every other Member. */
   managedBy: Schema.NullOr(Schema.Struct({ plugin: Schema.String, key: Schema.String })),
+  /** Set on a person whom sharing created, who leaves with their last share. */
+  guest: Schema.optionalKey(Schema.Literal(true)),
 });
 export const AskSummary = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),

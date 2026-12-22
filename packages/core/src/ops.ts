@@ -4,7 +4,7 @@ import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
-import { BY_CALL, BY_HISTORY, type After, type AskTemplate } from "./ask.ts";
+import { BY_CALL, BY_HISTORY, showValue, type After, type AskTemplate } from "./ask.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { ASK_STATES, LEVELS, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
@@ -22,6 +22,7 @@ import {
   parseCardIcon,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
+import { endText, isAddress, isTimeZone } from "./guest.ts";
 
 export { OP_PATTERN } from "./card.ts";
 
@@ -111,17 +112,53 @@ const wireFields = {
 const wireId = Schema.NullOr(WireId);
 
 /**
+ * Whom a Wire is for: an existing Member, or a `person` or `repo` leaf that the change creates when nobody holds that
+ * identity. A person created this way is a guest (guest.ts).
+ */
+export const RecipientSchema = Schema.Union([
+  Schema.Struct({ memberId: MemberId }),
+  Schema.Struct({
+    create: Schema.Struct({
+      verifier: Schema.Literals(["person", "repo"]),
+      externalId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
+    }),
+  }),
+]);
+export type Recipient = typeof RecipientSchema.Type;
+
+/** How many people one change shares with. */
+export const SHARE_MAX = 20;
+const { who: _, ...sharedFields } = wireFields;
+const shareFields = {
+  ...sharedFields,
+  who: Schema.Array(RecipientSchema)
+    .check(Schema.isMinLength(1), Schema.isMaxLength(SHARE_MAX), Schema.isUnique())
+    .check(
+      Schema.makeFilter((who: readonly Recipient[]) =>
+        who.every(
+          (each) =>
+            !("create" in each) || (each.create.verifier === "person" && isAddress(each.create.externalId)),
+        )
+          ? undefined
+          : "create takes a person and one email address",
+      ),
+    ),
+  /** The IANA zone that the caller meant `endsAt` in, so that the approver and the answer show the same date. */
+  timeZone: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMaxLength(64),
+      Schema.makeFilter((name: string) => (isTimeZone(name) ? undefined : "an IANA time zone")),
+    ),
+  ),
+};
+
+/**
  * A Wire that the approver of a first deploy (`deploy.ensure_card`) puts on the new card: for an existing Member, or for
  * a new `person` or `repo` leaf that the approval creates. `expiresIn` counts from the creation of the card.
  */
 export const ApprovedWireSchema = Schema.Struct({
   requirements: unsupportedRequirements,
-  who: Schema.Union([
-    Schema.Struct({ memberId: MemberId }),
-    Schema.Struct({
-      create: Schema.Struct({ verifier: Schema.Literals(["person", "repo"]), externalId: Name }),
-    }),
-  ]),
+  who: RecipientSchema,
   level: Level,
   ops: Schema.NullOr(Ops),
   needsPasskey: Schema.Boolean,
@@ -548,6 +585,36 @@ export const kernelOps = {
     },
     after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
+  "wire.share": defineOp({
+    input: Schema.Union([
+      Schema.Struct({ targetKind: Schema.Literal("room"), targetId: RoomId, ...shareFields }),
+      Schema.Struct({ targetKind: Schema.Literal("card"), targetId: CardId, ...shareFields }),
+    ]),
+    output: Schema.Struct({
+      changeId: ChangeId,
+      wires: Schema.Array(
+        Schema.Struct({
+          wireId: WireId,
+          memberId: MemberId,
+          /** The email address of a person; null for any other Member. */
+          address: Schema.NullOr(Schema.String),
+          /** Whether this change created the person. */
+          created: Schema.Boolean,
+          /** The text to send to this person. kitshn sends no mail. */
+          invitation: Schema.NullOr(Schema.String),
+        }),
+      ),
+      endsAt: Schema.NullOr(Time),
+      timeZone: Schema.NullOr(Schema.String),
+      link: Schema.String,
+    }),
+    description:
+      "Share a Room or card with one or more people in one change and one approval. who names each by memberId, or by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself.",
+    ask: {
+      text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
+    },
+    after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
+  }),
   "wire.delete": defineOp({
     input: Schema.Struct({ wireId: WireId }),
     output: Changed,
@@ -567,6 +634,8 @@ export const kernelOps = {
          * an edit of the same client id, the stored one stays.
          */
         serviceTokenId: Schema.optionalKey(Id),
+        /** false makes a guest a full Member. Omitted, a guest stays one. */
+        guest: Schema.optionalKey(Schema.Literal(false)),
       }),
       Schema.Struct({
         ...memberFields,
@@ -581,7 +650,7 @@ export const kernelOps = {
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
     ask: { text: "{change}[ {memberId}] named {name}" },
     after: { undo: "history", access: "graph" },
   }),
@@ -759,6 +828,15 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
     const member = input as OpInput<"member.set">;
     const [created, updated] = MEMBER_NOUNS[member.kind];
     return { change: member.memberId === null ? `create ${created}` : `update ${updated}` };
+  }
+  if (name === "wire.share") {
+    const share = input as OpInput<"wire.share">;
+    return {
+      people: share.who
+        .map((each) => showValue("memberId" in each ? each.memberId : each.create.externalId.toLowerCase()))
+        .join(", "),
+      end: endText(share.endsAt, share.timeZone),
+    };
   }
   if (name === "card.set_data" && (input as OpInput<"card.set_data">).icon === null)
     return { icon: "Automatic" };

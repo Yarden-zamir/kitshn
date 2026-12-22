@@ -5630,6 +5630,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const wire of expired)
         sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
+      store.dropGuestsWithoutShare(sql);
     });
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return retryAt;

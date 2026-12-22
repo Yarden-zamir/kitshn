@@ -22,6 +22,7 @@ import {
   effectiveAudience,
   effectiveWires,
   isActive,
+  isGuest,
   isRestrictedVerifier,
   opPatternCovers,
   asTarget,
@@ -75,6 +76,7 @@ import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
+import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -167,6 +169,8 @@ const AskSpec = Schema.Struct({
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
   requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
+  /** A `wire.share` as its caller sent it: whom to share with, and what each of them gets. */
+  share: Schema.optionalKey(kernelOps["wire.share"].input),
   /**
    * A page (page.ts): its publisher, its addresses and the logins that could open it. `cardId` is null until the page
    * exists. A day approval (`answer.until`) covers new versions while all of this still holds.
@@ -281,6 +285,10 @@ const AskSpec = Schema.Struct({
   ),
 });
 export type AskSpec = typeof AskSpec.Type;
+
+/** The Wire that an approval ends in, which its approver must hold: of a requested Wire, or of each person of a share. */
+export const requestedGrant = (spec: Pick<AskSpec, "requestedWire" | "share">) =>
+  spec.requestedWire ?? (spec.share && shareGrant(spec.share));
 
 /**
  * The effect lines of an Ask as it stores them. The texts stay apart from their kinds, because the CLI, MCP, History
@@ -513,7 +521,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             caller: ask.caller as MemberId,
             approverId: ask.approver as MemberId,
             requirements: spec.requirements,
-            requestedWire: spec.requestedWire,
+            requestedWire: requestedGrant(spec),
           },
         },
         spec.client?.wires ?? [],
@@ -574,6 +582,14 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
     deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
+    share: spec.share
+      ? {
+          endsAt: spec.share.endsAt,
+          timeZone: spec.share.timeZone ?? null,
+          // Only who sees every Member learns which addresses kitshn knows.
+          people: decision.effects.length > 0 ? recipientViews(graph, spec.share) : null,
+        }
+      : null,
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
@@ -825,7 +841,7 @@ const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
 export const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
   const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
   // Private Ask bindings include descendants even when the caller sees only part of the Room.
-  if (spec.op === "wire.set" || spec.op === "wire.delete") {
+  if (spec.op.startsWith("wire.")) {
     const rooms = new Set(requirements.filter((r) => r.targetKind === "room").map((r) => targetKey(r)));
     if (rooms.size)
       for (const child of visibleDescendants(graph, rooms, null)) targets.set(targetKey(child), child);
@@ -873,8 +889,9 @@ export function memberReview(
   const add = (text: string) => lines.push(line.change(text));
   const children = next?.kind === "identity" ? next.leafIds : next?.kind === "set" ? next.memberIds : [];
   const previous = before ? childrenOf(before) : [];
+  const guest = next?.kind === "leaf" && isGuest(before) && next.guest !== false;
   const auto = new Set(
-    next?.kind === "leaf" ? automaticMemberships(sql, next.verifier, next.externalId) : [],
+    next?.kind === "leaf" ? automaticMemberships(sql, next.verifier, next.externalId, guest) : [],
   );
   const subjects = [...new Set([...(input.memberId ? [id] : []), ...previous, ...children, ...auto])];
   const name = (key: MemberId) => showValue(nameOf(graph, key));
@@ -888,6 +905,8 @@ export function memberReview(
     );
   if (next !== null && before !== undefined && before.name !== next.name)
     add("Rename " + showValue(before.name) + " → " + showValue(next.name));
+  if (next !== null && isGuest(before) && !guest)
+    add("Make the guest " + name(id) + " a full Member, who stays when shares end.");
   for (const child of previous)
     if (!children.includes(child)) add("Remove " + name(child) + " from " + name(id));
   for (const child of children)
@@ -910,6 +929,7 @@ export function memberReview(
       name: next.name,
       verifier: next.verifier,
       externalId: next.externalId,
+      ...(guest ? { guest } : {}),
     });
   if (next?.kind === "set") members.set(id, { kind: "set", id, name: next.name, memberIds: children });
   if (next?.kind === "identity")
@@ -1027,6 +1047,7 @@ export function reviewKey(
     run: spec.run,
     oneUse: spec.oneUse,
     ...(spec.requestedWire ? { requestedWire: spec.requestedWire } : {}),
+    ...(spec.share ? { holders: shareHolders(graph, spec.share) } : {}),
     pending: spec.pending,
     effects: spec.effects,
     deploy: spec.deploy,
@@ -1145,6 +1166,7 @@ export function proposedEffects(
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
+  if (spec.share) return shareEffects(graph, spec.share);
   const lines: AskLine[] = [];
   const gained: Grant[] = [];
   let headline: string | undefined;
@@ -1353,7 +1375,7 @@ export function decisionDetails(
   const mine = viewer !== undefined && viewer === spec.answer?.by;
   const privileged =
     viewer !== undefined &&
-    (viewer !== ask.caller || (spec.requestedWire !== undefined && answersAsk(graph, ask, viewer, now))) &&
+    (viewer !== ask.caller || (requestedGrant(spec) !== undefined && answersAsk(graph, ask, viewer, now))) &&
     spec.requirements.every((need) => {
       try {
         return (

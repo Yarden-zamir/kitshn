@@ -297,6 +297,13 @@ export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];
 
+/** What creating a Member needs, in `member.set`, a first deploy and a share alike. */
+export const ENROLL_REQUIREMENT: Requirement = {
+  ...roomTarget(KITSHN_ROOM_ID),
+  level: "control",
+  op: "member.set",
+};
+
 /** The kernel mutation gates: the requirements of a kernel op, all at `control`. */
 export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[] {
   const control = (target: Target): Requirement => ({ ...target, level: "control", op: call.op });
@@ -367,6 +374,15 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       if (call.input.wireId === null) return [next];
       const old = control(asTarget(getWire(graph, call.input.wireId)));
       return targetKey(old) === targetKey(next) ? [next] : [next, old];
+    }
+    case "wire.share": {
+      // Always for a new address, also one that somebody holds: the caller may not see that Member, and must not learn it.
+      const creates = call.input.who.some((who) => "create" in who);
+      // The authority of the two ops that it stands for, so no grant of `wire.set` or `member.set` changes its meaning.
+      return [
+        { ...asTarget(call.input), level: "control", op: "wire.set" },
+        ...(creates ? [ENROLL_REQUIREMENT] : []),
+      ];
     }
     case "wire.delete":
       return [control(asTarget(getWire(graph, call.input.wireId)))];

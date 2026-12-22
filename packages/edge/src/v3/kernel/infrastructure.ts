@@ -298,6 +298,7 @@ export class InfrastructureManager {
             store.putMeta(sql, ZONES, JSON.stringify([...zones, zone]));
           } else {
             store.deleteCard(sql, id);
+            store.dropGuestsWithoutShare(sql);
             store.putMeta(sql, ZONES, JSON.stringify(zones.filter((z) => z.name !== name)));
           }
           if (!checkK105(loadGraph(sql), Date.now()).ok) throw new Problem("conflict");
