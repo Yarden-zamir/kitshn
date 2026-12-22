@@ -19,7 +19,7 @@ kitshn login
 
 ### Check the free plan
 
-If you control the top Room, open **Health → Free plan usage** or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. Local estimates can miss calls before hibernation. Account totals can include other services.
+If you control the top Room, open **Health → Cloudflare free plan** or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. Local estimates can miss calls before hibernation. Account totals can include other services.
 
 If the service reports a daily limit, wait until the displayed local reset time (00:00 UTC). Machines reconnect automatically. The map and approval page check again while visible. Use **Try again now** after a plan change. Local apps can keep running, but expired access stays closed. Verify any outstanding change before repeating it. A generic 1101 error alone does not identify a daily limit.
 
