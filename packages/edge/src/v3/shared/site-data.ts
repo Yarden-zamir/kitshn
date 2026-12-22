@@ -171,6 +171,8 @@ const MAX_STAGED_UPLOADS = 24;
 const MAX_STAGED_PER_VISITOR = 4;
 /** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+/** How far ahead of the clock a burst of new rows may date itself (`#createdAt`). */
+const MAX_CREATED_AHEAD_MS = 1000;
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
 const MAX_RATE_WINDOWS = 10_000;
 /** Abuse caps of the live sockets of one site: in all, per principal, and anonymous. */
@@ -645,6 +647,22 @@ export class SiteData {
     return { rows, cursor: more ? page.cursorFor(rows.at(-1)!) : null, ...summary };
   }
 
+  /**
+   * A creation time that no recent row of the collection holds. Rows of one millisecond would list by id, which is
+   * random, and an ascending cursor would skip a later row with a smaller id. A row dated further ahead, such as one
+   * imported from a fast clock, does not count, so it never pulls new rows into the future.
+   */
+  #createdAt(collection: string, now: number): number {
+    const [newest] = this.sql.all<{ created_at: number }>(
+      `SELECT created_at FROM rows WHERE collection = ? AND created_at BETWEEN ? AND ?
+       ORDER BY created_at DESC LIMIT 1`,
+      collection,
+      now,
+      now + MAX_CREATED_AHEAD_MS,
+    );
+    return newest === undefined ? now : newest.created_at + 1;
+  }
+
   /** Notify readers once the site transaction commits. */
   rowCreated(row: SiteRow, read: RowRule): void {
     this.#broadcastRow(
@@ -749,6 +767,7 @@ export class SiteData {
       if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
       const invalid = this.#shapeProblem(collection, data.data);
       if (invalid) return { ok: false, reason: "invalid", message: invalid };
+      const createdAt = this.#createdAt(collection, now);
       const row = {
         revision: revision(),
         collection,
@@ -756,8 +775,8 @@ export class SiteData {
         data: data.data,
         version: this.#nextVersion(0),
         createdBy: by,
-        createdAt: now,
-        updatedAt: now,
+        createdAt,
+        updatedAt: createdAt,
       };
       this.sql.all(
         `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at, revision)
@@ -767,8 +786,8 @@ export class SiteData {
         data.json,
         row.version,
         by,
-        now,
-        now,
+        createdAt,
+        createdAt,
         row.revision,
       );
       if (request && receipt?.status === "new")
@@ -824,7 +843,7 @@ export class SiteData {
     const invalid = this.#shapeProblem(collection, data.data);
     if (invalid) return { ok: false, reason: "invalid", message: invalid };
     this.sql.all(
-      "UPDATE rows SET revision = ?, data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
+      "UPDATE rows SET revision = ?, data_json = ?, version = ?, updated_at = MAX(?, created_at) WHERE collection = ? AND id = ?",
       revision(),
       data.json,
       this.#nextVersion(current.version),

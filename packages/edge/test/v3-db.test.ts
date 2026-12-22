@@ -745,14 +745,19 @@ describe("migrateV3", () => {
     "runs the additions once on a store with the stamp %s",
     (stamp) =>
       withDb((sql, storage) => {
-        for (const index of ["site_card", "asks_page"]) sql.exec("DROP INDEX " + index);
+        const indexes = ["site_card", "asks_page", "cf_access_host", "cf_retry"];
+        for (const index of indexes) sql.exec("DROP INDEX " + index);
+        sql.exec("CREATE INDEX caller_releases ON site_releases(caller,revision DESC)");
         sql.exec("DELETE FROM meta WHERE key='v3_additions'");
         if (stamp !== null) store.putMeta(sql, "v3_additions", stamp);
         expect(wake(sql, storage).cost.rowsWritten).toBeGreaterThan(0);
         expect(getMeta(sql, "v3_additions")).toBe(additionsStamp(ADDITIONS));
-        expect(
-          sql.exec("SELECT name FROM sqlite_master WHERE name IN ('site_card','asks_page')").toArray(),
-        ).toHaveLength(2);
+        const names = sql
+          .exec("SELECT name FROM sqlite_master WHERE type='index'")
+          .toArray()
+          .map((row) => row.name);
+        expect(names).toEqual(expect.arrayContaining(indexes));
+        expect(names).not.toContain("caller_releases");
         for (let again = 0; again < 2; again++) expect(wake(sql, storage).cost.rowsWritten).toBe(0);
       }),
   );

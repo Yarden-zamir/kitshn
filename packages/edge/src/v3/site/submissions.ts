@@ -45,7 +45,8 @@ export function recordSubmission(
     rowId: row.id,
     cause,
   };
-  sql.exec("INSERT INTO site_outbox (event, due) VALUES (?, ?)", JSON.stringify(event), event.time);
+  // The row of a burst can be dated slightly ahead of the clock. Its event is still due now.
+  sql.exec("INSERT INTO site_outbox (event, due) VALUES (?, ?)", JSON.stringify(event), Date.now());
 }
 
 function first(sql: SqlStorage): Pending | undefined {

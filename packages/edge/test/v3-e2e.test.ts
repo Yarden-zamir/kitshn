@@ -2,7 +2,7 @@ import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testki
 import { cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { GITHUB_ISSUER } from "../src/v3/plugins/github.ts";
@@ -77,6 +77,7 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
 import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import { runAlarm } from "./alarm.ts";
 import { received, watchBackground } from "./background.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -4063,7 +4064,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           httpHostHeader: "localhost",
         },
       ]);
-      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      await runAlarm(v3Env.KITSHN.getByName("kitshn"));
       const ingress = fake.calls.find((each) => each.op === "put" && each.kind === "tunnel_ingress");
       expect(ingress?.op === "put" ? ingress.body : null).toMatchObject({
         tunnelId: "tun-1",
@@ -4116,7 +4117,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         (instance as unknown as { reconcileAgain: boolean }).reconcileAgain = true;
       });
       fake.take();
-      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      await runAlarm(v3Env.KITSHN.getByName("kitshn"));
       // The kept rule of groceries stays, and the rules, records and Access apps of the card go.
       expect(fake.take()).toEqual(
         expect.arrayContaining(["put tunnel_ingress", "remove dns", "remove access_app"]),
@@ -6165,7 +6166,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         ),
       );
       expect((await jobRow(revoked.jobId))?.state).toBe("queued");
-      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      await runAlarm(v3Env.KITSHN.getByName("kitshn"));
       expect(await jobRow(revoked.jobId)).toMatchObject({ state: "canceled", endedAt: expect.any(Number) });
       expect((await jobRow(grant.jobId))?.state).toBe("queued");
       expect(
