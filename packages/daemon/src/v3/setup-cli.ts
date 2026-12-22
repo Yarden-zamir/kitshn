@@ -8,10 +8,19 @@ import {
   type MachinePrivateKey,
 } from "@kitshn/core/machine";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { arch, homedir, platform as osPlatform } from "node:os";
 import { dirname, join } from "node:path";
-import { writeMacLauncher } from "../mac-launcher.ts";
+import { replaceFile, writeMacLauncher } from "../mac-launcher.ts";
 import {
   bindMetricsPort,
   chooseMetricsPort,
@@ -311,7 +320,9 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
     // A second install replaces the running daemon, for example after a new download. A failed write, such as on a full
     // disk, leaves it running.
     if (platform === "darwin") writeMacLauncher(homedir(), process.execPath);
-    writeFileSync(file, serviceBytes(serviceFile(platform, process.execPath)));
+    // The file can be a link into a dotfiles folder.
+    const target = existsSync(file) ? realpathSync(file) : file;
+    replaceFile(target, serviceBytes(serviceFile(platform, process.execPath)), 0o644);
     for (const argv of commands.stop) run(argv, true);
     for (const argv of commands.start) run(argv);
     console.log(`kitshn runs as a user service (${file}).`);

@@ -19,13 +19,13 @@ import {
 import { dirname } from "node:path";
 import { macLauncher, macLauncherText, withMacLauncher } from "./service.ts";
 
-/** Replaces `file` in one step, also across a power loss: launchd reads the old file or the new one, never a part. */
-function replaceFile(file: string, text: string, mode: number) {
+/** Replaces `file` in one step, also across a power loss: its reader gets the old file or the new one, never a part. */
+export function replaceFile(file: string, content: string | Uint8Array, mode: number) {
   const temporary = `${file}.${process.pid}.tmp`;
   try {
     const open = openSync(temporary, "w", mode);
     try {
-      writeFileSync(open, text);
+      writeFileSync(open, content);
       fsyncSync(open);
     } finally {
       closeSync(open);

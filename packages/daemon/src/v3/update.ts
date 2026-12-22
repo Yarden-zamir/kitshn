@@ -388,7 +388,14 @@ export function nodeUpdateIo(
   beforeExit?: () => void | Promise<void>,
 ): { readonly update: UpdateIo; readonly watch: WatchIo } {
   const restart = () => restartSoon(os, log, beforeExit);
-  const remove = () => rmSync(markerPath(data), { force: true });
+  // A daemon with a finished marker must start also when its disk is too full to delete a file.
+  const remove = () => {
+    try {
+      rmSync(markerPath(data), { force: true });
+    } catch (error) {
+      log(`update.json stays: ${errorText(error)}`);
+    }
+  };
   return {
     update: {
       async download(version, names) {
