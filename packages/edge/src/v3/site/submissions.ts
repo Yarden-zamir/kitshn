@@ -1,9 +1,13 @@
 // The site database owns pending submissions. The kernel owns subscription matching and delivery.
 import type { ActiveSiteBackend, RowWrite, RowWriteResult, SiteRow } from "@kitshn/core/active-site";
 import type { JobCause } from "../db/store.ts";
+import type { WaitingWork } from "./go-back.ts";
 
 export interface EdgeSiteBackend extends ActiveSiteBackend {
   writeRow(write: RowWrite, cause?: JobCause | null): Promise<RowWriteResult>;
+  /** The work that came back when the app went back in time. */
+  waitingWork(): Promise<readonly WaitingWork[]>;
+  decideWaiting(id: string, action: "run" | "drop"): Promise<"done" | "gone" | "full">;
 }
 
 export interface SiteSubmission {

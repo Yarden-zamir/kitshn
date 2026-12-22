@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { personProblem, personVerdict, type PersonProof } from "./person-gate.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
@@ -1284,6 +1285,8 @@ export function gate(
     oneTimeReview?: () => readonly AskLine[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: () => void;
+    /** A person decides, whatever Wires the caller holds (person-gate.ts). */
+    person?: PersonProof;
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
@@ -1299,8 +1302,10 @@ export function gate(
   now: number,
   command?: Command,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
-  if (call.oneTimeReview && caller.memberId === EVERYONE_MEMBER_ID)
+  if ((call.oneTimeReview || call.person) && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Sign in first.");
+  if (call.person && caller.siteButton)
+    throw new OpFailure("refused", `A page cannot call ${call.op}. Open the app in kitshn.`);
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
@@ -1352,12 +1357,20 @@ export function gate(
       }
     }
   }
-  const verdict = operationVerdict(graph, caller, call, now);
-  if (verdict.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
-  if (verdict.verdict === "refuse") {
+  const rule = operationVerdict(graph, caller, call, now);
+  if (rule.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
-    throw refusal(graph, caller.memberId, verdict, call.op, now);
+    if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.();
+    throw refusal(graph, caller.memberId, rule, call.op, now);
+  }
+  const verdict = call.person
+    ? personVerdict(graph, caller, call.person, call.requirements, rule, now)
+    : rule;
+  if (verdict.verdict === "passkey") {
+    // What cannot happen at all is said before the passkey prompt.
+    call.oneTimeReview?.();
+    throw new OpFailure("passkey", `Confirm with your passkey. Retry on /op/passkey/${call.op}.`);
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1455,7 +1468,8 @@ export function gate(
       {
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
-        ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
+        ...(lines || call.person ? { oneUse: true } : {}),
+        ...(lines ? { lines: [...(call.lines ?? []), ...lines] } : {}),
         pending: verdict.pending,
         ...(repoRun === undefined ? {} : { repoRun }),
       },
@@ -1646,6 +1660,7 @@ async function runPlugin(
           after,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
+          ...(call.op.person ? { person: call.op.person } : {}),
           ...(verifiedFile ? { verifiedFile, oneUse: true, lines: uploadLines! } : {}),
         },
         paused,
@@ -1956,6 +1971,7 @@ export function createAsk(
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
     publish?: AskSpec["publish"];
+    person?: PersonProof;
     oneUse?: boolean;
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
@@ -1989,6 +2005,7 @@ export function createAsk(
       op === "organize.createRoomAndMove",
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
+    ...(ask.person ? { person: ask.person } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
@@ -2284,13 +2301,17 @@ export function askableVerdict(
 }
 
 function requesterStillAsks(graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
-  const verdict = askableVerdict(
+  const caller = { memberId: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
+  const rule = askableVerdict(
     graph,
-    { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
+    { caller: caller.memberId, passkey: caller.passkey },
     spec.requirements,
     spec.askable ?? [],
     now,
   );
+  const verdict = spec.person
+    ? personVerdict(graph, caller, spec.person, spec.requirements, rule, now)
+    : rule;
   return (
     verdict.verdict === "ask" &&
     verdict.pending.every((p) => p.approvers.includes(ask.approver as MemberId)) &&
@@ -2684,6 +2705,10 @@ async function answer(
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
+  const person = spec.person ? personProblem(graph, caller, spec.person) : null;
+  if (person === "passkey")
+    throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+  if (person === "person") throw new OpFailure("refused", "Refused: a person must answer this request.");
   if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
     throw new OpFailure("refused", UNBOUND_UPLOAD);
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a

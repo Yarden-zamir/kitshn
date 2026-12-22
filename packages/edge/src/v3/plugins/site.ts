@@ -16,6 +16,7 @@ import {
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
 import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
+import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
 import {
   ActiveConfigSchema,
   DEFAULT_LIST_LIMIT,
@@ -69,6 +70,8 @@ export interface SiteConfig {
   readonly levelOf: (cardId: CardId, memberId: MemberId, passkey: boolean) => Level | null;
   /** Read current membership and unattended hook permissions before committing. */
   readonly graph: () => Graph;
+  /** Going back to an earlier time (`kernel/site-go-back.ts`). */
+  readonly time: SiteTime;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (
     cardId: CardId,
@@ -156,6 +159,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         "invalid",
         `The site ${cardId} runs on a machine: its data is reached through /_kitshn/* of the site.`,
       );
+    if (config.time.closed(cardId)) throw new PluginError("offline", CHANGES_TIME);
     return config.backend(cardId);
   }
 
@@ -261,6 +265,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
   return {
     kind: "site",
     ops: {
+      ...siteTimeOps({
+        time: config.time,
+        waiting: (cardId) => backendOf(cardId).waitingWork(),
+        decide: (cardId, id, action) => backendOf(cardId).decideWaiting(id, action),
+      }),
       configure: callOp({
         description:
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",

@@ -230,6 +230,11 @@ interface OpBase<I extends Schema.Top> {
    * lets the call run outright.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId): void;
+  /**
+   * A person decides, whatever Wires the caller holds: an agent only asks, and only a person answers. `passkey`: they
+   * prove one for this call or this answer (person-gate.ts).
+   */
+  readonly person?: "login" | "passkey";
   /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
   oneTimeReview?(input: I["Type"], binding: string): readonly AskLine[];
   /**

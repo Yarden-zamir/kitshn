@@ -299,6 +299,11 @@ export class SiteData {
   /** The last attachment answer of each polled upload, keyed by the connection's change count. */
   readonly #attachments = new Map<string, { changes: number; answer: "attached" | "unattached" }>();
   #policy: ShapeChange | null = null;
+  /**
+   * New versions start above this number. An app that went back in time holds lower versions than a browser saw, so
+   * without it a stale numeric `If-Match` could name a later write by accident.
+   */
+  floor = 0;
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
@@ -312,8 +317,13 @@ export class SiteData {
     if (stored) this.#policy = JSON.parse(stored.policy);
   }
 
+  #nextVersion(current: number): number {
+    return Math.max(current, this.floor) + 1;
+  }
+
   /** Forgets the memory of the instance, after its tables were dropped. */
   reset(): void {
+    this.floor = 0;
     this.#windows.clear();
     this.#indexed.clear();
     this.#attachments.clear();
@@ -400,7 +410,7 @@ export class SiteData {
     const entry = {
       revision: revision(),
       value,
-      version: (current?.version ?? 0) + 1,
+      version: this.#nextVersion(current?.version ?? 0),
       updatedAt: now,
       updatedBy: by,
     };
@@ -496,6 +506,11 @@ export class SiteData {
   #savePolicy(policy: ShapeChange) {
     this.sql.all("INSERT OR REPLACE INTO site_shapes VALUES(1,?)", JSON.stringify(policy));
     this.#policy = policy;
+  }
+
+  /** The settings of an app stay as they are when its data goes back, so the policy of the old data gives way. */
+  adoptShapes(siteId: string, after: Record<string, RowShape>, observed: number) {
+    this.#savePolicy({ siteId, after, before: {}, startedAt: observed, deadline: 0 });
   }
 
   get pendingShapes() {
@@ -739,17 +754,18 @@ export class SiteData {
         collection,
         id,
         data: data.data,
-        version: 1,
+        version: this.#nextVersion(0),
         createdBy: by,
         createdAt: now,
         updatedAt: now,
       };
       this.sql.all(
         `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at, revision)
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         collection,
         id,
         data.json,
+        row.version,
         by,
         now,
         now,
@@ -811,7 +827,7 @@ export class SiteData {
       "UPDATE rows SET revision = ?, data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
       revision(),
       data.json,
-      current.version + 1,
+      this.#nextVersion(current.version),
       now,
       collection,
       change.id,

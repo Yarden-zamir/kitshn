@@ -175,6 +175,8 @@ const AskSpec = Schema.Struct({
       viewers: Schema.Array(Schema.String),
     }),
   ),
+  /** Only a person answers, with this proof (person-gate.ts). */
+  person: Schema.optionalKey(Schema.Literals(["login", "passkey"])),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
   jobId: Schema.optionalKey(Schema.String),
@@ -555,7 +557,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             };
           }),
     /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
-    needsPasskey: approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
+    needsPasskey:
+      approverNeedsPasskey || spec.person === "passkey" || spec.pending.some((entry) => entry.needsPasskey),
     cardId: main.targetKind === "card" ? main.targetId : null,
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,

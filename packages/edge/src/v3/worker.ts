@@ -60,6 +60,7 @@ import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/file
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
+import { SITE_CLOSED, type GoBackReply, type GoBackStep } from "./site/go-back.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
@@ -423,6 +424,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   Date.now(),
                 ),
               graph: () => loadGraph(sql),
+              time: this.siteTime(),
               configure: (cardId, active, memberId, authorize) =>
                 this.configureSite(cardId, active, memberId, authorize),
             }))(env.SITE_DO),
@@ -609,6 +611,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(cardId).syncCrons(cardId, crons);
+  }
+
+  protected override async siteStep(cardId: CardId, step: GoBackStep): Promise<GoBackReply> {
+    const sites = this.env.SITE_DO;
+    if (sites === undefined) return super.siteStep(cardId, step);
+    return sites.getByName(cardId).goBack(step);
   }
 
   protected override async flushSiteHooks(siteId: CardId, placeId: CardId): Promise<void> {
@@ -977,6 +985,13 @@ const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
   delete: (key) => bucket.delete(key),
 });
 
+/** Pages try again after a 503, and so does whoever sends a webhook. */
+const siteClosed = () =>
+  Response.json(
+    { error: { code: "closed", message: "The app goes back to an earlier time. Try again in a moment." } },
+    { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
+  );
+
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
  * offline page while that origin is down.
@@ -1035,9 +1050,10 @@ export async function serveHost(
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
     }
+    if (site.kind === "closed") return siteClosed();
     if (site.kind === "site") {
       const sites = env.SITE_DO;
-      return routeActiveSite(request, site, {
+      const answered = routeActiveSite(request, site, {
         login: viewer,
         ...(ctx ? { waitUntil: (work: Promise<unknown>) => ctx.waitUntil(work) } : {}),
         backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
@@ -1057,6 +1073,11 @@ export async function serveHost(
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
         notify: (message) => stub.siteNotify(site.cardId, message),
+      });
+      return await answered.catch((error: unknown) => {
+        // The app closed after the kernel answered who calls it.
+        if (error instanceof Error && error.message.includes(SITE_CLOSED)) return siteClosed();
+        throw error;
       });
     }
   }
