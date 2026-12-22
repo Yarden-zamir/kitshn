@@ -671,6 +671,9 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       const next = await update(cloud);
       expect(next.status, next.err).toBe(0);
       expect(cloud.secrets()).toEqual({ ...before, ...changed });
+      // One list that names it is enough.
+      const keeps = next.out.includes("ok:      Worker secret GITHUB_WEBHOOK_SECRET");
+      expect(keeps).toBe(Object.keys(lists).length > 0);
     },
   );
 
@@ -792,17 +795,18 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     expect([status, waited]).toEqual([1, 0]);
   });
 
-  it.each(["new", "old"])(
-    "whose answer has no id never goes back, also when the list names the %s version",
-    async (named) => {
-      const cloud = answers(ok({ id: "kitshn" }), true, named === "old" ? stale : {});
-      const { status, err } = await update(cloud);
-      expect(err).toContain("the check of release-new failed: the answer to its upload names no version.");
-      expect(lastLine(err)).toContain(UNKNOWN);
-      expect(status).toBe(4);
-      expect(cloud.backs()).toEqual([]);
-    },
-  );
+  it.each<[string, Partial<Cloudflare>]>([
+    ["the list names the new version", {}],
+    ["the list names the old version", stale],
+    ["the list names the old version and nothing answers", { ...stale, fresh: () => null }],
+  ])("whose answer has no id never goes back, also when %s", async (_, changes) => {
+    const cloud = answers(ok({ id: "kitshn" }), true, changes);
+    const { status, err } = await update(cloud);
+    expect(err).toContain("the check of release-new failed: the answer to its upload names no version.");
+    expect(lastLine(err)).toContain(UNKNOWN);
+    expect(status).toBe(4);
+    expect(cloud.backs()).toEqual([]);
+  });
 
   it("has a limit for each request, and a longer one for what moves a file", async () => {
     const cloud = cloudflare();

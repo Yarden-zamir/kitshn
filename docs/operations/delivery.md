@@ -95,7 +95,15 @@ The [installer](../../packages/edge/public/install) asks the running version wha
 - At least one machine connected to the new version, if one was connected before. A machine that leaves for its own update counts.
 - Each public page that answered before still answers. The installer visits them from outside. No answer, a 404, a 410 and a 5xx count as broken. A 403 or 429 can come from bot protection and proves nothing. A page that somebody closed in between does not count.
 
-A new version gets up to a minute, and the wait ends at the first good answer. If nothing answers at all, the check ends at most half a minute later. Then kitshn puts back the exact version from before, with its code, variables and secrets, and asks it the same questions. It does so only while the version of this run is the one that runs. No data changes on the way back. Machines then [follow the version that runs](../internals/machines.md#updates). What is not part of a version stays: the log setting and the `workers.dev` switch of the Worker, its addresses and routes, and the Access applications. The output lists what this run changed there.
+A new version gets up to a minute, and the wait ends at the first good answer. If nothing answers at all, the check ends at most half a minute later. Then kitshn puts back the exact version from before, with its code, variables and secrets, and asks it the same questions. No data changes on the way back. Machines then [follow the version that runs](../internals/machines.md#updates). What is not part of a version stays: the log setting and the `workers.dev` switch of the Worker, its addresses and routes, and the Access applications. The output lists what this run changed there.
+
+The installer decides only with an answer, and a missing one proves nothing:
+
+- Another version, in the last answer of the check or in Cloudflare's list, belongs to somebody else. Then kitshn neither goes back nor reports success. The same holds when the answer to the upload names no version.
+- An upload without a clear answer changed nothing only if, for a whole minute, nothing but the previous version shows, and that version then answers the check and is in the list.
+- When Cloudflare refuses the way back, the new version stays. When the answer to the way back is lost, it counts once the previous version answers and is in the list.
+
+An upload takes each secret that it does not bring from the last upload, not from the version that runs. So the update after a way back brings the secrets of the failed one again, unless you set them then. The output names them. Keep a backup key that the failed update showed.
 
 | Exit status | What runs | What to do |
 | --- | --- | --- |
