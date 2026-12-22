@@ -1367,6 +1367,18 @@ describe("K-627 v3 daemon update", () => {
     return daemon;
   }
 
+  it("keeps a current daemon through a Worker-only release and updates an older one", async () => {
+    const key = await seedWithMachine();
+    await withBridge({ ...onRelease(), release: OLD }, async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "current");
+      expect(jobsOf(daemon)).toHaveLength(0);
+      await report(daemon, "000000000000", "outdated");
+      expect((await daemon.next("job"))["command"]).toEqual({ kind: "update", version: OLD });
+      daemon.socket.close();
+    });
+  });
+
   it("sends one update job per release and socket, and none again after a roll-back", async () => {
     const key = await seedWithMachine();
     await withBridge(onRelease(), async () => {
