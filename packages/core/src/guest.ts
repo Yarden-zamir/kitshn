@@ -10,6 +10,9 @@ export const isGuest = (member: Member | undefined): member is Guest =>
 export const GUEST_MESSAGE =
   "is a guest, who holds only what somebody shared with them. Make them a full Member first";
 
+/** How many people one change shares with. */
+export const SHARE_MAX = 20;
+
 /** An address that somebody can be created with. Control and invisible characters could make it read as another one. */
 export const isAddress = (text: string) => EMAIL_PATTERN.test(text) && !/[\p{C}\p{Z}]/u.test(text);
 

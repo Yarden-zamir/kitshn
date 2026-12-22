@@ -31,7 +31,7 @@ After Kitshn confirms a direct grant to a person, choose **Copy invitation** or 
 For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
-- For a new person, [enroll their email first](cards.md#share-with-someone-who-has-never-signed-in).
+- For a new person, [share with their email address](cards.md#share-with-someone-who-has-never-signed-in).
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
 - To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
@@ -40,20 +40,23 @@ Select a direct Wire and choose **Review removal** to see which grants remain. *
 
 ## Share with someone who has never signed in
 
-Check for an existing Member first. Creating a person also grants everything **All people** (`all:people`) can open. Enrollment needs control of the top Room for `member.set`. If refused, ask an owner to enroll the person.
+Name their email address. This one command adds the person and shares the Card:
 
 ```sh
-kitshn op member.set '{"memberId":null,"kind":"leaf","name":"Robin","verifier":"person","externalId":"robin@example.com"}'
+kitshn access grant menu dana@example.com --level view --until friday
 ```
 
-Use the returned `memberId` in place of `robin-id`. Each change can open its own Ask. Finish enrollment before granting access.
+- **The person becomes a guest.** A guest opens only what is shared with them. They are not in **All people** (`all:people`) or in any group, and they approve nothing. They leave the map with their last share: when it ends, when you remove it or when you undo it.
+- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. After the approval, run the command with the exact end that it printed, or add `--wait-for-approval 600` to wait in the terminal. The approver sees each full address. Check it letter by letter.
+- **Send the invitation yourself.** The answer holds a text for each person, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
+- **`--until` takes** `3d`, `friday`, `"friday 18:00"` or an exact time such as `2099-01-01T12:00Z`. A day means the end of that day on your machine. The answer shows the date, the time and the time zone.
+- **Name several people** in one command to share with all of them. One Undo takes everything back.
+
+To keep a person after their shares end, an owner makes them a full Member. They then also get everything that **All people** can open. Use the `memberId` from `kitshn ls --kind member dana@example.com`:
 
 ```sh
-until_time=$(node -p 'new Date(Date.now()+86400000).toISOString()')
-kitshn access grant journal robin-id --level view --until "$until_time"
+kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
-
-If the CLI prints a confirmation value, review the effects and append the printed `--confirm` argument to the grant with the same expiry. Verify with `kitshn access journal`.
 
 ## Continue an interrupted Site drop
 

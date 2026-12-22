@@ -84,13 +84,14 @@ For an Active Site, a full access report lists each named query’s required lev
 
 ```sh
 kitshn access grant journal alex --level use --op action.search --until 2099-01-01T12:00Z --preview
+kitshn access grant journal dana@example.com --level view --until friday --preview
 kitshn access edit wire-123 --require-passkey --preview
 kitshn access revoke wire-123 --preview
 ```
 
-Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. Site editor sign-in lets a named Member use their own access on a public Site through its login button. An operation filter alone does not grant that sign-in.
+Replace the example IDs and choose an end time. `--until` takes `3d`, `friday`, `"friday 18:00"` or an exact time with a time zone. With an email address, [the person can be new](cards.md#share-with-someone-who-has-never-signed-in), and `--preview` shows whom the address means in your view. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. Site editor sign-in lets a named Member use their own access on a public Site through its login button. An operation filter alone does not grant that sign-in.
 
-With personal sharing enabled, check the account, installation, recipients and effects. Replace `--preview` with the printed `--confirm <review>` on the same command. Without confirmation the CLI only shows the review. The value binds the change to this login and review. A changed review needs a fresh preview. Personal sharing does not accept `--intent`. Use the map to edit requirements the CLI cannot represent.
+With personal sharing enabled, a grant to a Member ID, an edit and a removal need a confirmation. A share by address does not. Check the account, installation, recipients and effects. Replace `--preview` with the printed `--confirm <review>` on the same command. Without confirmation the CLI only shows the review. The value binds the change to this login and review. A changed review needs a fresh preview. Personal sharing does not accept `--intent`. Use the map to edit requirements the CLI cannot represent.
 
 Keep the request ID printed before submission. After an interruption, run `kitshn requests sharing-status <id>` under the same login. If pending, resume with the same confirmed command. If committed, check `kitshn access <card>`. A missing or stale receipt cannot rule out a prior commit. Check current access before starting another change.
 
@@ -142,11 +143,10 @@ A timed decision grants access beyond the immediate request. Check its targets, 
 ```sh
 kitshn access box
 caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
-until_time=$(node -p 'new Date(Date.now()+3600000).toISOString()')
-kitshn access grant box "$caller" --level control --op exec.run --until "$until_time"
+kitshn access grant box "$caller" --level control --op exec.run --until 1h
 ```
 
-If prompted, review the effects and append the printed `--confirm` argument with the same expiry. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry. Verify with `kitshn access box` before running the command.
+If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry. Verify with `kitshn access box` before running the command.
 
 ### Read the next action
 

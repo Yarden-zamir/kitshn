@@ -48,6 +48,19 @@ Inspect the existing recipe and workflow first. Use `kitshn skill show deploy-ap
 
 For publishing domains or Site storage use `kitshn skill show infrastructure`. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user. A successful process start alone cannot confirm the endpoint.
 
+## Share with a person
+
+Use the address that the person gave you. Never guess or complete one.
+
+```sh
+kitshn access grant <card> dana@example.com --level view --until friday --json
+```
+
+- An address that nobody has becomes a guest in the same change. Do not create the person first with `member.set`: that makes a full Member, who can open everything that all people can.
+- Take the level and the end from the request. If it names no end, ask, or choose a short one and say so. Use `--permanent` only when the person asked for access with no end.
+- Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. After `retryExact`, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval <seconds>` the same command finishes by itself.
+- Nobody gets a message from kitshn. Hand `people[].invitation` and `until` to the person who asked you, so that they can send it.
+
 ## Use a secret
 
 Check key names with `kitshn vault list <store>`. For one key, pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. To write one, pipe the value to `kitshn vault set <store> <key>`. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
@@ -56,6 +69,6 @@ Only if the child may receive **every key**, use `kitshn vault run <store> -- <c
 
 ## Recover without repeating a write
 
-- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, use `kitshn access <card>` to identify the recipient, Card, operation and lifetime. For a limited grant to yourself use `kitshn skill show local-cli`. For a new person or inherited access use `kitshn skill show cards`. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
+- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, use `kitshn access <card>` to identify the recipient, Card, operation and lifetime. For a limited grant to yourself use `kitshn skill show local-cli`. For a person by email address, see **Share with a person**. For inherited access use `kitshn skill show cards`. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
 - **Ask link (exit 3).** Share the actual review link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means pending. Do not schedule repeated checks or resubmit the request. Approval can start work. Follow `nextAction`. Stop on denial, expiry or `stop`. On `returnToClient`, resume in the original app. On `followJob`, check the named Card and Job. On `verify` or missing guidance, inspect the target. Only on `retryExact` may the original client repeat the unchanged call with the same artifact. One-time consent can create a lasting Wire.
 - **Lost reply.** Check the receipt, Job or release and the target before retrying. For an interrupted Site deployment, use `release.inspect` with the original identity, `cardId` and, if known, `requestId`. Follow a matching revision before consulting its Ask. For missing files and activation with the approved manifest, follow `kitshn skill show deploy-app` on that revision. Without a release, follow the Ask guidance above.

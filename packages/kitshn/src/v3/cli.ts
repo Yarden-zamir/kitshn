@@ -2118,7 +2118,15 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       }
       case "access":
-        return await access(client, mcp, io, rest, values, identity);
+        return await access(
+          client,
+          mcp,
+          io,
+          rest,
+          values,
+          (name, askId, ms) => waitForExactApproval(target, name, askId, ms),
+          identity,
+        );
       case "ready":
         return await ready(client, mcp, io, rest, values);
       case "ls":
