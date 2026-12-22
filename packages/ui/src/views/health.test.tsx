@@ -131,6 +131,31 @@ describe("what counts as Fix now", () => {
     expect(above!.text).toContain("costs $0.06 a month");
   });
 
+  it("lists a part that kitshn needs and lacks, and never backups or GitHub that somebody left off", () => {
+    const off = (name: string) => ({
+      name,
+      scope: "edge" as const,
+      enabled: false,
+      reason: "Set its variable.",
+      looks: [],
+      ops: [],
+    });
+    const { runtime } = diagnostics([]).plugins;
+    const names = (flags: Partial<typeof runtime>, plugins: readonly string[]) =>
+      healthIssues(
+        input({
+          diagnostics: diagnostics([], { runtime: { ...runtime, ...flags }, edgePlugins: plugins.map(off) }),
+        }),
+      ).map((each) => each.name);
+    const healthy = names({}, []);
+    expect(names({ backupConfigured: false, githubAppConfigured: false }, ["backup", "github"])).toEqual(
+      healthy,
+    );
+    expect(names({ storesConfigured: false }, ["cf-app"])).toEqual(
+      expect.arrayContaining([...healthy, "Secrets", "cf-app"]),
+    );
+  });
+
   it.each([
     ["exposed", "now"],
     ["down", "now"],

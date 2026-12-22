@@ -81,8 +81,8 @@ export function Row(props: RowProps) {
 export function Facts({ facts }: { readonly facts: readonly (readonly [string, string])[] }) {
   return facts.length === 0 ? null : (
     <dl className="row-facts">
-      {facts.map(([label, value]) => (
-        <div key={label}>
+      {facts.map(([label, value], index) => (
+        <div key={`${index} ${label}`}>
           <dt>{label}</dt>
           <dd className="mono">{value}</dd>
         </div>
