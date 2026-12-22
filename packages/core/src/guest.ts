@@ -1,10 +1,18 @@
 // Guests (docs/internals/access.md `access/guest`): people whom sharing creates. A guest holds only the Wires that name
 // it, and leaves with the last one. Pure and free of `effect`: the UI, the CLI and the kernel show the same words.
+import { isRestrictedVerifier } from "./levels.ts";
 import { EMAIL_PATTERN, type Member, type LeafMember, type MemberId } from "./model.ts";
 
 export type Guest = LeafMember & { readonly guest: true };
 export const isGuest = (member: Member | undefined): member is Guest =>
   member?.kind === "leaf" && member.guest === true;
+
+/**
+ * Whether this Member can have a duty on the map: approve the requests of others, or count as an owner (K-105). A guest
+ * holds what somebody shared with them and no duty, whatever level that is. A set can, through its members.
+ */
+export const mayHoldDuty = (member: Member | undefined) =>
+  !isGuest(member) && !(member?.kind === "leaf" && isRestrictedVerifier(member.verifier));
 
 /** The full Member that a guest becomes: nothing but its mark goes. */
 export const GUEST_MESSAGE =

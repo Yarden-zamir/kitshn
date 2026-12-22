@@ -203,6 +203,11 @@ export class Command {
       );
   }
 
+  /** Whether an earlier try of this request made an Ask, which decides it. */
+  get asked() {
+    return this.linkedAsk !== undefined;
+  }
+
   legacyAsk() {
     return this.linkedAsk !== undefined && getAsk(this.sql, this.linkedAsk) !== null;
   }

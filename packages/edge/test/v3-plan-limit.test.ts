@@ -4,7 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { REQUEST_HEADER } from "@kitshn/core";
 import { card } from "../src/v3/db/testkit.ts";
 import { getValue, putCard } from "../src/v3/db/store.ts";
-import { DAEMON_TAG } from "../src/v3/kernel/connect.ts";
+import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { dailyLimit, limitResponse } from "../src/v3/plan-limit.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -141,10 +141,14 @@ it("sends a reset on a machine socket that already upgraded", async () => {
     const closes: [number, string][] = [];
     const socket = {
       readyState: WebSocket.OPEN,
-      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: "4.6.0" }),
+      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: "4.6.0", generation: "g1" }),
       close: (code: number, reason: string) => closes.push([code, reason]),
     } as unknown as WebSocket;
     Object.defineProperty(state, "getTags", { configurable: true, value: () => [DAEMON_TAG] });
+    Object.defineProperty(state, "getWebSockets", {
+      configurable: true,
+      value: (tag: string) => (tag === placeTag("m1") ? [socket] : []),
+    });
     try {
       exhaust(state.storage, /.*/);
       await app.webSocketMessage(
@@ -154,6 +158,7 @@ it("sends a reset on a machine socket that already upgraded", async () => {
       expect(closes[0]?.[0]).toBe(PLAN_LIMIT_CLOSE);
       expect(parseReset(closes[0]![1])).toBeGreaterThan(Date.now());
     } finally {
+      Reflect.deleteProperty(state, "getWebSockets");
       Reflect.deleteProperty(state, "getTags");
     }
   });

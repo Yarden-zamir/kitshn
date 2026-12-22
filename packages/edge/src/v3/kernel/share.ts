@@ -5,11 +5,13 @@ import {
   addressesOf,
   asTarget,
   canonicalJson,
+  canUsePasskey,
   configHostnames,
   endText,
   addressConfigs,
   ENROLL_REQUIREMENT,
   effectiveWires,
+  evaluateAnswer,
   EVERYONE_MEMBER_ID,
   getLeaf,
   invitationText,
@@ -20,11 +22,13 @@ import {
   leavesOf,
   line,
   normalAddress,
+  normalizeWireRequirements,
   personAt,
   PRIVATE_ROOM_ID,
   receivesWire,
   roomTarget,
   showValue,
+  targetKey,
   workloadIngress,
   addressNoteText,
   evaluateRule,
@@ -42,12 +46,20 @@ import {
   type WireGrant,
   type WireId,
 } from "@kitshn/core";
-import { cardTitle, nameOf } from "./graph.ts";
+import { cardTitle, combinedRequirements, nameOf } from "./graph.ts";
 import type { Writer } from "./changes.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
 
 export type Share = OpInput<"wire.share">;
 type Shared = OpOutput<"wire.share">;
+
+/** The share with each address in one spelling, so that two spellings are one request, one Ask and one person. */
+export const normalShare = (share: Share): Share => ({
+  ...share,
+  who: share.who.map((who) =>
+    "create" in who ? { create: { ...who.create, externalId: normalAddress(who.create.externalId) } } : who,
+  ),
+});
 
 /** What each person of the share gets. The approver must hold it, as for a requested Wire. */
 export const shareGrant = (share: Share): WireGrant => ({
@@ -59,7 +71,10 @@ export const shareGrant = (share: Share): WireGrant => ({
   endsAt: share.endsAt,
 });
 
-/** Why this share cannot be made in this graph, or null. */
+/**
+ * Why this share cannot be made in this graph, or null. Only after the gate, and it names nobody beyond what the caller
+ * sent: they may not see that Member.
+ */
 export function shareProblem(graph: Graph, share: Share, now: number): string | null {
   if (share.targetKind === "room" && share.targetId === PRIVATE_ROOM_ID)
     return "The Private room holds no Wires.";
@@ -72,7 +87,7 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
     if (problem !== null) return problem;
     const member = "memberId" in who ? graph.members.get(who.memberId) : undefined;
     if (member?.kind === "leaf" && isRestrictedVerifier(member.verifier))
-      return `${member.name} takes no new Wire.`;
+      return `${member.id} takes no new Wire.`;
     const key = "memberId" in who ? who.memberId : normalAddress(who.create.externalId);
     if (seen.has(key)) return `${key} is in this share twice.`;
     seen.add(key);
@@ -159,53 +174,32 @@ export function shareEffects(graph: Graph, share: Share) {
   return { headline, lines, gained: share.who.map(() => ({ endsAt: share.endsAt })) };
 }
 
-const runsAll = (graph: Graph, id: MemberId, requirements: readonly Requirement[], now: number) =>
-  evaluateRule(graph, { caller: id, passkey: true, requirements }, now).verdict === "run";
-
-/**
- * Who can approve a share that creates people, when the caller may not: the holders of the whole map, of whom at least
- * one person can run every requirement at once. K-105 keeps one. A permanent holder comes first.
- */
-function enrollApprovers(
-  graph: Graph,
-  caller: MemberId,
-  requirements: readonly Requirement[],
-  now: number,
-): MemberId[] {
-  const wires = effectiveWires(graph, roomTarget(KITSHN_ROOM_ID))
-    .filter((wire) => isActive(wire, now) && wire.level === "control" && wire.asks === null)
-    .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1));
-  return [...new Set(wires.map((wire) => wire.who))].filter((who) =>
-    [...leavesOf(graph, who)].some(
-      (id) =>
-        id !== caller && getLeaf(graph, id).verifier === "person" && runsAll(graph, id, requirements, now),
-    ),
-  );
-}
-
 export const isEnrollment = (requirement: Requirement) =>
   canonicalJson(requirement) === canonicalJson(ENROLL_REQUIREMENT);
 
 /**
- * The rule for a share that may create people. Who may share the target but not create a person asks somebody who may do
- * both: the approver of their own Wires, or else a holder of the whole map. Anything else stays the plain rule.
+ * The rule for a share. Two things differ from the plain rule. Who may share the target but not create a person asks
+ * somebody who may do both. And the Ask goes only to somebody who can say yes to exactly this share, by the rule that
+ * judges the answer: an approver of the caller's own Wires, or else a holder of the whole map, of whom K-105 keeps one.
  */
-export function enrollVerdict(
+export function shareVerdict(
   graph: Graph,
   { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
+  share: Share,
   now: number,
 ): Run | AskVerdict | Refuse {
   const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
-  if (verdict.verdict === "run" || !requirements.some(isEnrollment)) return verdict;
-  if (
-    verdict.verdict === "refuse" &&
-    (verdict.reason !== "missing" ||
-      verdict.passkeyHelps ||
-      caller === EVERYONE_MEMBER_ID ||
-      !verdict.missing.every(({ requirement }) => isEnrollment(requirement)))
-  )
-    return verdict;
+  if (verdict.verdict === "run") return verdict;
+  if (verdict.verdict === "refuse") {
+    if (verdict.reason !== "missing" || verdict.passkeyHelps || caller === EVERYONE_MEMBER_ID) return verdict;
+    // The plain rule sees no help in a passkey when it still leaves the right to create people missing.
+    if (!verdict.missing.every(({ requirement }) => isEnrollment(requirement)))
+      return !passkey &&
+        shareVerdict(graph, { caller, passkey: true }, requirements, share, now).verdict !== "refuse"
+        ? { ...verdict, passkeyHelps: true }
+        : verdict;
+  }
   const others =
     verdict.verdict === "ask"
       ? verdict
@@ -215,18 +209,64 @@ export function enrollVerdict(
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
-  const named = (asking[0]?.approvers ?? []).filter(
-    (who) =>
-      asking.every((entry) => entry.approvers.includes(who)) &&
-      [...leavesOf(graph, who)].some((id) => runsAll(graph, id, requirements, now)),
+  const ask = { caller, requirements, requestedWire: shareGrant(share) };
+  const canAnswer = (approverId: MemberId) =>
+    [...leavesOf(graph, approverId)].some((id) => {
+      const answer = {
+        approver: id,
+        passkey: canUsePasskey(getLeaf(graph, id).verifier),
+        ask: { ...ask, approverId },
+        grant: null,
+      };
+      return evaluateAnswer(graph, answer, now).verdict === "run";
+    });
+  const named = (asking[0]?.approvers ?? []).filter((who) =>
+    asking.every((entry) => entry.approvers.includes(who)),
   );
-  const approvers = named.length > 0 ? named : enrollApprovers(graph, caller, requirements, now);
-  if (approvers.length === 0) return verdict;
-  const pending = [
-    ...asking.map(({ requirement }) => requirement),
-    ...(verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : []),
-  ];
-  return { verdict: "ask", pending: pending.map((requirement) => ({ requirement, approvers })) };
+  const [first] = [named, mapHolders(graph, now)]
+    .map((group) => group.filter(canAnswer))
+    .filter(({ length }) => length > 0);
+  const missing = verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : [];
+  const open = [...asking.map(({ requirement }) => requirement), ...missing];
+  if (first === undefined)
+    return {
+      verdict: "refuse",
+      reason: "missing",
+      passkeyHelps: false,
+      missing: open.map((requirement) => ({ requirement, conferredBy: [] })),
+    };
+  return { verdict: "ask", pending: open.map((requirement) => ({ requirement, approvers: first })) };
+}
+
+/** The Members with a `control` Wire on the top Room that asks nobody. A permanent one comes first. */
+const mapHolders = (graph: Graph, now: number): MemberId[] => [
+  ...new Set(
+    effectiveWires(graph, roomTarget(KITSHN_ROOM_ID))
+      .filter((wire) => isActive(wire, now) && wire.level === "control" && wire.asks === null)
+      .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1))
+      .map((wire) => wire.who),
+  ),
+];
+
+const conditionsOf = (graph: Graph, wire: WireGrant & { readonly id?: WireId }) =>
+  (wire.id && combinedRequirements(graph, wire.id)) ?? normalizeWireRequirements(wire);
+
+/** The Wire that already gives this Member exactly what the share gives, or null. A second one would outlive its Undo. */
+function sameWire(graph: Graph, share: Share, who: MemberId): WireId | null {
+  const shape = (wire: WireGrant & { readonly id?: WireId }) =>
+    canonicalJson([wire.level, wire.ops?.toSorted() ?? null, wire.endsAt, conditionsOf(graph, wire)]);
+  const wanted = shape(shareGrant(share));
+  const wires = graph.wiresOn.get(targetKey(asTarget(share))) ?? [];
+  return wires.find((wire) => wire.who === who && shape(wire) === wanted)?.id ?? null;
+}
+
+/** The Wires of a share that everybody in it already has, or null when it would still change something. */
+export function sharedAlready(graph: Graph, share: Share): WireId[] | null {
+  const ids = share.who.map((who) => {
+    const id = holderOf(graph, who);
+    return id === null ? null : sameWire(graph, share, id);
+  });
+  return ids.every((id) => id !== null) ? ids : null;
 }
 
 /** Where a person opens what was shared: the address of the card, else its page on the map. */
@@ -241,25 +281,30 @@ function shareLink(graph: Graph, share: Share, host: string | null): string {
   return address === undefined ? `${map}#card/${encodeURIComponent(share.targetId)}` : `https://${address}/`;
 }
 
-/** Writes the new guests and the Wires, after `shareProblem` and the gate. */
+/** Writes the new guests and the Wires that nobody has yet, after `shareProblem` and the gate. */
 export function writeShare(
   sql: SqlStorage,
   writer: Writer,
   graph: Graph,
   share: Share,
-  host: string | null,
+  { host, key }: { readonly host: string | null; readonly key: Uint8Array },
 ): Omit<Shared, "changeId"> {
-  const recipient = recipientWriter(sql, writer, graph);
+  const recipient = recipientWriter(sql, writer, graph, key);
+  // One person can be in a share twice, by address and by Member.
+  const given = new Map<MemberId, WireId>();
   const link = shareLink(graph, share, host);
   const wires = share.who.map((who) => {
     const { memberId, created } = recipient(who);
-    const wireId = crypto.randomUUID() as WireId;
-    writer.wire(wireId, {
-      id: wireId,
-      ...shareGrant(share),
-      ops: share.ops && [...share.ops],
-      who: memberId,
-    });
+    const same = given.get(memberId) ?? sameWire(graph, share, memberId);
+    const wireId = same ?? (crypto.randomUUID() as WireId);
+    given.set(memberId, wireId);
+    if (same === null)
+      writer.wire(wireId, {
+        id: wireId,
+        ...shareGrant(share),
+        ops: share.ops && [...share.ops],
+        who: memberId,
+      });
     const member = graph.members.get(memberId);
     const address =
       "create" in who
@@ -277,7 +322,7 @@ export function writeShare(
             endsAt: share.endsAt,
             timeZone: share.timeZone,
           });
-    return { wireId, memberId, address, created, invitation };
+    return { wireId, memberId, address, created, existing: same !== null, invitation };
   });
   return { wires, endsAt: share.endsAt, timeZone: share.timeZone ?? null, link };
 }
