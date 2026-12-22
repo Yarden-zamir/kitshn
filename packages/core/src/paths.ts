@@ -34,7 +34,25 @@ export function validFallback(path: string) {
   );
 }
 
-/** Browser fetch metadata takes precedence over Accept, including for fetch() with an HTML Accept header. */
+/** Whether the client takes HTML, by the closest range that it names. A client that names none takes everything. */
+function takesHtml(accept: string | null): boolean {
+  const ranges = (accept?.trim() || "*/*").split(",").map((range) =>
+    range
+      .trim()
+      .toLowerCase()
+      .split(/\s*;\s*/),
+  );
+  for (const type of ["text/html", "application/xhtml+xml", "text/*", "*/*"]) {
+    const range = ranges.find(([name]) => name === type);
+    if (range !== undefined) return !range.some((param) => /^q=0(?:\.0*)?$/.test(param));
+  }
+  return false;
+}
+
+/**
+ * Whether a request asks for a page. Browser fetch metadata takes precedence over Accept, including for fetch() with an
+ * HTML Accept header. Without it, a chat that makes a preview, a monitor and curl get the page too: they send any type.
+ */
 export function siteNavigation(request: Pick<Request, "url" | "method" | "headers">) {
   if (request.method !== "GET" && request.method !== "HEAD") return false;
   let path: string;
@@ -62,16 +80,7 @@ export function siteNavigation(request: Pick<Request, "url" | "method" | "header
     return (
       (mode === null || mode === "navigate") && (dest === null || dest === "document" || dest === "iframe")
     );
-  return (request.headers.get("accept") ?? "").split(",").some((value) => {
-    const [type, ...params] = value
-      .trim()
-      .toLowerCase()
-      .split(/\s*;\s*/);
-    return (
-      (type === "text/html" || type === "application/xhtml+xml") &&
-      !params.some((p) => /^q=0(?:\.0*)?$/.test(p))
-    );
-  });
+  return takesHtml(request.headers.get("accept"));
 }
 
 export function hasSiteRewrite(text: string) {

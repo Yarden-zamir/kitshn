@@ -41,7 +41,7 @@ kitshn deploy --app docs
 
 - `kitshn deploy` sends the whole folder to the machine over a Session. The bundle goes directly to the machine. It can be up to 256 MB compressed and 1 GB extracted. The file manifest can be up to 1 MiB.
 - The machine checks the files against the approved hashes in a staging folder. Activation switches the current release in one step.
-- `spa: true` serves `index.html` for document navigations that miss a file or directory index. On both edge and machine Sites, `spa: { fallback: "__spa-fallback.html" }` selects a separate shell for mixed prerendered builds. Include that HTML file in the output. Missing scripts, asset paths and API calls keep their 404. `autoindex: true` lists a folder with no `index.html`. `headers` adds headers to each answer, but never `Set-Cookie` or transport headers.
+- `spa: true` serves `index.html` for document navigations that miss a file or directory index. On both edge and machine Sites, `spa: { fallback: "__spa-fallback.html" }` selects a separate shell for mixed prerendered builds. Include that HTML file in the output. A client that sends no browser headers, such as a link preview, a monitor or `curl`, gets it too, unless its `Accept` rules HTML out. Missing scripts, asset paths and API calls keep their 404. `autoindex: true` lists a folder with no `index.html`. `headers` adds headers to each answer, but never `Set-Cookie` or transport headers.
 - The machine keeps the last 3 releases. Go back with `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 
 An Active Site works on a machine too: give the `site()` its Active Site fields and deploy, and the daemon serves `/_kitshn/*` from `site.db` on the machine, with uploads in a folder beside it. Each backup of the site takes that data.
