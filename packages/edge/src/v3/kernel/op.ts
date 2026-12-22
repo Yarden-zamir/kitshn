@@ -127,7 +127,13 @@ import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
 import { hasCardIcon, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
-import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
+import {
+  checksCallerItself,
+  PluginError,
+  type OpContext,
+  type PluginOff,
+  type PluginOp,
+} from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
@@ -173,6 +179,7 @@ import {
   type RowPatch,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
+import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import {
@@ -903,7 +910,20 @@ async function run(
     if (verdict.verdict === "refuse") {
       if (verdict.reason === "missing" && verdict.passkeyHelps)
         throw new OpFailure("passkey", "Confirm with your passkey.");
-      throw new OpFailure("refused", "Check your Room and publishing domain access.");
+      const limit =
+        verdict.reason === "missing"
+          ? limitedShare(
+              sql,
+              graph,
+              caller.memberId,
+              verdict.missing.map(({ requirement }) => requirement),
+              now,
+            )
+          : null;
+      throw new OpFailure(
+        "refused",
+        limit === null ? "Check your Room and publishing domain access." : `Refused: ${limit}`,
+      );
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     for (const host of address) {
@@ -1388,7 +1408,7 @@ export function gate(
   if (verdict.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
-    throw refusal(graph, caller.memberId, verdict, call.op, now);
+    throw refusal(storage.sql, graph, caller.memberId, verdict, call.op, now);
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1791,7 +1811,9 @@ async function runPlugin(
   };
   const output = await withJob(storage, graph, caller, call, now, plugins, () =>
     plugins.registry.run(call, context),
-  );
+  ).catch((error: unknown) => {
+    throw selfCheckedRefusal(sql, caller, call, error, now);
+  });
   const outcome = pluginResult(call, output);
   if (used && outcome.result.ok && unchanged(outcome.result.data))
     return {
@@ -1799,6 +1821,31 @@ async function runPlugin(
       events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],
     };
   return outcome;
+}
+
+/** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
+function selfCheckedRefusal(
+  sql: SqlStorage,
+  caller: Caller,
+  call: PreparedCall,
+  error: unknown,
+  now: number,
+): unknown {
+  if (!checksCallerItself(call.op) || !(error instanceof PluginError) || error.code !== "refused")
+    return error;
+  const id = isRecord(call.input) ? call.input["cardId"] : undefined;
+  const graph = loadGraph(sql);
+  if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
+  const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op: call.name };
+  const verdict = evaluateRule(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey, requirements: [need] },
+    now,
+  );
+  // With the card held, or held after a passkey, the limited Wire is not what stops the caller.
+  if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || verdict.passkeyHelps) return error;
+  const limit = limitedShare(sql, graph, caller.memberId, [need], now);
+  return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
 function pluginResult(call: PreparedCall, output: unknown): OpOutcome {
@@ -1947,14 +1994,28 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
-function refusal(graph: Graph, viewer: MemberId, verdict: Refuse, name: string, now: number): OpFailure {
+function refusal(
+  sql: SqlStorage,
+  graph: Graph,
+  viewer: MemberId,
+  verdict: Refuse,
+  name: string,
+  now: number,
+): OpFailure {
   if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
-  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.`);
+  const limit = limitedShare(
+    sql,
+    graph,
+    viewer,
+    verdict.missing.map(({ requirement }) => requirement),
+    now,
+  );
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
@@ -2268,7 +2329,7 @@ export async function gateDeployEnsure(
     options.askable ?? [],
     options.now,
   );
-  if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
+  if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
@@ -2792,7 +2853,7 @@ async function answer(
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
-    throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
+    throw refusal(storage.sql, graph, caller.memberId, verdict, "ask.answer", now);
   }
   if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
     throw new OpFailure("refused", UNBOUND_UPLOAD);
