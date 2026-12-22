@@ -884,7 +884,7 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Separate from the minimum reader version. Advance this stamp with each compatible addition.
-const ADDITIONS = "sql-budget-5";
+const ADDITIONS = "sql-budget-6";
 
 // Reuse the schema checks from this wake only for the revision observed with them.
 // Graph writes and changes to either schema stamp invalidate that observation together.
@@ -932,6 +932,7 @@ export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_ty
 
 function installBudgetIndexes(sql: SqlStorage) {
   for (const index of [
+    "pending_releases ON site_releases(caller,revision DESC) WHERE state!='confirmed'",
     `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
     `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
     "jobs_card_created ON jobs(card_id,created_at DESC)",
@@ -1027,7 +1028,8 @@ export function migrateV3(
       sql.exec(
         "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
       );
-      sql.exec("CREATE INDEX IF NOT EXISTS caller_releases ON site_releases(caller,revision DESC)");
+      // Exact receipts use UNIQUE(caller,card_id,request_id). Only pending work needs a listing index.
+      sql.exec("DROP INDEX IF EXISTS caller_releases");
       for (const statement of Object.values(OAUTH_TABLES)) sql.exec(statement);
       for (const statement of OAUTH_INDEXES) sql.exec(statement);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges

@@ -13,7 +13,7 @@ import {
 import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
 import { IDLE_USAGE_MS } from "../src/v3/kernel/usage.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
-import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
+import { migrateV3, RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
@@ -980,6 +980,7 @@ async function measure(state: DurableObjectState, n: number) {
       ["devices", "device/machines"],
       ["access", "op/state.access", { cardId: "app0", _passive: true }],
       ["inspect", "op/release.inspect", { cardId: "site1" }],
+      ["inspectMissing", "op/release.inspect", { cardId: "site1", requestId: "absent" }],
     ] as const) {
       await request(path, input);
       cold.mark(name);
@@ -1176,6 +1177,13 @@ async function measure(state: DurableObjectState, n: number) {
     expect(costs.repeatBeforeExpiry).toEqual({ rowsRead: 0, rowsWritten: 0 });
     now++;
     expect((await check()).status).not.toBe(200);
+    // An expired Wire may already be waiting for a retry. Only repair an alarm beyond it.
+    armed = now + 30_000;
+    await Promise.all(start().started);
+    expect(armed).toBe(now + 30_000);
+    armed = now + DAY;
+    await Promise.all(start().started);
+    expect(armed).toBeLessThanOrEqual(now);
     return costs;
   } finally {
     clock.mockRestore();
@@ -1258,6 +1266,21 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
     expect(store.getJob(sql, "held")).not.toBeNull();
   }));
 
+it("installs the Access host index on databases that already have the release Ask index", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
+    const db = state.storage.sql;
+    db.exec("DROP INDEX cf_access_host");
+    db.exec("UPDATE meta SET value='sql-budget-5' WHERE key='v3_additions'");
+    migrateV3(state.storage);
+    expect(
+      db
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('asks_release','cf_access_host') ORDER BY name",
+        )
+        .toArray(),
+    ).toEqual([{ name: "asks_release" }, { name: "cf_access_host" }]);
+  }));
+
 it("only accepts audiences for this host, including adopted Access apps with a path", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (app, state) => {
     for (const [key, aud] of [
@@ -1300,6 +1323,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(4);
     expect(costs[key]!.rowsWritten).toBe(0);
   }
+  for (const key of ["inspect", "inspectMissing"]) expect(costs[key]!.rowsRead, key).toBeLessThan(20);
   expect(costs.publicFile).toEqual(costs.content);
   expect(costs.publicSite!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);
   expect(costs.contentAuth).toEqual(costs.separateAuth);
@@ -1407,6 +1431,10 @@ it("uses partial indexes for service recovery, placements, active History and As
         .toArray()
         .map((row) => row.detail);
     const queries = {
+      pending_releases:
+        "SELECT revision FROM site_releases WHERE caller='owner' AND card_id='site1' AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
+      asks_release:
+        "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
       jobs_placement:
         "SELECT id FROM jobs WHERE " +

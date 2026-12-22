@@ -5294,7 +5294,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const armed = await this.ctx.storage.getAlarm();
       if (armed !== null) {
         const expiry = store.nextWireExpiry(sql);
-        if (expiry === null || expiry >= armed || expiry <= Date.now()) return;
+        if (expiry === null || expiry >= armed) return;
+        // Preserve a scheduled retry, but repair a stale alarm even if the Wire already ended.
+        const now = Date.now();
+        if (expiry <= now && armed <= now + ALARM_RETRY_MS) return;
       }
     }
     await this.scheduleAlarm(null);

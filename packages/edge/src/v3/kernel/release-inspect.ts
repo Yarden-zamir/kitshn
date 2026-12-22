@@ -181,13 +181,22 @@ export function inspectReleases(
       ...(input.requestId && draft ? { draft } : {}),
     });
   }
+  // Keep equality filters visible to SQLite. An exact request can use the receipt key,
+  // while listing unfinished work skips the caller's entire confirmed history.
+  const filters = ["caller=?"];
+  const args: string[] = [member];
+  if (input.requestId != null) {
+    filters.push("request_id=?");
+    args.push(input.requestId);
+  }
+  if (input.cardId != null) {
+    filters.push("card_id=?");
+    args.push(input.cardId);
+  }
+  const where = filters.join(" AND ");
   for (const drop of sql.exec<DropRow>(
-    "SELECT * FROM site_drops WHERE caller=? AND draft IS NOT NULL AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) ORDER BY created DESC LIMIT 50",
-    member,
-    input.requestId ?? null,
-    input.requestId ?? null,
-    input.cardId ?? null,
-    input.cardId ?? null,
+    `SELECT * FROM site_drops WHERE ${where} AND draft IS NOT NULL ORDER BY created DESC LIMIT 50`,
+    ...args,
   )) {
     const row = sql
       .exec<ReleaseRow>(
@@ -199,14 +208,10 @@ export function inspectReleases(
       .toArray()[0];
     add(row, drop);
   }
+  const pending = input.requestId == null ? " AND state!='confirmed'" : "";
   for (const row of sql.exec<ReleaseRow>(
-    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
-    member,
-    input.requestId ?? null,
-    input.requestId ?? null,
-    input.cardId ?? null,
-    input.cardId ?? null,
-    input.requestId ?? null,
+    `SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE ${where}${pending} AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50`,
+    ...args,
   ))
     add(row, undefined);
   // Releases take precedence. The Ask may still be unused until activation.
