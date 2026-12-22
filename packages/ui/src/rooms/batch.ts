@@ -32,6 +32,7 @@ import {
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
 import { movesOf, organize, organizeGate, organizedGraph } from "./organize.ts";
+import { plural } from "../lib/format.ts";
 
 export type WireFields = Omit<Wire, "id" | "targetKind" | "targetId">;
 
@@ -329,8 +330,6 @@ export function cardsInRect(
 }
 
 // --- runs ------------------------------------------------------------------------------------------------------
-
-const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 /** Grants `fields` on each card as a new direct Wire: one pending access change on every card until the last lands. */
 export function grantAll(store: RoomsStore, graph: Graph, cardIds: readonly CardId[], fields: WireFields) {

@@ -81,13 +81,12 @@ import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
+import { plural } from "../lib/format.ts";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
 const DRAG_SLOP = 5;
 const MAX_ROOM_NAME = 80;
 const TIER_HELP = "One Member can hold several tiers. Click a chip to edit it, or drag it to another tier.";
-
-const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** `CTRL 1 · USE 2`: the direct Wires of a room by tier, for its head. */
 export function tierCounts(wires: readonly Wire[]): string {

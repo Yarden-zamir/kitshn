@@ -13,6 +13,7 @@ import {
   utcDay,
   type AnalyticsStatus,
   type UsageAnomaly,
+  type UsageCaller,
   type UsageCulprit,
   type UsageMetric,
   type UsageQuotaView,
@@ -47,6 +48,7 @@ const add = (into: Tally, from: Readonly<Tally>) => {
 /** What one request names: its operation, and its card or its hostname when it has one. */
 export interface UsageTag {
   op: string;
+  caller: UsageCaller;
   card: string | null;
   host: string | null;
 }
@@ -57,6 +59,7 @@ export interface PendingUsage {
   readonly cards: ReadonlyMap<string, Tally>;
   readonly hosts: ReadonlyMap<string, Tally>;
   readonly ops: ReadonlyMap<string, Tally>;
+  readonly causes: ReadonlyMap<string, Tally>;
 }
 
 /** Hostnames are compared in lowercase without a port or a trailing dot, as DNS compares them. */
@@ -79,6 +82,9 @@ const ROUTE_OPS: readonly (readonly [string, string])[] = [
   ["/api/usage", "usage.read"],
   ["/api/stores/", "stores.checks"],
   ["/api/cards/", "cards.meta"],
+  ["/device/machines", "device.machines"],
+  ["/api/asks/pending", "asks.pending"],
+  ["/api/asks/mine", "asks.mine"],
   ["/api/asks/", "asks"],
   ["/asks/", "asks"],
 ];
@@ -109,10 +115,12 @@ export function cardOfInput(input: unknown): string | null {
  * and the rows of its statements (`sqlScope` of cost.ts), all in memory.
  */
 export class UsageMeter {
+  private day = Math.floor(Date.now() / 86_400_000);
   private total = zero();
   private cards = new Map<string, Tally>();
   private hosts = new Map<string, Tally>();
   private ops = new Map<string, Tally>();
+  private causes = new Map<string, Tally>();
   /** Something was counted since the last `take`. */
   dirty = false;
 
@@ -126,7 +134,13 @@ export class UsageMeter {
     fn: (tag: UsageTag) => T,
     weight = 1,
   ): T {
-    const tag: UsageTag = { op, card: target?.card ?? null, host: normalHost(target?.host) };
+    const caller =
+      op.startsWith("alarm") || op === "site.cron"
+        ? "alarm"
+        : ["ws.message", "backup.authorize", "drops", "join"].includes(op)
+          ? "machine"
+          : "visitor";
+    const tag: UsageTag = { op, caller, card: target?.card ?? null, host: normalHost(target?.host) };
     if (sqlScope.getStore() !== undefined) return fn(tag);
     const scope: SqlScope = { cursors: [] };
     let result: T;
@@ -144,9 +158,11 @@ export class UsageMeter {
 
   /** Counts a request with known rows (tests, and work that ran outside `run`). */
   count(tag: UsageTag, rowsRead: number, rowsWritten: number, weight = 1): void {
+    this.roll(Date.now());
     const tally: Tally = [weight, rowsRead, rowsWritten, 0];
     add(this.total, tally);
     bump(this.ops, tag.op, tally);
+    bump(this.causes, tag.caller + ":" + tag.op, tally);
     if (tag.card !== null) bump(this.cards, tag.card, tally);
     else if (tag.host !== null) bump(this.hosts, tag.host, tally);
     // The alarm counts too, but alone it needs no tick: else a quiet object would wake every tick to count its wakes.
@@ -168,20 +184,34 @@ export class UsageMeter {
     this.count(tag, read, written, weight);
   }
 
-  /** The counters since the last take, without taking them. */
-  peek(): PendingUsage {
-    return { total: this.total, cards: this.cards, hosts: this.hosts, ops: this.ops };
+  // A tick can straddle midnight. Keep today's calls visible before the first tick of
+  // the new day and never carry yesterday's unflushed estimates into it.
+  private roll(now: number) {
+    const day = Math.floor(now / 86_400_000);
+    if (day <= this.day) return;
+    this.day = day;
+    this.clear();
+  }
+
+  peek(now = Date.now()): PendingUsage {
+    this.roll(now);
+    return { total: this.total, cards: this.cards, hosts: this.hosts, ops: this.ops, causes: this.causes };
   }
 
   /** Takes the counters, which start again from zero. */
-  take(): PendingUsage {
-    const pending = this.peek();
+  take(now = Date.now()): PendingUsage {
+    const pending = this.peek(now);
+    this.clear();
+    return pending;
+  }
+
+  private clear() {
     this.total = zero();
     this.cards = new Map();
     this.hosts = new Map();
     this.ops = new Map();
+    this.causes = new Map();
     this.dirty = false;
-    return pending;
   }
 }
 
@@ -237,6 +267,7 @@ export interface UsageState {
   /** Today's busiest cards and operations (`STORED_CARDS`, `STORED_OPS`). */
   readonly cards: Readonly<Record<string, Tally>>;
   readonly ops: Readonly<Record<string, Tally>>;
+  readonly causes: Readonly<Record<string, Tally>>;
   /** Today's account totals from the last poll that answered. */
   readonly cloud: UsageTotals | null;
   readonly analytics: AnalyticsState;
@@ -259,6 +290,7 @@ export const emptyUsage = (now: number, analytics: AnalyticsStatus = "unconfigur
   local: zero(),
   cards: {},
   ops: {},
+  causes: {},
   cloud: null,
   analytics: {
     status: analytics,
@@ -317,6 +349,7 @@ export function decodeUsage(raw: string | null): UsageState | null {
     local: isTally(row["local"]) ? row["local"] : zero(),
     cards: tallies(row["cards"]),
     ops: tallies(row["ops"]),
+    causes: tallies(row["causes"]),
     cloud: isTotals(row["cloud"]) ? row["cloud"] : null,
     analytics: {
       status: status(a["status"]),
@@ -405,13 +438,22 @@ export function mergePending(
     const card = hostCards.get(host);
     if (card !== undefined) merge(card, tally);
   }
-  const ops = new Map(Object.entries(state.ops).map(([id, t]) => [id, [...t] as Tally]));
-  for (const [id, tally] of pending.ops) {
-    const slot = ops.get(id) ?? zero();
-    add(slot, tally);
-    ops.set(id, slot);
-  }
-  return { ...state, local, cards: top(cards, STORED_CARDS), ops: top(ops, STORED_OPS) };
+  const combine = (stored: Readonly<Record<string, Tally>>, counts: ReadonlyMap<string, Tally>) => {
+    const merged = new Map(Object.entries(stored).map(([id, t]) => [id, [...t] as Tally]));
+    for (const [id, tally] of counts) {
+      const slot = merged.get(id) ?? zero();
+      add(slot, tally);
+      merged.set(id, slot);
+    }
+    return top(merged, STORED_OPS);
+  };
+  return {
+    ...state,
+    local,
+    cards: top(cards, STORED_CARDS),
+    ops: combine(state.ops, pending.ops),
+    causes: combine(state.causes, pending.causes),
+  };
 }
 
 /**
@@ -491,8 +533,7 @@ export function usageSummary(
   analyticsConfigured: boolean,
 ): UsageSummary {
   const state = rollDay(stored, now, r2Bytes);
-  const fresh = state === stored ? pending : null;
-  const merged = fresh === null ? state : mergePending(state, fresh, hostCards);
+  const merged = pending === null ? state : mergePending(state, pending, hostCards);
   const totals = totalsOf(merged, null, r2Bytes);
   const quotas: UsageQuotaView[] = USAGE_QUOTAS.map((quota) => {
     const used = totals[quota.key];
@@ -524,6 +565,7 @@ export function usageSummary(
       zones: analytics.zones,
     },
     quotas,
+    causes: rowsOf(merged.causes, 5),
     anomalies: anomaliesOf(merged, plainTotals(totals), cards, ops),
     cards,
     ops,

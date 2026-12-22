@@ -5,6 +5,7 @@
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast. A user that cannot read
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
+import { planMessage, planReset } from "@kitshn/core/usage";
 import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
@@ -606,6 +607,8 @@ async function callKitshn(command: ReadCall, io: MachineIo, path: string, init: 
   });
   const body: unknown = await response.json().catch(() => null);
   if (response.ok && body !== null) return body;
+  const reset = planReset(response, isRecord(body) ? body["error"] : null);
+  if (reset !== null) throw new CliError(planMessage(reset));
   const error = isRecord(body) && isRecord(body["error"]) ? body["error"]["message"] : undefined;
   throw new CliError(
     `${path}: kitshn answered HTTP ${response.status}${typeof error === "string" ? `: ${error}` : "."}`,

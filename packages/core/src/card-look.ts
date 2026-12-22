@@ -18,6 +18,7 @@ import {
   type HasCapabilities,
   type JsonObject,
   type WorkloadDriver,
+  isRecord,
 } from "./card.ts";
 
 /**
@@ -59,9 +60,6 @@ export const addressCapabilities = (card: HasCapabilities) =>
 
 export const addressConfigs = (card: HasCapabilities): JsonObject[] =>
   addressCapabilities(card).map(({ config }) => config);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const texts = (value: unknown): string[] =>
   typeof value === "string"

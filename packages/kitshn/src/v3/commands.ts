@@ -279,6 +279,18 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "usage",
+    scope: "app",
+    group: "Find & use",
+    summary: "show what used the Cloudflare free plan today",
+    server: true,
+    serverFlags: ["server"],
+    usage: ["usage [--json]"],
+    flags: [JSON_FLAG],
+    examples: ["kitshn usage"],
+    notes: ["Requires control of the top Room. Local counts can miss work before hibernation."],
+  },
+  {
     name: "whoami",
     scope: "app",
     group: "Find & use",

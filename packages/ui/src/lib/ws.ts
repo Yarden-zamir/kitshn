@@ -1,6 +1,7 @@
 // The live socket: one Hibernatable WebSocket per open tab (docs/v3/pillars.md section 1). It reconnects with
 // backoff and hands each parsed message to the caller, who narrows it. A hidden tab stops trying once the backoff
 // reaches its maximum, and connects again at once when it comes back into view.
+import { checkPlan } from "./op.ts";
 import { useEffect, useEffectEvent, useState } from "react";
 import { isRecord } from "./kernel.ts";
 import { checkVersionSoon } from "./reload.ts";
@@ -33,6 +34,7 @@ export function connectLive(options: LiveOptions): LiveConnection {
   const open = options.socket ?? ((target: string) => new WebSocket(target));
   let attempt = 0;
   let stopped = false;
+  let probed = false;
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let dropped = false;
@@ -42,7 +44,10 @@ export function connectLive(options: LiveOptions): LiveConnection {
     onStatus?.("connecting");
     const current = open(url);
     socket = current;
+    let opened = false;
     current.onopen = () => {
+      opened = true;
+      probed = false;
       attempt = 0;
       // A deploy that forces an update drops the socket, and a drop can also hide the notice below.
       if (dropped) checkVersionSoon();
@@ -62,6 +67,15 @@ export function connectLive(options: LiveOptions): LiveConnection {
       dropped = true;
       onStatus?.("closed");
       if (stopped) return;
+      // Browsers hide the response to a refused upgrade. Probe once per outage, without credentials in the URL.
+      if (!opened && !probed && url === liveUrl(window.location) && !tabHidden()) {
+        probed = true;
+        void fetch("/ws", { credentials: "same-origin", redirect: "manual", cache: "no-store" })
+          .then((response) => {
+            if (!stopped && probed) checkPlan(response);
+          })
+          .catch(() => {});
+      }
       const delay = backoffMs(attempt, minDelayMs, maxDelayMs);
       if (delay < maxDelayMs || !tabHidden()) retry = setTimeout(connect, delay);
       attempt += 1;

@@ -28,6 +28,7 @@ import {
   type CardId,
   type CardIssue,
   type DaemonGrants,
+  isRecord,
 } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
@@ -160,9 +161,6 @@ export function cardIssueProblem(
   }
   return null;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Why a `call-op` with no subject may not run, or null. Such a call acts as the whole machine, so it reaches only the

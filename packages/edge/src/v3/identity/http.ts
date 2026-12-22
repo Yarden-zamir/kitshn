@@ -1,3 +1,4 @@
+import { dailyLimit } from "../plan-limit.ts";
 import { temporary } from "./temporary.ts";
 import { IDENTITY_PREFIX, PROOF_PREFIX } from "../kernel/router.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -345,7 +346,8 @@ export async function identityHttp(
     else return json({ error: "unsupported" }, 404);
     if (path !== "challenge" && path !== "requirements") changed();
     return reply;
-  } catch {
+  } catch (error) {
+    if (dailyLimit(error)) throw error;
     return json({ error: status === 403 ? "reconnect" : "unavailable" }, status);
   }
 }

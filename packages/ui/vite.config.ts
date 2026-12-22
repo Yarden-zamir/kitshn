@@ -87,7 +87,7 @@ export default defineConfig({
             // Keep tiny modules shared by `/ask` and lazy map chunks together so `/ask` avoids extra chunk overhead.
             {
               name: "shared",
-              test: /src\/(lib\/op\.ts|ask\/consequences\.ts|primitives\/(cx\.ts|(Button|Icons|Tag)\.tsx))$/,
+              test: /src\/(levels\.ts|lib\/op\.ts|ask\/consequences\.ts|primitives\/(cx\.ts|(Button|Icons|Tag)\.tsx))$/,
             },
           ],
         },

@@ -46,6 +46,13 @@ export function demoUsage(now: number): UsageSummary {
       { id: "docs", hits: 2_140, rowsRead: 38_400, rowsWritten: 120, httpRequests: 4_870 },
       { id: "secrets", hits: 880, rowsRead: 9_100, rowsWritten: 64, httpRequests: 0 },
     ],
+    causes: [
+      { id: "visitor:activeSite", hits: 44_100, rowsRead: 1_020_000, rowsWritten: 39_800, httpRequests: 0 },
+      { id: "browser:state.read", hits: 12_400, rowsRead: 610_000, rowsWritten: 0, httpRequests: 0 },
+      { id: "visitor:content", hits: 9_870, rowsRead: 140_000, rowsWritten: 0, httpRequests: 0 },
+      { id: "cli:stores.check", hits: 3_020, rowsRead: 52_000, rowsWritten: 410, httpRequests: 0 },
+      { id: "machine:ws.message", hits: 1_160, rowsRead: 18_300, rowsWritten: 2_200, httpRequests: 0 },
+    ],
     ops: [
       { id: "activeSite", hits: 44_100, rowsRead: 1_020_000, rowsWritten: 39_800, httpRequests: 0 },
       { id: "state.read", hits: 12_400, rowsRead: 610_000, rowsWritten: 0, httpRequests: 0 },

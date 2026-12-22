@@ -16,7 +16,6 @@ import {
   LEVEL_WORDS,
   accessSummary,
   activeOf,
-  formatBytes,
   isActive,
   withKey,
   type ActiveConfig,
@@ -28,6 +27,7 @@ import { ActiveSiteData, ActiveSiteDeliveries } from "./ActiveSiteData.tsx";
 import { MemberPicker, NumberField, type Save } from "./ActiveSiteParts.tsx";
 import "./active-site.css";
 import { useDraftHold } from "../lib/reload.ts";
+import { formatBytes } from "../lib/format.ts";
 
 export interface ActiveSitePanelProps {
   readonly initialSection?: Section | undefined;

@@ -1,7 +1,8 @@
 // The standalone /ask/<askId> entry. It never imports the main app or the map (bundle-guard.ts checks it).
 import type { AskId } from "@kitshn/core/client";
-import { StrictMode, Suspense, lazy } from "react";
+import { Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
+import { PlanBoundary } from "./lib/PlanBoundary.tsx";
 import { AskApp } from "./ask/AskApp.tsx";
 import { httpSource, type AskSource } from "./ask/source.ts";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
@@ -25,12 +26,12 @@ const start = async () => {
     const id = /^\/ask\/client-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(location.pathname)?.[1];
     const ClientConsent = lazy(() => import("./ask/ClientConsent.tsx"));
     createRoot(root).render(
-      <StrictMode>
+      <PlanBoundary>
         <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
           <ReloadPrompt />
           {id ? <ClientConsent connectionId={id} /> : <p className="ask-note">Invalid app access link.</p>}
         </Suspense>
-      </StrictMode>,
+      </PlanBoundary>,
     );
     return;
   }
@@ -38,7 +39,7 @@ const start = async () => {
   const requests = demo ? (await import("./ask/demo-requests.ts")).demoRequests() : null;
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
   createRoot(root).render(
-    <StrictMode>
+    <PlanBoundary>
       <ReloadPrompt />
       {askId === null ? (
         <p className="ask-note">This link has no ask.</p>
@@ -59,7 +60,7 @@ const start = async () => {
           )}
         />
       )}
-    </StrictMode>,
+    </PlanBoundary>,
   );
 };
 void start();
