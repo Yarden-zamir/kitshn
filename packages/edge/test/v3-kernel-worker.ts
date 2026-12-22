@@ -138,6 +138,41 @@ export class TestKitshnV3 extends KitshnV3 {
   /** `<repoId> <runId>` of each workflow rerun that an approved Ask started. */
   readonly reruns: string[] = [];
 
+  private readonly background = new Set<Promise<unknown>>();
+
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    const waitUntil = ctx.waitUntil.bind(ctx);
+    ctx.waitUntil = (task) => waitUntil(this.track(task));
+  }
+
+  private track<T>(task: Promise<T>): Promise<T> {
+    const done: Promise<unknown> = task.then(
+      () => this.background.delete(done),
+      () => this.background.delete(done),
+    );
+    this.background.add(done);
+    return task;
+  }
+
+  override alarm(): Promise<void> {
+    return this.track(super.alarm());
+  }
+
+  /**
+   * Waits for the work that the object does after it answered: its `waitUntil` tasks and an alarm that runs now. Use
+   * it instead of a sleep before an exact comparison.
+   */
+  async backgroundDone(): Promise<void> {
+    while (this.background.size > 0) await Promise.all(this.background);
+  }
+
+  /** Turns the reconciler off for good. Else the alarm that each graph change owes may run between any two calls. */
+  async stopReconciler(): Promise<void> {
+    this["cloudflareOnce"] = null;
+    await this.backgroundDone();
+  }
+
   /** Each Web Push that the object sent: the device endpoint and the message. */
   readonly pushes: { endpoint: string; message: object }[] = [];
   /** The places whose daemon counts as connected; the kernel tests have no `/connect`. */
