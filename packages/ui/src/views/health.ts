@@ -1,8 +1,8 @@
-// The Health view: what needs attention now, by area, each with who can fix it and the next step. It reads only what
-// kitshn already reports: the map snapshot (card health, key alerts, live machines, pause), the machine and system diagnostics
-// reads (owners only), the History feed of failed Actions and the pull request runs that wait at the preview gate.
-// Each issue has a stable `kind` (`BUILT_IN_ISSUE_KINDS` of the core, or `<plugin>.<kind>`), which the viewer's mutes
-// (`notify_mutes`) ignore globally or on one card: an ignored issue hides from the list, never from enforcement.
+// What the Health view and the count on its tab show: every problem that kitshn knows, under "Fix now" or "Can wait".
+// The effect on people decides, never the step that failed: an app that is down, a page that does not answer, more
+// access than the map says, or a limit that stops everything is "Fix now". What kitshn may still repair by itself does
+// not show. Each issue has a stable `kind` (`BUILT_IN_ISSUE_KINDS` of the core, or `<plugin>.<kind>`), which the
+// viewer's mutes (`notify_mutes`) ignore globally or on one card: hidden from the list, never from enforcement.
 import {
   BUILT_IN_ISSUE_KINDS,
   EVERYONE_MEMBER_ID,
@@ -10,6 +10,7 @@ import {
   asTarget,
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
+  PROBLEM_EFFECTS,
   capabilityConfig,
   cardTarget,
   effectiveWires,
@@ -24,63 +25,58 @@ import {
   opPatternCovers,
   parseIssueMuteKey,
   secretReadOp,
+  storageText,
+  unknownEffect,
   workloadDriver,
   type Card,
-  type CardAlerts,
-  type CardHealth,
   type CardId,
   type CardIssue,
+  type CardProblem,
   type Graph,
+  type Level,
   type MemberId,
-  type PauseMode,
-  type PlaceLive,
   type RoomId,
   type Target,
   type Wire,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
-import type { UsageQuotaView, UsageSummary } from "@kitshn/core/usage";
+import {
+  storageCost,
+  topCulprit,
+  type StorageKind,
+  type UsageQuotaView,
+  type UsageSummary,
+} from "@kitshn/core/usage";
 import { getJson, isRecord } from "../lib/kernel.ts";
+import { plural } from "../lib/format.ts";
 import { fetchWithAuthRedirect } from "../lib/op.ts";
-import { when } from "../panels/load.tsx";
-import type { HealthDiagnostics, Machine, WaitingRun } from "../panels/source.ts";
+import type { HealthDiagnostics, WaitingRun } from "../panels/source.ts";
+import type { IconName } from "../primitives/Icons.tsx";
+import { configDriftOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
-import { HEALTH_BADGES, alertBadge, healthText } from "../rooms/health.ts";
+import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
+import type { RoomsSnapshot } from "../rooms/source.ts";
 
-export const HEALTH_AREAS = ["machines", "apps", "permissions", "integrations", "usage", "actions"] as const;
-export type HealthArea = (typeof HEALTH_AREAS)[number];
-
-export const AREA_LABEL: Readonly<Record<HealthArea, string>> = {
-  machines: "Machines",
-  apps: "Apps",
-  permissions: "Permissions & keys",
-  integrations: "Integrations",
-  usage: "Free plan usage",
-  actions: "Actions & runs",
-};
-
-/** `critical`: something is down, exposed or failing now. `warning`: it will be, or it needs a person soon. */
-type Severity = "critical" | "warning";
-
-/** The next step of an issue; the view turns it into a button. */
+/** The one button of an issue. The view gates it, and says whom to ask when the viewer may not press it. */
 export type Fix =
-  | { readonly kind: "card" }
-  | { readonly kind: "releases" }
-  | { readonly kind: "activity" }
-  | { readonly kind: "settings" }
+  | { readonly kind: "card"; readonly cardId: CardId; readonly label?: string }
+  | { readonly kind: "restart" | "redeploy" | "activity"; readonly cardId: CardId }
+  | { readonly kind: "sign-in"; readonly cardId: CardId; readonly slotId: string }
+  | { readonly kind: "allow-run"; readonly cardId: CardId; readonly runId: string }
   | { readonly kind: "room"; readonly roomId: RoomId }
-  | { readonly kind: "allow-run"; readonly runId: string }
-  /** A managed account slot of the card needs its owner: the panel of the card holds Sign in. */
-  | { readonly kind: "sign-in"; readonly slotId: string | null };
+  | { readonly kind: "settings" | "resume" }
+  /** A page of the Cloudflare dashboard. */
+  | { readonly kind: "link"; readonly label: string; readonly href: string };
 
-/** The words of each issue kind, for the ignored rules. A plugin kind reads as itself. */
+/** The words of each issue kind, for the Ignore menu. A plugin kind reads as itself. */
 const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_offline: "Machine offline",
   machine_session: "Machine Session problem",
   machine_ssh: "Machine SSH not ready",
   machine_unguarded: "Unguarded Compose machine",
   app_health: "App unhealthy",
+  app_drift: "App runs with old values",
   key_expired: "Key expired or failing",
   key_expiring: "Key expiring",
   wire_expiring: "Wire ending soon",
@@ -115,9 +111,6 @@ const pluginKindText = (kind: string) => {
 
 export const kindLabel = (kind: string): string => KIND_LABEL[kind] ?? pluginKindText(kind);
 
-/** Every kind that a Health issue can carry: the core registry, the local kinds, and `<plugin>.<kind>`. */
-export const isIssueKind = (kind: string): boolean => ISSUE_KIND_PATTERN.test(kind);
-
 /**
  * A kind that a Health issue carries: the core registry (`BUILT_IN_ISSUE_KINDS`) or `<plugin>.<kind>`.
  * A notification kind of the same mutes (`ask`, `job`, `machine`) is none, so the ignored list leaves it out.
@@ -126,276 +119,393 @@ export const isHealthKind = (kind: string): boolean =>
   (BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind) ||
   (kind.includes(".") && ISSUE_KIND_PATTERN.test(kind));
 
+/** A raw name or message for Details, where a person can copy it: an operation, a key of Cloudflare, an exit code. */
+export type Fact = readonly [label: string, value: string];
+
 export interface Issue {
   /** Stable across reloads, for React keys and tests. */
   readonly id: string;
   /** The type of the issue, which Ignore mutes: `BUILT_IN_ISSUE_KINDS` or `<plugin>.<kind>`. */
   readonly kind: string;
-  readonly area: HealthArea;
-  readonly severity: Severity;
-  readonly title: string;
-  readonly detail: string;
+  /** `now`: somebody notices it today. `later`: it can wait. */
+  readonly when: "now" | "later";
+  readonly icon: IconName;
+  /** What it is about: the card, machine or limit. */
+  readonly name: string;
+  /** What happened, in words. Never an operation name, a release or a variable. */
+  readonly text: string;
+  readonly since: number | null;
+  /** More about the cause and the way out, in Details. */
+  readonly detail: string | null;
+  readonly facts: readonly Fact[];
   readonly cardId: CardId | null;
-  /** Where the responsibility is read from: the card, or null for a kitshn-wide issue that an owner fixes. */
+  /** Where the responsibility is read from: the card or Room, or null for what an owner of kitshn fixes. */
   readonly target: Target | null;
-  readonly fixes: readonly Fix[];
+  readonly fix: Fix;
 }
 
-export interface HealthInput {
+type Draft = Pick<Issue, "id" | "kind" | "when" | "icon" | "name" | "text" | "cardId" | "fix"> &
+  Partial<Issue>;
+
+const issue = (draft: Draft): Issue => ({
+  since: null,
+  detail: null,
+  facts: [],
+  target: draft.cardId === null ? null : cardTarget(draft.cardId),
+  ...draft,
+});
+
+export interface HealthInput extends Pick<
+  RoomsSnapshot,
+  "pauseMode" | "cardHealth" | "cardAlerts" | "cardIssues" | "connections" | "liveMachines"
+> {
   readonly graph: Graph;
   readonly now: number;
-  readonly pauseMode: PauseMode;
-  readonly cardHealth: Readonly<Record<string, CardHealth>>;
-  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
-  /** The active `card-issue` rows (`accounts.*`, `<plugin>.<kind>`). Missing: the Worker sends none (before 4.6). */
-  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>> | undefined;
-  readonly connections?: import("../rooms/source.ts").RoomsSnapshot["connections"];
-  readonly liveMachines: Readonly<Record<string, PlaceLive>> | undefined;
-  /** `GET /api/machines` for an owner; null for anyone else, who sees the machines of the map. */
-  readonly machines: readonly Machine[] | null;
+  /** For an owner only, as `usage`: null for anyone else, and until it loads. */
   readonly diagnostics: HealthDiagnostics | null;
-  /** `GET /api/usage` for an owner; null or absent for anyone else. */
   readonly usage?: UsageSummary | null;
   /** Failed and lost Jobs from the History feed. */
   readonly failures: readonly HistoryItem[];
   readonly waitingRuns: readonly WaitingRun[];
 }
 
-/** A temporary Wire that ends within this window is a warning, so its holder can renew it in time. */
-const ENDS_SOON_MS = 24 * 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** A temporary Wire that ends within this window shows, so its holder can renew it in time. */
+const ENDS_SOON_MS = DAY;
+/** A daemon that restarts or updates comes back within this time, so nobody needs to hear of it. */
+const RECONNECT_MS = 2 * MINUTE;
 
 const title = (graph: Graph, cardId: string) => {
   const card = graph.cards.get(cardId as CardId);
   return card === undefined ? cardId : cardFace(card).title;
 };
 
-const hours = (ms: number) => {
-  const minutes = Math.max(1, Math.round(ms / 60_000));
-  return minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
+/** `riffle`, `riffle and docs`, `riffle, docs and 3 more`. */
+const names = (cards: readonly Card[]) => {
+  const all = cards.map((card) => cardFace(card).title);
+  if (all.length > 3) return `${all.slice(0, 2).join(", ")} and ${all.length - 2} more`;
+  return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
 };
 
-function machineIssues(input: HealthInput): Issue[] {
-  const { graph, machines, liveMachines } = input;
-  const offline = (id: CardId, name: string, detail: string): Issue => ({
-    id: `machine:${id}`,
-    kind: "machine_offline",
-    area: "machines",
-    severity: "critical",
-    title: `${name} is offline`,
-    detail,
-    cardId: graph.cards.has(id) ? id : null,
-    target: cardTarget(id),
-    fixes: graph.cards.has(id) ? [{ kind: "card" }] : [],
-  });
-  if (machines !== null) {
-    return machines.flatMap((machine): Issue[] => {
-      if (!machine.online)
-        return [offline(machine.id, machine.name, "Start the daemon or reset its key on the machine card.")];
-      return [];
-    });
-  }
-  // A viewer who is no owner: the machines of the map whose live state this tab heard, or whose card says offline.
-  return [...graph.cards.values()].flatMap((card): Issue[] => {
-    if (!isPlaceCard(card) || card.id === PLACE_EDGE_ID) return [];
-    const info = input.connections?.[card.id];
-    if (info)
-      return info.agent === "disconnected"
-        ? [offline(card.id, cardFace(card).title, "Ask the machine owner to reconnect the agent.")]
-        : [];
-    const live = liveMachines !== undefined && Object.hasOwn(liveMachines, card.id);
-    const status = cardFace(card).status;
-    if (live || status !== "offline") return [];
-    return [offline(card.id, cardFace(card).title, "Ask the machine owner to reconnect the daemon.")];
-  });
+/** `45 minutes`, `3 hours`, `5 days`. */
+const span = (ms: number) => {
+  const minutes = Math.max(1, Math.round(ms / MINUTE));
+  if (minutes < 60) return plural(minutes, "minute");
+  return ms < 2 * DAY ? plural(Math.round(ms / HOUR), "hour") : plural(Math.round(ms / DAY), "day");
+};
+
+const again = (retryAt: number | null, now: number) =>
+  retryAt === null
+    ? ""
+    : retryAt <= now
+      ? " kitshn tries again soon."
+      : ` kitshn tries again in ${span(retryAt - now)}.`;
+
+/** The cards that run on a machine. */
+const cardsOn = (graph: Graph, placeId: CardId) =>
+  [...graph.cards.values()].filter((card) => card.placeId === placeId);
+
+/** The machines that no daemon connects from now, by what this tab heard last. Not one that may only restart. */
+function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
+  return new Map(
+    [...input.graph.cards.values()].flatMap((card) => {
+      if (!isPlaceCard(card) || card.id === PLACE_EDGE_ID) return [];
+      const agent = input.connections?.[card.id]?.agent;
+      const offline =
+        agent === undefined
+          ? !Object.hasOwn(input.liveMachines ?? {}, card.id) && cardFace(card).status === "offline"
+          : agent === "disconnected";
+      const since = input.connections?.[card.id]?.lastSeen ?? null;
+      const restarts = since !== null && input.now - since < RECONNECT_MS;
+      return offline && !restarts ? [[card.id, card] as const] : [];
+    }),
+  );
 }
 
-function appIssues(input: HealthInput): Issue[] {
-  return Object.entries(input.cardHealth).flatMap(([cardId, health]): Issue[] => {
-    if (!input.graph.cards.has(cardId as CardId)) return [];
-    const badge = HEALTH_BADGES[health.state];
-    const restarts = health.restarts > 0 ? ` It restarted ${health.restarts} times.` : "";
-    const exit = health.exitCode === null ? "" : ` Last exit code ${health.exitCode}.`;
+function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
+  const { graph, diagnostics } = input;
+  const away = [...offline.values()].flatMap((machine): Issue[] => {
+    const since = input.connections?.[machine.id]?.lastSeen ?? null;
+    const apps = cardsOn(graph, machine.id).filter((card) => workloadDriver(card) !== null);
+    const ran = diagnostics?.plugins.machines.find((each) => each.placeId === machine.id)?.version ?? null;
+    const current = diagnostics?.plugins.runtime.version ?? null;
+    const old = ran !== null && current !== null && ran !== current;
     return [
-      {
-        id: `app:${cardId}`,
-        kind: "app_health",
-        area: "apps",
-        severity: badge?.tone === "coral" ? "critical" : "warning",
-        title: `${title(input.graph, cardId)}: ${healthText(health)}`,
-        detail: `${badge?.text ?? "Stopped: no container of this app runs."}${restarts}${exit}`,
-        cardId: cardId as CardId,
-        target: cardTarget(cardId as CardId),
-        fixes: [{ kind: "card" }, { kind: "releases" }],
-      },
+      issue({
+        id: `machine:${machine.id}`,
+        kind: "machine_offline",
+        when: apps.length > 0 ? "now" : "later",
+        icon: "machine",
+        name: cardFace(machine).title,
+        text:
+          apps.length > 0
+            ? `Offline, so ${names(apps)} ${apps.length === 1 ? "is" : "are"} down. Turn it on.`
+            : old
+              ? "Asleep with an old version. It updates itself when it wakes."
+              : "Offline. Nothing runs on it.",
+        since,
+        detail: "It connects by itself once it is on.",
+        facts: ran === null ? [] : [["Version", ran]],
+        cardId: machine.id,
+        fix: { kind: "card", cardId: machine.id },
+      }),
     ];
   });
+  const legacy = (diagnostics?.plugins.machines ?? []).flatMap((machine): Issue[] => {
+    const cardId = machine.placeId as CardId;
+    if (!machine.connected || machine.protocol !== "legacy" || offline.has(cardId)) return [];
+    return [
+      issue({
+        id: `legacy:${cardId}`,
+        kind: "daemon_legacy",
+        when: "later",
+        icon: "machine",
+        name: machine.name,
+        text: "Runs an old version, so some buttons do not work on it.",
+        facts: [["Version", machine.version ?? "unknown"]],
+        cardId,
+        fix: { kind: "card", cardId },
+      }),
+    ];
+  });
+  return [...away, ...legacy];
 }
+
+const APP_TEXT: Readonly<Record<CardProblem, string>> = {
+  "oom-killed": "Ran out of memory and stopped.",
+  "crash-loop": "Keeps crashing.",
+  stopped: "Stopped.",
+  unhealthy: "Runs, but fails its health check.",
+  restarting: "Starting again.",
+};
+const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "stopped"];
+
+function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
+  const sick = Object.entries(input.cardHealth).flatMap(([id, health]): Issue[] => {
+    const card = input.graph.cards.get(id as CardId);
+    // The row of an offline machine already names its apps.
+    if (card === undefined || (card.placeId !== null && offline.has(card.placeId))) return [];
+    return [
+      issue({
+        id: `app:${card.id}`,
+        kind: "app_health",
+        when: APP_DOWN.includes(health.state) ? "now" : "later",
+        icon: "stack",
+        name: cardFace(card).title,
+        text: APP_TEXT[health.state],
+        since: health.since,
+        facts: [
+          ["State", healthText(health)],
+          ...(health.restarts > 0 ? [["Restarts", String(health.restarts)] as const] : []),
+          ...(health.exitCode === null ? [] : [["Exit code", String(health.exitCode)] as const]),
+        ],
+        cardId: card.id,
+        fix: { kind: "restart", cardId: card.id },
+      }),
+    ];
+  });
+  const drifted = [...input.graph.cards.values()].flatMap((card): Issue[] => {
+    const drift = configDriftOf(card);
+    if (drift === null || (card.placeId !== null && offline.has(card.placeId))) return [];
+    const stores = drift.stores.flatMap((store) => {
+      const source = input.graph.cards.get(store);
+      return source === undefined ? [] : [cardFace(source).title];
+    });
+    return [
+      issue({
+        id: `drift:${card.id}`,
+        kind: "app_drift",
+        when: "later",
+        icon: "undo",
+        name: cardFace(card).title,
+        text: `Still runs with old ${stores.length === 0 ? "settings" : stores.map((store) => `“${store}”`).join(", ")}.`,
+        since: drift.since,
+        cardId: card.id,
+        fix: { kind: "redeploy", cardId: card.id },
+      }),
+    ];
+  });
+  return [...sick, ...drifted];
+}
+
+/** `can view it`: what a level lets somebody do. */
+const CAN: Readonly<Record<Level, string>> = { view: "view", use: "use", control: "control" };
 
 function permissionIssues(input: HealthInput): Issue[] {
   const { graph, now } = input;
   const keys = Object.entries(input.cardAlerts).flatMap(([cardId, alerts]): Issue[] => {
-    if (!graph.cards.has(cardId as CardId)) return [];
-    const badge = alertBadge(alerts);
-    return [
-      {
-        id: `keys:${cardId}`,
-        kind: alerts.expired > 0 || alerts.failing > 0 ? "key_expired" : "key_expiring",
-        area: "permissions",
-        severity: badge.tone === "coral" ? "critical" : "warning",
-        title: `${title(graph, cardId)}: ${badge.label}`,
-        detail: badge.text,
-        cardId: cardId as CardId,
-        target: cardTarget(cardId as CardId),
-        fixes: [{ kind: "card" }],
-      },
-    ];
+    const card = graph.cards.get(cardId as CardId);
+    return card === undefined
+      ? []
+      : [
+          issue({
+            id: `keys:${cardId}`,
+            kind: alerts.expired > 0 || alerts.failing > 0 ? "key_expired" : "key_expiring",
+            when: "later",
+            icon: "key",
+            name: cardFace(card).title,
+            text: alertBadge(alerts).text,
+            cardId: card.id,
+            fix: { kind: "card", cardId: card.id },
+          }),
+        ];
   });
   const wires = [...graph.wires.values()].flatMap((wire): Issue[] => {
-    const onCard = wire.targetKind === "card";
-    const where = onCard
-      ? title(graph, wire.targetId)
-      : (graph.rooms.get(wire.targetId as RoomId)?.name ?? wire.targetId);
-    const who = graph.members.get(wire.who)?.name ?? wire.who;
-    const target = asTarget(wire);
-    const cardId = onCard ? (wire.targetId as CardId) : null;
-    const fixes: readonly Fix[] =
-      cardId === null ? [{ kind: "room", roomId: wire.targetId as RoomId }] : [{ kind: "card" }];
-    const exposed =
-      wire.who === EVERYONE_MEMBER_ID &&
-      (wire.endsAt === null || now < wire.endsAt) &&
-      (wire.level !== "view" || (wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID));
-    if (exposed)
+    if (!isActive(wire, now)) return [];
+    const cardId = wire.targetKind === "card" ? (wire.targetId as CardId) : null;
+    const base = {
+      name:
+        cardId === null
+          ? (graph.rooms.get(wire.targetId as RoomId)?.name ?? wire.targetId)
+          : title(graph, cardId),
+      cardId,
+      target: asTarget(wire),
+      fix:
+        cardId === null
+          ? ({ kind: "room", roomId: wire.targetId as RoomId } as const)
+          : ({ kind: "card", cardId, label: "Change access" } as const),
+    };
+    if (wire.who === EVERYONE_MEMBER_ID && (wire.level !== "view" || wire.targetId === KITSHN_ROOM_ID))
       return [
-        {
+        issue({
+          ...base,
           id: `exposed:${wire.id}`,
           kind: "wire_public",
-          area: "permissions",
-          severity: "critical",
-          title: `Anyone on the internet holds ${wire.level} on ${where}`,
-          detail: "A Wire of everyone gives more than view. Anyone, signed in or not, can act on it.",
-          cardId,
-          target,
-          fixes,
-        },
+          when: "now",
+          icon: "globe",
+          text: `Anyone on the internet can ${CAN[wire.level]} it.`,
+        }),
       ];
-    if (wire.endsAt !== null && wire.endsAt > now && wire.endsAt - now <= ENDS_SOON_MS)
+    if (wire.endsAt !== null && wire.endsAt - now <= ENDS_SOON_MS)
       return [
-        {
+        issue({
+          ...base,
           id: `ends:${wire.id}`,
           kind: "wire_expiring",
-          area: "permissions",
-          severity: "warning",
-          title: `${who}'s ${wire.level} on ${where} ends in ${hours(wire.endsAt - now)}`,
-          detail: "Renew the Wire to keep access.",
-          cardId,
-          target,
-          fixes,
-        },
+          when: "later",
+          icon: "clock",
+          text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it for ${span(wire.endsAt - now)} more.`,
+        }),
       ];
     return [];
   });
   return [...keys, ...wires];
 }
 
-/** The runtime flags of `plugins.list` that an install needs, with what breaks while one is off. */
+/** The failed Cloudflare objects, one issue per card with the worst effect. The Worker states each effect. */
+function cloudflareIssues(input: HealthInput): Issue[] {
+  const { graph, now } = input;
+  const byCard = Map.groupBy(
+    (input.diagnostics?.problems ?? []).filter(
+      (row) => row.effect !== null && !(row.quietUntil && row.quietUntil > now),
+    ),
+    (row) => row.cardId ?? null,
+  );
+  return [...byCard].map(([cardId, rows]): Issue => {
+    const effectOf = (row: (typeof rows)[number]) => row.effect ?? unknownEffect(row.kind);
+    const rank = (row: (typeof rows)[number]) => PROBLEM_EFFECTS.indexOf(effectOf(row));
+    const worst = rows.toSorted((a, b) => rank(a) - rank(b))[0]!;
+    const effect = effectOf(worst);
+    const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
+    const text = {
+      exposed: "More people may get in than the map says.",
+      down: "Its page does not answer.",
+      stale: worst.holder
+        ? `Works. kitshn does not manage its address yet, because the Worker ${worst.holder} holds it.`
+        : "Works, but its last change did not reach Cloudflare.",
+      unknown: "Its last change did not reach Cloudflare. Not checked whether it works.",
+    }[effect];
+    const since = rows.flatMap((row) => row.since ?? []);
+    return issue({
+      id: `cloudflare:${cardId ?? ""}`,
+      kind: "cloudflare_problem",
+      when: effect === "exposed" || effect === "down" ? "now" : "later",
+      icon: effect === "exposed" ? "globe" : "cloud",
+      name: card === undefined ? "Cloudflare" : cardFace(card).title,
+      text: text + again(worst.retryAt, now),
+      since: since.length === 0 ? null : Math.min(...since),
+      facts: rows.map((row) => [`${row.kind} ${row.key}`, row.error ?? row.state]),
+      cardId: card?.id ?? null,
+      fix: card === undefined ? { kind: "settings" } : { kind: "card", cardId: card.id },
+    });
+  });
+}
+
+/** The runtime flags of `plugins.list` that an install needs, with what does not work while one is off. */
 const RUNTIME_NEEDS = [
-  ["cloudflareApiConfigured", "Cloudflare API", "kitshn cannot publish DNS, Access apps or Workers."],
-  ["storesConfigured", "Secret storage", "Cards cannot keep sealed secrets."],
-  ["backupConfigured", "Backup storage", "Backups and restores of machine apps do not run."],
-  ["githubAppConfigured", "GitHub App", "Repos cannot deploy from GitHub or get tokens."],
+  ["cloudflareApiConfigured", "cloud", "Cloudflare", "Not connected, so no change on the map reaches it."],
+  ["storesConfigured", "lock", "Secrets", "Not set up, so no card can keep a secret."],
+  ["backupConfigured", "database", "Backups", "Not set up, so apps on your machines have no copy."],
+  ["githubAppConfigured", "branch", "GitHub", "Not connected, so no repo can deploy by itself."],
 ] as const;
 
 function integrationIssues(input: HealthInput): Issue[] {
-  const issues: Issue[] = [];
-  if (input.pauseMode !== "off")
-    issues.push({
-      id: "pause",
-      kind: "pause_active",
-      area: "integrations",
-      severity: input.pauseMode === "lockdown" ? "critical" : "warning",
-      title: input.pauseMode === "lockdown" ? "kitshn is in lockdown" : "kitshn is paused",
-      detail:
-        input.pauseMode === "lockdown"
-          ? "Changes and new Asks stop, and public sites are closed until an owner resumes."
-          : "Changes and new Asks stop until an owner resumes.",
-      cardId: null,
-      target: null,
-      fixes: [],
-    });
-  if (input.diagnostics === null) return issues;
-  const { plugins, problems } = input.diagnostics;
-  for (const row of problems) {
-    const retry =
-      row.retryAt === null
-        ? "Check the Cloudflare configuration."
-        : "Next retry at " + when(row.retryAt) + ".";
-    issues.push({
-      id: JSON.stringify(["cloudflare", row.kind, row.key]),
-      kind: "cloudflare_problem",
-      area: "integrations",
-      severity: row.state === "error" ? "critical" : "warning",
-      title: "Cloudflare " + row.kind + " · " + row.key,
-      detail: [row.error, row.attempts > 1 ? row.attempts + " attempts." : "", retry]
-        .filter(Boolean)
-        .join(" "),
-      cardId: null,
-      target: null,
-      fixes: [{ kind: "settings" }],
-    });
-  }
-  for (const [flag, name, effect] of RUNTIME_NEEDS)
-    if (!plugins.runtime[flag])
-      issues.push({
-        id: `runtime:${flag}`,
-        kind: "runtime_unconfigured",
-        area: "integrations",
-        severity: "warning",
-        title: `${name} is not set up`,
-        detail: effect,
-        cardId: null,
-        target: null,
-        fixes: [{ kind: "settings" }],
-      });
-  if (!plugins.runtime.reconcileEnabled)
-    issues.push({
-      id: "runtime:reconcile",
-      kind: "reconcile_off",
-      area: "integrations",
-      severity: "warning",
-      title: "Reconciliation is off",
-      detail: "Changes on the map do not reach Cloudflare until it is on again.",
-      cardId: null,
-      target: null,
-      fixes: [{ kind: "settings" }],
-    });
-  for (const plugin of plugins.edgePlugins)
-    if (!plugin.enabled)
-      issues.push({
-        id: `plugin:${plugin.name}`,
-        kind: "edge_plugin_off",
-        area: "integrations",
-        severity: "warning",
-        title: `The ${plugin.name} plugin is off`,
-        detail: plugin.reason ?? "Its cards and ops do not work until it is on.",
-        cardId: null,
-        target: null,
-        fixes: [{ kind: "settings" }],
-      });
-  for (const machine of plugins.machines)
-    if (machine.connected && machine.protocol === "legacy")
-      issues.push({
-        id: `legacy:${machine.placeId}`,
-        kind: "daemon_legacy",
-        area: "integrations",
-        severity: "warning",
-        title: `${machine.name} runs an old daemon`,
-        detail: `Version ${machine.version ?? "unknown"} speaks the legacy protocol. Upgrade it to get every v3 op.`,
-        cardId: input.graph.cards.has(machine.placeId as CardId) ? (machine.placeId as CardId) : null,
-        target: cardTarget(machine.placeId as CardId),
-        fixes: [{ kind: "card" }],
-      });
-  return issues;
+  const settings = { cardId: null, fix: { kind: "settings" }, when: "later" } as const;
+  const lockdown = input.pauseMode === "lockdown";
+  const paused =
+    input.pauseMode === "off"
+      ? []
+      : [
+          issue({
+            id: "pause",
+            kind: "pause_active",
+            when: lockdown ? "now" : "later",
+            icon: "pause",
+            name: "kitshn",
+            text: lockdown
+              ? "In lockdown: public sites are closed and nothing can change."
+              : "Paused: nothing can change until you resume.",
+            cardId: null,
+            fix: { kind: "resume" },
+          }),
+        ];
+  if (input.diagnostics === null) return paused;
+  const { runtime, edgePlugins } = input.diagnostics.plugins;
+  return [
+    ...paused,
+    ...RUNTIME_NEEDS.flatMap(([flag, icon, name, text]) =>
+      runtime[flag]
+        ? []
+        : [issue({ ...settings, id: `runtime:${flag}`, kind: "runtime_unconfigured", icon, name, text })],
+    ),
+    ...(runtime.reconcileEnabled
+      ? []
+      : [
+          issue({
+            ...settings,
+            id: "runtime:reconcile",
+            kind: "reconcile_off",
+            icon: "cloud",
+            name: "Cloudflare",
+            text: "Updates are off, so changes on the map wait here.",
+          }),
+        ]),
+    ...edgePlugins.flatMap((plugin) =>
+      // The GitHub row above says the same.
+      plugin.enabled || (plugin.name === "github" && !runtime.githubAppConfigured)
+        ? []
+        : [
+            issue({
+              ...settings,
+              id: `plugin:${plugin.name}`,
+              kind: "edge_plugin_off",
+              icon: "plug",
+              name: plugin.name,
+              text: "Off, so its cards do not work.",
+              facts: plugin.reason === undefined ? [] : [["Reason", plugin.reason]],
+            }),
+          ],
+    ),
+  ];
 }
+
+const JOB_NAME: Readonly<Record<string, string>> = {
+  action: "An Action",
+  "exec.run": "A command",
+  backup: "A backup",
+};
 
 function actionIssues(input: HealthInput): Issue[] {
   const { graph } = input;
@@ -405,47 +515,46 @@ function actionIssues(input: HealthInput): Issue[] {
     .toSorted((a, b) => b.at - a.at)
     .flatMap((item): Issue[] => {
       if (item.kind !== "job" || item.cardId === null) return [];
-      const job = item.job;
-      if (job.kind !== "action" && job.kind !== "exec.run" && job.kind !== "backup") return [];
+      const { job } = item;
+      const what = JOB_NAME[job.kind];
       const key = `${item.cardId} ${job.kind}`;
-      if (seen.has(key)) return [];
+      if (what === undefined || seen.has(key)) return [];
       seen.add(key);
-      const what = job.kind === "action" ? "An Action" : job.kind === "backup" ? "A backup" : "A command";
+      const cardId = item.cardId as CardId;
       return [
-        {
+        issue({
           id: `job:${job.jobId}`,
           kind: job.kind === "action" ? "action_failing" : "job_failed",
-          area: "actions",
-          severity: job.kind === "backup" ? "critical" : "warning",
-          title: `${what} ${job.state === "lost" ? "lost its machine" : "failed"} on ${title(graph, item.cardId)}`,
-          detail:
-            job.summary ??
-            (job.exitCode === null ? "It ended with no exit code." : `It exited with ${job.exitCode}.`),
-          cardId: item.cardId as CardId,
-          target: cardTarget(item.cardId as CardId),
-          fixes: [{ kind: "activity" }, { kind: "card" }],
-        },
+          when: "later",
+          icon: job.kind === "backup" ? "database" : "command",
+          name: title(graph, cardId),
+          text: job.state === "lost" ? `${what} lost its machine.` : `${what} failed.`,
+          since: item.at,
+          facts: [
+            ...(job.summary === null ? [] : [["Result", job.summary] as const]),
+            ...(job.exitCode === null ? [] : [["Exit code", String(job.exitCode)] as const]),
+          ],
+          cardId,
+          fix: { kind: "activity", cardId },
+        }),
       ];
     });
-  const runs = input.waitingRuns.map((run): Issue => ({
-    id: `run:${run.cardId}:${run.runId}`,
-    kind: "pr_waiting",
-    area: "actions",
-    severity: "warning",
-    title: `${run.actor}'s run waits at the preview gate`,
-    detail: `“${run.title}” on ${title(graph, run.cardId)} runs only once someone allows it.`,
-    cardId: run.cardId,
-    target: cardTarget(run.cardId),
-    fixes: [{ kind: "allow-run", runId: run.runId }],
-  }));
-  return [...failed, ...runs];
+  const runs = input.waitingRuns.map((run) =>
+    issue({
+      id: `run:${run.cardId}:${run.runId}`,
+      kind: "pr_waiting",
+      when: "later",
+      icon: "branch",
+      name: title(graph, run.cardId),
+      text: `${run.actor} waits for you to allow “${run.title}”.`,
+      cardId: run.cardId,
+      fix: { kind: "allow-run", cardId: run.cardId, runId: run.runId },
+    }),
+  );
+  return [...runs, ...failed];
 }
 
 // ── Containment and proxies (K-701, K-818) ──────────────────────────────────
-
-/** The cards that run on a machine. */
-const cardsOn = (graph: Graph, placeId: CardId) =>
-  [...graph.cards.values()].filter((card) => card.placeId === placeId);
 
 /** A host process or plugin beside the containers: an external capability, or a workload that is no container. */
 const isHostTool = (card: Card) =>
@@ -460,56 +569,56 @@ const isHostTool = (card: Card) =>
  */
 function containmentIssues(input: HealthInput): Issue[] {
   const { graph, liveMachines } = input;
-  if (liveMachines === undefined) return [];
-  return Object.entries(liveMachines).flatMap(([placeId, live]): Issue[] => {
+  return Object.entries(liveMachines ?? {}).flatMap(([placeId, live]): Issue[] => {
     const place = graph.cards.get(placeId as CardId);
     if (place === undefined || !isMachineCard(place)) return [];
-    const name = cardFace(place).title;
     const cards = cardsOn(graph, place.id);
     const compose = cards.filter((card) => workloadDriver(card) === "compose");
     const tools = cards.filter(isHostTool);
-    const issue = (kind: string, severity: Severity, title: string, detail: string): Issue => ({
-      id: `${kind}:${place.id}`,
-      kind,
-      area: "machines",
-      severity,
-      title,
-      detail,
-      cardId: place.id,
-      target: cardTarget(place.id),
-      fixes: [{ kind: "card" }],
-    });
-    const issues: Issue[] = [];
-    const meshOn = live.mesh !== "off";
-    const mixed = meshOn && compose.length > 0 && tools.length > 0 && live.uidCheck !== "enforced";
-    if (mixed)
-      issues.push(
-        issue(
-          "mixed_host_loopback",
-          "warning",
-          `${name} shares its loopback mesh between containers and host tools`,
-          `${compose.length === 1 ? "A Compose app" : `${compose.length} Compose apps`} and ${tools.map((card) => cardFace(card).title).join(", ")} run here, and the mesh ${live.uidCheck === undefined ? "does not report an OS user check" : "does not block other OS users"}. Any of them can call the peers of this machine. Turn the loopback mesh off on the machine card, or run agents under their own OS user on Linux.`,
-        ),
-      );
-    if (!mixed && live.mesh === "loopback" && live.uidCheck === "unsupported")
-      issues.push(
-        issue(
-          "server_mesh_unchecked",
-          "warning",
-          `${name}'s loopback mesh does not check the OS user`,
-          "Any local process, under any OS user, can call the peers of this machine through the mesh. Turn the loopback mesh off on the machine card if nothing here needs it.",
-        ),
-      );
-    if (compose.length > 0 && live.composeGuard !== true)
-      issues.push(
-        issue(
-          "machine_unguarded",
-          "warning",
-          `${name} runs Compose apps without the containment guard`,
-          `Its daemon (${live.version}) does not check Compose files, so a deploy can mount host paths, use host devices or run privileged. Upgrade the daemon to 4.6 or later.`,
-        ),
-      );
-    return issues;
+    const risk = (kind: string, text: string, detail: string, facts: readonly Fact[] = []) =>
+      issue({
+        id: `${kind}:${place.id}`,
+        kind,
+        when: "later",
+        icon: "lock",
+        name: cardFace(place).title,
+        text,
+        detail,
+        facts,
+        cardId: place.id,
+        fix: { kind: "card", cardId: place.id },
+      });
+    const mixed =
+      live.mesh !== "off" && compose.length > 0 && tools.length > 0 && live.uidCheck !== "enforced";
+    return [
+      ...(mixed
+        ? [
+            risk(
+              "mixed_host_loopback",
+              `Its apps can reach your other machines through ${names(tools)}.`,
+              "Turn the loopback mesh off on the machine card, or run agents under their own OS user on Linux.",
+            ),
+          ]
+        : live.mesh === "loopback" && live.uidCheck === "unsupported"
+          ? [
+              risk(
+                "server_mesh_unchecked",
+                "Any program on it can reach your other machines.",
+                "Turn the loopback mesh off on the machine card if nothing here needs it.",
+              ),
+            ]
+          : []),
+      ...(compose.length > 0 && live.composeGuard !== true
+        ? [
+            risk(
+              "machine_unguarded",
+              "Needs an update: it runs apps without checking what they may touch.",
+              "A deploy here can mount host folders, use devices or run as root. Version 4.6 or later checks that.",
+              [["Version", live.version]],
+            ),
+          ]
+        : []),
+    ];
   });
 }
 
@@ -544,20 +653,13 @@ function proxyIssues(input: HealthInput): Issue[] {
     (member) => member.kind === "leaf" && member.verifier === "place",
   );
   return proxies.flatMap((proxy): Issue[] => {
-    const name = cardFace(proxy).title;
-    const issues: Issue[] = [];
-    const base = { cardId: proxy.id, target: cardTarget(proxy.id), fixes: [{ kind: "card" }] as const };
+    const base = {
+      icon: "token",
+      name: cardFace(proxy).title,
+      cardId: proxy.id,
+      fix: { kind: "card", cardId: proxy.id, label: "Change access" },
+    } as const;
     const publicWire = effectiveWires(graph, cardTarget(proxy.id)).find((wire) => spendsPublicly(wire, now));
-    if (publicWire !== undefined)
-      issues.push({
-        ...base,
-        id: `public_proxy_spend:${proxy.id}`,
-        kind: "public_proxy_spend",
-        area: "permissions",
-        severity: "critical",
-        title: `Anyone on the internet can spend ${name}`,
-        detail: `A Wire of everyone${publicWire.targetKind === "room" ? " on its Room" : ""} lets any caller, signed in or not, send requests with this proxy's key. Remove the Wire, or give callers a Wire of their own or an issued proxy token.`,
-      });
     // A machine that reads the key of the proxy itself can hand it to its apps, which then skip the proxy's rules.
     const vault = graph.cards.get((linksOf(proxy, "uses")[0]?.toCardId ?? proxy.id) as CardId);
     const readers =
@@ -584,35 +686,44 @@ function proxyIssues(input: HealthInput): Issue[] {
                 (wire) => isActive(wire, now) && wire.level !== "view",
               ),
           );
-    if (readers.length > 0 || backends.length > 0)
-      issues.push({
-        ...base,
-        id: `proxy_backend_bypass:${proxy.id}`,
-        kind: "proxy_backend_bypass",
-        area: "permissions",
-        severity: "warning",
-        title: `${name} can be bypassed`,
-        detail: [
-          readers.length > 0
-            ? `${readers.map((leaf) => leaf.name).join(", ")} can read the proxy's key directly, so the apps there can call the upstream without the proxy's rules.`
-            : null,
-          backends.length > 0
-            ? `Its upstream ${upstream} is ${backends.map((card) => cardFace(card).title).join(", ")}, which callers also reach directly.`
-            : null,
-          "Keep the key on a vault that only the proxy reads, and reach the upstream only through the proxy.",
-        ]
-          .filter((part) => part !== null)
-          .join(" "),
-      });
-    return issues;
+    return [
+      ...(publicWire === undefined
+        ? []
+        : [
+            issue({
+              ...base,
+              id: `public_proxy_spend:${proxy.id}`,
+              kind: "public_proxy_spend",
+              when: "now",
+              text: `Anyone on the internet can spend its key${publicWire.targetKind === "room" ? ", through its Room" : ""}.`,
+              detail: "Remove the Wire of everyone. Give callers a Wire of their own or a proxy token.",
+            }),
+          ]),
+      ...(readers.length === 0 && backends.length === 0
+        ? []
+        : [
+            issue({
+              ...base,
+              id: `proxy_backend_bypass:${proxy.id}`,
+              kind: "proxy_backend_bypass",
+              when: "later",
+              text:
+                readers.length > 0
+                  ? `${readers.map((leaf) => leaf.name).join(", ")} can read its key and skip its rules.`
+                  : `Callers reach ${names(backends)} without it, so they skip its rules.`,
+              detail:
+                "Keep the key on a vault that only the proxy reads. Reach the app only through the proxy.",
+            }),
+          ]),
+    ];
   });
 }
 
 // ── Reported card issues (`card-issue`) ─────────────────────────────────────
 
 /** The label of an account slot from the `accounts` config of its card, or the slot id. */
-function slotLabel(card: Card, slotId: string | null | undefined): string {
-  if (slotId === null || slotId === undefined) return "An account";
+function slotLabel(card: Card, slotId: string | null): string {
+  if (slotId === null) return "An account";
   const slots = capabilityConfig(card, "accounts")?.["slots"];
   const slot = Array.isArray(slots)
     ? slots.find((each) => isRecord(each) && each.id === slotId && typeof each.label === "string")
@@ -620,141 +731,177 @@ function slotLabel(card: Card, slotId: string | null | undefined): string {
   return isRecord(slot) && typeof slot.label === "string" ? slot.label : slotId;
 }
 
-const days = (ms: number) => Math.max(1, Math.round(ms / (24 * 60 * 60_000)));
-
-function reportedIssues(input: HealthInput): Issue[] {
-  const { graph, now } = input;
-  return Object.entries(input.cardIssues ?? {}).flatMap(([cardId, reported]): Issue[] => {
-    const card = graph.cards.get(cardId as CardId);
-    if (card === undefined) return [];
-    const name = cardFace(card).title;
-    return reported.flatMap((each): Issue[] => {
-      if (!isIssueKind(each.kind)) return [];
-      const slot = each.slotId ?? null;
-      const account = each.kind.startsWith("accounts.");
-      const who = slotLabel(card, slot);
-      const reportedDetail = each.detail ?? null;
-      const titles: Readonly<Record<string, string>> = {
-        "accounts.logged_out": `${who} on ${name} needs sign-in`,
-        "accounts.stale": `${who} on ${name} has not refreshed since ${when(each.since)}`,
-        "accounts.expiring":
-          each.expiresAt === null || each.expiresAt === undefined
-            ? `${who} on ${name}: its sign-in expires soon`
-            : `${who} on ${name}: its sign-in expires in ${days(each.expiresAt - now)}d`,
-        "accounts.error": `${who} on ${name} cannot refresh its sign-in`,
-      };
-      const details: Readonly<Record<string, string>> = {
-        "accounts.logged_out": "Apps that use this account fail until someone with control signs in again.",
-        "accounts.stale":
-          "The machine did not refresh this login in time. Sign in again to be sure it works.",
-        "accounts.expiring": "Sign in again before it expires, so the apps that use it keep working.",
-        "accounts.error": "The machine reports an error while it refreshes this login.",
-      };
-      return [
-        {
-          id: `card-issue:${card.id}:${each.kind}:${slot ?? ""}`,
-          kind: each.kind,
-          area: account ? "permissions" : "apps",
-          severity: each.severity,
-          title: titles[each.kind] ?? `${name}: ${kindLabel(each.kind)}`,
-          detail:
-            [details[each.kind], reportedDetail]
-              .filter((part) => part !== undefined && part !== null)
-              .join(" ") || `Reported by the ${each.kind.split(".")[0]} plugin.`,
-          cardId: card.id,
-          target: cardTarget(card.id),
-          fixes:
-            account && each.kind !== "accounts.error"
-              ? [{ kind: "sign-in", slotId: slot }]
-              : [{ kind: "card" }],
-        },
-      ];
-    });
-  });
+/** What each account problem means. A plugin's own kind reads as its words, then the text that it sent. */
+function reportedText(card: Card, reported: CardIssue, now: number): string {
+  const who = slotLabel(card, reported.slotId ?? null);
+  switch (reported.kind) {
+    case "accounts.logged_out":
+      return `${who} is signed out, so what uses it fails.`;
+    case "accounts.stale":
+      return `${who} did not refresh its sign-in in time.`;
+    case "accounts.expiring":
+      return `${who} signs out ${reported.expiresAt ? `in ${span(reported.expiresAt - now)}` : "soon"}.`;
+    case "accounts.error":
+      return `${who} cannot refresh its sign-in.`;
+  }
+  const words = reported.kind.slice(reported.kind.indexOf(".") + 1).replace(/[_-]+/g, " ");
+  return reported.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
 }
 
-const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warning: 1 };
+const reportedIssues = (input: HealthInput): Issue[] =>
+  Object.entries(input.cardIssues ?? {}).flatMap(([cardId, reported]) => {
+    const card = input.graph.cards.get(cardId as CardId);
+    if (card === undefined) return [];
+    return reported
+      .filter((each) => ISSUE_KIND_PATTERN.test(each.kind))
+      .map((each) => {
+        const account = each.kind.startsWith("accounts.");
+        const slotId = each.slotId ?? null;
+        return issue({
+          id: `card-issue:${card.id}:${each.kind}:${slotId ?? ""}`,
+          kind: each.kind,
+          when: each.severity === "critical" ? "now" : "later",
+          icon: account ? "person" : "plug",
+          name: cardFace(card).title,
+          text: reportedText(card, each, input.now),
+          // An account that signs out later did nothing yet.
+          since: each.kind === "accounts.expiring" ? null : each.since,
+          detail: account ? (each.detail ?? null) : null,
+          facts: [["Reported as", each.kind]],
+          cardId: card.id,
+          fix:
+            account && slotId !== null && each.kind !== "accounts.error"
+              ? { kind: "sign-in", cardId: card.id, slotId }
+              : { kind: "card", cardId: card.id },
+        });
+      });
+  });
 
-/** Every issue, critical first, in the order of the areas. */
+// ── The free plan ───────────────────────────────────────────────────────────
+
 const count = (value: number) => Math.round(value).toLocaleString("en-US");
 
 /** A quota amount in its unit: requests and rows as counts, duration in GB-s, storage in GB. */
 export function usageAmount(quota: Pick<UsageQuotaView, "unit">, value: number): string {
-  if (quota.unit === "bytes") return `${(value / 1e9).toFixed(2)} GB`;
-  if (quota.unit === "GB-s") return `${count(value)} GB-s`;
-  return count(value);
+  if (quota.unit === "bytes") return storageText(value);
+  return quota.unit === "GB-s" ? `${count(value)} GB-s` : count(value);
 }
 
-/**
- * The free-plan quotas at 90% or more (critical: Cloudflare stops serving at 100%) and the anomalies that the Worker
- * flagged (warnings). 80% shows on its bar only. An anomaly names its card when the map holds it.
- */
+/** `:account` lets Cloudflare fill in the account of the person who opens it. */
+const PLAN: Fix = {
+  kind: "link",
+  label: "Upgrade plan",
+  href: "https://dash.cloudflare.com/?to=/:account/workers/plans",
+};
+const STORAGE_KIND: Readonly<Record<StorageKind, string>> = {
+  sites: "Sites",
+  files: "Files",
+  backups: "Backups",
+  other: "Other",
+};
+
+/** Storage above the free 10 GB costs money and stops nothing, so it never needs somebody now. */
+function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): Issue {
+  const parts = input.usage?.storage;
+  const kinds = Object.entries(parts?.kinds ?? {}).toSorted(([, a], [, b]) => b - a) as [
+    StorageKind,
+    number,
+  ][];
+  const cards = (parts?.cards ?? []).filter((each) => input.graph.cards.has(each.id as CardId));
+  const largest = cards[0]?.id as CardId | undefined;
+  const most = kinds[0] === undefined ? "" : ` Mostly ${STORAGE_KIND[kinds[0][0]].toLowerCase()}.`;
+  const cost = storageCost(used);
+  return issue({
+    id: `usage:${quota.key}`,
+    kind: "usage_quota",
+    when: "later",
+    icon: "database",
+    name: "Storage",
+    text:
+      (cost > 0
+        ? `${storageText(used)} used. The part above the free 10 GB costs ${cost < 0.01 ? "less than $0.01" : `$${cost.toFixed(2)}`} a month.`
+        : `${storageText(used)} of the free 10 GB used. More costs $0.015 per GB a month.`) + most,
+    facts: [
+      ...kinds.map(([kind, bytes]): Fact => [STORAGE_KIND[kind], storageText(bytes)]),
+      ...cards.slice(0, 5).map((each): Fact => [title(input.graph, each.id), storageText(each.bytes)]),
+    ],
+    cardId: null,
+    fix:
+      largest === undefined
+        ? {
+            kind: "link",
+            label: "Open storage",
+            href: "https://dash.cloudflare.com/?to=/:account/r2/overview",
+          }
+        : { kind: "card", cardId: largest, label: `Open ${title(input.graph, largest)}` },
+  });
+}
+
+/** The quotas at 90% or more, and the anomalies that the Worker flagged. 80% shows on its bar only. */
 function usageIssues(input: HealthInput): Issue[] {
-  const usage = input.usage;
+  const { usage, graph, now } = input;
   if (!usage) return [];
-  const quotas = usage.quotas.flatMap((quota): Issue[] =>
-    quota.used === null || quota.tier < 90
-      ? []
-      : [
-          {
-            id: `usage:${quota.key}`,
-            kind: "usage_quota",
-            area: "usage",
-            severity: "critical",
-            title:
-              quota.tier === 100
-                ? `${quota.label}: free plan limit reached`
-                : `${quota.label} at ${quota.percent}% of the free plan`,
-            detail: `${usageAmount(quota, quota.used)} of ${usageAmount(quota, quota.limit)}${quota.daily ? " today (UTC). It resets at 00:00 UTC." : "."}${quota.source === "local" ? " Counted by kitshn itself, so the account may use more." : ""}`,
-            cardId: null,
-            target: null,
-            fixes: [],
-          },
-        ],
-  );
-  const anomalies = usage.anomalies.map((anomaly): Issue => {
+  /** Each daily quota starts again at 00:00 UTC. */
+  const resets = `It starts again in ${span((Math.floor(now / DAY) + 1) * DAY - now)}.`;
+  const quotas = usage.quotas.flatMap((quota): Issue[] => {
+    if (quota.used === null || quota.tier < 90) return [];
+    if (!quota.daily) return [storageIssue(input, quota, quota.used)];
+    const spent = quota.tier === 100;
+    const culprit = topCulprit(usage.cards, [], quota.key)?.id as CardId | undefined;
+    return [
+      issue({
+        id: `usage:${quota.key}`,
+        kind: "usage_quota",
+        when: spent ? "now" : "later",
+        icon: "bolt",
+        name: quota.label,
+        text: spent
+          ? `Today's free limit is used up, so requests fail. ${resets}`
+          : `${quota.percent}% of today's free limit is used. ${resets}`,
+        facts: [["Used", `${usageAmount(quota, quota.used)} of ${usageAmount(quota, quota.limit)}`]],
+        cardId: null,
+        fix:
+          spent || culprit === undefined || !graph.cards.has(culprit)
+            ? PLAN
+            : { kind: "card", cardId: culprit, label: `Open ${title(graph, culprit)}` },
+      }),
+    ];
+  });
+  const anomalies = usage.anomalies.map((anomaly) => {
+    const { culprit } = anomaly;
     const cardId =
-      anomaly.culprit?.kind === "card" && input.graph.cards.has(anomaly.culprit.id as CardId)
-        ? (anomaly.culprit.id as CardId)
-        : null;
-    const quota = usage.quotas.find((each) => each.key === anomaly.metric);
-    const who =
-      cardId !== null
-        ? ` from ${title(input.graph, cardId)}`
-        : anomaly.culprit?.kind === "op"
-          ? ` from ${anomaly.culprit.id}`
-          : "";
-    return {
+      culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? (culprit.id as CardId) : null;
+    return issue({
       id: `usage-anomaly:${anomaly.id}`,
       kind: "usage_anomaly",
-      area: "usage",
-      severity: "warning",
-      title: `${anomaly.kind === "spike" ? "Usage spike" : "Runaway usage"}: ${quota?.label ?? anomaly.metric}${who}`,
-      detail: anomaly.reason,
+      when: "later",
+      icon: "bolt",
+      name: cardId === null ? "Unusual usage" : title(graph, cardId),
+      text: `${anomaly.kind === "spike" ? "Uses more than on other days" : "Uses most of the free plan"}: ${anomaly.reason}`,
+      facts: culprit?.kind === "op" ? [["Operation", culprit.id]] : [],
       cardId,
-      target: cardId === null ? null : cardTarget(cardId),
-      fixes: cardId === null ? [] : [{ kind: "card" }],
-    };
+      fix: cardId === null ? PLAN : { kind: "card", cardId },
+    });
   });
   return [...quotas, ...anomalies];
 }
 
+/** Every issue, "Fix now" first. */
 export function healthIssues(input: HealthInput): Issue[] {
-  return [
-    ...machineIssues(input),
-    ...containmentIssues(input),
-    ...appIssues(input),
-    ...permissionIssues(input),
-    ...proxyIssues(input),
+  const offline = offlineMachines(input);
+  const all = [
+    ...machineIssues(input, offline),
+    ...appIssues(input, offline),
+    ...cloudflareIssues(input),
     ...reportedIssues(input),
-    ...integrationIssues(input),
-    ...usageIssues(input),
     ...actionIssues(input),
-  ].sort(
-    (a, b) =>
-      SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
-      HEALTH_AREAS.indexOf(a.area) - HEALTH_AREAS.indexOf(b.area),
-  );
+    ...permissionIssues(input),
+    ...usageIssues(input),
+    ...proxyIssues(input),
+    ...integrationIssues(input),
+    ...containmentIssues(input),
+  ];
+  return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];
 }
 
 // ── Ignoring (`notify_mutes` of the viewer) ─────────────────────────────────

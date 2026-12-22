@@ -7,7 +7,7 @@ const USED: Readonly<Record<UsageMetric, number>> = {
   sqlRowsRead: 2_140_000,
   sqlRowsWritten: 84_120,
   doGbSeconds: 3_410,
-  r2Bytes: 4_270_000_000,
+  r2Bytes: 9_790_000_000,
 };
 
 export function demoUsage(now: number): UsageSummary {
@@ -31,6 +31,14 @@ export function demoUsage(now: number): UsageSummary {
         source: quota.key.startsWith("sql") ? "local" : "cloudflare",
       };
     }),
+    storage: {
+      kinds: { sites: 5_900_000_000, backups: 3_100_000_000, files: 740_000_000, other: 50_000_000 },
+      cards: [
+        { id: "trek-site", bytes: 5_200_000_000 },
+        { id: "minecraft", bytes: 2_600_000_000 },
+        { id: "trip-video", bytes: 610_000_000 },
+      ],
+    },
     anomalies: [
       {
         id: "runaway:doRequests:card:trek-site",

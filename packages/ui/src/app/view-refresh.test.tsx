@@ -131,10 +131,10 @@ it("keeps Inbox and access changes immediate while Health batches job events", a
   expect(load).not.toHaveBeenCalled();
   load.mockResolvedValue({ ...snapshot, admin: false });
   await push({ type: "graph.changed", changeId: null });
-  expect(screen.getByText("Only owners can see all machines and system diagnostics.")).toBeTruthy();
+  expect(screen.getByText("Only owners see all machines and Cloudflare.")).toBeTruthy();
   await advance(500);
   expect(diagnostics).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText(/Cloudflare: zone example.com/)).toBeNull();
+  expect(screen.queryByText(/the Worker docs-old holds it/)).toBeNull();
 });
 
 it("clears Activity immediately when a partial map loses a card", async () => {

@@ -266,7 +266,7 @@ export interface DriftBannerProps {
   readonly source: AppOpsSource;
 }
 
-type Redeployed =
+export type Redeployed =
   | { readonly kind: "done"; readonly text: string; readonly url: string | null }
   | { readonly kind: "command"; readonly command: string }
   | { readonly kind: "refused"; readonly text: string; readonly askId: string | null };
@@ -305,38 +305,39 @@ export function DriftBanner({ card, graph, viewer, now, gateOptions, source }: D
       >
         {busy ? "Redeploying…" : "Redeploy"}
       </ActionGate>
-      {result?.kind === "done" && (
-        <span className="app-drift-command">
-          <span>{result.text}</span>
-          {result.url !== null && (
-            <a href={result.url} target="_blank" rel="noreferrer">
-              Open the run ↗
-            </a>
-          )}
-        </span>
-      )}
-      {result?.kind === "command" && (
-        <span className="app-drift-command">
-          <span>kitshn cannot redeploy {title} by itself. Run in its repo:</span>
-          <code className="mono">{result.command}</code>
-          <CopyButton text={result.command} label={`Copy ${result.command}`} />
-        </span>
-      )}
-      {result?.kind === "refused" && (
-        <span className="app-drift-command">
-          <span>{result.text}</span>
-          {result.askId !== null && (
-            <a href={`/ask/${encodeURIComponent(result.askId)}`} target="_blank" rel="noreferrer">
-              Open the Ask ↗
-            </a>
-          )}
-        </span>
-      )}
+      {result !== null && <RedeployResult title={title} result={result} />}
     </div>
   );
 }
 
-function redeployed(title: string, answer: PluginOpResult): Redeployed {
+/** How a redeploy ended: done, a command for the repo of the app, or why it did not run. */
+export function RedeployResult({ title, result }: { readonly title: string; readonly result: Redeployed }) {
+  return (
+    <span className="app-drift-command">
+      {result.kind === "command" ? (
+        <>
+          <span>kitshn cannot redeploy {title} by itself. Run in its repo:</span>
+          <code className="mono">{result.command}</code>
+          <CopyButton text={result.command} label={`Copy ${result.command}`} />
+        </>
+      ) : (
+        <span>{result.text}</span>
+      )}
+      {result.kind === "done" && result.url !== null && (
+        <a href={result.url} target="_blank" rel="noreferrer">
+          Open the run ↗
+        </a>
+      )}
+      {result.kind === "refused" && result.askId !== null && (
+        <a href={`/ask/${encodeURIComponent(result.askId)}`} target="_blank" rel="noreferrer">
+          Open the Ask ↗
+        </a>
+      )}
+    </span>
+  );
+}
+
+export function redeployed(title: string, answer: PluginOpResult): Redeployed {
   if (!answer.ok)
     return {
       kind: "refused",

@@ -12,6 +12,7 @@ import {
   topCulprit,
   utcDay,
   type AnalyticsStatus,
+  type StorageParts,
   type UsageAnomaly,
   type UsageCaller,
   type UsageCulprit,
@@ -545,6 +546,7 @@ export function usageSummary(
   now: number,
   r2Bytes: number | null,
   analyticsConfigured: boolean,
+  storage: StorageParts | null = null,
 ): UsageSummary {
   const state = rollDay(stored, now, r2Bytes);
   const merged = pending === null ? state : mergePending(state, pending, hostCards);
@@ -571,6 +573,7 @@ export function usageSummary(
   return {
     day: merged.day,
     now,
+    ...(storage === null ? {} : { storage }),
     flushedAt: stored.flushedAt === 0 ? null : stored.flushedAt,
     analytics: {
       status: analytics.status,
@@ -951,9 +954,11 @@ export function alertMessage(
       id: `${tag}:${alert.tier}`,
       tag,
       title:
-        alert.tier === 100
-          ? `${label}: free plan limit reached`
-          : `${label} at ${alert.tier}% of the free plan`,
+        alert.tier === 100 && !daily
+          ? `${label} passed the free ${amount(alert.metric, alert.limit)}`
+          : alert.tier === 100
+            ? `${label}: free plan limit reached`
+            : `${label} at ${alert.tier}% of the free plan`,
       body: `${amount(alert.metric, alert.used)} of ${amount(alert.metric, alert.limit)}${daily ? " today (UTC)" : ""}, ${percent}%.${culprit === null ? "" : ` Top: ${culprit}.`}`,
       path: "/#health",
     };
@@ -970,9 +975,9 @@ export function alertMessage(
   };
 }
 
-/** 90% and 100% go with high urgency; 80% and anomalies with normal urgency. */
+/** A daily quota at 90% or more goes with high urgency: at 100% kitshn stops. More storage only costs money. */
 export const alertUrgency = (alert: UsageAlert): "normal" | "high" =>
-  alert.kind === "quota" && alert.tier >= 90 ? "high" : "normal";
+  alert.kind === "quota" && alert.tier >= 90 && quotaOf(alert.metric).daily ? "high" : "normal";
 
 /** The counters without the cards that the map does not hold: a card id of an op input is the caller's word. */
 export function onlyCards(pending: PendingUsage, holds: (cardId: string) => boolean): PendingUsage {

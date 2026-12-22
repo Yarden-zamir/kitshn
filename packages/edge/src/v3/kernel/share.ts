@@ -53,7 +53,7 @@ import { recipientProblem, recipientWriter } from "./suggest.ts";
 export type Share = OpInput<"wire.share">;
 type Shared = OpOutput<"wire.share">;
 
-/** The share with each address in one spelling, so that two spellings are one request, one Ask and one person. */
+/** The share with each address in one spelling, so that two spellings are one Ask and one person. */
 export const normalShare = (share: Share): Share => ({
   ...share,
   who: share.who.map((who) =>

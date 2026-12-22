@@ -132,40 +132,54 @@ describe("view nav", () => {
     expect(jobs).not.toHaveBeenCalledWith("trek-site");
   });
 
-  it("keeps Health open when an owner focuses Cloudflare problems", async () => {
-    window.history.replaceState(null, "", "/#health");
-    renderApp();
-    expect(await screen.findByText(/Cloudflare: zone example.com/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: /^Integrations/ }));
-    expect(document.activeElement?.id).toBe("health-integrations");
-    expect(window.location.hash).toBe("#health");
-  });
-
-  it("marks missing diagnostics as partial until Retry succeeds", async () => {
+  it("says that a check did not run until Retry succeeds", async () => {
     window.history.replaceState(null, "", "/#health");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const history = vi.spyOn(source.panels, "history");
     const read = vi.spyOn(source.panels, "diagnostics").mockRejectedValueOnce(new Error("Offline"));
     render(<App demo source={source} />);
-    expect(await screen.findByText("System diagnostics: Offline")).toBeTruthy();
-    const integrations = screen.getByRole("region", { name: "Integrations" });
-    expect(await within(integrations).findByText("Some checks are unavailable.")).toBeTruthy();
+    expect(await screen.findByText(/Machines and Cloudflare: Offline/)).toBeTruthy();
+    expect(screen.queryByText(/the Worker docs-old holds it/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await within(integrations).findByText(/Cloudflare: zone example.com/)).toBeTruthy();
+    expect(await screen.findByText(/the Worker docs-old holds it/)).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
     expect(history).toHaveBeenCalledTimes(1);
   });
 
-  it("skips system diagnostics on a partial map", async () => {
+  it("reads no system diagnostics for a viewer who is no owner, and never says that all is good", async () => {
     window.history.replaceState(null, "", "/#health");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const snapshot = await source.load();
-    vi.spyOn(source, "load").mockResolvedValue({ ...snapshot, admin: false });
+    vi.spyOn(source, "load").mockResolvedValue({
+      ...snapshot,
+      admin: false,
+      cardHealth: {},
+      connections: {},
+    });
     const read = vi.spyOn(source.panels, "diagnostics");
     render(<App demo source={source} />);
-    const integrations = await screen.findByRole("region", { name: "Integrations" });
-    expect(await within(integrations).findByText("Some checks are unavailable.")).toBeTruthy();
+    expect(await screen.findByText("Only owners see all machines and Cloudflare.")).toBeTruthy();
+    expect(screen.queryByText("All good")).toBeNull();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "#health"])("counts on the Health tab what Fix now lists, opened from /%s", async (hash) => {
+    window.history.replaceState(null, "", `/${hash}`);
+    renderApp();
+    await ready();
+    // The tab reads its number before the view opens.
+    const tab = await within(nav()).findByRole("button", { name: "Health, 2 need attention" });
+    if (hash === "") await userEvent.click(tab);
+    const fixNow = within(await screen.findByRole("region", { name: /^Fix now/ }));
+    await waitFor(() => expect(screen.queryByText("Checking…")).toBeNull());
+    expect(fixNow.getAllByRole("listitem")).toHaveLength(2);
+    expect(within(nav()).getByRole("button", { name: "Health, 2 need attention" })).toBeTruthy();
+    // A hidden issue leaves both.
+    await userEvent.click(fixNow.getByRole("button", { name: /^pr-88/ }));
+    await userEvent.click(fixNow.getByRole("button", { name: /^Ignore/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Only on pr-88/ }));
+    await within(nav()).findByRole("button", { name: "Health, 1 need attention" });
+    expect(fixNow.getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("follows Back in the browser between views", async () => {

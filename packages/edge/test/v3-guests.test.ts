@@ -622,7 +622,7 @@ describe("a guest leaves with the last share", () => {
     // Another installation has another key, so its ID of this address says nothing about this one.
     const ids = [0, 1].map((byte) => guestId(new Uint8Array(32).fill(byte), "dana@example.com"));
     expect(new Set([guest, ...ids]).size).toBe(3);
-    // Somebody who took the ID along to another address keeps it.
+    // Somebody who took the ID along to another address keeps it. The next guest here has one of their own, each time.
     await done(object, ana, "wire.share", share("menu", [address("dana")]));
     await done(object, ana, "member.set", {
       memberId: guest,
@@ -632,9 +632,9 @@ describe("a guest leaves with the last share", () => {
       externalId: "dana@example.org",
       guest: false,
     });
-    const next = await done(object, ana, "wire.share", share("menu", [address("dana")]));
-    expect(wireOf(next)).toMatchObject({ created: true });
-    expect(wireOf(next).memberId).not.toBe(guest);
+    const next = await once();
+    expect(next).not.toBe(guest);
+    expect(await once()).toBe(next);
   });
 
   const endings: Record<string, (object: string, wireId: string) => Promise<unknown>> = {
