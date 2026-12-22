@@ -1045,6 +1045,23 @@ export const ADDITIONS: readonly Addition[] = [
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
   "DROP INDEX IF EXISTS caller_releases",
+  // One ordered range for each subscription, target and machine, so a backlog costs a claim only the rows that it looks
+  // at (kernel/pubsub.ts). It takes the place of an index with the same first columns, so a delivery writes no more rows.
+  "CREATE INDEX IF NOT EXISTS deliveries_queue ON deliveries (subscription_id, state, target, place_id, next_at, created_at)",
+  "DROP INDEX IF EXISTS deliveries_subscription",
+  // Each policy with a key finds the runs of that key alone. Only a subscription with the policy writes to its index.
+  {
+    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('deliveries') WHERE name = 'throttle_key')",
+    run: [
+      "ALTER TABLE deliveries ADD COLUMN debounce_key TEXT",
+      "ALTER TABLE deliveries ADD COLUMN throttle_key TEXT",
+    ],
+  },
+  "CREATE INDEX IF NOT EXISTS deliveries_concurrency ON deliveries (subscription_id, concurrency_key) WHERE state IN ('pending', 'leased') AND concurrency_key != ''",
+  "CREATE INDEX IF NOT EXISTS deliveries_debounce ON deliveries (subscription_id, debounce_key) WHERE state = 'pending' AND attempt = 0 AND debounce_key IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS deliveries_throttle ON deliveries (subscription_id, throttle_key, subscription_version, created_at) WHERE state != 'dropped' AND throttle_key IS NOT NULL",
+  // Only a subscription with `startTimeout` writes here.
+  "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
   ...Object.values(OAUTH_TABLES),
   ...OAUTH_INDEXES,
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
