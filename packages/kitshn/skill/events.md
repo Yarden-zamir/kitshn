@@ -73,7 +73,9 @@ export default defineApp(
 
 Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one change. If a subscription fails validation or another deploy changes the set, the entire update fails. The CLI keeps subscriptions of skipped apps. Each edit cancels pending deliveries and asks active handlers of the previous version to stop. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
-The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
+The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (what happens while every machine of `runOn` is offline, see below), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
+
+**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`.
 
 ## GitHub events
 
@@ -142,7 +144,7 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - A Wire that is limited to `event:site.uploaded` gives the files too, also from a page where only `control` reads the uploads.
 - The event carries `uploadId`, `filename`, `contentType` and `sizeBytes`. `"match":{"contentType":"application/pdf"}` in `where` takes only files that the browser of the visitor calls PDF.
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
-- If every machine of `runOn` is offline when a file comes, **no run starts for it**. With `catchUp: true` the newest file waits for a machine. The upload stays on the page either way.
+- If every machine of `runOn` is offline when a file comes, **its run waits until one is back**, and the Events section says so. `catchUp: false` skips the file instead. The upload stays on the page either way.
 - An op handler gets no copy. Its input can name `{event.uploadId}`.
 - The page must run on the edge and take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
 - The machine needs a kitshn version that can take files. Until then the delivery waits, and the Events section says so.

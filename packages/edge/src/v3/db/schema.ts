@@ -1045,6 +1045,12 @@ export const ADDITIONS: readonly Addition[] = [
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
   "DROP INDEX IF EXISTS caller_releases",
+  // One ordered range for each subscription, target and machine, so a backlog costs a claim only the rows that it looks
+  // at (kernel/pubsub.ts). It takes the place of an index with the same first columns, so a delivery writes no more rows.
+  "CREATE INDEX IF NOT EXISTS deliveries_queue ON deliveries (subscription_id, state, target, place_id, next_at, created_at)",
+  "DROP INDEX IF EXISTS deliveries_subscription",
+  // Only a subscription with `startTimeout` writes here.
+  "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
   ...Object.values(OAUTH_TABLES),
   ...OAUTH_INDEXES,
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges

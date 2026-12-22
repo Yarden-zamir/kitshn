@@ -96,6 +96,12 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       runOn: "t3-studio" as MemberId,
       handler: { kind: "command", run: '~/bin/sort-files "$KITSHN_FILE"' },
     }),
+    subscription("sub-signup", {
+      on: "site.submitted",
+      where: { subject: "trek-site" as CardId },
+      runOn: "pi-agent" as MemberId,
+      handler: { kind: "command", run: "~/bin/print-badge" },
+    }),
   ];
   let seq = 0;
   const delivery = (
@@ -254,6 +260,15 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       "dropped",
       { attempt: 1, error: "The upload was deleted before the handler started." },
       photo("Wrong_file.png", 210_000),
+    ),
+    delivery(
+      "sub-signup",
+      "site.submitted",
+      "trek-site",
+      55,
+      "pending",
+      { error: "It waits because every machine is offline. It starts when one is back." },
+      { collection: "signups", rowId: "row-18" },
     ),
   ];
   // A chain of handlers that publish stops at depth 4: a dead letter that its subscriber can replay.

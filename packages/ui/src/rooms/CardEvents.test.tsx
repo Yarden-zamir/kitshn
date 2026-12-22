@@ -109,11 +109,13 @@ describe("the events of a card", () => {
       "site.uploaded running",
       "site.uploaded succeeded",
       "site.uploaded dropped",
+      "site.submitted pending",
     ]);
     expect(rows[0]!.textContent).toContain("Summit_at_dawn.jpg · 4.8 MB");
     expect(rows[0]!.textContent).toContain("Update kitshn there.");
     expect(rows[1]!.textContent).toContain("Route_day_3.pdf");
     expect(rows[3]!.textContent).toContain("The upload was deleted before the handler started.");
+    expect(rows[4]!.textContent).toContain("every machine is offline");
     // The name is text of a visitor. Its direction marks must not reach the rest of the row.
     expect(within(rows[1]!).getByText("Route_day_3.pdf").tagName).toBe("BDI");
   });
