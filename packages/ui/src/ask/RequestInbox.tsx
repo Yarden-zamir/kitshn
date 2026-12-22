@@ -1,6 +1,7 @@
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHold } from "../lib/reload.ts";
+import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
@@ -117,9 +118,10 @@ function Inbox({ source, opened, children }: Props) {
       generation.current++;
       setSnapshot("offline");
     };
-    const unsubscribe = source.subscribe(reload);
+    const unseen = whenVisible(reload);
+    const unsubscribe = source.subscribe(unseen.run);
     window.addEventListener("focus", reload);
-    window.addEventListener("online", reload);
+    window.addEventListener("online", unseen.run);
     window.addEventListener("offline", disconnect);
     window.addEventListener("pageshow", reload);
     reload();
@@ -127,8 +129,9 @@ function Inbox({ source, opened, children }: Props) {
       connection.current++;
       generation.current++;
       unsubscribe();
+      unseen.cancel();
       window.removeEventListener("focus", reload);
-      window.removeEventListener("online", reload);
+      window.removeEventListener("online", unseen.run);
       window.removeEventListener("offline", disconnect);
       window.removeEventListener("pageshow", reload);
     };
@@ -143,7 +146,10 @@ function Inbox({ source, opened, children }: Props) {
   const next = others[0] && { count: others.length, go: () => select(others[0]!.id) };
   const needsRefresh = pending.some((item) => now >= validThrough(item));
   useEffect(() => {
-    if (needsRefresh) void read(++generation.current);
+    if (!needsRefresh) return;
+    const unseen = whenVisible(() => void read(++generation.current));
+    unseen.run();
+    return unseen.cancel;
   }, [needsRefresh]);
 
   async function answer(request: RequestView, response: RequestResponse) {

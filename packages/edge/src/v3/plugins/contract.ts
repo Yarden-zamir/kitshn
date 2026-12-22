@@ -140,6 +140,8 @@ export interface PluginCaller {
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
   readonly passkey?: boolean;
+  /** When that login was made. */
+  readonly passkeyAt?: number;
   /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): a `gate: "handler"` op must refuse instead of making or spending an Ask. */
   readonly noAsk?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
@@ -159,6 +161,8 @@ export interface PluginCaller {
 export interface OpContext {
   /** Consume the exact approval inside the Site config transaction, after validation. */
   readonly authorizeSiteCommit?: (commit: () => string) => string;
+  /** Whether the caller, and the approval of this call if it has one, still allow it. For a write after an `await`. */
+  readonly authorized?: () => boolean;
   /** Check authority again after staging bytes, immediately before switching the active slot. */
   readonly canActivate?: () => boolean;
   readonly caller: PluginCaller;
@@ -224,19 +228,22 @@ interface OpBase<I extends Schema.Top> {
   readonly ask?: AskTemplate;
   /** What an approval of a call leaves behind (`Aftermath`). `callOp` requires it of every op that the gate can ask for. */
   readonly after?: After<I["Type"]>;
+  /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
+  headline?(input: I["Type"]): string;
   /**
    * When the one rule would make an Ask, spend an approval or send the caller to a passkey step-up for this call, throw a `PluginError` first for what no
    * approval of this call can grant, such as a borrowed grant that must be held outright. Never called when the rule
    * lets the call run outright.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId): void;
-  /**
-   * A person decides, whatever Wires the caller holds: an agent only asks, and only a person answers. `passkey`: they
-   * prove one for this call or this answer (person-gate.ts).
-   */
-  readonly person?: "login" | "passkey";
   /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
   oneTimeReview?(input: I["Type"], binding: string): readonly AskLine[];
+  /**
+   * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
+   * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
+   * `asks`: an agent whose Wires cover the call outright asks a person, instead of a refusal.
+   */
+  personPasskey?(input: I["Type"]): boolean | "asks";
   /**
    * Top-level input fields that an approval does not bind (K-1714), because each call sends its own: the Session key
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.

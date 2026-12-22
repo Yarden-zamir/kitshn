@@ -217,8 +217,8 @@ export function createRegistry(list: readonly Plugin[]): Registry {
         throw new RegistryError(
           `One-time review requires a rule-gated write with fully bound input: ${name}.`,
         );
-      if (op.person && (op.read || op.gate || op.ownSlotOnly || op.body))
-        throw new RegistryError(`Only a rule-gated write can need a person: ${name}.`);
+      if (op.personPasskey && !op.oneTimeReview)
+        throw new RegistryError(`A call that needs a person must have a one-time review: ${name}.`);
       if (op.passive && (op.read !== "caller" || op.gate || op.job || op.body || op.ownSlotOnly))
         throw new RegistryError(`Passive discovery requires a caller-scoped metadata read: ${name}.`);
       // Unreachable while kinds are unique; it guards a future plugin source that names ops in full.

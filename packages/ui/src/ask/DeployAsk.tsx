@@ -4,6 +4,8 @@
 // no Duration strip. A Compose app that asks for host access lists each exact setting (`K-818`), and an app that calls
 // proxies names them, with a public spend risk called out.
 import {
+  EMAIL_PATTERN,
+  isRecord,
   type ApprovedRoom,
   type ApprovedWire,
   type Level,
@@ -115,12 +117,7 @@ function roomName(deploy: DeployPart, room: RoomPick) {
   return selectedPath(deploy.rooms, room.roomId) ?? deploy.roomName;
 }
 
-/** Light checks before the Worker decodes the new Member: one `@` with text around it, and `owner/name`. */
-const isEmail = (text: string) =>
-  !text.includes(" ") &&
-  text.indexOf("@") > 0 &&
-  text.indexOf("@") === text.lastIndexOf("@") &&
-  !text.endsWith("@");
+/** A light check before the Worker decodes the new Member: `owner/name`. */
 const isRepo = (text: string) => {
   const parts = text.split("/");
   return parts.length === 2 && parts.every((part) => part !== "" && !part.includes(" "));
@@ -151,9 +148,6 @@ export interface DeployContainment {
   readonly composeGuard: boolean | null;
 }
 
-const isRecordLike = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 export function containmentOf(deploy: DeployPart): DeployContainment {
   const raw = deploy as unknown as Record<string, unknown>;
   const access = Array.isArray(raw.hostAccess) ? raw.hostAccess : [];
@@ -161,7 +155,7 @@ export function containmentOf(deploy: DeployPart): DeployContainment {
   return {
     hostAccess: access.filter((each): each is string => typeof each === "string" && each !== ""),
     proxies: proxies.flatMap((each): DeployProxy[] =>
-      isRecordLike(each) && typeof each.cardId === "string"
+      isRecord(each) && typeof each.cardId === "string"
         ? [
             {
               cardId: each.cardId,
@@ -600,7 +594,7 @@ function FirstDeployAsk(props: DeployAskProps) {
     (adding.who === "member"
       ? member !== undefined
       : adding.who === "email"
-        ? isEmail(adding.text.trim())
+        ? EMAIL_PATTERN.test(adding.text.trim())
         : isRepo(adding.text.trim()));
 
   const details = (

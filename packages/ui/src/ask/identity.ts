@@ -4,9 +4,9 @@ import { mapRequestsWait } from "../lib/map-requests.ts";
 import { checkPlan, identityLogin } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";
 
-import { identityEnabled } from "../lib/identity-enabled.ts";
+import { identityEnabled, noteServerIdentity } from "../lib/identity-enabled.ts";
 import { holdWhile } from "../lib/reload.ts";
-import { tabHidden, whenVisible } from "../lib/visible.ts";
+import { whenVisible } from "../lib/visible.ts";
 export { identityEnabled };
 
 export function check(ok: unknown): asserts ok {
@@ -112,6 +112,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     signal,
   });
   checkPlan(result);
+  noteServerIdentity(result.headers.get("Kitshn-Identity"));
   if (result.status === 401 || result.status === 403) throw new Refused();
   check(result.ok && !result.redirected);
   const data: unknown = await result.json();
@@ -169,17 +170,13 @@ export class Identity {
   start() {
     const unseen = whenVisible(() => {
       if (!this.lifetime.signal.aborted) this.invalidate();
-    });
+    }, mapRequestsWait);
     this.lifetime.signal.addEventListener("abort", unseen.cancel);
-    const notify = () => {
-      if (tabHidden() && mapRequestsWait()) this.invalidate();
-      else unseen.run();
-    };
     this.socket = connectLive({
       url: "wss://" + location.host + api + "events",
-      onMessage: notify,
+      onMessage: unseen.run,
       onStatus: (status) => {
-        if (status !== "connecting") notify();
+        if (status !== "connecting") unseen.run();
       },
     });
     this.schedule();

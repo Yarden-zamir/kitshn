@@ -247,6 +247,26 @@ export default defineApp(service({
     expect(outcome).toEqual({ _tag: "term", reason: NO_RECIPE_RUNTIME });
   });
 
+  it.each([
+    [true, { _tag: "retry" }],
+    [undefined, { _tag: "term", reason: NO_RECIPE_RUNTIME }],
+  ] as const)("with a Node too old and unproven: %s, ends as %o", async (unproven, expected) => {
+    const child = spawnEventRun(
+      (_argv, { ipc }) => {
+        ipc?.({ type: "unsupported" });
+        return { exited: Promise.resolve(0), kill: () => {}, send: () => {} } as never;
+      },
+      () => ({ kind: "node", path: "/usr/bin/node", ...(unproven && { unproven }) }),
+    );
+    const outcome = await child(
+      tempFolder(),
+      START("ci", 1),
+      {},
+      { signal: new AbortController().signal, heartbeat: async () => "ok" },
+    );
+    expect(outcome).toEqual(expected);
+  });
+
   it("does not spawn a child when the abort signal is already aborted", async () => {
     let spawned = false;
     const child = spawnEventRun(() => {

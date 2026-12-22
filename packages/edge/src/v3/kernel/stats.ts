@@ -41,6 +41,7 @@ import * as store from "../db/store.ts";
 import { accountsConfigOf } from "../plugins/accounts.ts";
 import { markUsed, requirementsText } from "./asks.ts";
 import { askBinding } from "@kitshn/core";
+import { decodeOr } from "./decode.ts";
 import { loadGraph } from "./graph.ts";
 import { OpFailure, gate, pauseModeOf, type Caller, type OpOutcome, type PluginRun } from "./op.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
@@ -103,14 +104,6 @@ export function deploysSince(
     .toArray()
     .map((row) => ({ jobId: row.id, at: row.created_at, endedAt: row.ended_at, state: row.state }));
 }
-
-const decodeOr = <T>(decode: () => T): T => {
-  try {
-    return decode();
-  } catch (error) {
-    throw invalid(error instanceof Error ? error.message : String(error));
-  }
-};
 
 /** Runs `compose.stats` or `place.stats`: `view` on the card, under the same rule, passkey and Asks as every op. */
 export async function runStats(

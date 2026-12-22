@@ -66,6 +66,11 @@ function timeOf(to: string): number {
   return at;
 }
 
+const DECIDED = {
+  run: "The call goes out, also if it went out before. Undo cannot take back what it does.",
+  drop: "The call goes for good.",
+};
+
 /** What every change of the time does, in the words of the approver. */
 const ALWAYS: readonly AskLine[] = [
   line.change("The app closes for a moment. Access, address, release and settings stay as they are now."),
@@ -90,8 +95,9 @@ export function siteTimeOps(config: {
       input: Schema.Struct({ cardId: CardIdSchema, to: Time }),
       output: Schema.Struct({ change: Schema.Int }),
       ...onCard("control"),
-      person: "passkey",
+      personPasskey: () => "asks",
       ask: { text: "take the data of {card} back to {to}" },
+      headline: ({ to }) => `Take the data of an app back to ${utcTime(timeOf(to))}`,
       after: BY_CALL,
       oneTimeReview({ cardId, to }) {
         const at = timeOf(to);
@@ -115,8 +121,9 @@ export function siteTimeOps(config: {
       input: Schema.Struct({ cardId: CardIdSchema, change: Schema.Int }),
       output: Schema.Struct({ change: Schema.Int }),
       ...onCard("control"),
-      person: "passkey",
+      personPasskey: () => "asks",
       ask: { text: "undo going back in {card} (change {change})" },
+      headline: () => "Undo going back to an earlier time",
       after: BY_CALL,
       oneTimeReview({ cardId, change }) {
         check(cardId, { undo: change });
@@ -169,7 +176,7 @@ export function siteTimeOps(config: {
     }),
     waiting_decide: callOp({
       description:
-        "Run or drop one entry of site.waiting. A person decides, so an agent asks. A call that runs keeps its delivery id, so a target that got it before can tell.",
+        "Run or drop one entry of site.waiting. A person confirms it with a passkey, so an agent asks. A call that runs keeps its delivery id, so a target that got it before can tell.",
       input: Schema.Struct({
         cardId: CardIdSchema,
         id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
@@ -177,14 +184,11 @@ export function siteTimeOps(config: {
       }),
       output: Schema.Struct({}),
       ...onCard("control"),
-      person: "login",
+      personPasskey: () => "asks",
       ask: { text: "{action} the waiting work {id} of {card}" },
-      after: ({ action }) =>
-        lost(
-          action === "run"
-            ? "The call goes out. Undo cannot take back what it does."
-            : "The call goes for good.",
-        ),
+      headline: ({ action }) => `${action === "run" ? "Run" : "Drop"} a call that waited at an earlier time`,
+      after: ({ action }) => lost(DECIDED[action]),
+      oneTimeReview: ({ action }) => [line.final(DECIDED[action])],
       async run(_context, { cardId, id, action }) {
         switch (await config.decide(cardId, id, action)) {
           case "done":

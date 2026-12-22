@@ -14,6 +14,7 @@ import {
   type Undo,
   kernelOps,
   receivesWire,
+  type WireRequirement,
   getLeaf,
   childrenOf,
   type OpInput,
@@ -67,7 +68,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
-import { cardTitle, nameOf, reviewMember } from "./graph.ts";
+import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { isOAuth } from "./oauth-members.ts";
@@ -147,8 +148,14 @@ const AskSpec = Schema.Struct({
   releaseRequest: Schema.optionalKey(Schema.String),
   verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
+  /** Only a person with a passkey can approve it (`personPasskey` of the op). */
+  personPasskey: Schema.optionalKey(Schema.Boolean),
+  /** The caller holds the level itself and asks only because a person decides (`personPasskey: "asks"`). */
+  personAsks: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
+  /** When the login behind `callerPasskey` was made. */
+  callerPasskeyAt: Schema.optionalKey(Schema.Number),
   askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
   review: Schema.optionalKey(Schema.String),
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -175,8 +182,6 @@ const AskSpec = Schema.Struct({
       viewers: Schema.Array(Schema.String),
     }),
   ),
-  /** Only a person answers, with this proof (person-gate.ts). */
-  person: Schema.optionalKey(Schema.Literals(["login", "passkey"])),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
   jobId: Schema.optionalKey(Schema.String),
@@ -249,6 +254,7 @@ const AskSpec = Schema.Struct({
       /** The login of a page's approver, since a day approval outlives the call. */
       login: Schema.optionalKey(Schema.String),
       passkey: Schema.optionalKey(Schema.Boolean),
+      passkeyAt: Schema.optionalKey(Schema.Number),
       requirements: Schema.optionalKey(Schema.Array(RequirementSchema)),
       review: Schema.optionalKey(Schema.String),
       targetScope: Schema.optionalKey(Schema.Literals(["card", "room"])),
@@ -558,7 +564,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
           }),
     /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
     needsPasskey:
-      approverNeedsPasskey || spec.person === "passkey" || spec.pending.some((entry) => entry.needsPasskey),
+      spec.personPasskey === true || approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
     cardId: main.targetKind === "card" ? main.targetId : null,
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,
@@ -780,16 +786,40 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
-const permission = (graph: Graph, grant: Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">) =>
-  [
+type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt"> & {
+  readonly id?: WireId;
+  readonly source?: Grant["source"];
+  readonly requirements?: readonly WireRequirement[] | undefined;
+};
+const requirementsOf = (graph: Graph, grant: Permission) => {
+  if (grant.requirements) return grant.requirements;
+  const id = grant.source?.wireId ?? grant.id;
+  return id === undefined ? undefined : combinedRequirements(graph, id);
+};
+/** Everybody whose approval a Wire needs. A combined Wire can need several. */
+const approversOf = (graph: Graph, wire: Permission): readonly MemberId[] =>
+  requirementsOf(graph, wire)?.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])) ??
+  (wire.asks === null ? [] : [wire.asks]);
+const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
+const permission = (graph: Graph, grant: Permission) => {
+  const approvers = approversOf(graph, grant).map((id) => showValue(nameOf(graph, id)));
+  return [
     grant.level,
     grant.ops?.join(", "),
-    grant.needsPasskey ? "with passkey" : null,
-    grant.asks ? `with approval from ${showValue(nameOf(graph, grant.asks))}` : null,
+    ...(requirementsOf(graph, grant)?.map((row) => {
+      if (row.kind === "approval") return null;
+      if (row.kind === "signed-check") return `with the signed check ${showValue(row.predicate)}`;
+      if (row.maxAgeMs === null) return "with passkey";
+      return row.maxAgeMs === 0
+        ? "with passkey every time"
+        : `with a passkey login from the last ${ageText(row.maxAgeMs)}`;
+    }) ?? [grant.needsPasskey ? "with passkey" : null]),
+    approvers.length ? `with approval from ${approvers.join(" and ")}` : null,
     grant.endsAt === null ? null : `until ${new Date(grant.endsAt).toISOString()}`,
   ]
     .filter(Boolean)
     .join(" ");
+};
 const source = (graph: Graph, grant: Grant) =>
   `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
 
@@ -824,7 +854,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
   return {
     members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
     wires: [...graph.wires.values()].filter(
-      (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
+      (wire) => isActive(wire, now) && [wire.who, ...approversOf(graph, wire)].some((id) => ids.has(id)),
     ),
   };
 }
@@ -832,10 +862,11 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
 /** Describe changes to each Wire, including alternate membership paths and approval duties. */
 export function memberReview(
   sql: SqlStorage,
-  graph: Graph,
+  ordinary: Graph,
   input: OpInput<"member.set"> | OpInput<"member.delete">,
   now: number,
 ) {
+  const graph = reviewGraph(ordinary);
   const id = input.memberId ?? (crypto.randomUUID() as MemberId);
   const before = graph.members.get(id);
   const next = "kind" in input ? input : null;
@@ -920,7 +951,7 @@ export function memberReview(
       }
     };
     describe(wire.who, false);
-    if (wire.asks) describe(wire.asks, true);
+    for (const approver of approversOf(graph, wire)) describe(approver, true);
   }
   return { subjects, lines, gained };
 }
@@ -928,12 +959,13 @@ export function memberReview(
 /** Include the identities and conditions of access that changes, and the actual content revision of each target.
  * Never send this material to clients. A deploy answer also binds its chosen Room, recipients and machine. */
 export function reviewKey(
-  graph: Graph,
+  ordinary: Graph,
   ask: Pick<store.Ask, "argsHash" | "caller" | "approver">,
   spec: AskSpec,
   now: number,
   answer?: AskSpec["answer"],
 ) {
+  const graph = reviewGraph(ordinary);
   const audience =
     spec.oneUse ||
     moves.has(spec.op) ||
@@ -977,14 +1009,22 @@ export function reviewKey(
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
     newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
+  const membership =
+    spec.op === "member.set" || spec.op === "member.delete"
+      ? membershipContext(graph, subjects, now)
+      : undefined;
+  // A grant only describes combined requirements, so the exact ones go in beside it.
+  const combined = combinedOf(graph, [
+    ...targets.flatMap((target) => target?.grants.map((grant) => grant.source.wireId) ?? []),
+    ...(membership?.wires.map((wire) => wire.id) ?? []),
+  ]);
   return fingerprint(ask.argsHash, {
     caller: reviewMember(graph.members.get(ask.caller as MemberId)),
     approver: ask.approver,
     targets,
     members,
-    ...(spec.op === "member.set" || spec.op === "member.delete"
-      ? { membership: membershipContext(graph, subjects, now) }
-      : {}),
+    ...(membership ? { membership } : {}),
+    ...(combined.length ? { combined } : {}),
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,
@@ -998,16 +1038,29 @@ export function reviewKey(
   });
 }
 
+const combinedOf = (graph: Graph, ids: readonly string[]) =>
+  [...new Set(ids)].sort().flatMap((id) => {
+    const requirements = combinedRequirements(graph, id);
+    return requirements ? [[id, requirements] as const] : [];
+  });
+
 /** Bind the form's additional Room, machine and recipient choices, including inherited access. */
-export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
-  const base = spec.review ?? reviewKey(graph, ask, spec, now);
+export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+  const base = spec.review ?? reviewKey(ordinary, ask, spec, now);
   if (!spec.deploy || spec.deploy.transition) return base;
+  const graph = reviewGraph(ordinary);
+  const wires = [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now));
+  const combined = combinedOf(
+    graph,
+    wires.map((wire) => wire.id),
+  );
   return fingerprint(ask.argsHash, [
     base,
     [...graph.rooms.values()],
     [...graph.members.values()].map(reviewMember),
-    [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now)),
+    wires,
     [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
+    ...(combined.length ? [combined] : []),
   ]);
 }
 
@@ -1016,7 +1069,13 @@ export function previousWireEffect(graph: Graph, wire: Wire, verb: "Replace" | "
 }
 
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
-export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">) {
+export function requestedWireEffects(
+  graph: Graph,
+  wire: OpInput<"wire.set">,
+  /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
+  requirements?: readonly WireRequirement[],
+) {
+  const grant = { ...wire, requirements };
   const lines: AskLine[] = [];
   const scope = grant.ops === null ? "full " : "";
   const lifetime = grant.endsAt === null ? " permanently" : "";
@@ -1040,16 +1099,23 @@ export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">) {
 }
 
 /** Whether `grant` gives its leaf more than it held: another way to the same access is no new access. */
-const widens = (held: readonly Grant[], grant: Grant) =>
+const widens = (graph: Graph, held: readonly Grant[], grant: Grant) =>
   !held.some(
     (each) =>
       each.leafId === grant.leafId &&
       LEVELS.indexOf(each.level) >= LEVELS.indexOf(grant.level) &&
       (each.ops === null || canonicalJson(each.ops) === canonicalJson(grant.ops)) &&
-      (each.asks === null || each.asks === grant.asks) &&
-      (!each.needsPasskey || grant.needsPasskey) &&
+      asksNoMore(graph, each, grant) &&
       (each.endsAt === null || (grant.endsAt !== null && each.endsAt >= grant.endsAt)),
   );
+/** `asks` and `needsPasskey` only describe a combined Wire, so its exact requirements decide here. */
+function asksNoMore(graph: Graph, held: Grant, grant: Grant) {
+  const requirements = requirementsOf(graph, held);
+  return requirements
+    ? canonicalJson(requirements) === canonicalJson(requirementsOf(graph, grant) ?? null)
+    : (held.asks === null || approversOf(graph, grant).includes(held.asks)) &&
+        (!held.needsPasskey || grant.needsPasskey);
+}
 
 /** The Wires that go with this change. History restores each of them, except the Wire of a connected app. */
 function droppedWires(graph: Graph, spec: AskSpec): readonly Wire[] {
@@ -1072,7 +1138,7 @@ export interface Proposal {
 
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
 export function proposedEffects(
-  graph: Graph,
+  ordinary: Graph,
   spec: AskSpec,
   now: number,
   /** The Wire of a `wire.set`, also when the approval does not end with it. */
@@ -1080,6 +1146,7 @@ export function proposedEffects(
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
+  const graph = reviewGraph(ordinary);
   const lines: AskLine[] = [];
   const gained: Grant[] = [];
   let headline: string | undefined;
@@ -1094,7 +1161,7 @@ export function proposedEffects(
     const same = new Set(before.map(canonicalJson));
     for (const grant of after) {
       if (same.has(canonicalJson(grant))) continue;
-      const more = widens(before, grant);
+      const more = widens(graph, before, grant);
       if (more) gained.push(grant);
       lines.push(
         line[more && grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
@@ -1198,7 +1265,7 @@ export function grantOrigin(wire: store.Wire): Origin {
   return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, wire) };
 }
 
-export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
+export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
   const until = spec.answer?.until;
   if (until !== undefined) {
     const live = !spec.revoked && now < until;
@@ -1215,6 +1282,7 @@ export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<
   }
   const origins = spec.answer?.grants;
   if (!origins?.length) return null;
+  const graph = reviewGraph(ordinary);
   const active: WireId[] = [];
   const changed: WireId[] = [];
   const details: string[] = [];
@@ -1223,7 +1291,8 @@ export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<
     const id = origin.id as WireId;
     const current = graph.wires.get(id);
     if (!current) continue;
-    if (grantOrigin(current).revision !== origin.revision) changed.push(id);
+    if (combinedRequirements(graph, id) || grantOrigin(current).revision !== origin.revision)
+      changed.push(id);
     else if (isActive(current, now)) {
       active.push(id);
       details.push(
@@ -1312,10 +1381,13 @@ export function decisionDetails(
 }
 
 /** Whether a card in this Room opens to people who did not sign in. */
-const isOpen = (graph: Graph, id: RoomId, now: number) =>
-  effectiveAudience(graph, roomTarget(id), now).grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID);
+const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
+  effectiveAudience(reviewGraph(ordinary), roomTarget(id), now).grants.some(
+    (grant) => grant.leafId === EVERYONE_MEMBER_ID,
+  );
 
-function inheritedAccess(graph: Graph, id: RoomId, now: number) {
+function inheritedAccess(ordinary: Graph, id: RoomId, now: number) {
+  const graph = reviewGraph(ordinary);
   return effectiveAudience(graph, roomTarget(id), now).grants.map(
     (g) => `${showValue(nameOf(graph, g.leafId))} · ${source(graph, g)}`,
   );

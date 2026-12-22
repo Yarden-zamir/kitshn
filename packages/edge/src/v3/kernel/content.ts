@@ -76,9 +76,10 @@ export type ContentAnswer =
     }
   /**
    * A card owns the address, but nobody may read it without a login. `passkeyLogin`: the caller's passkey login on the
-   * Active Site's passkey path would open it (K-415).
+   * Active Site's passkey path would open it (K-415). `unprovenLogin`: the caller has that login, but no observation
+   * of its Access app covers it. Another redirect would return the same login.
    */
-  | { readonly kind: "private"; readonly passkeyLogin?: boolean }
+  | { readonly kind: "private"; readonly passkeyLogin?: boolean; readonly unprovenLogin?: boolean }
   /** No card owns the address. */
   | { readonly kind: "none" }
   /** The cards of the address are broken (two claim it, or a body does not decode); the reason goes to the log. */
@@ -260,9 +261,15 @@ function hostContent(
   if ("broken" in card) return { kind: "broken", reason: card.broken };
   if (recheckAudience && viewer.login && !currentAudience(sql, card, hostname, viewer.login))
     viewer = { ...viewer, login: null };
+  const signedIn = viewer.login?.passkey === true;
   viewer = observedViewer(sql, card, hostname, viewer);
   const access = readable(sql, card.id, viewer);
-  if (access === false) return { kind: "private", passkeyLogin: passkeyLoginOpens(sql, card, viewer) };
+  if (access === false) {
+    const opens = passkeyLoginOpens(sql, card, viewer);
+    return signedIn && opens
+      ? { kind: "private", unprovenLogin: true }
+      : { kind: "private", passkeyLogin: opens };
+  }
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
   if (data === null)
     return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };

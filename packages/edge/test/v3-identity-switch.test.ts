@@ -1,0 +1,1324 @@
+import {
+  KITSHN_ROOM_ID,
+  LEASE_MS,
+  PRIVATE_ROOM_ID,
+  dropManifest,
+  line,
+  type AskDecision,
+  type MemberId,
+  type SiteDrop,
+} from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { afterEach, expect, it, vi } from "vitest";
+import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
+import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
+import {
+  addMemberEdge,
+  deleteWire,
+  getMeta,
+  identityEnabled,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  recentChanges,
+  stateRows,
+  type StoredPolicyWire,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { machineProjectionMode } from "../src/v3/kernel/external-projection.ts";
+import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
+import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+
+const settings = {
+  ...(env as unknown as V3Env),
+  KITSHN_HOST: "home.example.com",
+  KITSHN_ZONE: "example.com",
+  ACCESS_ADMIN_AUD: "admin",
+  ACCESS_TEAM_DOMAIN: "team.example.com",
+  ACCESS_PASSKEY_AUD: "step",
+  KITSHN_V3_RECONCILE: "1",
+  CLOUDFLARE_API_TOKEN: "test",
+  CLOUDFLARE_ACCOUNT_ID: "account",
+  CLOUDFLARE_ZONE_ID: "zone",
+};
+const origin = "https://" + settings.KITSHN_HOST;
+const DRAIN_MS = LEASE_MS + 5000;
+
+afterEach(() => vi.restoreAllMocks());
+
+const admin = {
+  id: "admin",
+  targetKind: "room" as const,
+  targetId: KITSHN_ROOM_ID,
+  level: "control" as const,
+  who: "owner" as MemberId,
+  ops: null,
+  endsAt: null,
+  asks: null,
+  needsPasskey: false,
+};
+
+/** The live Access app and policy of the passkey login, as the installer makes them. */
+function stubCloudflare() {
+  stubAccessCerts();
+  const live = { down: false, hangs: false, session: "10m", onRead: () => {} };
+  const stub = vi.mocked(globalThis.fetch);
+  const certs = stub.getMockImplementation()!;
+  stub.mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname !== "api.cloudflare.com") return certs(input, init);
+    live.onRead();
+    if (live.hangs) return new Promise<Response>(() => {});
+    if (live.down) return new Response("down", { status: 503 });
+    const page = (row: object) =>
+      Response.json({
+        success: true,
+        errors: [],
+        result: [row],
+        result_info: { page: 1, count: 1, total_count: 1, total_pages: 1 },
+      });
+    if (url.pathname.endsWith("/access/apps"))
+      return page({
+        id: "app",
+        name: "kitshn passkey",
+        domain: settings.KITSHN_HOST + "/op/passkey",
+        aud: "step",
+        type: "self_hosted",
+        path_cookie_attribute: true,
+        session_duration: live.session,
+        policies: [{ id: "p", decision: "allow" }],
+      });
+    if (url.pathname.endsWith("/access/policies"))
+      return page({
+        id: "p",
+        name: "kitshn fresh passkey",
+        decision: "allow",
+        mfa_config: { session_duration: "10m", allowed_authenticators: ["security_key"] },
+      });
+    // The reconciler of the alarm runs too. It has nothing to do with the switch, and its failure only retries.
+    return Response.json({ success: false, errors: [{ message: "Not stubbed" }] }, { status: 400 });
+  });
+  return live;
+}
+
+type Answer =
+  | { ok: true; data: IdentityStatus }
+  | { ok: false; error: { code: string; message: string } }
+  | { ok: false; askId: string };
+
+async function fixture(state: DurableObjectState) {
+  const live = stubCloudflare();
+  let offset = 0;
+  const clock = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const machines = new Map<string, boolean | null>();
+  vi.spyOn(ConnectBridge.prototype, "speaksIdentity").mockImplementation((id) => machines.get(id) ?? null);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const map = new ProductionKitshnV3(state, settings);
+  const { sql } = state.storage;
+  for (const id of ["owner", "sam"])
+    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
+  putWire(sql, admin);
+  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  /** `age`: how many seconds ago the login was issued. */
+  const fetchAs = async (person: string, path: string, init: RequestInit = {}, age = 0) => {
+    const claims = ["bot", "pad"].includes(person)
+      ? { common_name: person + "-client" }
+      : { email: person + "@example.com" };
+    const passkey = path.startsWith("/op/passkey/");
+    const token = await accessToken(passkey ? "step" : "admin", claims, {
+      issuedAt: Math.floor(Date.now() / 1000) - age,
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    });
+    return worker.fetch(
+      new Request(origin + path, {
+        ...init,
+        headers: {
+          "content-type": "application/json",
+          "cf-access-jwt-assertion": token,
+          ...(init.headers as Record<string, string>),
+        },
+      }),
+      bindings,
+    );
+  };
+  const op = async (name: string, input: unknown, { passkey = true, person = "owner", age = 0 } = {}) =>
+    (
+      await fetchAs(
+        person,
+        (passkey ? "/op/passkey/" : "/op/") + name,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        age,
+      )
+    ).json<Answer>();
+  const status = async () => {
+    const answer = await op("identity.status", {}, { passkey: false });
+    if (!answer.ok) throw new Error(JSON.stringify(answer));
+    return answer.data;
+  };
+  /** A reviewed sharing change. */
+  const share = (...wires: NonNullable<IdentityChange["wires"]>) =>
+    changeIdentity(
+      state.storage,
+      { revision: identitySnapshot(sql).revision, wires },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  return {
+    share,
+    shares: () => identitySnapshot(sql).wires.filter((wire) => "requirements" in wire),
+    turnOn: async () => {
+      expect(await op("identity.set", { enabled: true })).toMatchObject({ ok: true });
+      offset += DRAIN_MS;
+      await map.alarm();
+    },
+    live,
+    machines,
+    map,
+    sql,
+    storage: state.storage,
+    op,
+    status,
+    fetchAs,
+    advance: (ms: number) => {
+      offset += ms;
+    },
+    set: (enabled: boolean, extra: object = {}) => op("identity.set", { enabled, ...extra }),
+    history: () => recentChanges(sql, 20).map((change) => change.summary),
+  };
+}
+/** A Wire that needs an approval of each approver, and a recent passkey login if asked. */
+const combined = (
+  approvers: string[],
+  rest: Partial<Omit<StoredPolicyWire, "asks" | "needsPasskey" | "requirements">> = {},
+  recentPasskey = false,
+): StoredPolicyWire => ({
+  id: "all",
+  targetKind: "room",
+  targetId: "garden",
+  who: "bot",
+  level: "view",
+  ops: null,
+  endsAt: null,
+  ...rest,
+  requirements: [
+    ...approvers.map((id) => ({ kind: "approval" as const, memberId: id as MemberId })),
+    ...(recentPasskey
+      ? [{ kind: "verification" as const, methods: ["access-passkey"], maxAgeMs: 600_000 }]
+      : []),
+  ],
+});
+const MINUTE = 60_000;
+const approve = (answer: Answer) => {
+  if (answer.ok || !("askId" in answer)) throw new Error(JSON.stringify(answer));
+  return {
+    askId: answer.askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  };
+};
+const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
+  it(name, () =>
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
+      test(await fixture(state)),
+    ),
+  );
+const place = (id: string) => card(id, { capabilities: { place: {} } });
+const codes = (status: IdentityStatus) => status.blockers.map((each) => each.code);
+
+scenario("starts, waits for the machine leases, and turns on by the alarm", async (f) => {
+  expect(await f.status()).toEqual({ state: "off", readyAt: null, blockers: [], suspendedWires: 0 });
+  const started = await f.set(true);
+  expect(started).toEqual({
+    ok: true,
+    data: { state: "starting", readyAt: expect.any(Number), blockers: [], suspendedWires: 0 },
+  });
+  const readyAt = started.ok ? started.data.readyAt! : 0;
+  // A retry keeps the deadline.
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting", readyAt } });
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("starting");
+  expect(identityEnabled(f.sql)).toBe(false);
+  expect(await f.map.identityUiEnabled()).toBe(false);
+
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  expect(await f.status()).toMatchObject({ state: "on", readyAt: null, blockers: [] });
+  expect(identityEnabled(f.sql)).toBe(true);
+  expect(await f.map.identityUiEnabled()).toBe(true);
+  await f.map.alarm();
+  expect(f.history()).toEqual([
+    "Turned on combined approvals and trusted devices",
+    "Started turning on combined approvals and trusted devices",
+  ]);
+  expect(stateRows(f.sql).meta.map((row) => row["key"])).not.toContain(IDENTITY_SWITCH_KEY);
+});
+
+scenario("a cancel ends the drain, and the old alarm cannot turn it on", async (f) => {
+  await f.set(true);
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off", readyAt: null } });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("off");
+  expect(identityEnabled(f.sql)).toBe(false);
+  // A new start waits for its own whole drain.
+  const again = await f.set(true);
+  expect(again.ok && again.data.readyAt! - Date.now()).toBeGreaterThan(DRAIN_MS - 5000);
+  expect(await f.set(false)).toMatchObject({ ok: true });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario("turns off at once, during a Pause too, and on again without a wait", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  const marked = () => f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+  expect((await marked()).status).toBe(200);
+
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+  expect(await f.map.identityUiEnabled()).toBe(false);
+  // An open tab learns that its page is stale. A page without the marker works.
+  const stale = await marked();
+  expect([stale.status, stale.headers.get("Kitshn-Identity")]).toEqual([403, "off"]);
+  expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
+  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
+
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "on" } });
+  expect((await marked()).status).toBe(200);
+});
+
+scenario("the map stays readable while a combined Wire is suspended", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const { revision } = identitySnapshot(f.sql);
+  const requirements = ["owner", "sam"].map((memberId) => ({
+    kind: "approval" as const,
+    memberId: memberId as MemberId,
+  }));
+  const both = {
+    id: "both",
+    targetKind: "room" as const,
+    targetId: "garden",
+    who: "sam",
+    level: "control" as const,
+    ops: null,
+    endsAt: null,
+    requirements,
+  };
+  changeIdentity(
+    f.storage,
+    { revision, wires: [both] },
+    {
+      extendedWrites: true,
+      supported: () => true,
+      authorize: () => true,
+    },
+  );
+  expect((await f.fetchAs("owner", "/api/state")).status).toBe(403);
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off", suspendedWires: 1 } });
+  expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
+});
+
+scenario("only an owner with a passkey starts it", async (f) => {
+  expect(await f.op("identity.set", { enabled: true }, { passkey: false })).toMatchObject({
+    ok: false,
+    error: { code: "passkey" },
+  });
+  expect(await f.op("identity.set", { enabled: true }, { person: "sam" })).not.toMatchObject({ ok: true });
+  expect(await f.op("identity.status", {}, { person: "sam" })).not.toMatchObject({ ok: true });
+  expect((await f.status()).state).toBe("off");
+});
+
+scenario("a caller who loses control while Cloudflare answers starts nothing", async (f) => {
+  putWire(f.sql, { ...admin, id: "second", who: "sam" as MemberId });
+  const lose = (change: () => void) => {
+    f.live.onRead = () => {
+      f.live.onRead = () => {};
+      change();
+    };
+  };
+  lose(() => deleteWire(f.sql, "second"));
+  const start = () => f.op("identity.set", { enabled: true }, { person: "sam" });
+  expect(await start()).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  // Past the time that the last answer of Cloudflare is reused.
+  f.advance(60_000);
+  putWire(f.sql, { ...admin, id: "second", who: "sam" as MemberId, endsAt: Date.now() + 60_000 });
+  lose(() => f.advance(60_000));
+  expect(await start()).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect((await f.status()).state).toBe("off");
+  expect(f.history()).toEqual([]);
+});
+
+scenario("a login whose Member an owner gave to another person starts nothing", async (f) => {
+  putWire(f.sql, { ...admin, id: "second", who: "sam" as MemberId });
+  f.live.onRead = () => {
+    f.live.onRead = () => {};
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "sam",
+      verifier: "person",
+      externalId: "new-sam@example.com",
+      body: {},
+    });
+  };
+  expect(await f.op("identity.set", { enabled: true }, { person: "sam" })).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect((await f.status()).state).toBe("off");
+  expect(await f.op("identity.set", { enabled: true }, { person: "new-sam" })).toMatchObject({
+    ok: true,
+    data: { state: "starting" },
+  });
+});
+
+scenario("a changed passkey policy stops passkey calls, but not a Pause or the turn off", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  // Before the first start, the login alone counts, as it always did.
+  f.live.session = "24h";
+  expect(await f.op("room.create", { name: "Before", parentRoomId: null })).toMatchObject({
+    ok: true,
+  });
+  f.live.session = "10m";
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  const create = (name: string, age = 0) => f.op("room.create", { name, parentRoomId: null }, { age });
+  expect(await create("Garden")).toMatchObject({ ok: true });
+  // The Access app of a longer session still signs a valid token.
+  expect(await create("Shed", 11 * 60)).toMatchObject({ ok: false, error: { code: "passkey" } });
+
+  f.advance(60_000);
+  f.live.session = "24h";
+  expect(await create("Shed")).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringMatching(/installer/) },
+  });
+  f.advance(60_000);
+  f.live.down = true;
+  expect(await create("Shed")).toMatchObject({ ok: false, error: { code: "offline" } });
+
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await f.op("pause.set", { paused: true, lockdown: true })).toMatchObject({ ok: true });
+  // An ordinary Pause after a lockdown gives access back, as a resume does.
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: false });
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: false });
+  expect(await f.op("identity.status", {})).toMatchObject({ ok: true });
+  expect(await f.set(true)).toMatchObject({ ok: false });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+
+  f.live.down = false;
+  f.live.session = "10m";
+  f.advance(60_000);
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+});
+
+scenario("a person or device that a combined Wire asks stays until the Wire asks another", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const made = await f.op("member.set", {
+    kind: "leaf",
+    memberId: null,
+    name: "Alice",
+    verifier: "person",
+    externalId: "alice@example.com",
+  });
+  expect(made).toMatchObject({ ok: true });
+  const { memberId: alice, changeId } = (made as unknown as { data: { memberId: string; changeId: string } })
+    .data;
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  addMemberEdge(f.sql, "crew", "sam");
+  f.share(combined([alice, "crew", "bot"], { who: "owner" }));
+  const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/Wires all\./) } };
+  const drop = (memberId: string) => f.op("member.delete", { memberId });
+  expect(await drop(alice)).toMatchObject(held);
+  // The last leaf of a set that the Wire asks.
+  expect(await drop("sam")).toMatchObject(held);
+  expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject(held);
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: false });
+  expect(f.shares()).toHaveLength(1);
+
+  f.share({ id: "all", delete: true });
+  expect(await drop("sam")).toMatchObject({ ok: true });
+  expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject({ ok: true });
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
+});
+
+scenario("a change of people never leaves a combined Wire that nobody can approve", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "leaf", id: "pad", verifier: "token", externalId: "pad-client", body: {} });
+  const group = (memberId: string, memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId, name: memberId, memberIds });
+  for (const [id, ids] of [
+    ["crew", ["sam", "alice"]],
+    ["pads", ["pad"]],
+  ] as const) {
+    putMember(f.sql, { kind: "set", id, body: { name: id } });
+    for (const each of ids) addMemberEdge(f.sql, id, each);
+  }
+  f.share(combined(["sam", "crew"]), combined(["pads"], { id: "pads" }));
+  const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
+  // Sam alone would have to give both approvals.
+  expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject(held);
+  expect(await group("crew", ["sam"])).toMatchObject(held);
+  expect(
+    await f.op("member.set", {
+      kind: "identity",
+      memberId: null,
+      name: "One person",
+      leafIds: ["sam", "alice"],
+    }),
+  ).toMatchObject(held);
+  expect(await f.op("device.revoke", { memberId: "pad" })).toMatchObject(held);
+  expect(f.shares()).toHaveLength(2);
+  // Another person can take the place.
+  expect(await group("crew", ["sam", "alice", "bob"])).toMatchObject({ ok: true });
+  expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: true });
+});
+
+scenario("Undo brings a deleted Room, Card or person back with their combined Wires", async (f) => {
+  await f.turnOn();
+  const changeOf = (answer: Answer) => {
+    expect(answer).toMatchObject({ ok: true });
+    return (answer as unknown as { data: { changeId: string } }).data.changeId;
+  };
+  const undo = (changeId: string) => f.op("change.undo", { changeId });
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putRoom(f.sql, { id: "yard", name: "Yard", parentRoomId: null });
+  putCard(f.sql, card("shed", { roomId: "yard" }));
+  const wires = [
+    // Only combined approvals can enforce this one. The ordinary rules enforce the other two.
+    combined(["owner", "sam"]),
+    combined(["owner"], { id: "card", targetKind: "card", targetId: "shed", ops: ["card.read"] }),
+    combined(["owner"], { id: "person", targetId: "yard", who: "alice", endsAt: Date.now() + 3_600_000 }),
+  ];
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "alice",
+    verifier: "person",
+    externalId: "alice@example.com",
+    body: { name: "Alice" },
+  });
+  f.share(...wires);
+  const before = f.shares();
+  for (const [name, input] of [
+    ["room.delete", { roomId: "garden" }],
+    ["card.delete", { cardId: "shed" }],
+    ["member.delete", { memberId: "alice" }],
+  ] as const) {
+    const changeId = changeOf(await f.op(name, input));
+    expect(f.shares()).toHaveLength(2);
+    const detail = await (
+      await f.fetchAs("owner", `/api/changes/${changeId}`)
+    ).json<{ undoBlockedReason: string | null; entries: { table: string; before: object }[] }>();
+    expect(detail.undoBlockedReason).toBeNull();
+    expect(detail.entries.find(({ table }) => table === "wires")?.before).toHaveProperty("requirements");
+    changeOf(await undo(changeId));
+    expect(f.shares()).toEqual(before);
+  }
+
+  // A Wire whose approver left cannot come back.
+  const changeId = changeOf(await f.op("room.delete", { roomId: "garden" }));
+  f.share({ id: "card", delete: true }, { id: "person", delete: true });
+  expect(await f.op("member.delete", { memberId: "sam" })).toMatchObject({ ok: true });
+  expect(await undo(changeId)).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/approver sam of Wire all is gone/) },
+  });
+});
+
+scenario("Undo never leaves a combined Wire that nobody can approve", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "alice",
+    verifier: "person",
+    externalId: "alice@example.com",
+    body: {},
+  });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  addMemberEdge(f.sql, "crew", "sam");
+  const run = async (name: string, input: object) => {
+    const answer = await f.op(name, input);
+    expect(answer).toMatchObject({ ok: true });
+    return (answer as unknown as { data: { changeId: string } }).data.changeId;
+  };
+  const crew = (...memberIds: string[]) =>
+    run("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+  const undo = (changeId: string) => f.op("change.undo", { changeId });
+  const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
+
+  // The Wire came after the group grew.
+  const grown = await crew("sam", "alice");
+  f.share(combined(["sam", "crew"]));
+  expect(await undo(grown)).toMatchObject(held);
+  expect(f.shares()).toHaveLength(1);
+
+  // The group shrank while the Wire was gone.
+  const deleted = await run("room.delete", { roomId: "garden" });
+  await crew("sam");
+  expect(await undo(deleted)).toMatchObject(held);
+  expect(f.shares()).toHaveLength(0);
+  await crew("sam", "alice");
+  expect(await undo(deleted)).toMatchObject({ ok: true });
+  expect(f.shares()).toHaveLength(1);
+});
+
+scenario("an approver's passkey counts for ten minutes on a combined Wire", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const wire = { targetId: "garden", who: "sam", level: "control" as const };
+  putWire(f.sql, {
+    ...admin,
+    id: "bot",
+    targetId: "garden",
+    who: "bot",
+    asks: "sam" as MemberId,
+  });
+  const call = (name: string) =>
+    f.op("room.create", { name, parentRoomId: "garden" }, { person: "bot", passkey: false });
+  const approvedAfter = async (name: string, wait: number) => {
+    expect(await f.op("ask.answer", approve(await call(name)), { person: "sam" })).toMatchObject({
+      ok: true,
+    });
+    f.advance(wait);
+    return call(name);
+  };
+  f.share(combined([], { ...wire, id: "sam" }, true));
+  expect(await approvedAfter("Pond", 9 * MINUTE)).toMatchObject({ ok: true });
+  // The old answer runs nothing, and the bot asks again.
+  expect(await approvedAfter("Shed", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
+
+  // An older Wire asks for the passkey once, at the answer.
+  f.share({ id: "sam", delete: true });
+  putWire(f.sql, { ...admin, ...wire, id: "sam", needsPasskey: true });
+  expect(await approvedAfter("Path", 11 * MINUTE)).toMatchObject({ ok: true });
+});
+
+scenario("a caller's passkey counts for ten minutes, and a later one renews it", async (f) => {
+  await f.turnOn();
+  putCard(f.sql, place("place-a"));
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const wire = { who: "sam", level: "control" as const };
+  f.share(
+    combined(["owner"], { ...wire, id: "room" }, true),
+    combined(["owner"], { ...wire, id: "machine", targetKind: "card", targetId: "place-a" }, true),
+  );
+  vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
+  const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
+
+  const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
+  const asked = await create();
+  f.advance(11 * MINUTE);
+  expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+  expect(await create()).toMatchObject({ ok: true });
+
+  // An approval that starts a Job has no later login, so an old one starts nothing.
+  const run = (command: string) =>
+    f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
+  const late = await run("late");
+  f.advance(11 * MINUTE);
+  expect(await f.op("ask.answer", approve(late))).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/Submit the call again/) },
+  });
+  expect(start).not.toHaveBeenCalled();
+  await f.op("ask.answer", approve(await run("soon")));
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+scenario("an unchecked Pause never eases a lockdown that came first", async (f) => {
+  await f.turnOn();
+  expect(await f.op("pause.set", { paused: true, lockdown: true })).toMatchObject({ ok: true });
+  const caller = {
+    memberId: "owner" as MemberId,
+    passkey: true,
+    preview: false,
+    ask: { intent: null, requestedDuration: "once" as const, labels: null, noAsk: false },
+    plugin: null,
+  };
+  const ease = (rest: object) => f.map.op({ ...caller, ...rest }, "pause.set", { paused: true });
+  expect((await ease({ passkeyUnchecked: true })).result).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect((await ease({})).result).toMatchObject({ ok: true });
+});
+
+scenario("the turn off answers while Cloudflare hangs", async (f) => {
+  await f.turnOn();
+  f.advance(MINUTE);
+  f.live.hangs = true;
+  const off = await f.set(false);
+  expect(off).toMatchObject({ ok: true, data: { state: "off" } });
+  expect(off.ok && codes(off.data)).toContain("passkey-policy-unknown");
+});
+
+scenario("the recipient is no approver among several, and an ended Wire holds nobody", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
+  const shrink = (...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+  f.share(combined(["sam", "crew"], { who: "alice", endsAt: Date.now() + 60 * MINUTE }));
+  // Alice cannot approve her own request.
+  expect(await shrink("alice")).toMatchObject({ ok: false, error: { code: "invalid" } });
+  const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(await shrink()).toMatchObject({ ok: true });
+  const undo = () => f.op("change.undo", { changeId: deleted.data.changeId });
+  expect(await undo()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  f.advance(61 * MINUTE);
+  expect(await undo()).toMatchObject({ ok: true });
+});
+
+scenario("a recipient always leaves a group, also the last one", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
+  putMember(f.sql, { kind: "set", id: "leads", body: { name: "Leads" } });
+  addMemberEdge(f.sql, "leads", "sam");
+  putMember(f.sql, { kind: "set", id: "agents", body: { name: "Agents" } });
+  addMemberEdge(f.sql, "agents", "bot");
+  f.share(
+    combined(["leads", "alice"], { who: "crew" }),
+    combined(["sam", "owner"], { id: "two", who: "agents" }),
+  );
+  const crew = (...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+  // Alice never could approve her own request, so losing Bob takes nothing from her.
+  expect(await crew("alice")).toMatchObject({ ok: true });
+  expect(await crew()).toMatchObject({ ok: true });
+  expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject({ ok: true });
+  // The approvers stay protected while nobody receives the share, or only one of them does.
+  expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: false });
+  expect(await crew("alice")).toMatchObject({ ok: true });
+  const leads = (...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId: "leads", name: "Leads", memberIds });
+  expect(await leads()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  expect(f.shares()).toHaveLength(2);
+  // Undo brings the Room back as it was, also while only an approver receives the share.
+  const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(await f.op("change.undo", { changeId: deleted.data.changeId })).toMatchObject({ ok: true });
+  expect(f.shares()).toHaveLength(2);
+});
+
+scenario("the approvers stay protected whoever receives the share, and Undo needs only them", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  for (const id of ["crew", "leads"]) putMember(f.sql, { kind: "set", id, body: { name: id } });
+  addMemberEdge(f.sql, "crew", "bob");
+  addMemberEdge(f.sql, "leads", "sam");
+  f.share(combined(["leads", "alice"], { who: "crew" }));
+  const set = (memberId: string, ...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId, name: memberId, memberIds });
+  const refused = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
+
+  // Nobody, an outsider, one approver, the other one, everybody.
+  const recipients = [[], ["bob"], ["alice"], ["sam"], ["alice", "sam"], ["alice", "bob", "sam"]];
+  for (const who of recipients) {
+    expect(await set("crew", ...who)).toMatchObject({ ok: true });
+    expect(await set("leads")).toMatchObject(refused);
+    // Alice alone cannot give both approvals.
+    expect(await set("leads", "alice")).toMatchObject(refused);
+    expect(await f.op("member.delete", { memberId: "sam" })).toMatchObject(refused);
+    expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: false });
+  }
+
+  for (const who of recipients) {
+    expect(await set("crew", "bob")).toMatchObject({ ok: true });
+    const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+      data: { changeId: string };
+    };
+    const undo = () => f.op("change.undo", { changeId: deleted.data.changeId });
+    expect(await set("crew", ...who)).toMatchObject({ ok: true });
+    for (const approvers of [[], ["alice"]]) {
+      expect(await set("leads", ...approvers)).toMatchObject({ ok: true });
+      expect(await undo()).toMatchObject(refused);
+      expect(f.shares()).toHaveLength(0);
+    }
+    expect(await set("leads", "sam")).toMatchObject({ ok: true });
+    expect(await undo()).toMatchObject({ ok: true });
+    expect(f.shares()).toHaveLength(1);
+  }
+});
+
+scenario("Undo brings back the last recipient, also one that never got every approval", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  // The bot belongs to Alice, so she cannot approve its requests.
+  putMember(f.sql, { kind: "identity", id: "alice-all", body: { name: "Alice" } });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["alice", "bot"]) addMemberEdge(f.sql, "alice-all", id);
+  for (const id of ["bot", "bob"]) addMemberEdge(f.sql, "crew", id);
+  f.share(combined(["sam", "alice"], { who: "crew" }));
+  expect(
+    await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bot"] }),
+  ).toMatchObject({ ok: true });
+  const revoked = (await f.op("device.revoke", { memberId: "bot" })) as unknown as {
+    ok: boolean;
+    data: { changeId: string };
+  };
+  expect(revoked).toMatchObject({ ok: true });
+  expect(await f.op("change.undo", { changeId: revoked.data.changeId })).toMatchObject({ ok: true });
+  expect(f.shares()).toHaveLength(1);
+});
+
+scenario("a first deploy keeps what a lasting approval chose after its login is old", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
+  f.share(combined([], { id: "sam", who: "sam", level: "control" }, true));
+  const deploy = () =>
+    f.op(
+      "deploy.ensure_card",
+      {
+        cardId: "app-x",
+        key: "app",
+        driver: "site",
+        hostnames: [],
+        suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      },
+      { person: "bot", passkey: false },
+    );
+  const answer = {
+    ...approve(await deploy()),
+    duration: "forever",
+    targetScope: "room",
+    opScope: "level",
+    wires: [],
+  };
+  expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+  f.advance(11 * MINUTE);
+  expect(await deploy()).toMatchObject({ ok: true, data: { created: true } });
+  expect(f.sql.exec("SELECT who FROM wires WHERE target_id='app-x' AND who='everyone'").toArray()).toEqual(
+    [],
+  );
+});
+
+scenario(
+  "a release that runs on an approval stays usable, and an unused approval names its age",
+  async (f) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
+    f.share(combined([], { id: "sam", who: "sam", level: "control" }, true));
+    putCard(
+      f.sql,
+      card("page", {
+        roomId: "garden",
+        placeId: "place-edge",
+        capabilities: { workload: { driver: "site", appKey: "app", hostnames: [] } },
+      }),
+    );
+    const as = { person: "bot", passkey: false };
+    const file = { path: "index.html", contentType: "text/html", sha256: "0".repeat(64) };
+    const manifest = { key: "app", move: false, hostnames: [], files: [file] };
+    const start = (requestId: string) => f.op("release.deploy", { cardId: "page", requestId, manifest }, as);
+    const states = async (requestId: string) =>
+      (
+        (await f.op("release.inspect", { requestId }, as)) as unknown as { data: { state: string }[] }
+      ).data.map(({ state }) => state);
+    const next = async (askId: string) =>
+      ((await f.op("ask.read", { askId }, as)) as unknown as { data: { nextAction: object } }).data
+        .nextAction;
+    const staged = approve(await start("staged"));
+    expect(await f.op("ask.answer", staged, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await start("staged")).toMatchObject({ ok: true });
+    const unused = approve(await start("unused"));
+    expect(await f.op("ask.answer", unused, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await next(unused.askId)).toMatchObject({ kind: "retryExact" });
+    f.advance(11 * MINUTE);
+    expect(await states("staged")).toEqual(["staging"]);
+    expect(await next(unused.askId)).toEqual({ kind: "stop", reason: "expired" });
+    // Retrying makes a new Ask instead of running on the old approval.
+    expect(approve(await start("unused")).askId).not.toBe(unused.askId);
+  },
+);
+
+it.each([
+  // The day approval holds after the login of the approver is old. A one-time approval does not.
+  ["24h", true],
+  ["once", false],
+] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
+  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
+    const f = await fixture(state);
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
+    // The share of the approver needs a recent passkey login.
+    f.share(combined([], { id: "sam", who: "sam", level: "control" }, true));
+    const as = { person: "bot", passkey: false };
+    const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
+    const page = async (name: string) => {
+      const requestId = crypto.randomUUID();
+      const siteDrop: SiteDrop = { requestId, source: "folder", hostname: null, files };
+      const create = () =>
+        f.op(
+          "card.create",
+          {
+            name,
+            roomId: "garden",
+            placeId: null,
+            capabilities: { workload: { driver: "site", hostname: null, name } },
+            siteDrop,
+          },
+          as,
+        );
+      const answer = { ...approve(await create()), duration };
+      expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+      const { cardId } = ((await create()) as unknown as { data: { cardId: string } }).data;
+      return { cardId, requestId, manifest: dropManifest(siteDrop) };
+    };
+    const start = (input: object) => f.op("release.deploy", input, as);
+    const states = async (requestId: string) =>
+      (
+        (await f.op("release.inspect", { requestId }, as)) as unknown as { data: { state: string }[] }
+      ).data.map(({ state }) => state);
+    const staged = await page("staged");
+    expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    const waiting = await page("waiting");
+    f.advance(11 * MINUTE);
+    // A release that already runs on its approval goes on.
+    expect(await states(staged.requestId)).toEqual(["staging"]);
+    expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    const later = { ...staged, requestId: crypto.randomUUID() };
+    for (const input of [waiting, later])
+      expect(await start(input)).toMatchObject(
+        holds ? { ok: true, data: { state: "staging" } } : { ok: false, askId: expect.any(String) },
+      );
+    if (!holds) return;
+    // The approver still has to hold the share.
+    f.share(combined([], { id: "sam", who: "sam", level: "view" }, true));
+    expect(await start({ ...staged, requestId: crypto.randomUUID() })).not.toMatchObject({ ok: true });
+  }),
+);
+
+const direct = (targetId: string) =>
+  combined(["owner", "sam"], { id: targetId, targetKind: "card", targetId });
+
+scenario("a card that moves to Private loses its combined Wires, and Undo brings them back", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putCard(f.sql, card("shed", { roomId: "garden" }));
+  // The ordinary rules cannot enforce this Wire.
+  f.share(direct("shed"));
+  const before = f.shares();
+  const moved = await f.op("card.move", { cardId: "shed", toRoomId: PRIVATE_ROOM_ID });
+  expect(moved).toMatchObject({ ok: true });
+  expect(f.shares()).toEqual([]);
+  const { changeId } = (moved as unknown as { data: { changeId: string } }).data;
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
+  expect(f.shares()).toEqual(before);
+});
+
+scenario("a preview goes together with its combined Wires", async (f) => {
+  await f.turnOn();
+  putCard(f.sql, card("app"));
+  putCard(
+    f.sql,
+    card("app-pr-42", { links: [{ relation: "preview_of", toCardId: "app", config: { pr: 42 } }] }),
+  );
+  // The ordinary rules enforce the first one, and leave out the second.
+  f.share(
+    combined(["owner"], { id: "one", targetKind: "card", targetId: "app-pr-42" }),
+    direct("app-pr-42"),
+    direct("app"),
+  );
+  expect(await f.op("deploy.preview_remove", { cardId: "app", pr: 42 })).toMatchObject({
+    ok: true,
+    data: { removed: true },
+  });
+  expect(f.shares().map((wire) => wire.id)).toEqual(["app"]);
+});
+
+scenario("an approver reads what a change does to combined access, and approves only that", async (f) => {
+  await f.turnOn();
+  for (const id of ["garden", "yard"]) putRoom(f.sql, { id, name: id, parentRoomId: null });
+  putRoom(f.sql, { id: "beds", name: "beds", parentRoomId: "garden" });
+  putRoom(f.sql, { id: "pond", name: "pond", parentRoomId: null });
+  putCard(f.sql, card("shed", { roomId: "garden" }));
+  putCard(f.sql, card("path", { roomId: "yard" }));
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  addMemberEdge(f.sql, "crew", "bob");
+  putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, asks: "owner" as MemberId });
+  const share = (minutes: number) =>
+    f.share(
+      ...(
+        [
+          ["garden", "room", "garden"],
+          ["pond", "room", "pond"],
+          ["path", "card", "path"],
+        ] as const
+      ).map(([id, targetKind, targetId]) => {
+        const wire = combined(["owner", "sam"], { id, who: "crew", targetKind, targetId }, true);
+        const [login] = wire.requirements!.slice(-1);
+        return {
+          ...wire,
+          requirements: [...wire.requirements!.slice(0, -1), { ...login!, maxAgeMs: minutes * MINUTE }],
+        } as StoredPolicyWire;
+      }),
+    );
+  share(10);
+  const terms = "with a passkey login from the last 10 min with approval from owner and sam";
+  const cases = [
+    [
+      "member.set",
+      { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bob", "alice"] },
+      `person alice@example.com gains view ${terms} on garden via Crew`,
+    ],
+    ["member.delete", { memberId: "crew" }, `person bob@example.com loses view ${terms} on garden via Crew`],
+    ["card.move", { cardId: "shed", toRoomId: "yard" }, `bob loses view ${terms} via Crew on garden`],
+    ["room.move", { roomId: "yard", toParentRoomId: "garden" }, `bob gains view ${terms} via Crew on garden`],
+    ["card.delete", { cardId: "path" }, `bob loses view ${terms} via Crew on path`],
+    ["room.delete", { roomId: "pond" }, `bob loses view ${terms} via Crew on pond`],
+  ] as const;
+  const asked = [];
+  for (const [name, input, effect] of cases) {
+    const answer = approve(await f.op(name, input, { person: "sam", passkey: false }));
+    const { effects } = await (
+      await f.fetchAs("owner", `/api/asks/${answer.askId}`)
+    ).json<{ effects: string[] }>();
+    expect(effects, name).toContain(effect);
+    asked.push(answer);
+  }
+  // The same access now needs another login, so no approver saw these terms.
+  f.advance(1);
+  share(5);
+  for (const answer of asked)
+    expect(await f.op("ask.answer", answer)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/effects changed/) },
+    });
+});
+
+scenario("an approver reads how long combined access lasts, and all of what Undo gives back", async (f) => {
+  await f.turnOn();
+  for (const id of ["garden", "yard", "pond"]) putRoom(f.sql, { id, name: id, parentRoomId: null });
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "bob",
+    verifier: "person",
+    externalId: "bob@example.com",
+    body: {},
+  });
+  putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, asks: "owner" as MemberId });
+  const endsAt = Date.now() + 60 * MINUTE;
+  f.share(
+    combined(["owner", "sam"], { id: "yard", who: "bob", targetId: "yard" }),
+    combined(["owner"], { id: "garden", who: "bob", endsAt }, true),
+    combined(["owner", "sam"], { id: "pond", who: "bob", targetId: "pond" }),
+  );
+  const decisionOf = async (name: string, input: object) => {
+    const { askId } = approve(await f.op(name, input, { person: "sam", passkey: false }));
+    const view = await f.fetchAs("owner", `/api/asks/${askId}`);
+    return (await view.json<{ decision: AskDecision }>()).decision;
+  };
+  // Both shares name the owner first. The one of the garden still asks for less than the one that Bob holds.
+  expect(await decisionOf("room.move", { roomId: "yard", toParentRoomId: "garden" })).toMatchObject({
+    access: { until: endsAt },
+    undo: "history",
+  });
+  // The same terms on the way back give nothing new.
+  expect(await decisionOf("room.move", { roomId: "yard", toParentRoomId: "pond" })).toMatchObject({
+    access: "none",
+  });
+  const deleted = (await f.op("room.delete", { roomId: "pond" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(await decisionOf("change.undo", { changeId: deleted.data.changeId })).toMatchObject({
+    lines: expect.arrayContaining([
+      line.change("bob gains full view with approval from owner and sam on pond permanently."),
+    ]),
+  });
+});
+
+scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {
+  putCard(f.sql, place("place-old"));
+  putCard(f.sql, place("place-gone"));
+  f.machines.set("place-old", false);
+  expect(codes(await f.status())).toEqual(["old-machines", "offline-machines"]);
+  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  f.machines.set("place-old", true);
+  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  expect((await f.status()).blockers).toMatchObject([{ machines: ["place-gone"] }]);
+  // The consent names machines, so it does not cover one that drops later.
+  f.machines.set("place-old", null);
+  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringMatching(/place-old/) },
+  });
+  f.machines.set("place-old", true);
+  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+    ok: true,
+    data: { state: "starting" },
+  });
+});
+
+scenario("the wait covers the leases that were sent while Cloudflare answered", async (f) => {
+  f.live.onRead = () => {
+    f.live.onRead = () => {};
+    f.advance(30_000);
+  };
+  const started = await f.set(true);
+  expect(started.ok && started.data.readyAt! - Date.now()).toBeGreaterThan(DRAIN_MS - 5000);
+});
+
+scenario(
+  "a machine that drops or returns with an older daemon during the wait does not hold it up",
+  async (f) => {
+    putCard(f.sql, place("place-a"));
+    putCard(f.sql, place("place-b"));
+    f.machines.set("place-a", true);
+    f.machines.set("place-b", true);
+    expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
+    f.machines.set("place-a", null);
+    f.machines.set("place-b", false);
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    expect((await f.status()).state).toBe("on");
+    expect(machineProjectionMode(f.sql, "4.7.0", Date.now())).toBe("withhold");
+  },
+);
+
+scenario(
+  "an agent waits for a person to approve each change, and the approver sees what it costs",
+  async (f) => {
+    putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
+    putCard(f.sql, place("place-gone"));
+    const change = async (input: object) => {
+      const call = () => f.op("identity.set", input, { person: "bot", passkey: false });
+      const asked = await call();
+      if (asked.ok || !("askId" in asked)) throw new Error(JSON.stringify(asked));
+      const ask = await (
+        await f.fetchAs("owner", `/api/asks/${asked.askId}`)
+      ).json<{ text: string; effects: string[]; decision: AskDecision; needsPasskey: boolean }>();
+      const answer = {
+        askId: asked.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      };
+      expect(await f.op("ask.answer", answer)).toMatchObject({ ok: true });
+      return { ask, result: await call() };
+    };
+    const on = await change({ enabled: true, acceptOffline: ["place-gone"] });
+    expect(on.ask.text).toBe(
+      "set combined approvals and trusted devices to true, even with the offline machines place-gone",
+    );
+    const oneWay =
+      "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
+    const machines =
+      "These machines may stay offline and keep their current rules until they reconnect: place-gone.";
+    expect(on.ask.effects).toEqual([oneWay, machines]);
+    expect(on.ask.decision).toEqual({
+      headline: "Turn on combined approvals and trusted devices",
+      lines: [line.final(oneWay), line.change(machines)],
+      undo: { lost: oneWay },
+      access: "none",
+    });
+    expect(on.ask.needsPasskey).toBe(true);
+    expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
+    const off = await change({ enabled: false });
+    const paused = "Shares that need combined approvals give no access until this is on again.";
+    expect(off.ask.decision).toEqual({
+      headline: "Turn off combined approvals and trusted devices",
+      lines: [line.change(paused)],
+      undo: "call",
+      access: "none",
+    });
+    expect(off.ask.needsPasskey).toBe(false);
+    expect(off.result).toMatchObject({ ok: true, data: { state: "off" } });
+    // After the first time nothing is lost, but the shares that waited give access again.
+    f.machines.set("place-gone", true);
+    await f.turnOn();
+    f.machines.set("place-gone", null);
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const endsAt = Date.now() + 60 * MINUTE;
+    f.share(combined(["owner", "sam"], { endsAt }), combined(["owner"], { id: "one" }));
+    expect(await f.set(false)).toMatchObject({ ok: true });
+    const again = await change({ enabled: true, acceptOffline: ["place-gone"] });
+    expect(again.ask.decision).toEqual({
+      headline: "Turn on combined approvals and trusted devices",
+      lines: [
+        line.change("1 share that needs combined approvals gives access again."),
+        line.change(machines),
+      ],
+      undo: "call",
+      access: { until: endsAt },
+    });
+    expect(again.result).toMatchObject({ ok: true, data: { state: "on" } });
+  },
+);
+
+scenario("an agent with full control turns it off alone, but cannot turn it on", async (f) => {
+  putWire(f.sql, { ...admin, id: "bot", who: "bot" });
+  const asBot = (enabled: boolean) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
+  expect(await asBot(true)).toMatchObject({ ok: false, error: { code: "passkey" } });
+  await f.set(true);
+  expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario("only a person with a passkey can approve that an agent turns it on", async (f) => {
+  putMember(f.sql, { kind: "leaf", id: "pad", verifier: "token", externalId: "pad-client", body: {} });
+  for (const id of ["pad", "sam"]) putWire(f.sql, { ...admin, id, who: id as MemberId });
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "pad" as MemberId });
+  const asBot = (enabled = true) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
+  // No person could answer this request.
+  expect(await asBot()).toMatchObject({ ok: false, error: { code: "passkey" } });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["pad", "sam"]) addMemberEdge(f.sql, "crew", id);
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "crew" as MemberId });
+  const answer = approve(await asBot());
+  const view = await (await f.fetchAs("sam", `/api/asks/${answer.askId}`)).json<{ needsPasskey: boolean }>();
+  expect(view.needsPasskey).toBe(true);
+  expect(await f.op("ask.answer", answer, { person: "pad", passkey: false })).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect(await f.op("ask.answer", answer, { person: "sam", passkey: false })).toMatchObject({
+    ok: false,
+    error: { code: "passkey" },
+  });
+  expect((await f.status()).state).toBe("off");
+  expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+  expect(await asBot()).toMatchObject({ ok: true, data: { state: "starting" } });
+  // Turning off needs no person, so an agent can approve it.
+  const off = approve(await asBot(false));
+  expect(await f.op("ask.answer", off, { person: "pad", passkey: false })).toMatchObject({ ok: true });
+  expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario(
+  "every map read and inbox answer says whether it is on, and a turn off reaches the inbox",
+  async (f) => {
+    const says = async (path: string, init: RequestInit = {}) => {
+      const response = await f.fetchAs("owner", path, init);
+      return [response.status, response.headers.get("Kitshn-Identity")];
+    };
+    const post = (extra: Record<string, string> = {}) => ({
+      method: "POST",
+      body: "{}",
+      headers: { origin, ...extra },
+    });
+    expect(await says("/api/state")).toEqual([200, "off"]);
+    expect(await says("/api/identity/inbox", post())).toEqual([404, "off"]);
+    await f.turnOn();
+    // An older page and a new one, while the ordinary rules enforce every Wire.
+    expect(await says("/api/state")).toEqual([200, "on"]);
+    expect(await says("/api/state", { headers: { "Kitshn-Identity": "1" } })).toEqual([200, "on"]);
+    expect(await says("/api/identity/inbox", post())).toEqual([403, "on"]);
+
+    const login = await f.fetchAs("owner", "/api/identity/capabilities", {
+      ...post(),
+      body: JSON.stringify({ version: 1 }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const events = await f.fetchAs("owner", "/api/identity/events", {
+      headers: { origin, cookie, upgrade: "websocket" },
+    });
+    const socket = events.webSocket!;
+    socket.accept();
+    const closed = new Promise<number>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+    expect(await closed).toBe(4001);
+    expect(await says("/api/identity/inbox", post({ cookie }))).toEqual([404, "off"]);
+    expect(await says("/api/state")).toEqual([200, "off"]);
+  },
+);
+
+scenario("an owner whose share needs a passkey can still reach the switch once it is on", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  expect(await f.set(true)).toMatchObject({ ok: true });
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  const state = async (person: string) =>
+    (await f.fetchAs(person, "/api/state", { headers: { "Kitshn-Identity": "1" } })).json<object>();
+  // Whole-map reads carry no passkey, so this owner is no `admin` there.
+  expect(await state("owner")).toMatchObject({ admin: false, canSwitchIdentity: true });
+  expect(await state("sam")).toMatchObject({ admin: false, canSwitchIdentity: false });
+  expect(await f.op("identity.status", {}, { passkey: false })).toMatchObject({ error: { code: "passkey" } });
+  expect(await f.op("identity.status", {})).toMatchObject({ ok: true, data: { state: "on" } });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  f.live.down = true;
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("starting");
+  f.advance(COMPLETION_GRACE_MS);
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("off");
+  expect(f.history()[0]).toMatch(/^Did not turn on combined approvals\. Could not read/);
+
+  f.live.down = false;
+  f.advance(60_000);
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
+  f.live.session = "24h";
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  expect(await f.status()).toMatchObject({ state: "off", blockers: [{ code: "passkey-policy" }] });
+  expect(identityEnabled(f.sql)).toBe(false);
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+});
+
+scenario("a restart between the storage step and the switch finishes the start", async (f) => {
+  await f.set(true);
+  const starting = getMeta(f.sql, IDENTITY_SWITCH_KEY)!;
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, starting);
+  expect(await f.map.identityUiEnabled()).toBe(false);
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("on");
+  // An unreadable row runs nothing, and the owner can start again.
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"later"}');
+  expect(await f.map.identityUiEnabled()).toBe(false);
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "on" } });
+});

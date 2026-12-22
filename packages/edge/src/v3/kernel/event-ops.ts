@@ -26,6 +26,7 @@ import {
   type SubscriptionView,
 } from "@kitshn/core";
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
+import { decodeOr } from "./decode.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { loadGraph } from "./graph.ts";
@@ -112,14 +113,6 @@ export const isMachineEventOp = (name: string) => isEventOpName(name) && "machin
 
 const invalid = (message: string) => new OpFailure("invalid", message);
 const refused = (message: string) => new OpFailure("refused", message);
-
-const decodeOr = <T>(decode: () => T): T => {
-  try {
-    return decode();
-  } catch (error) {
-    throw invalid(error instanceof Error ? error.message : String(error));
-  }
-};
 
 /** The machine of a caller that is a machine's own place leaf (not an attested sub-identity), else null. */
 function callerMachine(graph: Graph, caller: Caller): CardId | null {

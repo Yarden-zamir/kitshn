@@ -5,6 +5,8 @@ import { REQUEST_SCHEMA } from "./request-schema.ts";
 
 export const SHARING_SYNC_KEY = "identity-sharing-sync";
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
+/** Whether an owner turned identity on (`kernel/identity-switch.ts`). Never in a backup: a restore starts off. */
+export const IDENTITY_SWITCH_KEY = "identity-switch";
 
 export const PRIVATE_IDENTITY_TABLES = [
   "request_prompts",

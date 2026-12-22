@@ -37,7 +37,7 @@ const request: RequestView = {
 const response = { requestId: "one", rowId: "review", nonce: "private", action: "approve" };
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const approve = () => screen.queryByRole("button", { name: "Approve once" });
-/** New buttons rest before they work. */
+/** New buttons rest before they work, and Approve and Verify wait until the request was on screen. */
 const enabled = (name: string) =>
   waitFor(() => expect(screen.getByRole("button", { name }).matches(":disabled, :disabled *")).toBe(false));
 afterEach(() => {
@@ -105,6 +105,25 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
   },
 );
 
+it("counts the approvals of a shared request, also after your own one", () => {
+  const rows = [
+    { ...approval, answered: true },
+    { ...approval, id: "2" },
+  ];
+  const props = { onRespond: vi.fn(), onClose: vi.fn() };
+  const { rerender } = render(<RequestPrompt request={{ ...request, rows }} {...props} />);
+  const bar = () => screen.getByRole("group", { name: "Your decision" }).textContent;
+  expect(bar()).toContain("Approval countsonce1 of 2 approved");
+  // Yours is in, and the other person has to answer.
+  const waiting = { ...approval, id: "2", actions: [], nonce: null };
+  rerender(<RequestPrompt request={{ ...request, rows: [rows[0]!, waiting] }} {...props} />);
+  expect(approve()).toBeNull();
+  expect(bar()).toBe("1 of 2 approved");
+  // One approval needs no count.
+  rerender(<RequestPrompt request={request} {...props} />);
+  expect(bar()).not.toContain("of 1 approved");
+});
+
 it("skips answered, ineligible and incomplete rows", () => {
   render(
     <RequestPrompt
@@ -126,7 +145,7 @@ it("skips answered, ineligible and incomplete rows", () => {
 it("discards changed effects or proof attempts before sending", async () => {
   const { source } = fixture();
   render(<RequestInbox source={source} opened="one" />);
-  await screen.findByText("Approve once");
+  await enabled("Approve once");
   for (const changed of [
     { ...request, effects: ["Delete the site"] },
     { ...request, rows: [{ ...approval, nonce: "next" }] },
@@ -169,7 +188,7 @@ it("refuses an untrusted connection before loading", () => {
 it("drops a delayed preflight after dismissal on another device", async () => {
   const { source, refresh } = fixture();
   render(<RequestInbox source={source} opened="one" />);
-  await screen.findByText("Approve once");
+  await enabled("Approve once");
   const pending = Promise.withResolvers<Awaited<ReturnType<RequestSource["load"]>>>();
   source.load.mockReturnValueOnce(pending.promise).mockResolvedValue({ ...account, requests: [] });
   click("Approve once");
@@ -204,7 +223,7 @@ it("requires the verification callback and a new gesture after a code mismatch",
   });
   source.verify.mockRejectedValueOnce(new Error("wrong code"));
   render(<RequestInbox source={source} opened="one" />);
-  await screen.findByText("Verify");
+  await enabled("Verify");
   click("Verify");
   await screen.findByText(/Response unconfirmed/);
   expect(source.verify).toHaveBeenCalledExactlyOnceWith({ ...response, action: "verify" });
@@ -265,7 +284,7 @@ it("rereads after focus returns before the verification callback settles", async
   });
   source.verify.mockReturnValueOnce(result.promise);
   render(<RequestInbox source={source} opened="one" />);
-  await screen.findByText("Verify");
+  await enabled("Verify");
   await act(async () => {
     click("Verify");
   });

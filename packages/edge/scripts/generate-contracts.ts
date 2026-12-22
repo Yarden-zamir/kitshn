@@ -31,6 +31,7 @@ import { backups } from "../src/v3/kernel/backup.ts";
 import { releasePlugin } from "../src/v3/kernel/release.ts";
 import { deployPlugin } from "../src/v3/kernel/deploy.ts";
 import { devicePlugin } from "../src/v3/kernel/devices.ts";
+import { identityPlugin } from "../src/v3/kernel/identity-switch.ts";
 import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
 import { accountsPlugin } from "../src/v3/plugins/accounts.ts";
@@ -62,6 +63,7 @@ const registry = createRegistry([
   releasePlugin(inert),
   devicePlugin({ storage: {} } as never),
   ...introspectionPlugins(inert),
+  identityPlugin(inert),
 ]);
 for (const kind of EDGE_BUILT_IN_PLUGINS)
   if (!registry.plugins.has(kind)) throw new Error(`Missing edge provider ${kind}`);

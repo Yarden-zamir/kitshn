@@ -10,6 +10,7 @@ import {
 } from "@kitshn/core/history";
 import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
+import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
@@ -187,12 +188,33 @@ export interface PanelsSource {
   readonly subscribePush: (device: NewPushDevice) => Promise<void>;
   readonly removePush: (id: string) => Promise<void>;
   readonly signOutAll: () => Promise<SignOutResult>;
+  readonly identity: {
+    /** null: the viewer must confirm a passkey first. */
+    readonly status: (read: IdentityRead) => Promise<IdentityStatus | null>;
+    /** `acceptOffline`: the ids of the machines that may stay offline. */
+    readonly set: (enabled: boolean, acceptOffline: readonly string[]) => Promise<void>;
+  };
   readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
   /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
   readonly allowRun: (cardId: CardId, runId: string) => Promise<void>;
   readonly backups: BackupActions;
   /** The CPU, memory and disk of a machine or a Compose app, from its daemon. */
   readonly stats: StatsSource;
+}
+
+/** `confirm` follows a click and may ask for the passkey. `confirmed` reuses that login and never asks again. */
+export type IdentityRead = "plain" | "confirm" | "confirmed";
+
+/** The switch of combined approvals and trusted devices (`identity.status`). */
+export interface IdentityStatus {
+  readonly state: "off" | "starting" | "on";
+  readonly readyAt: number | null;
+  readonly blockers: readonly {
+    readonly code: string;
+    readonly message: string;
+    readonly machines?: readonly string[];
+  }[];
+  readonly suspendedWires: number;
 }
 
 /**
@@ -558,6 +580,40 @@ export const httpPanelsSource: PanelsSource = {
     if (!isRecord(data) || !names(data.revoked) || !names(data.left))
       throw new Error("/api/sessions/sign-out-all: bad answer");
     return data as unknown as SignOutResult;
+  },
+  identity: {
+    async status(read) {
+      // Only `confirm` may open the passkey prompt.
+      const result = await callPluginOp("identity.status", {}, null, {
+        passkey: read !== "plain",
+        interactive: read === "confirm",
+      });
+      if (read !== "confirm" && !result.ok && "error" in result && result.error.code === "passkey")
+        return null;
+      const data = pluginData(result);
+      if (
+        !isRecord(data) ||
+        !["off", "starting", "on"].includes(String(data.state)) ||
+        !(data.state === "starting" ? num : orNull(num))(data.readyAt) ||
+        !num(data.suspendedWires)
+      )
+        throw new Error("identity.status: bad answer");
+      listOf(data, "blockers", "identity.status", {
+        code: str,
+        message: str,
+        machines: (value) => value === undefined || (Array.isArray(value) && value.every(str)),
+      });
+      noteServerIdentity(data.state === "on" ? "on" : "off");
+      return data as unknown as IdentityStatus;
+    },
+    async set(enabled, acceptOffline) {
+      pluginData(
+        await callPluginOp(
+          "identity.set",
+          enabled && acceptOffline.length > 0 ? { enabled, acceptOffline } : { enabled },
+        ),
+      );
+    },
   },
   // Known limit: the Worker records no blocked run, so the list is empty and a run id comes from its GitHub page.
   // Revisit when the github plugin stores blocked runs.

@@ -8,6 +8,7 @@ import {
   type WireId,
 } from "@kitshn/core";
 import type { Writer } from "./changes.ts";
+import { combinedRequirements } from "./graph.ts";
 
 /** Only the HMAC sees these identity bindings. Replacing a sign-in under the same id invalidates consent. */
 export function organizeBinding(graph: Graph, plan: OrganizeEffects) {
@@ -16,7 +17,12 @@ export function organizeBinding(graph: Graph, plan: OrganizeEffects) {
     const { verifier, externalId } = getLeaf(graph, id);
     return { id, verifier, externalId };
   });
-  return { plan, identities };
+  // A Wire of the plan only describes combined requirements, so the exact ones go in beside it.
+  const combined = plan.before.flatMap(({ id }) => {
+    const requirements = combinedRequirements(graph, id);
+    return requirements ? [{ id, requirements }] : [];
+  });
+  return { plan, identities, ...(combined.length ? { combined } : {}) };
 }
 
 /** Inside the kernel transaction. Reverse patch order restores each source before its cards and Wires. */

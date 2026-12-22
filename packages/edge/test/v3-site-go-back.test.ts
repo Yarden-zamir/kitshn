@@ -345,10 +345,10 @@ describe("an app goes back in time", () => {
 
     const [run, drop] = [list[0]!, list[1]!];
     const twice = await Promise.all(
-      [1, 2].map(() => op("site.waiting_decide", { cardId, id: run.id, action: "run" })),
+      [1, 2].map(() => op("passkey/site.waiting_decide", { cardId, id: run.id, action: "run" })),
     );
     expect(twice.map((answer) => answer.ok).toSorted((a, b) => Number(a) - Number(b))).toEqual([false, true]);
-    expect((await op("site.waiting_decide", { cardId, id: drop.id, action: "drop" })).ok).toBe(true);
+    expect((await op("passkey/site.waiting_decide", { cardId, id: drop.id, action: "drop" })).ok).toBe(true);
     await runDurableObjectAlarm(object(cardId));
     await vi.waitFor(() => expect(seen).toHaveLength(3));
     expect(bodies[2]).toBe(run.id);
@@ -477,9 +477,8 @@ describe("an app goes back in time", () => {
     expect((await time(cardId)).last).toBeNull();
     const askId = asked["askId"];
     const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    // The request goes to an owner, also when someone else holds control of the app.
-    expect(await op("ask.answer", answer, email)).toMatchObject({ ok: false, error: { code: "refused" } });
     expect(await op("ask.answer", answer)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    // An owner can answer, also when someone else holds control of the app.
     expect(await op("passkey/ask.answer", answer)).toMatchObject({ ok: true });
     expect(await asAgent()).toMatchObject({ ok: true });
     await ended(cardId, "open");

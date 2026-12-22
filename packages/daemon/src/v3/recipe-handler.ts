@@ -218,7 +218,7 @@ async function fetchMirror(
 /**
  * Starts `RECIPE_CHILD` with the machine's Bun or Node in its own process group and serves its IPC: `start` once it is
  * ready, each heartbeat it asks for, and its outcome. An abort kills the group. A child that ends with no valid outcome
- * retries; its output is never read. A machine with no runtime, or a Node too old, ends the delivery (`term`).
+ * retries; its output is never read. A machine with no runtime, or a Node known to be too old, ends the delivery (`term`).
  */
 export function spawnEventRun(
   spawn: Spawn = spawnGroup,
@@ -255,7 +255,8 @@ export function spawnEventRun(
           end = { _tag: "retry" };
           return;
         case "unsupported":
-          end = { _tag: "term", reason: NO_RECIPE_RUNTIME };
+          // The version check got no answer, so another Node here may still fit: the next attempt checks again.
+          end = found.unproven ? { _tag: "retry" } : { _tag: "term", reason: NO_RECIPE_RUNTIME };
           return;
       }
     };

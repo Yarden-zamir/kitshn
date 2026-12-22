@@ -14,12 +14,18 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { supportsOperation } from "./operation-references.ts";
+import { supportsOperation, type LocalCall } from "./operation-references.ts";
 import type { OperationRequest } from "./operation-requests.ts";
 import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
+import {
+  completeIdentitySwitch,
+  identityPlugin,
+  identitySwitchDue,
+  type IdentitySwitchSource,
+} from "./identity-switch.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -78,6 +84,7 @@ import {
   type Member,
   type Wire,
 } from "@kitshn/core";
+import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
@@ -324,7 +331,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
+import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, omittedWires, threadName } from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import {
@@ -609,6 +616,9 @@ export type WebhookAnswer = {
     | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 };
 
+const tellsIdentity = (path: string) =>
+  path === STATE_PATH || path === STORE_CHECKS_PATH || identityPath(path);
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
@@ -618,7 +628,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async identityUiEnabledServed(): Promise<boolean> {
-    return !!this.identityRuntime()?.bindings.runtime;
+    return this.identityOn();
+  }
+
+  /** What the marker of a new page says. */
+  private identityOn(): boolean {
+    return store.identityEnabled(this.ctx.storage.sql) && !!this.identityBindings()?.runtime;
+  }
+
+  /** What this Worker lacks for identity, and the live check of its passkey policy; the base class has no Access. */
+  protected identitySetup(): Pick<IdentitySwitchSource, "setup" | "passkeyPolicy"> {
+    return {
+      setup: () => [{ code: "setup", message: "This kitshn has no Cloudflare Access login." }],
+      passkeyPolicy: () => Promise.resolve(null),
+    };
+  }
+
+  private identitySwitch(): IdentitySwitchSource {
+    const { setup, passkeyPolicy } = this.identitySetup();
+    return {
+      storage: this.ctx.storage,
+      setup,
+      passkeyPolicy,
+      machine: (placeId) => this.bridge()?.speaksIdentity(placeId) ?? null,
+      changed: async () => {
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+        this.pushGrants();
+        await this.reconcileSoon();
+        await this.scheduleAlarm(null);
+      },
+    };
   }
 
   private identityRuntime() {
@@ -666,14 +705,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return { result: { ok: true, data }, events: [] };
         }
         if (name !== "command.status" && !supportsOperation(name)) {
-          // The ordinary kernel still owns unrelated operations on a representable graph.
+          // The ordinary kernel still owns unrelated operations. Its graph never grants more than the full policy.
           // Never translate a reviewed Wire edit into an unreviewed legacy write.
-          if (
-            requiresPolicyReader(s.sql) ||
-            name === "wire.set" ||
-            name === "wire.delete" ||
-            name === "identity.trust"
-          )
+          if (name === "wire.set" || name === "wire.delete" || name === "identity.trust")
             throw new Error("Unsupported identity operation");
           return this.op(caller, name, input, null, requestId);
         }
@@ -1745,6 +1779,44 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From
+   * the identity storage version on, a Wire can ask for the bounds that `ordinaryConditions` takes as given: a login of
+   * the last ten minutes, by the policy that kitshn expects.
+   * Pause and turning identity off must work without that proof, or a broken Access app would lock its owner out.
+   */
+  private async passkeyRefusal(
+    caller: typeof ForwardedCaller.Type,
+    op: string,
+    input: unknown,
+  ): Promise<Response | "unchecked" | null> {
+    const { sql } = this.ctx.storage;
+    if (!store.identityEnabled(sql)) return null;
+    // An ordinary Pause gives access back when it replaces a lockdown.
+    const pauses = isJsonObject(input) && input["paused"] === true;
+    const loosens = pauses && input["lockdown"] !== true && pauseModeOf(sql) === "lockdown";
+    const recovers =
+      op === "identity.status" ||
+      (isJsonObject(input) &&
+        ((op === "pause.set" && pauses && !loosens) ||
+          (op === "identity.set" && input["enabled"] === false)));
+    if (recovers) return "unchecked";
+    const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
+    // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
+    const problem = old() ? null : await this.identitySetup().passkeyPolicy();
+    if (problem !== null)
+      return problem.code === "passkey-policy-unknown"
+        ? error(503, "offline", problem.message)
+        : error(403, "refused", problem.message);
+    return old()
+      ? error(
+          403,
+          "passkey",
+          "This passkey login is older than ten minutes. Confirm with your passkey again.",
+        )
+      : null;
+  }
+
+  /**
    * H4: a repo leaf holds the GitHub id of its repo (`repoId` in its body), so a repo that was deleted and made again
    * under the same name (another id) gets none of the old leaf's Wires. A leaf from before this rule takes the id of
    * its first verified run. Returns refusal text or null.
@@ -2635,8 +2707,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       },
     });
+    const identity = identityPlugin(this.identitySwitch());
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, release, device, endpoint, accounts, clipboard, actions];
+    const kernel = [
+      ...introspection,
+      identity,
+      deploy,
+      release,
+      device,
+      endpoint,
+      accounts,
+      clipboard,
+      actions,
+    ];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -2843,15 +2926,43 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: the R2 objects that answer a request on a host that is not the admin host. `login` is the person
    * that the Worker verified from an Access token, or null.
    */
-  content(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
+  content(request: ContentRequest, login: ContentLogin | null): Promise<ContentAnswer> {
     return this.usage.run("content", { host: request.kind === "host" ? request.hostname : null }, () =>
-      this.contentServed(request, login),
+      this.withPasskeyEvidence(
+        login,
+        () => this.contentServed(request, login),
+        (answer) => answer.kind === "private" && answer.unprovenLogin === true,
+      ),
     );
+  }
+
+  /**
+   * Once identity is on, a passkey login of a site counts only inside an observed interval of its Access app. That
+   * login is often newer than the last observation, so look again before the answer sends the person back to sign in.
+   */
+  private async withPasskeyEvidence<T>(
+    login: ContentLogin | null,
+    serve: () => T,
+    unproven: (answer: T) => boolean,
+  ): Promise<T> {
+    const first = serve();
+    if (!login?.passkey || !store.identityEnabled(this.ctx.storage.sql) || !unproven(first)) return first;
+    const access = this.bridge()?.machineAccess;
+    if (!access) return first;
+    // An observation covers only logins of an earlier whole second.
+    const wait = (login.issuedAt + 1) * 1000 - Date.now();
+    if (wait > 1000) return first;
+    if (wait > 0) await scheduler.wait(wait);
+    await access.pending;
+    access.recheck(Date.now());
+    access.refresh(Date.now());
+    await access.pending;
+    return serve();
   }
 
   private contentServed(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
-      resolveContent(sql, request, { login, now: Date.now() }),
+      resolveContent(sql, request, { login, now: Date.now(), proofs: this.bridge()?.machineAccess }),
     );
   }
 
@@ -2879,9 +2990,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: the Active Site of a host and who calls it, for its `/_kitshn/*` routes. `service` is the client
    * id of an Access service token, which only an inbound webhook route sends.
    */
-  activeSite(hostname: string, login: ContentLogin | null, service: string | null = null): ActiveSiteAnswer {
+  activeSite(
+    hostname: string,
+    login: ContentLogin | null,
+    service: string | null = null,
+  ): Promise<ActiveSiteAnswer> {
     return this.usage.run("activeSite", { host: hostname }, () =>
-      this.activeSiteServed(hostname, login, service),
+      this.withPasskeyEvidence(
+        login,
+        () => this.activeSiteServed(hostname, login, service),
+        (answer) => answer.kind === "site" && answer.caller.signedIn && !answer.caller.passkey,
+      ),
     );
   }
 
@@ -2890,7 +3009,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     login: ContentLogin | null,
     service: string | null = null,
   ): ActiveSiteAnswer {
-    const answer = resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() }, service);
+    const proofs = this.bridge()?.machineAccess;
+    const answer = resolveActiveSite(
+      this.ctx.storage.sql,
+      hostname,
+      { login, now: Date.now(), proofs },
+      service,
+    );
     return answer.kind === "site" && this.goBacks.closed(answer.cardId) ? { kind: "closed" } : answer;
   }
 
@@ -3898,7 +4023,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       )
         throw new PluginError("not-found", `No token ${memberId} of the proxy ${cardId}.`);
       const writer = new Writer(sql);
-      for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
       writer.member(memberId, null);
       return commit(sql, writer, caller, `proxy.revoke_token ${cardId} ${member.name}`, Date.now(), null);
     });
@@ -4098,6 +4222,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
       return json({
         ...state,
+        // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
+        canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
         connections: Object.fromEntries(
           state.cards
@@ -4116,7 +4242,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** One request to the object: counted for its operation and card in memory (usage.ts), then served. */
   override fetch(request: Request): Promise<Response> {
-    return this.usage.run(routeOp(new URL(request.url).pathname), null, (tag) => this.serve(request, tag));
+    const { pathname } = new URL(request.url);
+    return this.usage.run(routeOp(pathname), null, async (tag) => {
+      const response = await this.serve(request, tag);
+      // An open tab learns here that an owner turned identity on or off after its page loaded.
+      if (response.status !== 101 && tellsIdentity(pathname))
+        response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
+      return response;
+    });
   }
 
   private async serve(request: Request, tag: UsageTag): Promise<Response> {
@@ -4164,11 +4297,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A login handle is optional on legacy operations. A signed-out Access
     // assertion stays signed out even when the client omits the handle.
-    if (forwarded.value.verifier === "person" && store.identityEnabled(sql)) {
-      const jwt = request.headers.get(ACCESS_JWT_HEADER);
-      if (jwt && sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length)
-        return error(401, "refused", "Sign in again.");
-    }
+    const jwt = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
+    const signedOut = () =>
+      jwt !== null &&
+      store.identityEnabled(sql) &&
+      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
+    if (signedOut()) return error(401, "refused", "Sign in again.");
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -4256,7 +4390,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
-    if (mapRead && !mapRuntime) return error(403, "refused", "Identity is unavailable.");
+    // An open tab still sends the identity marker of its page.
+    if (mapRead && !mapRuntime) return error(403, "refused", "Combined approvals are off. Reload the page.");
     const keepIdentity =
       machineEvent ||
       !!automated ||
@@ -4271,6 +4406,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!keepIdentity) {
       const seed = this.bootstrap(request);
       if (seed) await seed;
+    }
+    // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
+    // only hands over the token, which is checked at each use.
+    let unchecked = false;
+    if (forwarded.value.passkey && !protectedInfrastructure && !isPasskeyCliPath(path)) {
+      const refusal = await this.passkeyRefusal(
+        forwarded.value,
+        tool?.name ?? opName,
+        tool?.arguments ?? Option.getOrNull(input),
+      );
+      if (refusal instanceof Response) return refusal;
+      unchecked = refusal === "unchecked";
     }
     const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
@@ -4359,16 +4506,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return response;
     }
     if (
-      (requiresPolicyReader(sql) && !machineEvent && !automated?.bindings.runtime) ||
-      (forwardedCaller.verifier === "person" &&
-        (path === STATE_PATH ||
-          checkIds !== undefined ||
-          supportsOperation(tool?.name ?? opName) ||
-          [READ_MAP, "state.access"].includes(tool?.name ?? opName)) &&
-        this.identityRuntime()?.bindings.runtime)
-    )
-      return error(403, "refused", "Sign in with a compatible Kitshn client.");
-    if (
       automated &&
       (forwardedCaller.preview ||
         forwardedCaller.passkey ||
@@ -4382,6 +4519,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     )
       return error(403, "refused", "Unsupported automated request.");
     const graph = automated || machineEvent ? unattendedGraph(sql) : loadGraph(sql);
+    if (!automated && !machineEvent && forwardedCaller.verifier === "person") {
+      const name = tool?.name ?? opName;
+      // An operation floor exists only in the policy reader. A person's map must not hide who else holds access.
+      const floored = supportsOperation(name)
+        ? this.identityBindings()?.runtime?.floors?.(name as LocalCall["op"]).length
+        : 0;
+      const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
+      if (
+        (floored && store.identityEnabled(sql)) ||
+        (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
+      )
+        return error(
+          403,
+          "refused",
+          "This client is too old for the access rules of this kitshn. Reload the page or update the CLI.",
+        );
+    }
     if (infrastructureRead || infrastructureWrite) {
       if (
         forwardedCaller.verifier !== "person" ||
@@ -4460,9 +4614,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
+    const { verifier, externalId } = forwardedCaller;
+    const leaf = findLeaf(graph, verifier, externalId);
     const caller: Caller = {
       memberId,
+      current: () =>
+        !signedOut() &&
+        this.admit(sql, forwardedCaller, true).ok &&
+        store.leafIdOf(sql, verifier, externalId) === leaf,
       passkey: forwardedCaller.passkey,
+      ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
+      ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
       ...(forwardedCaller.oidcPr === undefined ? {} : { oidcPr: forwardedCaller.oidcPr }),
       ...(forwardedCaller.oidcHeadRef === undefined ? {} : { oidcHeadRef: forwardedCaller.oidcHeadRef }),
@@ -5366,6 +5528,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
+    const switchDue = identitySwitchDue(sql);
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
     const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
@@ -5373,6 +5536,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
+      switchDue === null || switchDue > now ? switchDue : now + ALARM_RETRY_MS,
       syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
       promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
       sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
@@ -5521,6 +5685,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       } catch (sweepError) {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
+      }
+      try {
+        await completeIdentitySwitch(this.identitySwitch(), now);
+      } catch (switchError) {
+        console.error("v3 identity start not completed", switchError);
       }
       try {
         const identity = this.identityRuntime();

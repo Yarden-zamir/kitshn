@@ -1042,6 +1042,50 @@ export type AdapterOperations = {
     };
     readonly output: { readonly checkRunId: number; readonly url: string };
   };
+  readonly "identity.set": {
+    readonly input: { readonly enabled: boolean; readonly acceptOffline?: globalThis.ReadonlyArray<string> };
+    readonly output: {
+      readonly state: "off" | "starting" | "on";
+      readonly readyAt: number | null;
+      readonly blockers: globalThis.ReadonlyArray<{
+        readonly code:
+          | "setup"
+          | "admin-host"
+          | "cloudflare"
+          | "passkey-policy"
+          | "passkey-policy-unknown"
+          | "paused"
+          | "owner"
+          | "old-machines"
+          | "offline-machines";
+        readonly message: string;
+        readonly machines?: globalThis.ReadonlyArray<string>;
+      }>;
+      readonly suspendedWires: number;
+    };
+  };
+  readonly "identity.status": {
+    readonly input: {};
+    readonly output: {
+      readonly state: "off" | "starting" | "on";
+      readonly readyAt: number | null;
+      readonly blockers: globalThis.ReadonlyArray<{
+        readonly code:
+          | "setup"
+          | "admin-host"
+          | "cloudflare"
+          | "passkey-policy"
+          | "passkey-policy-unknown"
+          | "paused"
+          | "owner"
+          | "old-machines"
+          | "offline-machines";
+        readonly message: string;
+        readonly machines?: globalThis.ReadonlyArray<string>;
+      }>;
+      readonly suspendedWires: number;
+    };
+  };
   readonly "localhost.share": {
     readonly input: { readonly cardId: string; readonly hostname: string; readonly port: number };
     readonly output: { readonly online: boolean };

@@ -1,5 +1,4 @@
-// Some calls are for a person to decide, whatever Wires the caller holds: an agent with `control` may ask, and a person
-// says yes. The rule stays the one rule; this only takes a Run back for a caller that is not that person.
+// Some calls are for a person to decide, whatever Wires the caller holds (`personPasskey` of an op).
 import {
   checkK105,
   covers,
@@ -12,22 +11,10 @@ import {
   type Requirement,
 } from "@kitshn/core";
 
-/** `login`: a signed-in person. `passkey`: a person who proves a passkey for this call. */
-export type PersonProof = "login" | "passkey";
-type Verdict = ReturnType<typeof evaluateRule>;
-
-const isPerson = (graph: Graph, memberId: MemberId) => {
-  const member = graph.members.get(memberId);
+export const isPerson = (graph: Graph, id: string) => {
+  const member = graph.members.get(id as MemberId);
   return member?.kind === "leaf" && member.verifier === "person";
 };
-
-/** Whether this caller may make the decision itself. `passkey`: it may, once it confirms with one. */
-export const personProblem = (
-  graph: Graph,
-  caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  proof: PersonProof,
-): "person" | "passkey" | null =>
-  !isPerson(graph, caller.memberId) ? "person" : proof === "passkey" && !caller.passkey ? "passkey" : null;
 
 /**
  * The Members that hold the requirement outright and have a person in them. A request names one of them, and only its
@@ -50,27 +37,15 @@ function peopleWhoHold(graph: Graph, requirement: Requirement, now: number): Mem
   return [...holders].sort((a, b) => rank(b) - rank(a) || (a < b ? -1 : 1));
 }
 
-/**
- * The verdict for a call that needs a person. An agent that would run it asks instead, and a person without the passkey
- * confirms with it first. Any other verdict stays.
- */
-export function personVerdict<Rule extends Verdict>(
+/** The Ask of an agent whose Wires cover the call, for a call that a person decides. */
+export const askPerson = (
   graph: Graph,
-  caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  proof: PersonProof,
   requirements: readonly Requirement[],
-  verdict: Rule,
   now: number,
-): Rule | Extract<Verdict, { verdict: "ask" }> | { readonly verdict: "passkey" } {
-  if (verdict.verdict !== "run") return verdict;
-  const problem = personProblem(graph, caller, proof);
-  if (problem === null) return verdict;
-  if (problem === "passkey") return { verdict: "passkey" };
-  return {
-    verdict: "ask",
-    pending: requirements.map((requirement) => ({
-      requirement,
-      approvers: peopleWhoHold(graph, requirement, now),
-    })),
-  };
-}
+): Extract<ReturnType<typeof evaluateRule>, { verdict: "ask" }> => ({
+  verdict: "ask",
+  pending: requirements.map((requirement) => ({
+    requirement,
+    approvers: peopleWhoHold(graph, requirement, now),
+  })),
+});

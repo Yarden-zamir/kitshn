@@ -227,7 +227,7 @@ export const httpSites: SitesSource = {
     return data.waiting as readonly WaitingWork[];
   },
   async decideWaiting(cardId, id, action) {
-    await call("site.waiting_decide", { cardId, id, action });
+    await call("site.waiting_decide", { cardId, id, action }, { passkey: true });
   },
   exportData: async (cardId) => decodeSnapshot(await call("site.export", { cardId })),
   async importData(cardId, snapshot) {
