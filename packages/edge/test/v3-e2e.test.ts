@@ -6525,20 +6525,37 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     },
   );
 
-  it.each(["machine", "agent"])(
-    "gives a request of the old computer (%s) no Pass when another one took its place meanwhile",
-    async (who) => {
-      const daemon = await execDaemon();
+  it.each([
+    ["machine", "exec.run"],
+    ["agent", "exec.run"],
+    ["machine", "compose.logs_live"],
+  ])(
+    "gives a request of the old computer (%s, %s) no Pass when another one took its place meanwhile",
+    async (who, name) => {
+      const daemon = await execDaemon([
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+        },
+      ]);
+      await waitDaemonStatus("vps-1");
       const key2 = await addSecondMachine();
       const spy = await cloudflareGives("third.access");
       const { thumbprint } = await sessionKey();
       const run = async () => {
         const claim = { placeId: "vps-2", plugin: "t3", subject: "helper" };
         const attest = { "x-kitshn-attest": (await signAttestation(key2, claim, Date.now())).token };
-        return send("machine2", "/op/exec.run", {
+        return send("machine2", `/op/${name}`, {
           method: "POST",
           headers: who === "agent" ? attest : {},
-          body: JSON.stringify({ cardId: "vps-1", argv: ["top"], key: thumbprint }),
+          body: JSON.stringify(
+            name === "exec.run"
+              ? { cardId: "vps-1", argv: ["top"], key: thumbprint }
+              : { cardId: "groceries", key: thumbprint },
+          ),
         });
       };
       const counts = () =>
@@ -6553,7 +6570,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         await run();
         await inObject((sql) => {
           const member = findLeaf(loadGraph(sql), "place", who === "agent" ? "vps-2/t3:helper" : "vps-2")!;
-          putWire(sql, { ...shareWire("vps-1"), id: "w-old", who: member, level: "control" });
+          for (const cardId of ["vps-1", "groceries"])
+            putWire(sql, { ...shareWire(cardId), id: `w-old-${cardId}`, who: member, level: "control" });
         });
         expect((await run()).status).toBe(200);
         const joined = await op("owner", "machine.join", { placeId: "vps-2" });
@@ -6589,7 +6607,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         traded.resolve();
         hold?.mockRestore();
         spy.mockRestore();
-        await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-old'"));
+        await inObject((sql) => sql.exec("DELETE FROM wires WHERE id LIKE 'w-old-%'"));
         daemon.socket.close();
       }
     },
