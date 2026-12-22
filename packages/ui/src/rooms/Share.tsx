@@ -39,6 +39,7 @@ import {
   type Impact,
   type ReadAccess,
 } from "./sharing.ts";
+import { useGuestShare } from "./GuestShare.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
 import "./share.css";
@@ -77,19 +78,31 @@ function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
   );
 }
 
+/** What the sharer sends to the recipient. */
+interface Message {
+  readonly text: string;
+  /** Where the text does not hold the link itself. */
+  readonly url?: string;
+}
+
 /** Invitations carry only a destination. A forwarded message cannot grant a Wire. */
-function Invitation({ target, recipient }: { target: Target; recipient: string }) {
-  const [failed, setFailed] = useState(false);
+function messageFor(target: Target): Message {
   const url = new URL("/", window.location.origin);
   if (target.targetKind === "card") url.hash = hashOfRoute({ view: "map", cardId: target.targetId });
   const text =
     target.targetKind === "card"
       ? "I shared a Card with you in Kitshn. Sign in with the invited email address."
       : "I shared a Room with you in Kitshn. Sign in with the invited email address to see it on the map.";
+  return { text, url: url.href };
+}
+
+function Invitation({ message, recipient }: { message: Message; recipient: string }) {
+  const [failed, setFailed] = useState(false);
+  const { text, url } = message;
   const share = async () => {
     setFailed(false);
     try {
-      await navigator.share({ text, url: url.href });
+      await navigator.share(message);
     } catch (error) {
       if (!(error instanceof Error && error.name === "AbortError")) setFailed(true);
     }
@@ -100,7 +113,7 @@ function Invitation({ target, recipient }: { target: Target; recipient: string }
         Send the invitation to <bdi>{recipient}</bdi>. Kitshn doesn’t email invitations.
       </p>
       <div className="share-line">
-        <CopyButton idle="Copy invitation" label="Copy invitation" text={text + "\n" + url.href} />
+        <CopyButton idle="Copy invitation" label="Copy invitation" text={url ? text + "\n" + url : text} />
         {typeof navigator.share === "function" && (
           <Button size="sm" onClick={() => void share()}>
             Share invitation…
@@ -289,6 +302,24 @@ export function useSharing(props: Props) {
     setEditor(null);
     setVersion((v) => v + 1);
   };
+  const [invited, setInvited] = useState<{ recipient: string; message: Message } | null>(null);
+  const guests = useGuestShare({
+    storageKey: key + ".guests",
+    graph,
+    snapshot,
+    now,
+    runCall,
+    onShared: ({ address, invitation, existing }) => {
+      setCommitted(null);
+      setInvited(address && invitation ? { recipient: address, message: { text: invitation } } : null);
+      setStatus(
+        existing
+          ? "Nothing changed. This share is already there."
+          : "Map updated. The destination has not confirmed the change.",
+      );
+      refresh();
+    },
+  });
   const identity = props.identity;
   const changes = useIdentityReview(
     identity,
@@ -588,6 +619,12 @@ export function useSharing(props: Props) {
   const openAsk = pending?.askId ?? review?.pendingProposals?.[0];
   const canRevise = editor && intent && !review && !pending;
   const back = () => {
+    if (guests.active) {
+      if (guests.busy) return;
+      if (guests.sent) refresh();
+      guests.back();
+      return;
+    }
     if (changes.active) {
       changes.back();
       return;
@@ -602,17 +639,19 @@ export function useSharing(props: Props) {
     } else setEditor(null);
   };
   const section = useRef<HTMLDivElement>(null);
-  const step = changes.active
-    ? "identity"
-    : error
-      ? "error"
-      : intent
-        ? review
-          ? "review"
-          : "checking"
-        : editor
-          ? "editing"
-          : "idle";
+  const step = guests.active
+    ? "guest"
+    : changes.active
+      ? "identity"
+      : error
+        ? "error"
+        : intent
+          ? review
+            ? "review"
+            : "checking"
+          : editor
+            ? "editing"
+            : "idle";
   const previous = useRef(step);
   useLayoutEffect(() => {
     if (previous.current === step) return;
@@ -647,7 +686,9 @@ export function useSharing(props: Props) {
           {status}
         </p>
       )}
-      {changes.active ? (
+      {guests.active ? (
+        guests.controls
+      ) : changes.active ? (
         changes.controls
       ) : error ? (
         <>
@@ -746,7 +787,7 @@ export function useSharing(props: Props) {
         <p role="status">Checking access…</p>
       ) : null}
       {lookup && editor && (
-        <div hidden={!!intent || !!error || changes.active}>
+        <div hidden={!!intent || !!error || changes.active || guests.active}>
           <WireEditor
             currentAccess={
               selected && (
@@ -762,7 +803,7 @@ export function useSharing(props: Props) {
                     canonicalJson(lookup.wires.find((w) => w.id === selected.id) ?? null)))
             }
             onReviewIdentity={changes.start}
-            sent={kept || changes.uncertain}
+            sent={kept || changes.uncertain || guests.sent}
             key={typeof editor === "string" ? editor : editor.id}
             graph={graph}
             target={target}
@@ -775,29 +816,15 @@ export function useSharing(props: Props) {
             review
             memberIcon={(id) => memberIcon(graph.members.get(id)!)}
             onSend={start}
+            onShare={guests.start}
             onClose={back}
             onNewMember={enrollment}
           />
-          {editor === "invite" && (
-            <p>
-              New people need owner enrollment before they can sign in.{" "}
-              {!enrollment && (
-                <CopyButton
-                  label="Copy enrollment request"
-                  idle="Copy enrollment request"
-                  text={
-                    "Please enroll a new person in kitshn for " +
-                    titleOf(graph, target) +
-                    " and grant the access we agree on. I will send their sign-in email privately."
-                  }
-                />
-              )}
-            </p>
-          )}
         </div>
       )}
-      {lookup && !intent && !error && !editor && (
+      {lookup && !intent && !error && !editor && !guests.active && (
         <>
+          {invited && <Invitation recipient={invited.recipient} message={invited.message} />}
           {recipient &&
             recipient.kind === "leaf" &&
             recipient.verifier === "person" &&
@@ -807,7 +834,14 @@ export function useSharing(props: Props) {
                 g.who === recipient.id &&
                 !g.inherited &&
                 (g.endsAt === null || g.endsAt > now),
-            ) && <Invitation key={recipient.id} target={target} recipient={recipient.name || recipient.id} />}
+            ) && (
+              <Invitation
+                key={recipient.id}
+                message={messageFor(target)}
+                recipient={recipient.name || recipient.id}
+              />
+            )}
+          {guests.waiting}
           {requests.map((request) => (
             <div className="share-note" key={request.askId}>
               <p>
@@ -887,7 +921,7 @@ export function useSharing(props: Props) {
   return {
     lookup,
     canInvite,
-    busy: busy || changes.busy,
+    busy: busy || changes.busy || guests.busy,
     active,
     publicAccess,
     controls,
@@ -901,6 +935,7 @@ export function useSharing(props: Props) {
         variant="primary"
         onClick={() => {
           setStatus("");
+          setInvited(null);
           setEditor("invite");
         }}
       >

@@ -538,6 +538,11 @@ const CHECKS: readonly Check[] = [
     await page.getByRole("button", { name: /^Health/ }).click();
     await page.getByRole("region", { name: /^Can wait/ }).waitFor();
   }),
+  map("take-over", async (page) => {
+    await page.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("button", { name: "Take over…" }).click();
+    await page.getByRole("dialog", { name: /^Take over/ }).waitFor();
+  }),
   ...["riffle", "trek-site"].map((card) =>
     map("live-" + card, async (page) => {
       await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
@@ -558,18 +563,25 @@ const CHECKS: readonly Check[] = [
       .click()
       .then(() => page.getByRole("menu", { name: "New" }).waitFor()),
   ),
-  ...(["New Room", "New Card"] as const).map((item) =>
-    map(item.toLowerCase().replace(" ", "-"), async (page) => {
+  ...(
+    [
+      ["new-page", "Put a page online"],
+      ["new-app", "Run an app"],
+      ["new-room", "New Room"],
+      ["new-card", "Something else", "New Card"],
+    ] as const
+  ).map(([id, item, heading = item]) =>
+    map(id, async (page) => {
       await page.getByRole("button", { name: "New" }).click();
       await page.getByRole("menuitem", { name: item }).click();
-      await page.getByRole("dialog", { name: item }).waitFor();
+      await page.getByRole("dialog", { name: heading }).waitFor();
     }),
   ),
   // The demo join goes on by itself: the place card lands after 6 s, the daemon reports after 14 s (demo.ts).
   ...(["form", "command", "online"] as const).map((step) =>
     map(step === "form" ? "add-machine" : `add-machine-${step}`, async (page) => {
       await page.getByRole("button", { name: "New" }).click();
-      await page.getByRole("menuitem", { name: "Add machine" }).click();
+      await page.getByRole("menuitem", { name: "Add a machine" }).click();
       const join = page.getByRole("dialog", { name: "Add a machine" });
       await join.getByRole("group", { name: "Room" }).waitFor();
       if (step === "form") return;

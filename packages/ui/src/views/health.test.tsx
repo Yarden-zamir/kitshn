@@ -96,6 +96,27 @@ describe("what counts as Fix now", () => {
       since: NOW - 3 * HOUR,
       text: "Works. kitshn does not manage its address yet, because the Worker docs-old holds it. kitshn tries again in 1 hour.",
     });
+    // Only an owner can end it, so the row names no next try and offers the review.
+    const host = { kind: "dns", key: "docs.example.com" };
+    const offer = { ...host, takeover: "offer" } as const;
+    expect(at([problem({ ...host, key: "a.example.com" }), problem(offer)])).toMatchObject([
+      {
+        text: "Works. kitshn does not manage its address yet, because the Worker docs-old holds it.",
+        fix: {
+          kind: "take-over",
+          takeover: { cardId: "docs", host: "docs.example.com", worker: "docs-old", works: true },
+        },
+      },
+    ]);
+    expect(at([problem({ ...offer, effect: "unknown" })])).toMatchObject([
+      {
+        text: "The Worker docs-old holds its address, so visitors may get that instead.",
+        fix: { takeover: { works: false } },
+      },
+    ]);
+    expect(at([problem({ ...host, takeover: "approved", retryAt: null })])).toMatchObject([
+      { text: "Takes its address over from the Worker docs-old.", fix: { kind: "card" } },
+    ]);
     // kitshn holds the address: the row of the object is applied, so the read names no problem.
     expect(at([])).toEqual([]);
   });
@@ -129,6 +150,31 @@ describe("what counts as Fix now", () => {
     const [above] = stored(14_000_000_000);
     expect(above).toMatchObject({ when: "later" });
     expect(above!.text).toContain("costs $0.06 a month");
+  });
+
+  it("lists a part that kitshn needs and lacks, and never backups or GitHub that somebody left off", () => {
+    const off = (name: string) => ({
+      name,
+      scope: "edge" as const,
+      enabled: false,
+      reason: "Set its variable.",
+      looks: [],
+      ops: [],
+    });
+    const { runtime } = diagnostics([]).plugins;
+    const names = (flags: Partial<typeof runtime>, plugins: readonly string[]) =>
+      healthIssues(
+        input({
+          diagnostics: diagnostics([], { runtime: { ...runtime, ...flags }, edgePlugins: plugins.map(off) }),
+        }),
+      ).map((each) => each.name);
+    const healthy = names({}, []);
+    expect(names({ backupConfigured: false, githubAppConfigured: false }, ["backup", "github"])).toEqual(
+      healthy,
+    );
+    expect(names({ storesConfigured: false }, ["cf-app"])).toEqual(
+      expect.arrayContaining([...healthy, "Secrets", "cf-app"]),
+    );
   });
 
   it.each([
@@ -375,11 +421,12 @@ describe("another viewer in the same tab", () => {
 });
 
 describe("HealthView", () => {
-  async function open(viewer?: string, wires: GraphInput["wires"] = []) {
+  /** `admin`: the viewer reads the whole map and the state of Cloudflare, which alone changes nothing. */
+  async function open(viewer?: string, wires: GraphInput["wires"] = [], admin = viewer === undefined) {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const demo = await source.load();
     const loaded = { ...demo, graph: { ...demo.graph, wires: [...demo.graph.wires, ...wires] } };
-    const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin: false };
+    const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin };
     const graph = buildGraph(snapshot.graph);
     const nav = { onOpenCard: vi.fn() };
     const calls = {
@@ -427,9 +474,9 @@ describe("HealthView", () => {
     expect(screen.getAllByRole("listitem").length).toBeGreaterThan(20);
     for (const name of [...opNames, "compose.deploy", "exec.run", "stores.check", "state.read"])
       expect(text).not.toContain(name);
-    expect(text).not.toMatch(/\d{14,}-[0-9a-f]{6}|KITSHN_|GITHUB_|_TOKEN|_KEY\b|81062|worker-route/);
+    expect(text).not.toMatch(/\d{14,}-[0-9a-f]{6}|KITSHN_|GITHUB_|_TOKEN|_KEY\b|81062|worker-route|dns /);
     await userEvent.click(within(row(/the Worker docs-old holds it/)).getByRole("button", { name: /^docs/ }));
-    expect(screen.getByText("worker-route docs:docs.example.com")).toBeTruthy();
+    expect(screen.getByText("dns docs.example.com")).toBeTruthy();
   });
 
   it("gives every row one button for the owner", async () => {
@@ -471,6 +518,41 @@ describe("HealthView", () => {
     await userEvent.click(within(row(/fails its health check/)).getByRole("button", { name: "Restart" }));
     expect(restart).toHaveBeenCalledExactlyOnceWith(C("riffle"), expect.anything());
     expect(await screen.findByText("Restarted riffle.")).toBeTruthy();
+  });
+
+  it("leaves the address of another Worker to an owner, also for somebody who controls the card", async () => {
+    const wire = demoGraph(NOW).wires.find((each) => each.targetKind === "card")!;
+    const control = {
+      ...wire,
+      id: "docs-control" as typeof wire.id,
+      who: M("sam"),
+      targetId: C("docs"),
+      level: "control",
+      ops: null,
+      asks: null,
+      needsPasskey: false,
+      endsAt: null,
+    } as typeof wire;
+    await open("sam", [control], true);
+    const held = within(row(/the Worker docs-old holds it/));
+    expect(held.queryByRole("button", { name: "Take over…" })).toBeNull();
+    expect(held.getByText(/^Ask /)).toBeTruthy();
+  });
+
+  it("reviews which Worker loses the address before kitshn takes it over", async () => {
+    const { source } = await open();
+    const take = vi.spyOn(source.panels, "takeOver").mockRejectedValueOnce(new Error("Look again."));
+    const held = within(row(/the Worker docs-old holds it/));
+    await userEvent.click(held.getByRole("button", { name: "Take over…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Take over docs.example.com?" }));
+    expect(dialog.getByText("The Worker docs-old loses this address.")).toBeTruthy();
+    expect(dialog.getByText("Visitors still get:")).toBeTruthy();
+    expect(take).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Take over" }));
+    expect((await dialog.findByRole("alert")).textContent).toBe("Could not take it over: Look again.");
+    await userEvent.click(dialog.getByRole("button", { name: "Take over" }));
+    expect(take).toHaveBeenLastCalledWith("docs.example.com", "docs-old");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("reviews what a new key displaces before it resets one", async () => {

@@ -15,6 +15,7 @@ export * from "./wire-limit.ts";
 export * from "./wire-text.ts";
 export * from "./wire-policy.ts";
 export * from "./organize.ts";
+export * from "./guest.ts";
 export * from "./compile.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";

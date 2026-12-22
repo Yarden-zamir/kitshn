@@ -54,6 +54,7 @@ import {
   type Zone,
 } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
+import { takeoversFor } from "./takeover.ts";
 import { pauseModeOf } from "./op.ts";
 
 export interface CloudflareConfig {
@@ -613,6 +614,8 @@ export function needsAccessRevocation(sql: SqlStorage, wires: readonly TimedWire
 export async function reconcileCloudflare(input: {
   readonly pending?: ReturnType<typeof pendingSiteRoutes>;
   readonly onSiteConfirmed?: () => void;
+  /** An approved takeover of an address got its answer. */
+  readonly onTakeoverSettled?: () => void;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly registry: Registry;
@@ -741,6 +744,7 @@ export async function reconcileCloudflare(input: {
     blockedHosts.add(hostname);
     heldCards.set(cardId, "The tunnel contains rules outside the attached publishing domains.");
   }
+  const takeovers = takeoversFor(sql, now);
   const run = {
     desired: plan.objects.filter((o) =>
       o.kind === "tunnel_ingress"
@@ -758,6 +762,7 @@ export async function reconcileCloudflare(input: {
         const card = graph.cards.get(id);
         return card === undefined || workloadDriver(card) === "cf-worker";
       }),
+    takeovers,
     pauseMode: () => pauseModeOf(sql),
     heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
     keptHostnames: [...plan.keptHostnames, ...blockedHosts],
@@ -766,6 +771,7 @@ export async function reconcileCloudflare(input: {
   const result = await (expired.length === 0
     ? reconcile(run)
     : revokeSessionsForExpiredWires({ ...run, graph, expired }));
+  if (takeovers.settle()) input.onTakeoverSettled?.();
   // K-1723: after the run, so a failure of this policy never stops the K-409 run of expired Wires.
   checkSnapshot();
   const freshPasskey = await reconcileFreshPasskey(sql, graph, config.client, now);

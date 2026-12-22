@@ -234,6 +234,10 @@ it("serves public releases and files through SQL exhaustion, including rules and
 
 it("an owner stops even warm pages without the kernel, and resume rebuilds only current grants", async () => {
   stubAccessCerts();
+  const clock = Date.now.bind(Date);
+  let ahead = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + ahead);
+  vi.spyOn(scheduler, "wait").mockImplementation(async (ms) => void (ahead += ms));
   const owner = "owner@example.com";
   const token = await accessToken("admin-aud", { email: owner });
   const origin = "https://kit.example.com";
@@ -341,10 +345,22 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   expect((await stop(action)).status).toBe(409);
   const fresh = () =>
     serveHost(new Request("https://" + hosts[0] + "/"), settings, stub(), undefined, createSiteCache());
+  const gets = vi.spyOn(Object.getPrototypeOf(bucket) as R2Bucket, "get");
   expect((await fresh()).status).toBe(503);
-  await runInDurableObject(stub(), (_, state) => {
+  expect(gets.mock.calls.filter(([name]) => name.startsWith("files/"))).toEqual([]);
+  gets.mockRestore();
+  // One Worker remembers the stop first, and three seconds later the page that becomes private next.
+  const memory = createSiteCache();
+  const warm = (index: number) =>
+    serveHost(new Request("https://" + hosts[index]), settings, stub(), undefined, memory);
+  expect((await warm(0)).status).toBe(503);
+  ahead += 3000;
+  await runInDurableObject(stub(), () => {
     restore?.();
     restore = undefined;
+  });
+  expect((await warm(1)).status).toBe(503);
+  await runInDurableObject(stub(), (_, state) => {
     store.deleteWire(state.storage.sql, "page1");
   });
   for (const path of ["/", "/_kitshn/me"]) {
@@ -380,6 +396,8 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   }
   expect(await (await restart(id, confirmed, true)).json()).toMatchObject({ ok: true });
   expect((await map()).pageStop).toBeUndefined();
+  ahead += 2000;
+  expect((await warm(1)).status).toBe(403);
   expect((await bucket.head(pageKey(hosts[0]!)))?.etag).not.toBe(old?.etag);
   expect((await fresh()).status).toBe(200);
   expect(

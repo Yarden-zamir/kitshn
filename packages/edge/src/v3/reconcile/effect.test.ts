@@ -125,6 +125,27 @@ describe("access", () => {
   });
 });
 
+it("opens no address while its application is gone and Cloudflare refuses a new one", async () => {
+  const { cloudflare, run, store } = setup();
+  const guard = shared("alice").filter(({ kind }) => kind.startsWith("access_"));
+  await run(guard);
+  // Somebody deleted the application in Cloudflare. kitshn learns it in the run that also opens the address.
+  cloudflare.fail((call) => isPut("access_app")(call) && call.op === "put" && call.id !== null, 404);
+  cloudflare.fail(isPut("access_app"), 403);
+  const page = shared("alice").map((object) =>
+    object.kind === "access_app" ? { ...object, body: { ...object.body, session_duration: "1h" } } : object,
+  );
+  await run(page);
+  const opened = () => [...store.list("dns"), ...store.list("worker_route")].filter(({ applied }) => applied);
+  expect(opened()).toEqual([]);
+  // Nor in a run before the next try.
+  await run(page);
+  expect(opened()).toEqual([]);
+  cloudflare.heal();
+  await run(page, cloudflare, BACKOFF_MAX_MS);
+  expect(opened()).toHaveLength(2);
+});
+
 describe("access to a page that everyone may see", () => {
   const longer = publicSite.map((object) =>
     object.kind === "access_app" ? { ...object, body: { ...object.body, session_duration: "1h" } } : object,

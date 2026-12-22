@@ -25,6 +25,8 @@ const settingsProps = {
   onTheme: noop,
   pauseMode: "off",
   onPause: noop,
+  cardName: (cardId: string) => cardId,
+  onBackups: noop,
   onInspectPlugins: noop,
   onClose: noop,
 } as const;
@@ -510,6 +512,7 @@ describe("over the Worker", () => {
         ...pluginsBody,
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
       },
+      "GET /api/installation": { version: "3.0.1", newest: "3.0.1", backups: [] },
     });
     const newDevice = {
       endpoint: "https://push.example.com/y",
@@ -548,16 +551,14 @@ describe("over the Worker", () => {
     await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await screen.findByText(/Signed out of 1 sites\. 1 are left \(b\)/)).toBeTruthy();
 
-    const runtime = screen.getByRole("region", { name: "Runtime and Worker" });
-    expect(await within(runtime).findByText("kitshn.studio.workers.dev")).toBeTruthy();
+    const runtime = screen.getByRole("region", { name: "This installation" });
+    await within(runtime).findByRole("button", { name: /Up to date/ });
+    expect(within(runtime).queryByText(/KITSHN_|_TOKEN|_ID/)).toBeNull();
+    await userEvent.click(within(runtime).getByRole("button", { name: /kitshn\.studio\.workers\.dev/ }));
     expect(within(runtime).getByText("No custom domain")).toBeTruthy();
-    expect(
-      within(within(runtime).getByRole("listitem", { name: "Reconciler" })).getByText("ON"),
-    ).toBeTruthy();
-    const backups = within(runtime).getByRole("listitem", { name: "Backups" });
-    expect(within(backups).getByText("OFF")).toBeTruthy();
-    expect(within(backups).getByText("KITSHN_V3_BACKUP + KITSHN_BACKUP_KEY")).toBeTruthy();
-    expect(within(runtime).getByText("1 / 2")).toBeTruthy();
+    await userEvent.click(within(runtime).getByRole("button", { name: /Backups are off/ }));
+    expect(within(runtime).getByText("KITSHN_V3_BACKUP and KITSHN_BACKUP_KEY")).toBeTruthy();
+    expect(within(runtime).getByText("1 of 2 connected")).toBeTruthy();
     await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
     expect(onInspectPlugins).toHaveBeenCalled();
 
@@ -678,6 +679,21 @@ describe("over the Worker", () => {
     ).toEqual([
       { route: "POST /api/machines/pi/reset-key", body: null },
       { route: "POST /op/passkey/machines/pi/reset-key", body: null },
+    ]);
+  });
+
+  it("Take over names the Worker on both routes, the plain one and the one with a passkey", async () => {
+    const http = worker({
+      "POST /api/addresses/docs.example.com/take-over": {
+        ok: false,
+        error: { code: "passkey", message: "" },
+      },
+      "POST /op/passkey/addresses/docs.example.com/take-over": { ok: true, data: {} },
+    });
+    await source.takeOver("docs.example.com", "docs-old");
+    expect(http.sent).toEqual([
+      { route: "POST /api/addresses/docs.example.com/take-over", body: { worker: "docs-old" } },
+      { route: "POST /op/passkey/addresses/docs.example.com/take-over", body: { worker: "docs-old" } },
     ]);
   });
 

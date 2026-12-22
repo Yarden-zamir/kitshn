@@ -2,8 +2,11 @@ import {
   findTargets,
   LEVELS,
   OP_PATTERN,
+  isAddress,
+  normalAddress,
   REQUEST_ID,
   requestIdOf,
+  SHARE_MAX,
   type CardId,
   type Level,
   type MemberId,
@@ -14,6 +17,7 @@ import {
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
 import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
+import { endTime } from "./until.ts";
 
 /** Pass positionals after access and the registry's validated flags. Only --op repeats.
  * --passkey authenticates the caller separately from --require-passkey on a Wire. */
@@ -47,30 +51,24 @@ export type AccessCommand =
       preview: boolean;
       change: Conditions & { level: Level; endsAt: number | null };
     }
+  | {
+      /** With an email address or several people: one change that also creates the guests (access-share.ts). */
+      kind: "share";
+      target: string;
+      who: readonly string[];
+      preview: boolean;
+      change: Conditions & { level: Level; endsAt: number | null };
+    }
   | { kind: "edit"; wireId: string; preview: boolean; change: Conditions }
   | { kind: "revoke"; wireId: string; preview: boolean };
-
-function endTime(value: string, now: number) {
-  const time = Date.parse(value);
-  // Date.parse accepts invalid calendar dates and silently rolls them into the next month.
-  if (
-    !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
-      value,
-    ) ||
-    !Number.isFinite(time) ||
-    time <= now ||
-    new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)
-  )
-    return usage("Use a future --until time with a timezone, such as 2035-01-01T12:00Z.");
-  return time;
-}
 
 export function parseAccess(
   args: readonly string[],
   flags: AccessFlags = {},
   now = Date.now(),
 ): AccessCommand {
-  const [kind, target, member] = args;
+  const [kind, target, ...who] = args;
+  const [member] = who;
   const preview = flags.preview === true;
   if (
     flags.confirm !== undefined &&
@@ -99,8 +97,12 @@ export function parseAccess(
     if (args.length !== 1 || changed || preview) return usage("Use access <card> to look up access.");
     return { kind: "lookup", target: kind };
   }
-  if (!target || args.length !== (kind === "grant" ? 3 : 2))
-    return usage(kind === "grant" ? "Use access grant <card> <member>." : `Use access ${kind} <wire-id>.`);
+  if (!target || (kind === "grant" ? !member : args.length !== 2))
+    return usage(
+      kind === "grant"
+        ? "Use access grant <card> <address|member>..., such as access grant menu dana@example.com."
+        : `Use access ${kind} <wire-id>.`,
+    );
   if (kind === "revoke") {
     if (changed) return usage("Revoke takes no grant conditions.");
     return { kind, wireId: target, preview };
@@ -138,6 +140,22 @@ export function parseAccess(
   }
   if (!selected || endsAt === undefined || !member)
     return usage("A grant needs --level and either --until <time> or --permanent.");
+  if (who.length > 1 || member.includes("@")) {
+    if (flags.confirm !== undefined) return usage("A share by address needs no --confirm. Omit it.");
+    if (who.length > SHARE_MAX) return usage(`Share with at most ${SHARE_MAX} people at a time.`);
+    const people = who.map((each) => (each.includes("@") ? normalAddress(each) : each));
+    const wrong = people.find((each) => each.includes("@") && !isAddress(each));
+    if (wrong !== undefined) return usage(`${JSON.stringify(wrong)} is no email address.`);
+    const twice = people.find((each, index) => people.indexOf(each) !== index);
+    if (twice !== undefined) return usage(`${twice} is there twice.`);
+    return {
+      kind: "share",
+      target,
+      who: people,
+      preview,
+      change: { ...change, level: selected, endsAt },
+    };
+  }
   return { kind, target, member, preview, change: { ...change, level: selected, endsAt } };
 }
 
@@ -160,7 +178,7 @@ export interface AccessAdapter<View, Impact> {
   review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
 }
 
-function exact(state: VisibleState, kind: "card" | "member", text: string) {
+export function exact(state: VisibleState, kind: "card" | "member", text: string) {
   const match = findTargets(state, { kind, text }).exact;
   if (!match || match.kind !== kind) {
     if (kind === "member" && text.toLowerCase().startsWith("repo:"))
@@ -196,7 +214,7 @@ export function grantInput<C extends string, M extends string>(
 }
 
 export function resolveAccess(
-  command: Exclude<AccessCommand, { kind: "lookup" }>,
+  command: Exclude<AccessCommand, { kind: "lookup" | "share" }>,
   state: VisibleState & { wires: readonly Wire[] },
 ): AccessMutation {
   const member = (text: string) => exact(state, "member", text) as MemberId;
@@ -248,7 +266,7 @@ type Answer = OpAnswer<OpOutput<"wire.set" | "wire.delete">>;
 /** One invocation owns one intention. The caller retains each result independently.
  * A successful op confirms the map change only. Lookup verifies the resulting access. */
 export async function executeAccess<View, Impact>(
-  command: AccessCommand,
+  command: Exclude<AccessCommand, { kind: "share" }>,
   adapter: AccessAdapter<View, Impact>,
   suppliedId?: string,
 ) {

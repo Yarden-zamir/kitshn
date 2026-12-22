@@ -135,6 +135,7 @@ const VERBS: Readonly<Record<string, Verb>> = {
   "proxy.revoke_token": ["end a key of", "ended a key of"],
   "github.link_repo": ["link a repository to", "linked a repository to"],
   "wire.set": ["change who can use", "changed who can use"],
+  "wire.share": ["share", "shared"],
   "wire.delete": ["remove access to", "removed access to"],
   "room.create": ["create a Room in", "created a Room in"],
   "machine.join": ["add a machine to", "added a machine to"],
@@ -163,6 +164,7 @@ const SAID_BY_SUMMARY: ReadonlySet<string> = new Set([
   "room.move",
   "room.rename",
   "room.turn_into_room",
+  "wire.share",
 ]);
 
 /** The card or the Room of an entry; "the map" when the viewer sees neither. */
@@ -216,6 +218,9 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
       return ["added the machine ", { name: words.slice(1, -1).join(" ") }];
     case "machine.rekey":
       return ["connected ", { name: words.slice(1, -1).join(" ") }, " again with a new key"];
+    case "address.take_over":
+      // Cloudflare can still refuse, so this says what the owner allowed.
+      return ["let kitshn take ", { name: words[1]! }, " over from the Worker ", { name: words[2]! }];
     case "machine.reset-key":
       return ["reset the key of ", { name: words.slice(1).join(" ") }];
     case "wire.set": {

@@ -424,6 +424,7 @@ import {
   DEPLOY_OP_PREFIX,
   DEVICE_MACHINES_PATH,
   DIAGNOSTICS_PATH,
+  INSTALLATION_PATH,
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
@@ -442,7 +443,10 @@ import {
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
+import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
+import { lastBackups, newestVersion } from "./installation.ts";
+import type { InstallationRead } from "../shared/reads.ts";
 import {
   cachedMeta,
   cardAddress,
@@ -2351,6 +2355,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return fetch;
   }
 
+  /** How Settings asks GitHub for the newest version; the kernel tests fake it. */
+  protected releaseFetch(): typeof fetch {
+    return fetch;
+  }
+  private readonly newestVersion = newestVersion(() => this.releaseFetch());
+
   /** The size of the R2 bucket that the last daily measure found (K-1818), or null. */
   private measuredR2Bytes(sql: SqlStorage): number | null {
     const raw = store.getMeta(sql, BUCKET_BYTES_KEY);
@@ -2470,7 +2480,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const usage = this.usageDue(sql);
     if (usage === null || usage > now) return false;
-    const regular = this.nextAlarm(sql, now, owed, false);
+    const regular = this.nextAlarm(sql, now, owed, false, now);
     return regular === null || regular > now;
   }
 
@@ -3048,7 +3058,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private publicHostServed(hostname: string) {
-    return sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, Date.now()));
+    const now = Date.now();
+    const answer = sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, now));
+    if (answer.kind === "public-site" || answer.kind === "public-file")
+      this.pages.answered.set(hostname, now);
+    return answer;
   }
 
   /** Library audiences come from Worker bindings. Only the sign-out cutoff needs a lookup there. */
@@ -4368,7 +4382,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
+    const takeover = takeoverHost(path);
+    const opCall =
+      path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4734,6 +4750,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           invalidate(this.ctx, this.identityRuntime());
         })
       );
+    if (takeover !== null) {
+      if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
+      const refused = topRoomRefusal(
+        graph,
+        memberId,
+        "address.take_over" satisfies RouteOpName,
+        caller.passkey,
+        now,
+      );
+      if (refused !== null) return refused;
+      const sent = Option.flatMap(await readJson(request), Schema.decodeUnknownOption(TakeoverInput));
+      if (Option.isNone(sent)) return error(400, "invalid", "Send { worker } as JSON.");
+      const failure = approveTakeover(this.ctx.storage, takeover, sent.value.worker, memberId, now);
+      if (failure !== null) return failure;
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.reconcileAgain = true;
+      await this.scheduleAlarm(Date.now());
+      return Response.json({ ok: true, data: {} }, { status: 202 });
+    }
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -4888,16 +4923,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
       );
     }
-    if (path === USAGE_PATH) {
-      if (request.method !== "GET") return error(405, "invalid", "Read the usage with GET.");
-      // The free-plan usage of the Health view, under the rule of `/api/diagnostics`: a plain owner login reads it.
+    if (path === USAGE_PATH || path === INSTALLATION_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read it with GET.");
+      // For Health and Settings, under the rule of `/api/diagnostics`: a plain owner login reads it.
       if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
-      const response = Response.json(this.usageRead(Date.now()));
+      const read =
+        path === USAGE_PATH
+          ? this.usageRead(now)
+          : ({
+              version: this.deployment()?.version ?? null,
+              backups: lastBackups(sql),
+              newest: await this.newestVersion(now),
+            } satisfies InstallationRead);
+      const response = Response.json(read);
       response.headers.set("cache-control", "no-store");
       return response;
     }
@@ -5601,6 +5644,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       await this.syncPages();
       await this.scheduleAlarm(null);
+      // A Worker may still remember a page that just became private. The stop holds until that answer has run out.
+      const { drained } = sql
+        .exec<{ drained: number | null }>(
+          "SELECT max(due) AS drained FROM public_pages WHERE state='draining'",
+        )
+        .one();
+      const wait = Math.min((drained ?? 0) - Date.now(), HOST_TTL_MS);
+      if (wait > 0) await scheduler.wait(wait);
       const prior = await control(bucket);
       if (!prior?.value.stopped || prior.value.id !== id)
         throw new OpFailure("refused", "The stop changed. Reload the map.");
@@ -5608,7 +5659,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         dirtyPages(sql) ||
         sql
           .exec(
-            "SELECT 1 FROM public_pages WHERE state IN ('writing','closing') OR (state='live' AND until_ms<=?) LIMIT 1",
+            `SELECT 1 FROM public_pages WHERE state IN ('writing','closing') OR (state='live' AND until_ms<=?1)
+              OR (state='draining' AND due>?1) LIMIT 1`,
             Date.now(),
           )
           .toArray().length
@@ -5751,7 +5803,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  private nextAlarm(sql: SqlStorage, now: number, due: number | null, usage = true): number | null {
+  /** `late` stands for a deadline that passed: the next alarm serves it after a retry time, so it cannot spin. */
+  private nextAlarm(
+    sql: SqlStorage,
+    now: number,
+    due: number | null,
+    usage = true,
+    late = now + ALARM_RETRY_MS,
+  ): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
@@ -5792,26 +5851,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
-      switchDue === null || switchDue > now ? switchDue : now + ALARM_RETRY_MS,
-      syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
-      promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
-      sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
-      requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
+      switchDue === null || switchDue > now ? switchDue : late,
+      syncPending ? (due ?? late) : null,
+      promptDue === null ? null : promptDue <= now ? late : promptDue,
+      sessionDue === null || sessionDue > now ? sessionDue : late,
+      requestDue === null || requestDue > now ? requestDue : late,
       nextReceiptSweep(sql, now),
-      Math.max(now + ALARM_RETRY_MS, store.nextRetention(sql, now)),
-      delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
-      action === null || action > now ? action : now + ALARM_RETRY_MS,
-      keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
-      measure === null || measure > now ? measure : now + ALARM_RETRY_MS,
-      drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
-      purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
-      pages === null || pages > now ? pages : now + ALARM_RETRY_MS,
-      prune === null || prune > now ? prune : now + ALARM_RETRY_MS,
+      Math.max(late, store.nextRetention(sql, now)),
+      delivery === null || delivery > now ? delivery : late,
+      action === null || action > now ? action : late,
+      keys === null || keys > now ? keys : late,
+      measure === null || measure > now ? measure : late,
+      drop === null || drop > now ? drop : late,
+      purge === null || purge > now ? purge : late,
+      pages === null || pages > now ? pages : late,
+      prune === null || prune > now ? prune : late,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
-      offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
-      pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
-      passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
+      offline === null || offline > now ? offline : late,
+      pass === null || pass > now ? pass : late,
+      passkeyCli === null || passkeyCli > now ? passkeyCli : late,
       join,
       usage ? this.usageDue(sql) : null,
     ].filter((time): time is number => time !== null);
@@ -5848,6 +5907,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       result = await reconcileCloudflare({
         pending,
         onSiteConfirmed: () =>
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+        onTakeoverSettled: () =>
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
         sql,
         graph,
@@ -5894,6 +5955,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const wire of expired)
         sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
+      store.dropGuestsWithoutShare(
+        sql,
+        expired.map((wire) => wire.who),
+      );
     });
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return retryAt;

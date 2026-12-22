@@ -63,6 +63,8 @@ import {
   effectiveAudience,
   evaluateRule,
   evaluateWireSet,
+  GUEST_MESSAGE,
+  isGuest,
   getCard,
   getRoom,
   isOpName,
@@ -101,6 +103,7 @@ import {
   type Run,
   type Target,
   type Wire,
+  type WireGrant,
   type WireId,
   UnknownPlaceholder,
   askBinding,
@@ -141,6 +144,7 @@ import {
   answerVerdict,
   displayReview,
   decisionDetails,
+  requestedGrant,
   reviewKey,
   grantOrigin,
   grantStatus,
@@ -161,6 +165,7 @@ import {
   recordAnswer,
   requirementsText,
   repoRunOf,
+  ranOnApproval,
   unusedApproval,
   type AskSpec,
   type PlaceCriteria,
@@ -168,6 +173,7 @@ import {
 import {
   Writer,
   approvedWires,
+  createdGuest,
   encodePatch,
   hasDependents,
   lostApprovals,
@@ -211,7 +217,22 @@ import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type Ex
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
-import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
+import {
+  approvedWireProblem,
+  createsMembers,
+  defaultWires,
+  guestApproverProblem,
+  wireGrant,
+} from "./suggest.ts";
+import {
+  normalShare,
+  sharedAlready,
+  shareGrant,
+  shareProblem,
+  shareVerdict,
+  writeShare,
+  type Share,
+} from "./share.ts";
 import { approverAgain, changedAnswer, type FirstDeploy } from "./first-deploy.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
@@ -718,7 +739,8 @@ async function run(
     Object.hasOwn(rawInput, "reviewedWire")
       ? rawInput
       : null;
-  const call = decode(name, reviewed ? reviewed["input"] : rawInput);
+  const decoded = decode(name, reviewed ? reviewed["input"] : rawInput);
+  const call = decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input) } : decoded;
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
@@ -859,6 +881,8 @@ async function run(
       throw invalid("Access changed. Check the map again.");
     for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
   }
+  const share = call.op === "wire.share" ? call.input : undefined;
+  if (share && caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in to share.");
   // Only a named caller with an existing Ask path can propose a new Wire above its own grant.
   // A replacement still needs the caller's authority over both the old and new access.
   let requestedWire: OpInput<"wire.set"> | undefined;
@@ -970,6 +994,29 @@ async function run(
       return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
     }
   }
+  if (share && !caller.preview && !plugins.command?.asked) {
+    const wires = sharedAlready(graph, share);
+    const verdict = operationVerdict(graph, caller, { op: call.op, requirements, share }, now);
+    // After the rule, and only for who knows the answer: they see these Wires, or an approval of theirs made them.
+    if (wires !== null && verdict.verdict !== "refuse") {
+      const seen = new Set(visibleGraph(graph, caller.memberId, now).wires.map((wire) => wire.id));
+      if (
+        wires.every((id) => seen.has(id)) ||
+        ranOnApproval(sql, { caller: caller.memberId, op: call.op, argsHash: hash })
+      ) {
+        const scoped = siteButtonRefusal(graph, caller, requirements, now);
+        if (scoped !== null) throw scoped;
+        checkShare(graph, share, now);
+        const context = { host: plugins.host ?? null, key: plugins.askKey };
+        const data = {
+          ...writeShare(sql, new Writer(sql), graph, share, context),
+          changeId: NO_CHANGE,
+        };
+        plugins.command?.confirm(data);
+        return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
+      }
+    }
+  }
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -1030,8 +1077,17 @@ async function run(
             ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
               ? { wire: call.input.wireId }
               : {}),
-            ...(call.op === "wire.set" ? { wireChange: call.input } : {}),
+            ...(call.op === "wire.set"
+              ? { wireChange: call.input, beforeAsk: () => checkApprover(graph, call.input.asks) }
+              : {}),
             ...(requestedWire ? { requestedWire, oneUse: true } : {}),
+            ...(share
+              ? {
+                  share,
+                  oneUse: true,
+                  beforeAsk: () => checkShare(graph, share, now),
+                }
+              : {}),
             ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
           },
           paused,
@@ -1041,8 +1097,13 @@ async function run(
   if (gated.kind === "ask") return gated.outcome;
   const moveError = verifyMoves?.();
   if (moveError) throw invalid(moveError);
+  if (call.op === "wire.set") checkApprover(graph, call.input.asks);
   // An outright run, including a caller with only wire.set, has no approver to confer access.
   if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
+  if (share) {
+    checkShare(graph, share, now);
+    if (!gated.approval) capWire(graph, caller, shareGrant(share), now, "wire.share");
+  }
   // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
   // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
@@ -1139,6 +1200,7 @@ async function run(
       now,
       plugins.capabilityRules ?? rulesOf,
       planned,
+      { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
     );
     if (save && "cardId" in result) save(result.cardId, used?.id ?? null);
@@ -1334,12 +1396,20 @@ export function operationVerdict(
     op: string;
     requirements: readonly Requirement[];
     askable?: readonly Requirement[];
+    share?: Share;
     verifiedFile?: string;
   },
   now: number,
 ) {
   const rule = (passkey: boolean) =>
-    askableVerdict(graph, { caller: caller.memberId, passkey }, call.requirements, call.askable ?? [], now);
+    askableVerdict(
+      graph,
+      { caller: caller.memberId, passkey },
+      call.requirements,
+      call.askable ?? [],
+      now,
+      call.share,
+    );
   const verdict = rule(caller.passkey);
   // A one-time approval cannot bind arbitrary bytes, even after a step-up.
   if (
@@ -1396,6 +1466,7 @@ export function gate(
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
+    share?: OpInput<"wire.share">;
     wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
@@ -1463,7 +1534,7 @@ export function gate(
   if (verdict.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
-    throw refusal(storage.sql, graph, caller.memberId, verdict, call.op, now);
+    throw refusal(storage.sql, graph, caller.memberId, verdict, call.op, now, call.share);
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1581,6 +1652,14 @@ export function gate(
       {
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
+        ...(call.share
+          ? {
+              subjects: [
+                ...call.share.who.flatMap((who) => ("memberId" in who ? [who.memberId] : [])),
+                ...(call.share.asks ? [call.share.asks] : []),
+              ],
+            }
+          : {}),
         ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
         personPasskey: needsPerson,
         pending,
@@ -1599,9 +1678,9 @@ export function gate(
 function capWire(
   graph: Graph,
   caller: Caller,
-  wire: OpInput<"wire.set">,
+  wire: WireGrant,
   now: number,
-  op: "wire.set" | "organize.createRoomAndMove" = "wire.set",
+  op: "wire.set" | "wire.share" | "organize.createRoomAndMove" = "wire.set",
 ): void {
   const request = { caller: caller.memberId, passkey: caller.passkey, wire };
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
@@ -2056,6 +2135,7 @@ function refusal(
   verdict: Refuse,
   name: string,
   now: number,
+  share?: OpInput<"wire.share">,
 ): OpFailure {
   if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
   if (verdict.passkeyHelps)
@@ -2069,11 +2149,23 @@ function refusal(
     viewer,
     verdict.missing.map(({ requirement }) => requirement),
     now,
+    share,
   );
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
+
+/** After the gate: before it, the answer would tell anyone which Members are guests. */
+function checkApprover(graph: Graph, asks: MemberId | null) {
+  const problem = guestApproverProblem(graph, asks);
+  if (problem !== null) throw invalid(problem);
+}
+
+function checkShare(graph: Graph, share: OpInput<"wire.share">, now: number) {
+  const problem = shareProblem(graph, share, now);
+  if (problem !== null) throw invalid(problem);
+}
 
 /** An approved retry cannot create a useful Wire after its end or without its Members. */
 function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now: number) {
@@ -2143,6 +2235,7 @@ export function createAsk(
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
+    share?: OpInput<"wire.share">;
     wireChange?: OpInput<"wire.set">;
     subjects?: readonly string[];
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
@@ -2174,6 +2267,7 @@ export function createAsk(
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
+    ...(ask.share ? { share: ask.share } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
@@ -2483,7 +2577,9 @@ export function askableVerdict(
   requirements: readonly Requirement[],
   askable: readonly Requirement[],
   now: number,
+  share?: Share,
 ): Run | AskVerdict | Refuse {
+  if (share) return shareVerdict(graph, { caller, passkey }, requirements, share, now);
   const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (
@@ -2539,6 +2635,7 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
     spec.requirements,
     spec.askable ?? [],
     now,
+    spec.share,
   );
   return (
     verdict.verdict === "ask" &&
@@ -2578,6 +2675,7 @@ export function reusable(
   const spec = decodeSpec(ask.spec);
   // A stronger retry session can cover the grant itself. The stored proposal must still be valid.
   if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
+  if (spec.share) checkShare(graph, spec.share, now);
   // A prior approval of the operation alone cannot confer a grant.
   if (
     requestedWire &&
@@ -2618,7 +2716,7 @@ export function reusable(
           caller: ask.caller as MemberId,
           approverId: ask.approver as MemberId,
           requirements: answer.requirements,
-          requestedWire: spec.requestedWire,
+          requestedWire: requestedGrant(spec),
         },
       },
       [],
@@ -2875,23 +2973,6 @@ async function answer(
         ? // A new top-level Room inherits the Room kitshn.
           roomTarget(KITSHN_ROOM_ID)
         : roomTarget(approvedRoom.roomId);
-  for (const wire of approvedWires ?? []) {
-    const problem = approvedWireProblem(graph, wire);
-    if (problem !== null) throw new OpFailure("invalid", problem);
-    // As `wire.set`: nobody gives more than they hold where the Wire lands.
-    const grant = wireGrant(landsIn, wire, now);
-    if (!holdsGrant(graph, caller.memberId, caller.passkey, grant, now)) {
-      if (!caller.passkey && holdsGrant(graph, caller.memberId, true, grant, now))
-        throw new OpFailure(
-          "passkey",
-          "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
-        );
-      throw new OpFailure(
-        "refused",
-        `Refused: a Wire for ${"memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId} gives more than you hold on ${targetKey(landsIn)} (its level, ops, approver, passkey or end).`,
-      );
-    }
-  }
   const memberRequirement: Requirement | null = createsMembers(approvedWires)
     ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "member.set" }
     : null;
@@ -2954,7 +3035,7 @@ async function answer(
           caller: askCaller,
           approverId,
           requirements: allRequirements,
-          requestedWire: spec.requestedWire,
+          requestedWire: requestedGrant(spec),
         },
       },
       spec.client?.wires ?? grants.map((grant) => grant.shape),
@@ -2965,6 +3046,25 @@ async function answer(
     if (!caller.passkey && check(true).verdict === "run")
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(storage.sql, graph, caller.memberId, verdict, "ask.answer", now);
+  }
+  // After the rule, so nobody else learns from these messages which Members are guests.
+  if (spec.share) checkShare(graph, spec.share, now);
+  for (const wire of approvedWires ?? []) {
+    const problem = approvedWireProblem(graph, wire);
+    if (problem !== null) throw new OpFailure("invalid", problem);
+    // As `wire.set`: nobody gives more than they hold where the Wire lands.
+    const grant = wireGrant(landsIn, wire, now);
+    if (!holdsGrant(graph, caller.memberId, caller.passkey, grant, now)) {
+      if (!caller.passkey && holdsGrant(graph, caller.memberId, true, grant, now))
+        throw new OpFailure(
+          "passkey",
+          "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
+        );
+      throw new OpFailure(
+        "refused",
+        `Refused: a Wire for ${"memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId} gives more than you hold on ${targetKey(landsIn)} (its level, ops, approver, passkey or end).`,
+      );
+    }
   }
   if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
     throw new OpFailure("refused", UNBOUND_UPLOAD);
@@ -3130,7 +3230,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask.state === "approved" && ask.expiresAt > now) {
     const spec = decodeSpec(ask.spec);
     if (
-      (spec.op === "wire.set" || spec.op === "wire.delete") &&
+      (spec.op === "wire.set" || spec.op === "wire.share" || spec.op === "wire.delete") &&
       spec.answer?.duration === "once" &&
       !spec.answer.grants?.length &&
       spec.usedAt === null &&
@@ -3464,7 +3564,8 @@ function undoRequirements(
         break;
       }
       case "members":
-        add(roomTarget(KITSHN_ROOM_ID));
+        // The Undo of a share ends its Wires, and the guest that it created then leaves by itself.
+        if (!createdGuest(entry)) add(roomTarget(KITSHN_ROOM_ID));
         break;
     }
   }
@@ -3514,7 +3615,9 @@ function undo(
     }
   const writer = new Writer(sql);
   // The rows first, newest first; then the capabilities, so a card that Undo brings back has its row before them.
-  const rows = [...change.patch].reverse().filter((entry) => entry.table !== "card_capabilities");
+  const rows = [...change.patch]
+    .reverse()
+    .filter((entry) => entry.table !== "card_capabilities" && !createdGuest(entry));
   const capabilities = [...change.patch].reverse().filter((entry) => entry.table === "card_capabilities");
   for (const entry of [...rows, ...capabilities]) {
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
@@ -3548,6 +3651,7 @@ export function commit(
   undoes: number | null,
   undoBlocked: string | null = null,
 ): ChangeId {
+  writer.dropGuestsWithoutShare();
   const graph = loadGraph(sql);
   const k105 = checkK105(graph, now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
@@ -3720,6 +3824,8 @@ function execute(
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
   planned: OrganizeEffects | null,
+  /** What `writeShare` needs of the installation. */
+  installation: { readonly host: string | null; readonly key: Uint8Array },
   approvalId?: AskId,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
@@ -4007,6 +4113,14 @@ function execute(
       });
       return { wireId, changeId: done(`wire.set ${wireId} on ${targetKey(asTarget(input))}`) };
     }
+    case "wire.share": {
+      const share = call.input;
+      const written = writeShare(sql, writer, graph, share, installation);
+      return {
+        ...written,
+        changeId: done(`wire.share ${targetKey(asTarget(share))} ${written.wires.length}`),
+      };
+    }
     case "wire.delete": {
       const { wireId } = call.input;
       editableWire(sql, wireId);
@@ -4069,6 +4183,8 @@ function memberSet(
     );
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
+  const guest = input.kind === "leaf" && isGuest(existing) && input.guest !== false;
+  if (guest && input.verifier !== "person") throw invalid(`${existing.name} ${GUEST_MESSAGE}.`);
   const next: Member =
     input.kind === "leaf"
       ? {
@@ -4077,11 +4193,16 @@ function memberSet(
           name: input.name,
           verifier: input.verifier,
           externalId: input.externalId,
+          ...(guest ? { guest } : {}),
         }
       : input.kind === "identity"
         ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
         : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
   if (next.kind === "identity") checkIdentityLeaves(graph, next);
+  const visitor = childrenOf(next)
+    .map((id) => graph.members.get(id))
+    .find(isGuest);
+  if (visitor !== undefined) throw invalid(`${visitor.name} ${GUEST_MESSAGE}.`);
   // A set that holds a `place` set would make its self-reported members a security boundary.
   const reported = childrenOf(next).find((id) => isSelfReportedSet(graph.members.get(id)));
   if (reported !== undefined) throw invalid(`${nameOf(graph, reported)} ${SELF_REPORTED_SET_MESSAGE}.`);
@@ -4103,7 +4224,7 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const body = { name: input.name, ...tokenBody(sql, existing, input) };
+  const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
   writer.member(memberId, {
     member:
       input.kind === "leaf"

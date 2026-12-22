@@ -1123,17 +1123,20 @@ export async function serveHost(
       },
       ctx,
     );
+  /** Null while public pages are stopped, which needs no read. A stop can also land while R2 reads the file. */
+  const unlessStopped = async (read: () => Promise<Response>) => {
+    if (await cache.stopped(env.BUCKET, ctx)) return null;
+    const response = await read();
+    if (!(await cache.stopped(env.BUCKET, ctx))) return response;
+    await response.body?.cancel();
+    return null;
+  };
   const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
-    const response = await fromBucket(
-      request,
-      env,
-      hostObjects(host, url.pathname, true),
-      false,
-      cache.openAssets,
-      ctx,
+    const response = await unlessStopped(() =>
+      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx),
     );
-    if (await cache.stopped(env.BUCKET, ctx)) return stoppedPage();
+    if (response === null) return stoppedPage();
     if (cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)) {
       const fresh = await lookup();
       if (fresh.kind !== "public-site" && fresh.kind !== "public-file")
@@ -1214,8 +1217,8 @@ export async function serveHost(
           viewer,
         );
   if (answer.kind === "objects") {
-    const response = await fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
-    return answer.public && (await cache.stopped(env.BUCKET, ctx)) ? stoppedPage() : response;
+    const read = () => fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+    return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
   }
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.

@@ -10,6 +10,7 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
+  isGuest,
   isSelfReportedSet,
   distinctName,
   normalizeWireRequirements,
@@ -129,6 +130,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         break;
       case "approval":
         eligible(row.memberId);
+        requireValid(!isGuest(graph.members.get(row.memberId)));
         approvals.push(row.memberId);
         break;
       case "signed-check":

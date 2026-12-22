@@ -432,6 +432,15 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       }
       break;
     }
+    case "wire.share":
+      // `wire.share <card|room>:<id> <people>`.
+      if (parts.length === 3)
+        return [
+          "Shared ",
+          parseExplicitKey(parts[1]!, graph) ?? parts[1]!,
+          ` with ${parts[2]} ${parts[2] === "1" ? "person" : "people"}`,
+        ];
+      break;
     case "wire.delete":
       return ["Removed access grant"];
     case "member.attest":

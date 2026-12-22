@@ -13,7 +13,8 @@ import { cardPrefix } from "../src/v3/plugins/files.ts";
 import { dropKey } from "../src/v3/plugins/drops.ts";
 import { siteFilePrefix } from "../src/v3/kernel/site-file.ts";
 import { revisionPrefix, pruneAt } from "../src/v3/kernel/release-store.ts";
-import { PageWriter, pageStatus, nextPage } from "../src/v3/kernel/public-pages.ts";
+import { seedOwners } from "../src/v3/kernel/owners.ts";
+import { PageWriter, pagesPending, pageStatus, nextPage } from "../src/v3/kernel/public-pages.ts";
 import { pageKey, PUBLIC_ROOT, type Publication } from "../src/v3/public-page.ts";
 import { createSiteCache, serveHost, type V3Env } from "../src/v3/worker.ts";
 
@@ -43,6 +44,7 @@ function seed(sql: SqlStorage, hostname = host, id = "guide", endsAt: number | n
     endsAt,
   });
 }
+const pick = (from: R2Bucket) => ({ get: from.get.bind(from), put: from.put.bind(from) });
 afterEach(() => vi.restoreAllMocks());
 
 it("renews 40 unchanged pages once in a day, skips unrelated edits and leaves Active and protected pages to the kernel", async () => {
@@ -353,6 +355,112 @@ it("shows a withdrawn address to viewers of its Card while another publication i
       await writing;
     }
     expect(status("other")).toEqual([]);
+  });
+});
+
+it("shows owners how a page closes whose Card is gone, and nobody else", async () => {
+  await runInDurableObject(stub(), async (_, { storage }) => {
+    const { sql } = storage;
+    const writer = new PageWriter();
+    const sync = () => writer.sync(storage, bucket, () => {});
+    store.putMeta(sql, "pages_known", "1");
+    seedOwners(storage, ["owner@example.com"], Date.now());
+    store.putMember(sql, {
+      id: "reader",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "reader@example.com",
+      body: {},
+    });
+    seed(sql);
+    store.putWire(sql, { ...store.recordedWire(sql, "guide")!, id: "reader", who: "reader" });
+    await sync();
+    const seen = (viewer: string) =>
+      readState(sql, loadGraph(sql), viewer as MemberId, Date.now()).pageClosures;
+    const owner = [...loadGraph(sql).members.values()].find(
+      (member) => member.kind === "leaf" && member.externalId === "owner@example.com",
+    )!.id;
+    for (const id of ["guide", "reader"]) store.deleteWire(sql, id);
+    store.deleteCard(sql, "guide");
+    expect(seen(owner)).toEqual([{ host, closed: false }]);
+    await sync();
+    expect(seen(owner)).toEqual([{ host, closed: false }]);
+    expect(seen("reader")).toEqual([]);
+  });
+});
+
+it("closes again when the kernel answered a visitor between two changes", async () => {
+  await runInDurableObject(stub(), async (instance, { storage }) => {
+    const { sql } = storage;
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    seed(sql);
+    await instance.alarm();
+    const wire = store.recordedWire(sql, "guide")!;
+    store.deleteWire(sql, "guide");
+    await instance.alarm();
+    now += 5000;
+    await instance.alarm();
+    expect(pageStatus(sql)).toEqual([{ host, closed: true }]);
+    // Another page is on its way to R2 while somebody shares this one again and takes it back.
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const put = bucket.put.bind(bucket);
+    vi.spyOn(Object.getPrototypeOf(bucket) as R2Bucket, "put").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return put(...(args as Parameters<typeof put>));
+    });
+    seed(sql, "other.example.com", "other");
+    const writing = instance.alarm();
+    await entered.promise;
+    store.putWire(sql, wire);
+    expect(instance.publicHost(host).kind).toBe("public-site");
+    now += 1000;
+    store.deleteWire(sql, "guide");
+    expect(pageStatus(sql)).toEqual([{ host, closed: false }]);
+    release.resolve();
+    await writing;
+    expect(pageStatus(sql)).toEqual([{ host, closed: false }]);
+    now += 3999;
+    await instance.alarm();
+    expect(pageStatus(sql)).toEqual([{ host, closed: false }]);
+    now++;
+    await instance.alarm();
+    expect(pageStatus(sql)).toEqual([{ host, closed: true }]);
+  });
+});
+
+it.each(["page", "owner list"])("tries one %s once in a run, also when R2 is slow", async (what) => {
+  await runInDurableObject(stub(), async (_, { storage }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    store.putMeta(storage.sql, "pages_known", "1");
+    if (what === "page") seed(storage.sql);
+    else seedOwners(storage, ["owner@example.com"], now);
+    const put = vi.spyOn(bucket, "put").mockImplementation(async () => {
+      now += 45_000;
+      throw new Error("R2 is slow");
+    });
+    await new PageWriter().sync(storage, bucket, () => {});
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(nextPage(storage.sql)).toBeLessThanOrEqual(now);
+  });
+});
+
+it("removes no release before the first scan has read what the stored answers name", async () => {
+  await runInDurableObject(stub(), async (_, { storage }) => {
+    const { sql } = storage;
+    seedOwners(storage, ["owner@example.com"], Date.now());
+    store.deleteMeta(sql, "pages_known");
+    store.putMeta(sql, "pages_dirty", "1");
+    expect(pagesPending(sql, "guide", Date.now())).toBe(true);
+    const failing = { ...pick(bucket), list: () => Promise.reject(new Error("R2 cannot list")) };
+    await expect(new PageWriter().sync(storage, failing, () => {})).rejects.toThrow("cannot list");
+    expect(pagesPending(sql, "guide", Date.now())).toBe(true);
+    await new PageWriter().sync(storage, bucket, () => {});
+    expect(pagesPending(sql, "guide", Date.now())).toBe(false);
   });
 });
 

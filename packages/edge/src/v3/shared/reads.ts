@@ -78,6 +78,15 @@ const Runtime = Schema.Struct({
   connectedMachines: Schema.Number,
   totalMachines: Schema.Number,
 });
+/** `GET /api/installation`: what Settings says about this installation beyond its flags. */
+export interface InstallationRead {
+  /** The version that runs; null on a Worker that does not know it. */
+  readonly version: string | null;
+  /** The newest published version; null when GitHub did not answer. */
+  readonly newest: string | null;
+  /** Each app of the daily backup with its last good one. `at` null: it has none. Empty: nothing to back up. */
+  readonly backups: readonly { readonly cardId: string; readonly at: number | null }[];
+}
 export const PluginsList = Schema.Struct({
   edgePlugins: Schema.Array(EdgePlugin),
   machines: Schema.Array(MachineInfo),
@@ -195,6 +204,8 @@ const MemberView = Schema.Struct({
   memberIds: Schema.Array(Schema.String),
   /** Who keeps the members of an automated set (`all:people`, `place:docker`); null for every other Member. */
   managedBy: Schema.NullOr(Schema.Struct({ plugin: Schema.String, key: Schema.String })),
+  /** Set on a person whom sharing created, who leaves with their last share. */
+  guest: Schema.optionalKey(Schema.Literal(true)),
 });
 export const AskSummary = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -247,6 +258,8 @@ export const CfObjectView = Schema.Struct({
   quietUntil: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   /** The Worker that holds the address in place of kitshn. */
   holder: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** `offer`: an owner may let kitshn take the address over from the holder. `approved`: one did, and it waits. */
+  takeover: Schema.optionalKey(Schema.NullOr(Schema.Literals(["offer", "approved"]))),
 });
 const ChangeView = Schema.Struct({
   id: Schema.String,

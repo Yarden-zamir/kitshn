@@ -47,6 +47,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A real start waits about two minutes for the machines. */
 const DEMO_IDENTITY_START_MS = 8000;
+const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
 
 export interface DemoPanelsOptions {
@@ -239,10 +240,10 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
 
 export const demoRouteProblem = (now: number) =>
   ({
-    kind: "worker-route",
-    key: "docs:docs.example.com",
+    kind: "dns",
+    key: "docs.example.com",
     state: "error",
-    error: "Cloudflare: docs.example.com already belongs to the Worker docs-old (81062).",
+    error: "Worker docs-old holds docs.example.com.",
     attempts: 3,
     retryAt: now + 40 * 60_000,
     cardId: "docs",
@@ -250,6 +251,7 @@ export const demoRouteProblem = (now: number) =>
     since: now - 3 * 60 * 60_000,
     quietUntil: null,
     holder: "docs-old",
+    takeover: "offer",
   }) as const;
 
 export function demoPanelsSource({
@@ -288,6 +290,7 @@ export function demoPanelsSource({
     },
   ];
   let rekeys = 0;
+  let tookOver = false;
   const cards = () => graph().cards;
 
   const placeOf = (cardId: string | null) =>
@@ -370,7 +373,7 @@ export function demoPanelsSource({
       return {
         plugins: await readPlugins(),
         moreProblems: 0,
-        problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
+        problems: !tookOver && cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
       };
     },
     async changes(cardId) {
@@ -448,6 +451,10 @@ export function demoPanelsSource({
             sets: setsOf(graph(), card.id),
           };
         });
+    },
+    async takeOver() {
+      await wait();
+      tookOver = true;
     },
     async resetKey(placeId) {
       await wait();
@@ -564,7 +571,7 @@ export function demoPanelsSource({
         ],
         machines,
         runtime: {
-          version: "3.0.0-demo",
+          version: DEMO_VERSION,
           host: "kitshn.example.com",
           zone: "example.com",
           reconcileEnabled: true,
@@ -576,6 +583,19 @@ export function demoPanelsSource({
           connectedMachines: machines.filter((machine) => machine.connected).length,
           totalMachines: machines.length,
         },
+      };
+    },
+    async installation() {
+      await wait();
+      const backups = jobs.filter((job) => job.kind === "backup");
+      const good = backups.filter((job) => job.state === "succeeded");
+      return {
+        version: DEMO_VERSION,
+        newest: DEMO_VERSION,
+        backups: [...new Set(backups.flatMap((job) => job.cardId ?? []))].map((cardId) => ({
+          cardId,
+          at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
+        })),
       };
     },
     async library() {
