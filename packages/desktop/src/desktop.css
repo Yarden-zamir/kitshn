@@ -100,20 +100,6 @@ form input {
   border-radius: var(--r-ctl);
   background: var(--canvas);
 }
-.review .request-review {
-  padding: 10px;
-  gap: 8px;
-}
-.review .request-review header strong {
-  flex: 1 1 min-content;
-  order: 1;
-}
-.review .request-review header button {
-  order: 2;
-}
-.review .request-review ul {
-  margin-top: 5px;
-}
 main {
   padding: 0;
   gap: 0;
@@ -130,8 +116,7 @@ main > .account {
 }
 .identity,
 .initial,
-.caught,
-.review .request-review > div:first-of-type {
+.caught {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -183,37 +168,17 @@ main > .account {
   padding: 5px 9px;
   border-radius: var(--r-ctl);
 }
+/* The account above it, the decision and the browser link fill one window. Only its text scrolls. */
+.review .decision {
+  max-height: calc(100dvh - 130px);
+}
+.review .decision-bar {
+  border-radius: 0;
+}
 main .review {
   margin: 0;
   padding: 10px 0 12px;
 }
-main .review .request-review {
-  border: 0;
-  box-shadow: none;
-  padding: 0;
-  margin: 0;
-  gap: 9px;
-}
-.review .request-review h2 {
-  font-size: 1.55rem;
-  line-height: 1.15;
-  letter-spacing: -0.045em;
-}
-.review .request-review ul {
-  list-style: none;
-  background: none;
-  padding: 0;
-  border: 0;
-}
-.review .request-review > div:has(.request-command) {
-  background: var(--raised);
-  border-left: 3px solid var(--ink);
-  padding: 6px 12px;
-}
-.review .request-command {
-  padding: 2px 0;
-}
-.review .request-row,
 .manage .request-account,
 .manage .request-row {
   padding: 6px 0;
@@ -221,14 +186,7 @@ main .review .request-review {
   border-radius: 0;
   background: transparent;
 }
-.review .request-actions .primary {
-  flex-grow: 1.6;
-}
-.review .request-actions .btn {
-  min-height: 48px;
-}
-main .btn.quiet,
-.review .request-review header .btn {
+main .btn.quiet {
   border: none;
   background: none;
   box-shadow: none;
@@ -335,9 +293,6 @@ main .illustrated {
   main .illustrated::after {
     inset: 10% 10% 0 50%;
   }
-  .review .request-review {
-    gap: 6px;
-  }
 }
 
 .single .saved-identity {
@@ -358,12 +313,4 @@ main .illustrated {
 }
 .single .account:has(.tools) .saved-identity {
   display: block;
-}
-@media (min-height: 720px) {
-  .review .request-review {
-    gap: 14px;
-  }
-  .review .request-review h2 {
-    font-size: 1.65rem;
-  }
 }

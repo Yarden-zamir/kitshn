@@ -19,6 +19,7 @@ import {
   type Graph,
   type OpInput,
   type PauseMode,
+  line,
 } from "@kitshn/core";
 import { getCard, getMeta, putMetaIfAbsent, deleteMeta } from "../db/store.ts";
 import { findLeaf } from "./graph.ts";
@@ -97,15 +98,16 @@ export function routeReview(sql: SqlStorage, graph: Graph, input: Configuration)
     taken.add(key);
   }
   const previous = bindings.find((b) => b.cardId === input.cardId);
-  const effects = [`Workload machine ${source}`];
-  if (previous) effects.push(`Replace existing routes ${showValue(previous.routes)}.`);
+  const lines = [line.change(`Workload machine ${source}`)];
+  if (previous) lines.push(line.change(`Replace existing routes ${showValue(previous.routes)}.`));
   if (input.routes.length)
-    effects.push(
+    lines.push(
+      line.open("Anyone can connect while the app is public."),
       input.serveOffline
-        ? "Offline service can outlast revocation until reconnection or public access expiry."
-        : "Close routes when the gateway policy expires.",
+        ? line.final("Offline service can outlast revocation until reconnection or public access expiry.")
+        : line.change("Close routes when the gateway policy expires."),
     );
-  return effects;
+  return lines;
 }
 
 /** Only a stored binding at the current source can confirm a previous approval. */

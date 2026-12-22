@@ -27,6 +27,7 @@ import {
   type Graph,
   type MemberId,
   type OpInput,
+  line,
   type OpName,
   type OpOutput,
   type Wire,
@@ -672,22 +673,24 @@ function decide(
   if (needsPasskey && !caller.passkey) throw new OpFailure("passkey", reason);
   if (verdict.verdict === "ask") {
     if (caller.ask.noAsk) throw refused(NO_ASK_MESSAGE);
-    const text =
+    const headline =
       "Connect " +
       showValue(c.request.clientName) +
       " (" +
       c.request.redirectHost +
       ") via " +
-      showValue(cardLabel(graph, c.request.cardId, c.entryPlaceId)) +
+      showValue(cardLabel(graph, c.request.cardId, c.entryPlaceId));
+    const text =
+      headline +
       " until " +
       (endsAt === null ? "revoked" : new Date(endsAt).toISOString().slice(0, 16).replace("T", " ") + " UTC") +
       ".";
-    const effects = [
+    const lines = [
       mode.label + " · " + mode.level + " limited to " + mode.op + ". " + mode.description,
       ...choices
         .filter((t) => input.cardIds.includes(t.cardId))
         .map((t) => "Give this connection access to " + showValue(t.name) + "."),
-    ];
+    ].map(line.change);
     const outcome = createAsk(
       storage,
       graph,
@@ -699,7 +702,9 @@ function decide(
         requirements,
         pending: verdict.pending,
         oneUse: true,
-        effects,
+        lines,
+        headline,
+        after: { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } },
         client: { id: idOf(c), expiresAt: c.expiresAt, wires: proposed },
       },
       now,

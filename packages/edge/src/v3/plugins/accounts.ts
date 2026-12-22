@@ -19,6 +19,8 @@ import {
   type Level,
   type MemberId,
   type SessionGrant,
+  BY_CALL,
+  lost,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -177,6 +179,7 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
         ask: { text: "configure the account slots of {card}" },
+        after: BY_CALL,
         async run(context, input) {
           signedIn(context.caller, "configures accounts");
           const card = config.cards.get(input.cardId);
@@ -197,6 +200,7 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         // Each call opens its own Session; the Pass binds the key instead of an approval (K-1714).
         unbound: ["key"],
         ask: { text: "sign in the account slot {slotId} of {card}" },
+        after: BY_CALL,
         async run(context, input) {
           signedIn(context.caller, "signs in an account");
           // The edge asks for a fresh passkey itself, so a plugin that declares a lower level cannot let a stolen
@@ -221,6 +225,7 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         ...onCard("control"),
         // Not `lowersAccess`: it calls the code of an external plugin, which a Pause never does (K-1504).
         ask: { text: "sign out the account slot {slotId} of {card}" },
+        after: lost("The slot stays signed out until someone signs in again."),
         async run(context, input) {
           signedIn(context.caller, "signs out an account");
           notPaused(config, "signs out");

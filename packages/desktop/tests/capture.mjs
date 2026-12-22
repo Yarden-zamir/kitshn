@@ -75,11 +75,12 @@ try {
               window.mode = "resolved";
             }
             const verify = window.mode === "verify";
+            const long = window.mode === "long";
             return {
               account,
               bound: verify ? "device" : null,
               requests:
-                account.id === "studio" && (window.mode === "pending" || verify)
+                account.id === "studio" && (window.mode === "pending" || verify || long)
                   ? [
                       {
                         installation: "studio",
@@ -91,7 +92,23 @@ try {
                         expiresAt: deadline,
                         op: "Publish",
                         target: "Garden notes",
-                        effects: ["Replace the public site with revision 18ab92."],
+                        effects: long
+                          ? Array.from(
+                              { length: 24 },
+                              (_, i) => "Delete page " + (i + 1) + " of the garden notes.",
+                            )
+                          : ["Replace the public site with revision 18ab92."],
+                        // The long one comes from a Worker that does not say what each line means.
+                        ...(!long && {
+                          decision: {
+                            headline: null,
+                            lines: [
+                              { text: "Replace the public site with revision 18ab92.", kind: "change" },
+                            ],
+                            undo: "history",
+                            access: "none",
+                          },
+                        }),
                         rows: [
                           {
                             id: "owner",
@@ -122,16 +139,22 @@ try {
     await page.screenshot({ path: out + "/single-" + colorScheme + ".png" });
     await page.goto("https://desktop.invalid/");
     const first = page.getByRole("region", { name: "lee@example.org" });
-    await first.getByText("Publish the garden notes").waitFor();
+    await first.getByRole("heading", { name: "Publish on Garden notes" }).waitFor();
     await page.getByText("All caught up.").waitFor();
     await first.getByRole("button", { name: "Close", exact: true }).click();
     await page.screenshot({ path: out + "/inbox-" + colorScheme + ".png", fullPage: false });
     await first.getByRole("button", { name: "Review", exact: true }).click();
     const approve = first.getByRole("button", { name: "Approve once" });
     await approve.waitFor();
-    await page.waitForFunction(() => document.querySelector(".review")?.getBoundingClientRect().top < 260);
-    const bounds = await approve.boundingBox();
-    assert.ok(bounds && bounds.y + bounds.height <= 620);
+    // Both answers, and the account they are for, share the first screen.
+    const shown = async (button) => {
+      const box = await button.boundingBox();
+      assert.ok(box && box.y >= 0 && box.y + box.height <= 620, JSON.stringify(box));
+    };
+    await page.waitForFunction(() => document.querySelector(".identity").getBoundingClientRect().top >= 0);
+    await shown(approve);
+    await shown(first.getByRole("button", { name: "Deny" }));
+    await shown(first.getByText("lee@example.org").first());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
     await page.screenshot({ path: out + "/prompt-" + colorScheme + ".png", fullPage: false });
     await page.evaluate(() => {
@@ -148,13 +171,34 @@ try {
     const code = first.getByLabel("Code from the requesting device");
     assert.ok(await first.getByRole("button", { name: "Verify", exact: true }).isDisabled());
     await code.fill("A101FE09");
-    const verifyBounds = await first.getByRole("button", { name: "Verify", exact: true }).boundingBox();
-    assert.ok(verifyBounds && verifyBounds.y + verifyBounds.height <= 620);
+    await shown(code);
+    await shown(first.getByRole("button", { name: "Verify", exact: true }));
     await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: false });
     await first.getByRole("button", { name: "Verify", exact: true }).click();
     await first.getByText("All caught up.").waitFor();
     assert.equal(await page.evaluate(() => window.response.code), "a101fe09");
     assert.equal(await page.evaluate(() => "code" in window.response.response), false);
+    await page.evaluate(() => {
+      window.mode = "pending";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByText("Publish the garden notes").waitFor();
+    // More than the window holds: Approve waits until all of it was on screen.
+    await page.evaluate(() => {
+      window.mode = "long";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByRole("button", { name: "Review", exact: true }).click();
+    await first.getByText("Read them all to approve.").waitFor();
+    await shown(approve);
+    await shown(first.getByRole("button", { name: "Deny" }));
+    await page.screenshot({ path: out + "/long-" + colorScheme + ".png" });
+    await page.waitForTimeout(700);
+    assert.ok(await approve.isDisabled());
+    const readOn = first.getByRole("button", { name: "Read on" });
+    while (await readOn.isVisible()) await readOn.click({ timeout: 1000 }).catch(() => {});
+    await approve.click({ trial: true });
+    assert.ok(await first.getByText("Delete page 24 of the garden notes.").isVisible());
     await page.evaluate(() => {
       window.mode = "pending";
       window.dispatchEvent(new Event("focus"));

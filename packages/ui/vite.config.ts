@@ -85,7 +85,10 @@ export default defineConfig({
           groups: [
             { name: "vendor", test: /node_modules|^\0vite\// },
             // Keep tiny modules shared by `/ask` and lazy map chunks together so `/ask` avoids extra chunk overhead.
-            { name: "shared", test: /src\/(levels\.ts|lib\/op\.ts|primitives\/(cx\.ts|(Button|Tag)\.tsx))$/ },
+            {
+              name: "shared",
+              test: /src\/(levels\.ts|lib\/op\.ts|ask\/consequences\.ts|primitives\/(cx\.ts|(Button|Icons|Tag)\.tsx))$/,
+            },
           ],
         },
       },

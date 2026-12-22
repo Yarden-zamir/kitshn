@@ -11,6 +11,9 @@ import {
   type CardId,
   type MemberId,
   type Verifier,
+  BY_CALL,
+  READS,
+  lost,
 } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
@@ -580,6 +583,10 @@ export function githubPlugin(config: GithubConfig): Plugin {
         requires: (input) => [
           { ...cardTarget(input.cardId), level: input.permission === "read" ? "use" : "control" },
         ],
+        after: {
+          undo: { lost: "Nothing ends the token before its hour is over." },
+          access: { ms: 60 * 60_000 },
+        },
         async run(context, input) {
           if (context.caller.preview && input.permission === "write")
             throw new PluginError("refused", "A pull request preview gets no write token.");
@@ -593,6 +600,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({}),
         // A rerun gives the code of an untrusted pull request the repo's previews and secrets.
         ...onCard("control"),
+        after: lost("Undo cannot take back what the run does."),
         async run(_context, input) {
           const repo = repoOf(input.cardId);
           config.runs.allow(repo.repo, input.runId);
@@ -619,6 +627,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
           { ...cardTarget(input.cardId), level: "control" },
         ],
+        after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: null }),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview names no repo.");
@@ -691,6 +700,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({ checkRunId: Schema.Int, url: Schema.String }),
         // A Check Run can satisfy a required check of a pull request, as a push could: `control`, as a write token.
         ...onCard("control"),
+        after: BY_CALL,
         async run(context, input) {
           // A pull request run would mark its own commit as passed.
           if (context.caller.preview)
@@ -751,6 +761,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({ repo: Schema.String, branch: Schema.String, url: Schema.String }),
         // A workflow runs with the secrets of the repo: `control`, as a write token.
         ...onCard("control"),
+        after: lost("Undo cannot take back what the run does."),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request run starts no workflow.");
@@ -774,6 +785,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({ repo: Schema.String, runId: Schema.Int, changeId: Schema.String }),
         // K-1836: logs are the record of what a run did, so removing them is `control`, as a write token.
         ...onCard("control"),
+        after: lost("GitHub deletes the logs for good."),
         async run(context, input) {
           // A run of a repo, a pull request run above all, would wipe the trace of what it did.
           if (context.caller.preview || config.verifierOf(context.caller.memberId) === "repo")
@@ -812,6 +824,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         level: "use",
         read: "rule",
         requires: () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "use" }],
+        after: READS,
         async run(_context, input) {
           const repo = input.repo.trim();
           if (parseRepoName(repo) === null)

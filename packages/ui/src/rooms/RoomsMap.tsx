@@ -194,7 +194,7 @@ import {
   type FlightMove,
   type PendingMove,
 } from "./pending-moves.ts";
-import type { AskView } from "../ask/model.ts";
+import type { AskAnswer, AskView } from "../ask/model.ts";
 import { alertsOf, healthOf } from "./health.ts";
 import type { AskSource } from "../ask/source.ts";
 import { useHold } from "../lib/reload.ts";
@@ -598,7 +598,6 @@ export interface RoomsMapProps {
   readonly askSource?: AskSource;
   /** An Ask was answered or cancelled from the map: re-read the Asks. */
   readonly onAsksChanged?: () => void;
-  readonly onOpenInbox?: () => void;
   /** Opens the New Room dialog, for the canvas menu. */
   readonly onNewRoom?: () => void;
   /** One passive read for store connectors and env badges. */
@@ -670,7 +669,6 @@ export function RoomsMap(props: RoomsMapProps) {
     myAsks: myAsksGiven,
     askSource,
     onAsksChanged,
-    onOpenInbox,
     onNewRoom,
     checkMany,
     onOpenHistory,
@@ -2924,9 +2922,9 @@ export function RoomsMap(props: RoomsMapProps) {
     drag.intent.roomId === roomId &&
     canSum(drag.card.roomId, roomId);
 
-  const answerMove = async (move: PendingMove, approve: boolean) => {
+  const answerMove = async (move: PendingMove, input: AskAnswer) => {
     if (!askSource) return;
-    store.setNotice(await answerMoveAsk(askSource, move, approve));
+    store.setNotice(await answerMoveAsk(askSource, move, input));
     onAsksChanged?.();
   };
   const cancelMove = async (move: PendingMove) => {
@@ -4052,14 +4050,9 @@ export function RoomsMap(props: RoomsMapProps) {
             complete={snapshot.admin}
             viewer={snapshot.viewer}
             now={now}
-            onApprove={(move) => answerMove(move, true)}
-            onDeny={(move) => answerMove(move, false)}
+            onAnswer={answerMove}
             onCancel={cancelMove}
             canAnswer={askSource !== undefined}
-            onOpenInbox={() => {
-              setOpenMoveId(null);
-              onOpenInbox?.();
-            }}
             onClose={() => setOpenMoveId(null)}
           />
         )}

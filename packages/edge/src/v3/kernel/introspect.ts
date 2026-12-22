@@ -34,6 +34,7 @@ import {
   isMachineCard,
   machinePlace,
   workloadIngress,
+  READS,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -794,6 +795,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           output: PluginsList,
           level: "view",
           read: "rule",
+          after: READS,
           requires: onTopRoom,
           run: async (context) => listPlugins(source, loadGraph(sql), context.caller.memberId, context.now),
         }),
@@ -882,6 +884,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           output: Diagnostics,
           level: "view",
           read: "rule",
+          after: READS,
           requires: ({ cardId = null }) =>
             cardId === null ? onTopRoom() : [{ ...cardTarget(cardId), level: "view" as const }],
           run: async (context, { cardId = null }) => {

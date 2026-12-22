@@ -4,7 +4,9 @@
 //   pnpm --filter @kitshn/ui overflow [--port <n>] [--only <check>,…] [--out <dir>] [--themes light,dark]
 //
 // It runs the `?demo=1` UI from one static build with longer Member, repo and host names than the demo has,
-// opens every view and fails with the elements that stick out. With --out it also saves a PNG of every view.
+// opens every view and fails with the elements that stick out. It also proves that every kind of request shows its
+// buttons and every consequence that cannot be undone on the first screen (`firstScreen`). With --out it also saves a
+// PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,12 +74,20 @@ const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-l
 const ASKS = [
   "ask-deploy",
   "ask-prune",
+  "ask-page",
   "ask-secret",
   "ask-move-docs",
   "ask-first-deploy",
   "ask-first-deploy-sites",
   "ask-move-to-site",
+  "ask-wire",
+  "ask-client",
+  "ask-job",
+  "ask-member",
+  "ask-delete-secret",
+  "ask-move-many",
 ];
+const REQUESTS = ["request-share", "request-verify"];
 
 /** Opens the card panel of `title`, as capture.ts does. */
 async function openCard(page: Page, title: string) {
@@ -129,6 +139,73 @@ async function inWindow(page: Page, selector: string) {
     box.y + box.height > size.height + 0.5
   )
     throw new Error(`${selector} passes the window: ${JSON.stringify(box)}`);
+}
+
+/**
+ * Fails unless the open request shows its buttons and every line that must be read with no scrolling, at 390×844 on a
+ * phone and 1280×800 on a desktop. Lines that cannot fit must say so and hold Approve until all of them were on screen.
+ */
+async function firstScreen(page: Page) {
+  if (page.viewportSize()!.width > 1000) await page.setViewportSize({ width: 1280, height: 800 });
+  const buttons = page.locator(".decision-actions button");
+  await buttons.first().waitFor();
+  // Buttons that follow another screen rest before they work.
+  await page.waitForFunction(
+    () => !document.querySelector(".decision-actions button")!.matches(":disabled, :disabled *"),
+  );
+  const look = () =>
+    page.evaluate(() => {
+      const all = (selector: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>(selector)].filter((el) => el.checkVisibility());
+      const shows = (el: Element) => {
+        const box = el.getBoundingClientRect();
+        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight && at !== null && el.contains(at);
+      };
+      const body = document.querySelector(".decision-body")!.getBoundingClientRect();
+      const text = (el: Element) => (el.textContent ?? "").trim().slice(0, 60);
+      const approve = [
+        ...document.querySelectorAll<HTMLButtonElement>(".decision-actions .btn.primary"),
+      ].find((el) => /^(Approve|Verify|Sign)/.test(text(el)));
+      return {
+        hiddenButtons: all(".decision-actions button")
+          .filter((el) => !shows(el))
+          .map(text),
+        hiddenLines: all(".must > :first-child, .must li, .must pre")
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            return box.top < body.top - 1 || box.bottom > Math.min(body.bottom, innerHeight) + 1;
+          })
+          .map(text),
+        approve: approve ? (approve.disabled ? "off" : "on") : "none",
+        cutReason: all(".decision-why, .decision-why > bdi").some(
+          (el) => el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight),
+        ),
+        says: all(".decision-unread").some(shows),
+      };
+    });
+  // Approve is off until the first measurement. Then it works or the screen says what to read. A decided one has none.
+  let now = await look();
+  for (let wait = 0; wait < 30 && now.approve === "off" && !now.says; wait += 1) {
+    await page.waitForTimeout(50);
+    now = await look();
+  }
+  if (now.hiddenButtons.length > 0)
+    throw new Error(`buttons off the first screen: ${now.hiddenButtons.join(", ")}`);
+  if (now.cutReason) throw new Error("the reason of the caller is cut away");
+  if (now.hiddenLines.length === 0) return;
+  if (now.approve === "on" || !now.says)
+    throw new Error(`not on the first screen, and Approve does not wait: ${now.hiddenLines.join("; ")}`);
+  if (now.approve === "none") return;
+  // The review of a deploy can load after the first paint and starts at its top, so press for as long as it asks.
+  const more = page.getByRole("button", { name: "Read on" });
+  for (let step = 0; (await look()).approve === "off"; step += 1) {
+    if (step > 60) throw new Error("Approve stays off after all lines were read");
+    if (await more.isVisible()) await more.click();
+    await page.waitForTimeout(100);
+  }
+  if ((await look()).hiddenButtons.length > 0) throw new Error("the buttons moved while reading");
+  await page.locator(".decision-body").evaluate((body) => body.scrollTo(0, 0));
 }
 
 /** Opens the lens popover from the Eye button of the topbar on a base lens. */
@@ -260,7 +337,33 @@ const CHECKS: readonly Check[] = [
     await page.getByRole("button", { name: "Commands" }).click();
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
   }),
-  map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
+  // Every request of the Inbox, one after the other.
+  map("inbox", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    const next = page.getByRole("button", { name: "Next ask" });
+    for (;;) {
+      const title = await page.locator(".decision-title").textContent();
+      await firstScreen(page).catch((error: Error) => {
+        throw new Error(`${title}: ${error.message}`);
+      });
+      if (await next.isDisabled()) break;
+      const place = await page.locator(".ask-count").textContent();
+      await next.click();
+      await page.waitForFunction((was) => document.querySelector(".ask-count")?.textContent !== was, place);
+    }
+  }),
+  // The Inbox with approvals and requests of the account.
+  map("inbox-account", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("button", { name: /^Change access to Journal/ }).click();
+    await firstScreen(page);
+  }),
+  map("pending-move", async (page) => {
+    await page.getByRole("button", { name: /^docs waits to move into Home lab/ }).press("Enter");
+    await page.getByRole("dialog", { name: "Pending move" }).waitFor();
+    await firstScreen(page);
+  }),
   map("activity", async (page) => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
     await page.getByRole("list", { name: "Activity" }).getByRole("listitem").first().waitFor();
@@ -527,12 +630,13 @@ const CHECKS: readonly Check[] = [
   ...ASKS.map((id): Check => ({
     name: `ask-${id}`,
     path: `ask/${id}?demo=1`,
-    open: (page) => page.getByText(/^ASK \d+ OF \d+$/).waitFor(),
+    open: firstScreen,
   })),
+  ...REQUESTS.map((id): Check => ({ name: id, path: `ask/${id}?demo=1&request=1`, open: firstScreen })),
   {
     name: "ask-move-details",
     path: "ask/ask-move-to-site?demo=1",
-    open: (page) => page.getByText("Command and permissions").click(),
+    open: (page) => page.getByText("Details", { exact: true }).click(),
   },
   {
     name: "join",
@@ -571,7 +675,7 @@ function measure(): string[] {
   for (const box of document.querySelectorAll(BOXES)) {
     const rect = box.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
-    // The padding edge: a full-bleed bar (`.ask-bar`) may sit in the padding of its box.
+    // The padding edge: a full-bleed bar may sit in the padding of its box.
     const limit = Math.min(rect.left + box.clientLeft + box.clientWidth, window.innerWidth);
     const wide = box.scrollWidth > box.clientWidth + 1;
     const offscreen = rect.right > window.innerWidth + 0.5;

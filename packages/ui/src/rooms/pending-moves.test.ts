@@ -155,6 +155,13 @@ describe("answerMove", () => {
   const [move] = pendingMoves(graph, [docs], [], NOW);
   if (!move) throw new Error("no pending move");
   const keyed = { ...move, ask: { ...move.ask, needsPasskey: true } };
+  const approve = {
+    askId: move.ask.id,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  } as const;
   const sourceWith = (preparePasskey: AskSource["preparePasskey"]) => {
     const answer = vi.fn<AskSource["answer"]>(async () => ({ ok: true, data: {} }) as never);
     return { answer, source: { answer, preparePasskey } as unknown as AskSource };
@@ -165,7 +172,7 @@ describe("answerMove", () => {
     const login = new Promise<void>((resolve) => (finish = resolve));
     const prepare = vi.fn(() => login);
     const { answer, source } = sourceWith(prepare);
-    const done = answerMove(source, keyed, true);
+    const done = answerMove(source, keyed, approve);
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(answer).not.toHaveBeenCalled();
     finish();
@@ -179,11 +186,11 @@ describe("answerMove", () => {
   it("sends nothing when the passkey login is cancelled, and opens no login for a deny", async () => {
     const prepare = vi.fn(() => Promise.reject(new OpTransportError(401, "Passkey confirmation cancelled.")));
     const { answer, source } = sourceWith(prepare);
-    expect(await answerMove(source, keyed, true)).toBe(
+    expect(await answerMove(source, keyed, approve)).toBe(
       "Could not answer the Ask: Passkey confirmation cancelled.",
     );
     expect(answer).not.toHaveBeenCalled();
-    await answerMove(source, keyed, false);
+    await answerMove(source, keyed, { askId: move.ask.id, answer: "deny" });
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(answer).toHaveBeenCalledWith(
       { askId: move.ask.id, answer: "deny" },
