@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beamNameProblem } from "kitshn/beam";
 import { describe, expect, it } from "vitest";
 import { PluginHost, type SessionIo } from "../plugin.ts";
-import { C, owner, tempFolder } from "../testkit.ts";
+import { C, holdTimers, owner, tempFolder, until } from "../testkit.ts";
 import { beamPlugin, nameFor, notifyCommand, sweepStaleParts } from "./beam.ts";
 
 const text = (value: string) => new TextEncoder().encode(value);
@@ -188,7 +188,8 @@ describe("beam.send", () => {
     expect(readdirSync(inbox)).toEqual(["keep.txt"]);
   });
 
-  it("enforces concurrent beam limit, idle timeout and post-size close timeout", async () => {
+  it("enforces concurrent beam limit and post-size close timeout", async () => {
+    const closeWait = holdTimers(60);
     const inbox = join(tempFolder(), "inbox");
     const host = new PluginHost([
       beamPlugin({
@@ -196,7 +197,6 @@ describe("beam.send", () => {
         notify: () => {},
         log: () => {},
         maxConcurrent: 1,
-        idleTimeoutMs: 60,
         closeWaitMs: 60,
       }),
     ]);
@@ -214,7 +214,7 @@ describe("beam.send", () => {
       { cardId: C("m1"), caller: owner, input: { filename: "a.txt", size: 2 } },
       stallIo,
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => closeWait.armed() === 1, "the wait for the end of the stream");
     // While first beam is active, a second concurrent beam is refused.
     await expect(
       route.open(
@@ -229,6 +229,7 @@ describe("beam.send", () => {
       ),
     ).rejects.toThrow("at most 1 files");
     // The first beam sent all 2 bytes without closing, so it times out and cleans up .part.
+    closeWait.fire();
     await expect(first).rejects.toThrow("did not close the stream");
     expect(readdirSync(inbox)).toEqual([]);
   });

@@ -487,7 +487,6 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     write: () => {},
-    statusTimeoutMs: 500,
     // No `kitshn login`, and never the keychain of the machine that runs the tests.
     login: { read: async () => null, write: async () => "test" },
     fetch: async (url, init) => {
