@@ -30,6 +30,8 @@ export function syncZoneCards(sql: SqlStorage, zones: readonly string[]): void {
       );
       continue;
     }
+    // The usual wake needs only the primary-key lookup, not the card, tags and links.
+    if (store.getCapability(sql, id, "zone") !== null) continue;
     const existing = store.getCard(sql, id);
     if (existing === null)
       store.putCard(sql, {
