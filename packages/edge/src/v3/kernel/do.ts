@@ -4112,12 +4112,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const hit = this.checked.get(key);
       if (hit && hit.changes === changes && Date.now() < hit.until)
         return new Response(hit.result, { headers: { "content-type": "application/json" } });
-      remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
+      // Identity has its own session checks, even if the client omitted a login handle.
+      if (!store.identityEnabled(sql))
+        remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
     }
     // A login handle is optional on legacy operations. A signed-out Access
     // assertion stays signed out even when the client omits the handle.
     if (forwarded.value.verifier === "person" && store.identityEnabled(sql)) {
-      remember = undefined;
       const jwt = request.headers.get(ACCESS_JWT_HEADER);
       if (jwt && sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length)
         return error(401, "refused", "Sign in again.");
