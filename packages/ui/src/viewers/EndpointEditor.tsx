@@ -1,7 +1,18 @@
 // The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
 // which `proxy.configure` saves as a whole, then the tokens that callers off the mesh use (`/join/proxy/<cardId>/*`). The
 // panel names the card and key of each secret only: it never reads a value, and shows an issued token once.
-import { proxySetupProblem, secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
+import {
+  MAX_AUTH_HEADERS,
+  MAX_FIXED_HEADERS,
+  MAX_PROXY_RULES,
+  PROXY_CALL_OP,
+  PROXY_METHODS,
+  proxySetupProblem,
+  secretReadOp,
+  type Card,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -32,12 +43,7 @@ import {
   type ProxyToken,
   type ProxyTokensSource,
   type TokenLifetime,
-  MAX_AUTH_HEADERS,
-  MAX_PROXY_RULES,
   MESH_PORT,
-  PROXY_METHODS,
-  PROXY_CALL_OP,
-  MAX_FIXED_HEADERS,
   endpointOf,
   proxyPath,
   formOf,

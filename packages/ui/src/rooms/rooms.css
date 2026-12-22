@@ -1440,13 +1440,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.matrix-public {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  padding: 8px 10px;
-  border-bottom: var(--bw) solid var(--hairline);
-}
 .matrix-note,
 .matrix-rollup {
   margin: 0;
@@ -1538,24 +1531,14 @@ button.chip:hover .chip-tag {
   background: var(--raised);
   border-top: var(--bw) solid var(--hairline);
 }
-.matrix-add,
-.matrix-wire,
 .matrix-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
-.matrix-wire {
-  padding: 7px;
-  background: var(--raised);
-  border-radius: var(--r-card);
-}
 .matrix-actions {
   margin-left: auto;
-}
-.matrix-ops {
-  font-size: 0.72rem;
 }
 .matrix-alert {
   margin: 0;
@@ -2571,12 +2554,6 @@ body:has(.pick-bar) {
   color: #19191b;
   border-radius: var(--r-tag);
 }
-/* Long set names wrap inside their option, so the picker never overflows the dialog. */
-.device-sets button {
-  flex: 0 1 auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .device-invite-help {
   margin: 0;
   font-size: 0.8rem;
@@ -3221,18 +3198,6 @@ body:has(.pick-bar) {
   border: var(--bw) dashed var(--border);
   border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--info) 18%, var(--surface));
-}
-.pending-detail {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-}
-.pending-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
 }
 @media (prefers-reduced-motion: reduce) {
   .pending-line {

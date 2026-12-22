@@ -43,6 +43,7 @@ import {
   maskEnv,
   runMachineCommand,
   runningV3Daemon,
+  linkLine,
 } from "./machine-cli.ts";
 import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main.ts";
 import { PluginHost } from "./plugin.ts";
@@ -895,6 +896,16 @@ async function agentUser(
 }
 
 describe("kitshn status (no kitshn 2 socket)", () => {
+  it.each([
+    [90_000, "90 s ago"],
+    [47 * 3_600_000, "47 h ago"],
+    [72 * 3_600_000, "3 days ago"],
+  ])("says that a link without a connection last answered %d ms ago", (age, text) => {
+    const link = { lastHeardAt: 1_000_000, pingMs: null };
+    const daemon = { connected: false, link } as Parameters<typeof linkLine>[0];
+    expect(linkLine(daemon, link.lastHeardAt + age)).toBe(`not connected (last answer ${text})`);
+  });
+
   it("pings kitshn and probes sshd at the same time, so the daemon answers within the wait of the CLI", async () => {
     const started: string[] = [];
     let release = () => {};
