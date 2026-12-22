@@ -1,7 +1,7 @@
 // The four views of the Rooms app (docs/v3/pillars.md, "Make ordinary tasks ordinary"): each answers one question
 // about the same cards, Members and jobs. The Map stays the home; the address keeps the open view (`#activity`), so a
 // link or a reload lands on it.
-import { REQUEST_ID, type CardId } from "@kitshn/core/client";
+import { REQUEST_ID, type AskId, type CardId } from "@kitshn/core/client";
 import type { IconName } from "../primitives/Icons.tsx";
 
 export const VIEW_IDS = ["map", "inbox", "activity", "health"] as const;
@@ -62,4 +62,20 @@ export function routeOfHash(hash: string): ViewRoute {
 export function hashOfRoute(route: ViewRoute): string {
   if (route.view === "map") return route.cardId === null ? "" : `#card/${encodeURIComponent(route.cardId)}`;
   return route.cardId === null ? `#${route.view}` : `#${route.view}/${encodeURIComponent(route.cardId)}`;
+}
+
+/** What an address of this kitshn names: a request, a view or card of the map, or null for any other page. */
+export function routeOfPath(
+  url: URL,
+): ViewRoute | { readonly askId: AskId; readonly account: boolean } | null {
+  if (url.pathname === "/") return url.search === "" ? routeOfHash(url.hash) : null;
+  const name = /^\/ask\/([^/]+)$/.exec(url.pathname)?.[1];
+  // The consent of an app has a page of its own.
+  if (name === undefined || name.startsWith("client-") || !["", "?request=1"].includes(url.search))
+    return null;
+  try {
+    return { askId: decodeURIComponent(name) as AskId, account: url.search !== "" };
+  } catch {
+    return null;
+  }
 }

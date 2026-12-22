@@ -3,9 +3,11 @@
 import {
   LEVELS,
   cardTarget,
+  duplicateNames,
   roomTarget,
   normalizeWireRequirements,
   parseWireRequirements,
+  wireLimit,
   type WireId,
   type WireRequirement,
   canUsePasskey,
@@ -27,7 +29,7 @@ import {
   type IdentityEdit,
   type IdentitySharing,
 } from "./identity-sharing.ts";
-import { duplicateNames, nameOf, titleOf, lifetime } from "./sharing.ts";
+import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -107,14 +109,17 @@ const fieldsOf = ({ who, level, ops, needsPasskey, asks, endsAt }: Wire) => ({
 export function OpsField({
   graph,
   ops,
+  sent,
   onChange,
 }: {
   readonly graph: Graph;
   readonly ops: readonly string[];
+  /** The change was sent and is kept, so a name that nobody added holds nothing any more. */
+  readonly sent?: boolean | undefined;
   readonly onChange: (ops: readonly string[]) => void;
 }) {
   const [opText, setOpText] = useState("");
-  useDraftHold(opText);
+  useDraftHold(opText, sent ? opText : "");
   const opError =
     opText.trim() === "" || OP_NAME.test(opText.trim())
       ? ops.length >= MAX_OPS
@@ -324,6 +329,8 @@ export interface WireEditorProps {
   readonly identity?: IdentitySharing | undefined;
   readonly onReviewIdentity?: (edit: IdentityEdit) => void;
   readonly stale?: boolean;
+  /** The change was sent and is kept, so this draft holds nothing any more. */
+  readonly sent?: boolean;
   readonly canEdit?: boolean;
   readonly invite?: boolean;
   readonly canRemove?: boolean;
@@ -333,7 +340,7 @@ export interface WireEditorProps {
   readonly target: Target;
   /** null: a new Wire. */
   readonly wire: Wire | null;
-  /** The level of a new Wire: the tier whose `＋` opened the editor. */
+  /** The level of a new Wire: the tier whose `+` opened the editor. */
   readonly level: Level;
   readonly now: number;
   readonly memberIcon: (id: MemberId) => IconName;
@@ -375,7 +382,8 @@ export function WireEditor(props: WireEditorProps) {
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
-  useDraftHold([selected, personId, level, expiry, deadline, ops, asks, needsPasskey, rows]);
+  const draft = [selected, personId, level, expiry, deadline, ops, asks, needsPasskey, rows];
+  useDraftHold(draft, props.sent ? draft : undefined);
   const stale =
     props.stale ||
     writes !== identity?.extendedWrites ||
@@ -383,6 +391,20 @@ export function WireEditor(props: WireEditorProps) {
     (!!identity && !!wire && !matchesSource(wire, source));
   const extended = identity?.extendedWrites && !!props.onReviewIdentity;
   const error = identity && extended ? requirementError(rows, identity) : null;
+  // Incomplete rows have an error of their own.
+  const limit =
+    identity && extended && !error
+      ? wireLimit(
+          {
+            ...target,
+            level,
+            ops: ops.length ? ops : null,
+            endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, now),
+            requirements: rows,
+          },
+          identity.trust.defaultAgeMs,
+        )
+      : null;
   const unsafe = stale || (!!identity && !extended);
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
@@ -676,12 +698,16 @@ export function WireEditor(props: WireEditorProps) {
                 <summary>
                   <Icon name="stack" /> Operations{" "}
                   <span>
-                    {ops.length ? ops.length + " selected" : "All " + level + " operations"}{" "}
+                    {ops.length
+                      ? ops.length + " selected"
+                      : limit
+                        ? "Limited by requirements"
+                        : "All " + level + " operations"}{" "}
                     <Icon name="down" />
                   </span>
                 </summary>
                 <div className="wire-options">
-                  <OpsField graph={graph} ops={ops} onChange={setOps} />
+                  <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
                 </div>
               </details>
             )}
@@ -690,6 +716,7 @@ export function WireEditor(props: WireEditorProps) {
               rows={rows}
               change={setRows}
               error={error}
+              limit={limit}
               approvers={(selected, choose) => (
                 <MemberChoices
                   members={[...graph.members.values()]
@@ -709,7 +736,7 @@ export function WireEditor(props: WireEditorProps) {
             <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
               <summary>Operations, approval and passkey</summary>
               <div className="wire-options">
-                <OpsField graph={graph} ops={ops} onChange={setOps} />
+                <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
                 <AsksPicker members={members} asks={asks} onChange={setAsks} />
 
                 <Checkbox

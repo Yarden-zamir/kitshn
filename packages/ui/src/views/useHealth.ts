@@ -26,14 +26,22 @@ export function useHealth(props: HealthReadProps) {
   const { panels, graph, snapshot, now, open, liveTick, systemTick } = props;
   const admin = snapshot?.admin === true;
   const [start] = useState(now);
+  // Opening reads once more. Closing reads nothing: the count and the events stay where they were.
+  const [seen, setSeen] = useState({ open, opened: 0, tick: systemTick });
+  if (seen.open !== open || (open && seen.tick !== systemTick))
+    setSeen({
+      open,
+      opened: seen.opened + (open && !seen.open ? 1 : 0),
+      tick: open ? systemTick : seen.tick,
+    });
   const mutesSource = issueMutesFor(panels);
   /** A read that runs only while `on`: null stands for "not read". */
   const when =
     <T>(on: boolean, read: () => Promise<T>) =>
     async () =>
       on ? await read() : null;
-  const key = `${admin} ${snapshot !== null} ${open ? "open" : Math.floor((now - start) / HOUR)}`;
-  const tick = open ? systemTick : 0;
+  const key = `${admin} ${snapshot !== null} ${seen.opened} ${Math.floor((now - start) / HOUR)}`;
+  const { tick } = seen;
   const diagnostics = useLoad(when(admin, panels.diagnostics), key, tick);
   const usage = useLoad(when(admin, panels.usage), key, tick);
   const mutes = useLoad(when(snapshot !== null, mutesSource.read), key, tick);

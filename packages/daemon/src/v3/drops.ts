@@ -5,7 +5,7 @@
 // stays in kitshn until its expiry, and the next connection or wakeup tries it again.
 import { rmSync } from "node:fs";
 import { Schema } from "effect";
-import { DROPS_PATH, MAX_DROP_BYTES, beamNameProblem, type PendingDrop } from "kitshn/beam";
+import { DROPS_PATH, MAX_BEAM_BYTES, beamNameProblem, type PendingDrop } from "kitshn/beam";
 import type { MachineIdentity } from "./connect.ts";
 import {
   BEAM_CLOSE_WAIT_MS,
@@ -21,7 +21,8 @@ import { errorText } from "./run.ts";
 const Drop = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
   filename: Schema.String,
-  size: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_DROP_BYTES })),
+  // The Worker checks the size of a drop. A file that it queued under an older, larger limit still arrives.
+  size: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_BEAM_BYTES })),
   sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
   sender: Schema.String,
   createdAt: Schema.Number,

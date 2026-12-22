@@ -290,6 +290,7 @@ describe("ConnectBridge requests", () => {
     const meta = new Map<string, string>();
     const read = vi.spyOn(store, "getMeta").mockImplementation((_, key) => meta.get(key) ?? null);
     const write = vi.spyOn(store, "putMeta").mockImplementation((_, key, value) => void meta.set(key, value));
+    const card = vi.spyOn(store, "getCard").mockReturnValue({} as store.Card);
     const bridge = () => new ConnectBridge(ctx, { hosts: [], release: "test" }, () => {});
     expect(bridge().report(placeId)).toMatchObject({ version: null, connection: { lastSeen: null } });
     bridge().closed(socket);
@@ -299,6 +300,12 @@ describe("ConnectBridge requests", () => {
       connection: { agent: "disconnected", lastSeen: 123 },
     });
     expect(bridge().connection(placeId).lastSeen).toBe(123);
+    // A deleted machine still closes its socket. Nothing of it stays.
+    meta.clear();
+    card.mockReturnValue(null);
+    bridge().closed(socket);
+    expect(meta.size).toBe(0);
+    card.mockRestore();
     read.mockRestore();
     write.mockRestore();
   });

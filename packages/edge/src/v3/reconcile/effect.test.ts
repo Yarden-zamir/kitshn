@@ -125,6 +125,37 @@ describe("access", () => {
   });
 });
 
+describe("access to a page that everyone may see", () => {
+  const longer = publicSite.map((object) =>
+    object.kind === "access_app" ? { ...object, body: { ...object.body, session_duration: "1h" } } : object,
+  );
+
+  it("works on when its application is gone and Cloudflare refuses a new one", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(publicSite);
+    cloudflare.fail((call) => isPut("access_app")(call) && call.op === "put" && call.id !== null, 404);
+    cloudflare.fail(isPut("access_app"), 403);
+    await run(longer);
+    expect(effectOf("access_app")).toBe("stale");
+  });
+
+  it("works on when another setting of its application is refused", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(publicSite);
+    cloudflare.fail(isPut("access_app"), 500);
+    await run(longer);
+    expect(effectOf("access_app")).toBe("stale");
+  });
+
+  it("keeps people out, never in, while a private page waits to become public", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(shared("alice"));
+    cloudflare.fail(isPut("access_policy"), 500);
+    await run(publicSite);
+    expect(effectOf("access_policy")).toBe("stale");
+  });
+});
+
 describe("the time of a failure", () => {
   it("keeps its start over retries, stays quiet while they may help, and ends with the cause", async () => {
     const { cloudflare, errorOf, run, store } = setup();

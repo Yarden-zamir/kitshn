@@ -1,4 +1,4 @@
-import { REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
+import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -70,7 +70,9 @@ it("shows usage by caller to owners", async () => {
     { daily: true, label: "Durable Object duration", used: null, limit: 13000, percent: null, unit: "GB-s" },
     { daily: false, label: "R2 storage" },
   ];
-  expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes, quotas } }))).toBe(EXIT.ok);
+  const operationUsage = { since: "2026-12-20", lastUsed: { "state.read": { map: "2026-12-21" } } };
+  const json = { day: "2026-12-21", causes, quotas, operationUsage };
+  expect(await cli(["usage"], () => ({ json }))).toBe(EXIT.ok);
   expect(server.calls.map((call) => call.path)).toEqual(["/api/usage"]);
   expect(out).toEqual([
     "Free plan · 2026-12-21 UTC",
@@ -79,6 +81,12 @@ it("shows usage by caller to owners", async () => {
     "Top causes counted by kitshn",
     "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
   ]);
+});
+it("passes operation history through in usage JSON", async () => {
+  const operationUsage = { since: "2026-12-20", lastUsed: { "state.read": { map: "2026-12-21" } } };
+  const json = { day: "2026-12-21", causes: [], quotas: [], operationUsage };
+  expect(await cli(["usage", "--json"], () => ({ json }))).toBe(EXIT.ok);
+  expect(JSON.parse(out[0]!)).toEqual(json);
 });
 it("keeps a usage refusal private", async () => {
   expect(await cli(["usage"], () => refuse("private detail"))).toBe(EXIT.failed);
@@ -1442,6 +1450,23 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     });
   });
 
+  it("refuses a Worker module over the limit of kitshn before it uploads anything", async () => {
+    const deploy = (size: number) => {
+      files({
+        "kitshn.recipe.ts": recipe(
+          `{ web: cfApp({ card: "web", main: "worker.js", compatibilityDate: "2026-10-20" }) }`,
+        ),
+        "worker.js": "/".repeat(size),
+      });
+      return cli(["deploy"], () => run({}));
+    };
+    expect(await deploy(MAX_MODULE_CHARS + 1)).not.toBe(EXIT.ok);
+    expect(err.join("\n")).toContain("This is a limit of kitshn, not of Cloudflare.");
+    expect(op("cf-app.deploy")).toBeUndefined();
+    expect(await deploy(MAX_MODULE_CHARS)).toBe(EXIT.ok);
+    expect(op("cf-app.deploy")).toBeDefined();
+  });
+
   describe("Worker approval", () => {
     const wait = ["deploy", "--wait-for-approval", "5"];
     const approved = (name: string) => ({
@@ -1467,7 +1492,6 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       vi.spyOn(build, "bundleWorker").mockReturnValue({
         file: "worker.js",
         module: "export default {}",
-        size: 17,
       });
     });
     afterEach(() => {

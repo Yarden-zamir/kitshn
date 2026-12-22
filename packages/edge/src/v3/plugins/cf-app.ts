@@ -13,6 +13,7 @@ import {
   lost,
 } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
+import { MAX_MODULE_CHARS } from "@kitshn/core/client";
 import type { AppAccess } from "@kitshn/core/machine";
 import { Schema } from "effect";
 import type { LogAnswer } from "@kitshn/core/logs";
@@ -170,9 +171,6 @@ export interface CfAppConfig {
     deployed: { readonly script: string; readonly hostnames: readonly string[] },
   ) => void;
 }
-
-/** The free plan's limit on a Worker script (uncompressed input cap; CLI checks 3 MB gzip). */
-const MAX_MODULE_CHARS = 10 * 1024 * 1024;
 
 const LogLine = Schema.Struct({ at: Schema.Number, source: Schema.String, text: Schema.String });
 const LogAnswerSchema: Schema.Decoder<LogAnswer> = Schema.Union([

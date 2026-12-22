@@ -40,10 +40,12 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import {
+  ADDITIONS,
   IDENTITY_SCHEMA_VERSION,
   TABLES,
   V3_BASE_SCHEMA_VERSION,
   V3_SCHEMA_VERSION,
+  additionsStamp,
   migrateV3,
 } from "../src/v3/db/schema.ts";
 import {
@@ -706,6 +708,54 @@ describe("migrateV3", () => {
       sql.exec("DROP TABLE request_prompts");
       expect(() => wake(sql, storage)).toThrow("incomplete");
     }));
+
+  it("gives every other list of additions another stamp", () => {
+    const [first, second, ...rest] = ADDITIONS;
+    const at = ADDITIONS.findIndex((each) => typeof each === "object" && "run" in each);
+    const nested = ADDITIONS[at] as { when: string; run: readonly string[] };
+    const lists = [
+      ADDITIONS,
+      [...ADDITIONS, "CREATE INDEX IF NOT EXISTS one_more ON cards(name)"],
+      ADDITIONS.slice(1),
+      [second!, first!, ...rest],
+      [TABLES.site_drops + " ", second!, ...rest],
+      ADDITIONS.with(at, { ...nested, run: [...nested.run, "DROP INDEX IF EXISTS gone"] }),
+    ];
+    expect(new Set(lists.map(additionsStamp)).size).toBe(lists.length);
+    expect(additionsStamp([...ADDITIONS])).toBe(additionsStamp(ADDITIONS));
+  });
+
+  it("changes a current store only through the additions that make its stamp", () =>
+    withDb((sql, storage) => {
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      const listed = new Set(
+        ADDITIONS.flatMap((each) => (typeof each === "string" ? each : "run" in each ? each.run : each.sql)),
+      );
+      const { statements } = wake(sql, storage);
+      const writes = statements.filter((statement) => !/^\s*(SELECT|PRAGMA|EXPLAIN)\b/i.test(statement));
+      expect(writes.length).toBeGreaterThan(50);
+      // A statement here runs in `migrateV3` beside `ADDITIONS`, so no stamp would tell older stores to run it.
+      expect(writes.filter((statement) => !listed.has(statement))).toEqual([
+        expect.stringMatching(/^CREATE TABLE IF NOT EXISTS meta/),
+        "INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)",
+      ]);
+    }));
+
+  it.each(["sql-budget-5", "sql-budget-6", "sql-budget-7", additionsStamp(ADDITIONS.slice(1)), null])(
+    "runs the additions once on a store with the stamp %s",
+    (stamp) =>
+      withDb((sql, storage) => {
+        for (const index of ["site_card", "asks_page"]) sql.exec("DROP INDEX " + index);
+        sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+        if (stamp !== null) store.putMeta(sql, "v3_additions", stamp);
+        expect(wake(sql, storage).cost.rowsWritten).toBeGreaterThan(0);
+        expect(getMeta(sql, "v3_additions")).toBe(additionsStamp(ADDITIONS));
+        expect(
+          sql.exec("SELECT name FROM sqlite_master WHERE name IN ('site_card','asks_page')").toArray(),
+        ).toHaveLength(2);
+        for (let again = 0; again < 2; again++) expect(wake(sql, storage).cost.rowsWritten).toBe(0);
+      }),
+  );
 
   it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
     withDb((sql, storage) => {
@@ -2089,10 +2139,12 @@ describe("state export", () => {
       store.putMeta(sql, "stores_revision", "local");
       // The free-plan usage of this installation: a restore elsewhere starts counting afresh.
       store.putMeta(sql, store.USAGE_META_KEY, '{"v":1,"day":"2026-12-21"}');
+      store.putMeta(sql, store.OPERATION_USAGE_KEY, '{"since":"2026-12-21"}');
       store.putMeta(sql, "kept_setting", "1");
       const rows = stateRows(sql);
       expect(rows.meta.some((row) => row.key === "stores_revision")).toBe(false);
       expect(rows.meta.some((row) => row.key === "usage_state")).toBe(false);
+      expect(rows.meta.some((row) => row.key === store.OPERATION_USAGE_KEY)).toBe(false);
       expect(rows.meta.some((row) => row.key === "kept_setting")).toBe(true);
       expect(Object.keys(rows).toSorted()).toEqual(
         Object.keys(TABLES)

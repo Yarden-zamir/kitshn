@@ -20,7 +20,7 @@ import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BY_CALL, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
@@ -54,6 +54,8 @@ import {
   putPluginKv,
   putRoom,
   putWire,
+  stateRows,
+  TOKEN_WAITS_KEY,
   type Job,
   type Json,
   deleteWire,
@@ -3712,6 +3714,86 @@ describe("alarm", () => {
     expect(await cfTake(object)).toContain("revoke");
     expect(await inDb(object, (sql) => getWire(sql, soonId))).not.toBeNull();
     await until(async () => (await alarmAt(object)) === soon);
+  });
+
+  describe("a service token that Cloudflare does not make", () => {
+    const MINUTE = 60_000;
+
+    /** A quiet installation with no relay token, whose alarm runs at chosen times. */
+    async function noToken(status: number | null) {
+      const object = await seed();
+      await settled(object);
+      await runInDurableObject(stub(object), (instance, state) => {
+        state.storage.sql.exec("DELETE FROM secrets");
+        instance.account.failStatus = status;
+      });
+      const start = Date.now();
+      /** Runs the alarm `at` ms after the start: how often it asked Cloudflare, and how long until it runs again. */
+      return (at: number, fail = true) =>
+        runInDurableObject(stub(object), async (instance, state) => {
+          const clock = vi.spyOn(Date, "now").mockReturnValue(start + at);
+          try {
+            instance.account.fail = fail ? "service_tokens" : null;
+            instance.account.calls.length = 0;
+            await state.storage.deleteAlarm();
+            await instance.alarm();
+            return {
+              tries: instance.account.calls.length,
+              next: ((await state.storage.getAlarm()) ?? Infinity) - start - at,
+              token: (await instance["relayToken"]()) !== null,
+            };
+          } finally {
+            clock.mockRestore();
+          }
+        });
+    }
+
+    it("tries again after a wait that grows to an hour, then stops waking for it", async () => {
+      const alarm = await noToken(503);
+      let at = 0;
+      for (const minutes of [1, 2, 4, 8, 16, 32, 60, 60]) {
+        expect(await alarm(at)).toEqual({ tries: 1, next: minutes * MINUTE, token: false });
+        at += minutes * MINUTE;
+      }
+      const made = await alarm(at, false);
+      expect([made.tries, made.token]).toEqual([1, true]);
+      expect(made.next).toBeGreaterThan(HOUR);
+      expect((await alarm(at + MINUTE)).tries).toBe(0);
+    });
+
+    it("keeps its place in the wait when another change runs the reconciler", async () => {
+      const alarm = await noToken(null);
+      await alarm(0);
+      expect(await alarm(20_000)).toEqual({ tries: 0, next: 40_000, token: false });
+      expect(await alarm(MINUTE)).toEqual({ tries: 1, next: 2 * MINUTE, token: false });
+    });
+
+    it("tries a refusal again after an hour", async () => {
+      expect(await (await noToken(403))(0)).toEqual({ tries: 1, next: HOUR, token: false });
+    });
+
+    it("keeps the waits out of an export, and drops the wait of a card that no hook calls any more", async () => {
+      const object = await seed();
+      await settled(object);
+      const waits = () => inDb(object, (sql) => getMeta(sql, TOKEN_WAITS_KEY));
+      const run = (hooks: Record<string, unknown>) =>
+        runInDurableObject(stub(object), async (instance, state) => {
+          const { sql } = state.storage;
+          sql.exec("DELETE FROM secrets");
+          instance.account.fail = "service_tokens";
+          const body = { active: { hooks } };
+          putCard(sql, legacyCard({ id: "hooked", kind: "site", placeId: null, roomId: "lab", body }));
+          await state.storage.deleteAlarm();
+          await instance.alarm();
+        });
+      await run({ x: { target: { kind: "card", cardId: "app", path: "/in" }, grantedBy: "ana" } });
+      expect(await waits()).toContain("site-hook-token:app");
+      const exported = await inDb(object, (sql) => JSON.stringify(stateRows(sql).meta));
+      expect(exported).not.toMatch(/session-relay-token|site-hook-token/);
+      await run({});
+      expect(await waits()).toContain("session-relay-token");
+      expect(await waits()).not.toContain("site-hook-token");
+    });
   });
 
   it("keeps expired Wires and retries when revoking fails, without throwing", async () => {
@@ -10690,6 +10772,8 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       [own, "succeeded", null],
       [bobs, "dead", NEEDS_ASK],
     ]);
+    const report = await runInDurableObject(stub(object), (instance) => instance.usageRead(Date.now()));
+    expect(report.operationUsage?.lastUsed["files.delete"]?.kitshn).toBe(report.day);
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"])).toBe(0);
 
     // A Pause keeps the delivery; the Resume runs it.

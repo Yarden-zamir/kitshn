@@ -82,11 +82,19 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 /** Stays with the local values table across state restores. */
 export const STORES_REVISION_KEY = "stores_revision";
+/** Last UTC day each source called a built-in operation on this installation. */
+export const OPERATION_USAGE_KEY = "operation_usage";
 /**
  * The free-plan usage row (kernel/usage.ts). It stays with the installation across state restores: another account's
  * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
  */
 export const USAGE_META_KEY = "usage_state";
+/** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
+export const TOKEN_WAITS_KEY = "token_waits";
+/** When each machine that is away last reported, and the version it ran then (kernel/connect.ts). */
+export const LAST_REPORTS_KEY = "machine_last_reports";
+/** When this installation last measured its R2 bucket (kernel/do.ts). Another one measures its own. */
+export const BUCKET_MEASURED_KEY = "bucket_measured_at";
 
 /**
  * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
@@ -456,6 +464,13 @@ export const linksTo = (
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
+  // A machine takes its last report with it.
+  sql.exec(
+    `UPDATE meta SET value = (SELECT json_group_object(r.key, json(r.value)) FROM json_each(meta.value) r WHERE r.key <> ?1)
+      WHERE key = ?2 AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
+    id,
+    LAST_REPORTS_KEY,
+  );
 };
 
 // ── capability_sync ───────────────────────────────────────────────────────────
@@ -1615,6 +1630,10 @@ const LOCAL_META_KEYS = [
   PROJECTION_DRAIN_KEY,
   SHARING_SYNC_KEY,
   STORES_REVISION_KEY,
+  TOKEN_WAITS_KEY,
+  LAST_REPORTS_KEY,
+  BUCKET_MEASURED_KEY,
+  OPERATION_USAGE_KEY,
   USAGE_META_KEY,
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",

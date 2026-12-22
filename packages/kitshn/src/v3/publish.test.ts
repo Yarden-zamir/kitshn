@@ -88,7 +88,7 @@ function answer(call: Recorded): Reply {
     return refuse(refusal);
   }
   const find = (id: string) => requests.find((each) => each.id === id && each.state !== "cancelled");
-  const staged = () => requests.find((each) => "rev-" + each.id === input.revision)!;
+  const staged = () => find(input.revision.slice("rev-".length))!;
   switch (name) {
     case "state.read":
       return run({
@@ -542,6 +542,15 @@ describe("kitshn publish", () => {
     };
     expect(await publish(["report"])).toBe(EXIT.failed);
     expect(err.at(-1)).toContain("is gone. Make another one with --new.");
+  });
+
+  it("says so when it publishes the same files again over newer versions", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    // Newer versions came from another machine long ago, and kitshn forgot the first.
+    requests[0]!.state = "cancelled";
+    expect(await publish(["report"])).toBe(EXIT.ok);
+    expect(err[0]).toBe('Version 2 of "report".');
   });
 
   it("keeps an address that somebody gave the page before it was live", async () => {

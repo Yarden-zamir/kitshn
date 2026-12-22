@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -9,11 +10,12 @@ import { caPublicLine, newSshCa, parsePublicKey, signUserCertificate } from "./s
 const dir = mkdtempSync(join(tmpdir(), "kitshn-ssh-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-let keys = 0;
-const userKey = (type: "ed25519" | "ecdsa" | "rsa") => {
-  const path = join(dir, `id_${type}_${++keys}`);
-  execFileSync("ssh-keygen", ["-q", "-t", type, "-N", "", "-C", "me@laptop", "-f", path]);
-  return readFileSync(`${path}.pub`, "utf8").trim();
+/** Public keys that `ssh-keygen` made. A new RSA key takes seconds on a busy machine, and no test needs one. */
+const userKeys = {
+  ed25519: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICbMGcfRa5p2+X9gV2IwTd6UNpnqEtWr6FLCkdZ8BPxE me@laptop",
+  ecdsa:
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCbtuyXQfWYaW4ef39JhI8Ces6S1GPXkuBVbdjprEM22yvFc0nqcIGBYhcEpfmkrKADJIuuWwW3LSfOTFNARkAs= me@laptop",
+  rsa: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC55AWL1CxTFfGd4B8XoD0TV1aw5h3VIFms4+Vy9o8hIfNKWHg0bSsRxFe72kmFUnCDUpSgXCl1Ruyj9eIKmZ5EGstTzfFIcVO60KY8KeZliNV9DCgm1GryIoNikQewqWHa5PQ2a0Qo88hQtrvcN9rNxsWnfw8i/R9uxd46QEKpbWKGEx0NWJO+SU31qvZqRdhHL1taKsbEhpYfykDaTxAb3XA5Pe0n2oYwS9uOlKxd8B7Fy6j0meL7PWsE60EBWTzIDCpWF0y2M2S8q1nEj2isHdXXStfhCZHx3bNVv7tE+xLMPf2ju2qvPRn3tfdlVRWxRq87Fu115TS5ksLcp1p3tDhgE2yBr37g2H2Q0g53l95HuLtcpkUnFSJBQJrO8COKij1gYWVg9LglqUrzzwS/FGEgIVLHWGH3YoPzQecgQckjzcaRgPRzzbxG3Sts6g5HSermn89QSiJJWNrqh2UdOXv6klo2NidL6kBVwwgi7ulemGBD6ZqMJCD9ZJ0ESic= me@laptop",
 };
 
 const listed = (cert: string) => {
@@ -28,7 +30,7 @@ describe("the SSH user CA of exec.ssh", () => {
     const now = Date.UTC(2026, 11, 6, 12, 0, 0);
     for (const type of ["ed25519", "ecdsa"] as const) {
       const cert = await signUserCertificate(ca, {
-        publicKey: userKey(type),
+        publicKey: userKeys[type],
         principal: "deploy",
         keyId: "kitshn job-1",
         validAfter: now - 60_000,
@@ -42,19 +44,16 @@ describe("the SSH user CA of exec.ssh", () => {
       expect(text).toMatch(/Extensions:\s+permit-port-forwarding\s+permit-pty\s*$/);
       expect(text).toContain("2026-12-06T");
       // The CA that signed it is the one that sshd trusts.
-      const fingerprint = (line: string) => {
-        const path = join(dir, "fp.pub");
-        writeFileSync(path, `${line}\n`);
-        return execFileSync("ssh-keygen", ["-l", "-f", path], { encoding: "utf8" }).split(" ")[1];
-      };
-      expect(text).toContain(`Signing CA: ED25519 ${fingerprint(caPublicLine(ca))}`);
+      const blob = Buffer.from(caPublicLine(ca).split(" ")[1]!, "base64");
+      const fingerprint = createHash("sha256").update(blob).digest("base64").replace(/=+$/, "");
+      expect(text).toContain(`Signing CA: ED25519 SHA256:${fingerprint}`);
     }
   });
 
   it("makes a certificate that OpenSSH refuses once a byte of its signature changes", async () => {
     const ca = await newSshCa();
     const cert = await signUserCertificate(ca, {
-      publicKey: userKey("ed25519"),
+      publicKey: userKeys.ed25519,
       principal: "deploy",
       keyId: "kitshn job-2",
       validAfter: Date.now(),
@@ -80,8 +79,7 @@ describe("the SSH user CA of exec.ssh", () => {
   });
 
   it("parses the key types that it signs, and refuses a blob whose lengths or fields do not fit", () => {
-    for (const type of ["ed25519", "ecdsa", "rsa"] as const)
-      expect(() => parsePublicKey(userKey(type))).not.toThrow();
+    for (const line of Object.values(userKeys)) expect(() => parsePublicKey(line)).not.toThrow();
     const wire = (...parts: (string | Uint8Array)[]) =>
       Buffer.concat(
         parts.map((part) => {

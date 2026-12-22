@@ -438,8 +438,6 @@ export function fitAttachment(plugins: readonly PluginReport[]): readonly Plugin
   return stripPluginExtras(withoutAccepts);
 }
 
-/** The `meta` key of when each machine that is away last reported, and the version it ran then. */
-export const LAST_REPORTS_KEY = "machine_last_reports";
 const LastReport = Schema.Struct({ at: Schema.Number, version: Schema.NullOr(Schema.String) });
 const decodeLastReports = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, LastReport)),
@@ -770,11 +768,13 @@ export class ConnectBridge {
 
   /** The last verified report of each machine that left: one stored row, since hibernation empties the memory. */
   private seen: Readonly<Record<string, typeof LastReport.Type>> | null = null;
-  private lastReport(placeId: CardId): typeof LastReport.Type | null {
-    this.seen ??= Option.getOrElse(
-      decodeLastReports(store.getMeta(this.ctx.storage.sql, LAST_REPORTS_KEY)),
+  private readReports = () =>
+    Option.getOrElse(
+      decodeLastReports(store.getMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY)),
       () => ({}),
     );
+  private lastReport(placeId: CardId): typeof LastReport.Type | null {
+    this.seen ??= this.readReports();
     return Object.hasOwn(this.seen, placeId) ? this.seen[placeId]! : null;
   }
   connection(placeId: CardId): MachineConnection {
@@ -1514,13 +1514,13 @@ export class ConnectBridge {
     // A socket that never passed the challenge was never online, so its close starts no offline episode.
     if (attachment.phase !== "challenged") {
       // Never infer a timestamp: a daemon that sent no report leaves the last one in place.
-      if (attachment.lastSeen) {
-        this.lastReport(attachment.placeId);
+      if (attachment.lastSeen && store.getCard(this.ctx.storage.sql, attachment.placeId) !== null) {
+        // Read again: a deleted machine took its entry out of the row.
         this.seen = {
-          ...this.seen,
+          ...this.readReports(),
           [attachment.placeId]: { at: attachment.lastSeen, version: attachment.version },
         };
-        store.putMeta(this.ctx.storage.sql, LAST_REPORTS_KEY, JSON.stringify(this.seen));
+        store.putMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY, JSON.stringify(this.seen));
       }
       this.wentOffline(attachment.placeId);
       this.publish([

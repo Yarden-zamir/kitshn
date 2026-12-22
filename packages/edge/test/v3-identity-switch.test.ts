@@ -1,4 +1,5 @@
 import {
+  COMBINED_LIMIT,
   KITSHN_ROOM_ID,
   LEASE_MS,
   PRIVATE_ROOM_ID,
@@ -929,6 +930,66 @@ it.each([
   }),
 );
 
+scenario("a deploy under a share with two approvals says why nobody is asked", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putCard(
+    f.sql,
+    card("page", {
+      roomId: "garden",
+      placeId: "place-edge",
+      capabilities: { workload: { driver: "site", appKey: "app", hostnames: [] } },
+    }),
+  );
+  putWire(f.sql, { ...admin, id: "sam", targetId: "garden", who: "sam" as MemberId });
+  const as = { person: "bot", passkey: false };
+  const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
+  const manifest = { key: "app", move: false, hostnames: [], files };
+  const release = (requestId: string) => f.op("release.deploy", { cardId: "page", requestId, manifest }, as);
+  const siteDrop: SiteDrop = { requestId: crypto.randomUUID(), source: "folder", hostname: null, files };
+  const capabilities = { workload: { driver: "site", hostname: null, name: "New" } };
+  const page = { name: "New", roomId: "garden", placeId: null, capabilities, siteDrop };
+  const limit = expect.stringMatching(
+    /You hold a share here, but its requirements allow only these changes: renaming a Room, .* Nobody was asked\.$/,
+  );
+
+  f.share(combined(["owner", "sam"], { level: "control" }));
+  for (const answer of [await release("two"), await f.op("card.create", page, as)])
+    expect(answer).toEqual({ ok: false, error: { code: "refused", message: limit } });
+  expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+  // The same share asks for one of the changes that the refusal names.
+  expect(await f.op("room.rename", { roomId: "garden", name: "Orchard" }, as)).toMatchObject({
+    ok: false,
+    askId: expect.any(String),
+  });
+
+  f.share(combined(["owner"], { level: "control" }));
+  expect(await release("one")).toMatchObject({ ok: false, askId: expect.any(String) });
+});
+
+scenario("a handler keeps its own refusal, and a limited share only adds its reason", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putCard(f.sql, card("page", { roomId: "garden", placeId: "place-edge" }));
+  const input = { cardId: "page", existingPlace: "gone", key: "app", driver: "site", hostnames: [] };
+  const deploy = () => f.op("deploy.ensure_card", input, { person: "sam", passkey: false });
+  const refused = (message: string) => ({ ok: false, error: { code: "refused", message } });
+  const own = "The selected workload or its machine changed. Check the Card before retrying.";
+  expect(await deploy()).toEqual(refused(own));
+
+  f.share(combined(["owner", "bot"], { level: "control", who: "sam" }));
+  expect(await deploy()).toEqual(
+    refused(
+      `${own} You hold a share here, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. Nobody was asked.`,
+    ),
+  );
+  // Neither a passkey nor these approvals would change the answer to a caller who reaches the Card another way.
+  for (const needsPasskey of [true, false]) {
+    putWire(f.sql, { ...admin, id: "other", targetId: "garden", who: "sam" as MemberId, needsPasskey });
+    expect(await deploy()).toEqual(refused(own));
+  }
+});
+
 const direct = (targetId: string) =>
   combined(["owner", "sam"], { id: targetId, targetKind: "card", targetId });
 
@@ -1152,10 +1213,10 @@ scenario(
       "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
     const machines =
       "These machines may stay offline and keep their current rules until they reconnect: place-gone.";
-    expect(on.ask.effects).toEqual([oneWay, machines]);
+    expect(on.ask.effects).toEqual([oneWay, COMBINED_LIMIT, machines]);
     expect(on.ask.decision).toEqual({
       headline: "Turn on combined approvals and trusted devices",
-      lines: [line.final(oneWay), line.change(machines)],
+      lines: [line.final(oneWay), line.change(COMBINED_LIMIT), line.change(machines)],
       undo: { lost: oneWay },
       access: "none",
     });
@@ -1183,6 +1244,7 @@ scenario(
     expect(again.ask.decision).toEqual({
       headline: "Turn on combined approvals and trusted devices",
       lines: [
+        line.change(COMBINED_LIMIT),
         line.change("1 share that needs combined approvals gives access again."),
         line.change(machines),
       ],

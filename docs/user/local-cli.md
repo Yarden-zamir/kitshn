@@ -19,7 +19,9 @@ kitshn login
 
 ### Check the free plan
 
-If you control the top Room, open **Health → Cloudflare free plan** or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. Local estimates can miss calls before hibernation. Account totals can include other services.
+If you control the top Room, open **Health → Cloudflare free plan** or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. Local quota estimates can miss calls before hibernation. Account totals can include other services.
+
+In the JSON report, `operationUsage.since` gives the first UTC day of tracking. `operationUsage.lastUsed` lists each built-in operation and the last UTC day each source called it, including refusals. The sources are `map`, `cli`, `mcp`, `ci` and `kitshn` (including events, schedules and Site buttons). The first call from each source each UTC day is saved immediately. An empty object means no recorded call. A restore may still matter after months of silence.
 
 If the service reports a daily limit, wait until the displayed local reset time (00:00 UTC). Machines reconnect automatically. The map and approval page check again while visible. Use **Try again now** after a plan change. Local apps can keep running, but expired access stays closed. Verify any outstanding change before repeating it. A generic 1101 error alone does not identify a daily limit.
 
@@ -457,7 +459,7 @@ kitshn send ./build.zip laptop --offline --ttl 1d    # 1h to 14d
 
 kitshn keeps the file in its R2 bucket until the daemon of the machine connects. If the machine is online, it takes the file at once. The daemon checks the size and the SHA-256, puts the file into the same inbox with the same notification, and only then tells kitshn to delete its copy. A file that the machine does not take before `--ttl` ends is deleted.
 
-A file is at most 100 MiB. A machine holds at most 32 waiting files and 500 MiB in total.
+A file is at most 100 MB. A machine holds at most 32 waiting files and 500 MB in total.
 
 `--offline` calls another op, `files.drop_offline`, also at `use` on the place card. So a Wire with `ops: ["beam.send"]` sends only to a machine that is online, and never stores a file in R2. To let a friend also send while you are offline, use `ops: ["beam.send", "files.drop_offline"]`.
 

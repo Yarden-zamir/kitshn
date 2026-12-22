@@ -204,6 +204,14 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
     >
       {issue.detail !== null && <p>{issue.detail}</p>}
       {issue.since !== null && <p className="muted">Since {when(issue.since)}</p>}
+      {issue.kind === "machine_offline" && admin && card && (
+        <div className="row-buttons">
+          <span>Is it on, and still offline?</span>
+          <Button size="sm" onClick={() => props.onOpen({ kind: "reset-key", card })}>
+            Reset key…
+          </Button>
+        </div>
+      )}
       <Facts facts={issue.facts} />
       {!mine && (
         <Responsible
@@ -267,8 +275,6 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
       return open("See why", () => props.onOpenActivity(fix.cardId));
     case "card":
       return open(fix.label ?? "Open card", () => nav.onOpenCard?.(fix.cardId));
-    case "reset-key":
-      return card === undefined ? null : open("Reset key…", () => props.onOpen({ kind: "reset-key", card }));
   }
   if (card === undefined) return null;
   const name = cardFace(card).title;

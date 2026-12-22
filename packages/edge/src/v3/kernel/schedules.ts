@@ -527,6 +527,7 @@ export const actionKindOf = (action: RecipeAction): ActionKind => action.kind ??
 /** What the alarm step needs from the Durable Object. */
 export interface ScheduleDeps {
   readonly sql: SqlStorage;
+  readonly onOperation?: (name: "action.run" | "backup.run") => void;
   /** Checked per run so a Pause or Lockdown toggled mid-batch stops remaining runs immediately. */
   readonly isPaused: () => boolean;
   /** Undefined when this kitshn takes no machines. */
@@ -718,6 +719,7 @@ function record(
 /** K-1817: the daily backup run of its row. A pause skips that day; backups that are off skip every day. */
 async function runBackups(deps: ScheduleDeps, now: number): Promise<{ readonly outcome: ScheduleOutcome }> {
   if (deps.dailyBackups === undefined || deps.dailyBackups === null) return { outcome: "skipped:off" };
+  deps.onOperation?.("backup.run");
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   try {
     await deps.dailyBackups(now);
@@ -759,6 +761,7 @@ async function runOne(
     readonly onStart?: () => void;
   } = {},
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
+  deps.onOperation?.("action.run");
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = unattendedGraph(deps.sql);
   const card = graph.cards.get(cardId);

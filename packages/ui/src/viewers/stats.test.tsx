@@ -109,8 +109,8 @@ describe("PlaceStats", () => {
     const stats = source();
     render(<PlaceStats placeId={C("studio")} name="studio" stats={stats} read="open" />);
     expect(await screen.findByText("CPU · 8 cores")).toBeTruthy();
-    expect(screen.getByText("Memory · 16.0 GiB")).toBeTruthy();
-    expect(screen.getByText("Disk · 512.0 GiB")).toBeTruthy();
+    expect(screen.getByText("Memory · 16 GiB")).toBeTruthy();
+    expect(screen.getByText("Disk · 549.8 GB")).toBeTruthy();
     expect(stats.place).toHaveBeenCalledWith("studio", "6h", { interactive: false });
   });
 });
