@@ -42,15 +42,15 @@ Select a direct Wire and choose **Review removal** to see which grants remain. *
 
 Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.
 
-Remove public access on the map or choose **Lockdown** to close all public pages. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
+Remove public access on the map or choose **Lockdown** to close all public pages. Everyone who can see the Card can follow the change. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
 
 ### Stop all public pages
 
-If the map will not load, add `/stop` to your map address. For example, open `https://kit.example.com/stop`. Use your map login and choose **Stop all public pages**. You need permanent owner access that does not require an extra approval or passkey. Wait for **Public pages are stopped**. The stop stays in effect after the daily limit resets.
+Add `/stop` to your map address, for example `https://kit.example.com/stop`. Sign in as an owner and choose **Stop all public pages**. This works even when the map will not load. Allow five seconds for public pages and files to close. Public apps on machines stay open.
 
-When the map is available, check which pages are public and turn off Lockdown. Return to `/stop` and choose **Restart public pages**. A page you made private stays private.
+When the map is available, check which pages still have **Everyone** access. Resume Kitshn first if it is paused. Choose **Restart public pages** on the map and confirm with your passkey if asked. A page you made private stays private.
 
-During an outage, the last confirmed owners can stop pages. Someone who just lost ownership may still stop them until the change takes effect. Only a current owner can restart them.
+During an outage, the last confirmed owners can stop pages. Someone who just lost ownership may still stop them until the change takes effect. Restart uses the current permissions for Pause. The stop survives the daily reset. A version from before this feature ignores the stop if you roll back.
 
 ## Share with someone who has never signed in
 

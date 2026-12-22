@@ -1,6 +1,7 @@
 import * as store from "../src/v3/db/store.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { PageWriter } from "../src/v3/kernel/public-pages.ts";
+import { controlKey } from "../src/v3/page-control.ts";
 import { pageKey } from "../src/v3/public-page.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -250,6 +251,27 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
     expect(html).not.toContain("<script");
     return html.match(/action="([^"]+)"/)![1]!;
   };
+  const reader = await accessToken("admin-aud", { email: "reader@example.com" });
+  const map = async (auth = token) => {
+    const response = await worker.fetch(
+      new Request(origin + "/api/state", { headers: { "cf-access-jwt-assertion": auth } }),
+      settings,
+    );
+    return response.json<{ pageStop?: { id: string; canRestart: boolean } }>();
+  };
+  const restart = (id: string, auth = token, passkey = false) =>
+    worker.fetch(
+      new Request(origin + (passkey ? "/op/passkey/" : "/op/") + "pause.set", {
+        method: "POST",
+        headers: {
+          "cf-access-jwt-assertion": auth,
+          "content-type": "application/json",
+          [REQUEST_HEADER]: crypto.randomUUID(),
+        },
+        body: JSON.stringify({ paused: false, restartPages: id }),
+      }),
+      { ...settings, ACCESS_PASSKEY_AUD: "passkey-aud" },
+    );
   const hosts = ["stay", "leave", "online"].map((id) => id + "-" + crypto.randomUUID() + ".example.com");
   const visit = (index: number, path = "/") =>
     worker.fetch(new Request("https://" + hosts[index] + path), settings);
@@ -258,6 +280,7 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
     const { storage } = state,
       { sql } = storage;
     if (!store.holdsMembers(sql)) seedOwners(storage, [owner, "second@example.com"], Date.now());
+    sql.exec("UPDATE wires SET needs_passkey=1 WHERE who='owners'");
     store.putMember(sql, {
       id: "reader",
       kind: "leaf",
@@ -310,37 +333,55 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   }
   expect((await stop(action, token, "https://elsewhere.example.com")).status).toBe(403);
   expect((await visit(0)).status).toBe(200);
-  const restart = await form(await stop(action));
-  expect(restart).toMatch(/^\/stop\?resume=/);
+  const stopped = await (await stop(action)).text();
+  expect(stopped).toContain("five seconds");
+  expect(stopped).toContain("Open map");
+  expect(stopped).not.toContain("<form");
   expect((await stop(action)).status).toBe(409);
-  for (const i of [0, 1, 2]) expect((await visit(i)).status).toBe(503);
-  expect(await (await stop(restart)).text()).toContain("Could not restart");
+  const fresh = () =>
+    serveHost(new Request("https://" + hosts[0] + "/"), settings, stub(), undefined, createSiteCache());
+  expect((await fresh()).status).toBe(503);
   await runInDurableObject(stub(), (_, state) => {
     restore?.();
     restore = undefined;
     store.deleteWire(state.storage.sql, "page1");
   });
-  expect((await visit(2, "/_kitshn/me")).status).toBe(503);
-  expect(
-    (
-      await serveHost(
-        new Request("https://" + hosts[2] + "/"),
-        settings,
-        stub(),
-        undefined,
-        createSiteCache(),
-      )
-    ).status,
-  ).toBe(503);
-  expect(await form(await stop(restart))).toMatch(/^\/stop\?stop=/);
+  const id = (await map()).pageStop!.id;
+  expect((await map(reader)).pageStop).toMatchObject({ canRestart: false });
+  expect((await restart(id, reader)).ok).toBe(false);
+  expect(await (await restart(id)).json()).toMatchObject({ ok: false, error: { code: "passkey" } });
+  const confirmed = await accessToken("passkey-aud", { email: owner });
+  const put = bucket.put.bind(bucket);
+  const failure = vi
+    .spyOn(Object.getPrototypeOf(bucket) as R2Bucket, "put")
+    .mockImplementation(async (name, value, options) => {
+      if (name === controlKey) throw new Error("storage offline");
+      return put(name, value, options);
+    });
+  try {
+    expect(await (await restart(id, confirmed, true)).json()).toMatchObject({
+      ok: false,
+      error: { code: "offline" },
+    });
+    expect((await map()).pageStop?.id).toBe(id);
+  } finally {
+    failure.mockRestore();
+  }
+  expect(await (await restart(id, confirmed, true)).json()).toMatchObject({ ok: true });
+  expect((await map()).pageStop).toBeUndefined();
   expect((await bucket.head(pageKey(hosts[0]!)))?.etag).not.toBe(old?.etag);
-  expect((await visit(0)).status).toBe(200);
-  expect((await visit(1)).status).toBe(403);
-  expect((await visit(2)).status).toBe(200);
-  expect((await stop(restart)).status).toBe(409);
+  expect((await fresh()).status).toBe(200);
+  expect(
+    (await serveHost(new Request("https://" + hosts[1]), settings, stub(), undefined, createSiteCache()))
+      .status,
+  ).toBe(403);
+  await runInDurableObject(stub(), (_, state) => {
+    expect(
+      state.storage.sql.exec("SELECT 1 FROM changes WHERE summary='pause.set restart-pages'").toArray(),
+    ).toHaveLength(1);
+  });
 
-  // A role edit commits just before the outage. The last published owner can still
-  // stop, but cannot restart even before the owner list catches up.
+  // The last known owner can still stop during the outage. Only the live rule can restart.
   const last = await form(await stop());
   await runInDurableObject(stub(), (_, state) => {
     state.storage.sql.exec(
@@ -349,21 +390,57 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
     );
     exhaust(state.storage, /.*/);
   });
-  const stale = await form(await stop(last));
+  expect((await stop(last)).status).toBe(200);
   await runInDurableObject(stub(), () => {
     restore?.();
     restore = undefined;
   });
-  expect((await stop(stale)).status).toBe(503);
-  await runInDurableObject(stub(), async (_, state) =>
-    new PageWriter().sync(state.storage, bucket, () => {}),
-  );
-  expect((await stop()).status).toBe(403);
-  expect((await visit(0)).status).toBe(503);
   const second = await accessToken("admin-aud", { email: "second@example.com" });
-  expect(await form(await stop("/stop", second))).toMatch(/^\/stop\?resume=/);
-  expect((await stop(stale, second)).status).toBe(409);
-  const restartAgain = await form(await stop("/stop", second));
-  expect((await stop(restartAgain, second)).status).toBe(200);
-  expect((await visit(0)).status).toBe(200);
+  const current = (await map(second)).pageStop!.id;
+  expect((await restart(current, confirmed, true)).ok).toBe(false);
+  const secondProof = await accessToken("passkey-aud", { email: "second@example.com" });
+  expect(await (await restart(current, secondProof, true)).json()).toMatchObject({ ok: true });
+  expect((await stop()).status).toBe(403);
+  expect((await fresh()).status).toBe(200);
+  await bucket.delete(controlKey);
+  expect(await (await stop("/stop", second)).text()).toContain("Owner list not ready");
+});
+
+it("reads one stop decision for a burst and retains it when storage fails", async () => {
+  const bucket = settings.BUCKET!;
+  let now = 0,
+    reads = 0,
+    broken = false;
+  const wrapped = {
+    get: async (key: string) => {
+      if (key === controlKey) {
+        reads++;
+        if (broken) throw new Error("offline");
+      }
+      return bucket.get(key);
+    },
+  } as R2Bucket;
+  const cache = createSiteCache(() => now);
+  broken = true;
+  for (let i = 0; i < 20; i++) expect(await cache.stopped(wrapped)).toBe(false);
+  expect(reads).toBe(1);
+  broken = false;
+  const write = (stopped: boolean) =>
+    bucket.put(controlKey, JSON.stringify({ id: crypto.randomUUID(), owners: [], signedOutAt: 0, stopped }));
+  await write(true);
+  now = 4999;
+  expect(await cache.stopped(wrapped)).toBe(false);
+  now++;
+  expect(await cache.stopped(wrapped)).toBe(true);
+  now += 5000;
+  await bucket.put(controlKey, "{}");
+  expect(await cache.stopped(wrapped)).toBe(true);
+  now += 5000;
+  broken = true;
+  expect(await cache.stopped(wrapped)).toBe(true);
+  now += 5000;
+  broken = false;
+  await write(false);
+  expect(await cache.stopped(wrapped)).toBe(false);
+  await bucket.delete(controlKey);
 });

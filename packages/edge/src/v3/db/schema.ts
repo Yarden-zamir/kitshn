@@ -366,6 +366,7 @@ export const TABLES = {
   ) STRICT, WITHOUT ROWID`,
   public_pages: `CREATE TABLE IF NOT EXISTS public_pages (
     host TEXT PRIMARY KEY, card TEXT NOT NULL, stamp TEXT, id TEXT NOT NULL, until_ms INTEGER NOT NULL,
+    prior TEXT NOT NULL DEFAULT '[]', keep_until INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL CHECK(state IN ('writing','live','closing','draining','closed')), due INTEGER
   ) STRICT, WITHOUT ROWID`,
   site_heads: "CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)",

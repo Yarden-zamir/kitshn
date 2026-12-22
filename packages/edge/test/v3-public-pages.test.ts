@@ -1,7 +1,10 @@
+import { resolvePublicHost } from "../src/v3/kernel/content.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
-import { type CardId } from "@kitshn/core";
+import { type MemberId, type CardId } from "@kitshn/core";
 import { uploadKey } from "@kitshn/core/active-site";
 import { card } from "../src/v3/db/testkit.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -78,7 +81,7 @@ it("bounds offline access by the last unconditional grant", async () => {
     const until = Date.now() + 9000;
     seed(sql, host, "guide", until);
     await new PageWriter().sync(storage, bucket, () => {});
-    expect(await read()).toMatchObject({ endsAt: until });
+    expect(await read()).toMatchObject({ endsAt: until, answer: resolvePublicHost(sql, host, Date.now()) });
     expect(nextPage(sql)).toBe(until);
   });
 });
@@ -109,7 +112,7 @@ it.each(["withdraw", "lockdown"])(
     await evictDurableObject(object);
     const status = () => runInDurableObject(object, (_, state) => pageStatus(state.storage.sql));
     expect(await status()).toEqual([{ host, closed: false }]);
-    expect(await read()).toMatchObject({ answer: null });
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ answer: null }));
     expect((await visit(createSiteCache())).status).toBe(403);
     now += 4999;
     expect((await visit()).status).toBe(200);
@@ -162,6 +165,14 @@ it("keeps the named files across two releases and a failed write, then catches u
     now += 30_000;
     await sync();
     expect(await read()).toMatchObject({ answer: { revision: third.revision } });
+    await instance.pruneReleases(now);
+    expect(await bucket.head(first.path)).not.toBeNull();
+    now += 5000;
+    seed(sql, "blocked.example.com", "blocked");
+    put.mockRejectedValueOnce(new Error("one broken address"));
+    await sync();
+    expect(sql.exec("SELECT state FROM public_pages WHERE card='blocked'").one().state).toBe("writing");
+    pruneAt(sql, "guide", now);
     await instance.pruneReleases(now);
     expect(await bucket.head(first.path)).toBeNull();
   });
@@ -246,4 +257,145 @@ it("serializes a renewal, two graph commits and a lost close reply without reope
     await sync();
     expect(pageStatus(sql)).toEqual([{ host, closed: true }]);
   });
+});
+
+it("serves through an unreadable publication and rechecks a lookup that expired during the asset read", async () => {
+  const object = stub();
+  await runInDurableObject(object, (_, state) => seed(state.storage.sql));
+  await bucket.put("files/guide/index.html", "guide");
+  await bucket.put(key, "not JSON");
+  let now = 0;
+  const cache = createSiteCache(() => now);
+  const get = bucket.get.bind(bucket);
+  let reads = 0;
+  const local = {
+    ...settings,
+    BUCKET: {
+      get: async (name: string) => {
+        if (name === key && ++reads === 2) throw new Error("get: internal error (10001)");
+        if (name !== key && now === 4995) now += 10;
+        return get(name);
+      },
+    } as unknown as R2Bucket,
+  };
+  const visit = () => serveHost(new Request("https://" + host), local, object, undefined, cache);
+  expect(await (await visit()).text()).toBe("guide");
+  now = 4995;
+  expect(await (await visit()).text()).toBe("guide");
+  expect(reads).toBe(2);
+  await runInDurableObject(object, (_, state) => store.deleteWire(state.storage.sql, "guide"));
+  now += 5000;
+  expect((await visit()).status).toBe(403);
+});
+
+it("backs off a plan that cannot run", async () => {
+  await runInDurableObject(stub(), async (instance, { storage }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    storage.sql.exec(
+      "CREATE TRIGGER fail_plan BEFORE INSERT ON public_pages BEGIN SELECT RAISE(ABORT,'failed plan'); END",
+    );
+    seed(storage.sql);
+    for (let i = 0; i < 4; i++) {
+      await storage.deleteAlarm();
+      await instance.alarm();
+      expect((await storage.getAlarm())! - Date.now()).toBeGreaterThan(50_000);
+    }
+  });
+});
+
+it("shows a withdrawn address to viewers of its Card while another publication is in flight", async () => {
+  await runInDurableObject(stub(), async (_, state) => {
+    const { storage } = state,
+      { sql } = storage;
+    const writer = new PageWriter(),
+      sync = () => writer.sync(storage, bucket, () => {});
+    seed(sql);
+    for (const id of ["reader", "other"])
+      store.putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier: "person",
+        externalId: id + "@example.com",
+        body: {},
+      });
+    store.putWire(sql, { ...store.recordedWire(sql, "guide")!, id: "reader", who: "reader" });
+    await sync();
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const put = bucket.put.bind(bucket);
+    vi.spyOn(bucket, "put").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return put(...args);
+    });
+    seed(sql, "other.example.com", "other-card");
+    const writing = sync();
+    await entered.promise;
+    store.deleteWire(sql, "guide");
+    const status = (viewer: string) =>
+      readState(sql, loadGraph(sql), viewer as MemberId, Date.now()).pageClosures;
+    try {
+      expect(status("reader")).toEqual([{ host, closed: false }]);
+      expect(status("other")).toEqual([]);
+    } finally {
+      release.resolve();
+      await writing;
+    }
+    expect(status("other")).toEqual([]);
+  });
+});
+
+it("finds a published host missing after a state import", async () => {
+  const object = stub();
+  await bucket.put(
+    key,
+    JSON.stringify({
+      id: crypto.randomUUID(),
+      answer: { kind: "public-site", prefix: "files/guide/" },
+      endsAt: Date.now() + DAY,
+    }),
+  );
+  await runInDurableObject(object, (_, state) => {
+    const sql = state.storage.sql;
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "owner@example.com",
+      body: {},
+    });
+    store.deleteMeta(sql, "pages_known");
+  });
+  await evictDurableObject(object);
+  await object.publicHost(host);
+  await vi.waitFor(async () => expect(await read()).toMatchObject({ answer: null }));
+});
+
+it("allows kernel reads while the startup writer waits for R2", async () => {
+  const object = stub();
+  await runInDurableObject(object, (_, state) => seed(state.storage.sql));
+  await evictDurableObject(object);
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  const original = bucket.get.bind(bucket);
+  const get = vi
+    .spyOn(Object.getPrototypeOf(bucket) as R2Bucket, "get")
+    .mockImplementationOnce(async (name, options) => {
+      entered.resolve();
+      await release.promise;
+      return original(name, options);
+    });
+  const response = object.publicHost(host);
+  try {
+    await entered.promise;
+    let ready = false;
+    const read = response.then((answer) => {
+      ready = answer.kind === "public-site";
+    });
+    await vi.waitFor(() => expect(ready).toBe(true));
+    await read;
+  } finally {
+    get.mockRestore();
+    release.resolve();
+  }
 });

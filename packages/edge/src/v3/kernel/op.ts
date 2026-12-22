@@ -127,7 +127,13 @@ import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
 import { hasCardIcon, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
-import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
+import {
+  checksCallerItself,
+  PluginError,
+  type OpContext,
+  type PluginOff,
+  type PluginOp,
+} from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
@@ -173,6 +179,7 @@ import {
   type RowPatch,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
+import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import {
@@ -205,6 +212,7 @@ import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
+import { approverAgain, changedAnswer, type FirstDeploy } from "./first-deploy.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -470,6 +478,7 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
   readonly checkSiteFiles?: CheckSiteFiles;
@@ -740,20 +749,28 @@ async function run(
     binding = planOrganization(storage.sql, call.input, now);
   }
   const planned = binding?.plan ?? null;
-  // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
-  // between the rule and the write. A join code is made here because hashing it awaits too.
+  // Local writes stay synchronous after the binding. A page restart rechecks the rule after rebuilding.
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
   const address = draft?.siteDrop?.hostname ? [draft.siteDrop.hostname] : [];
-  const text = draft
-    ? pageText(draft.name, pageAddresses(address), false)
-    : planned === null
-      ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
-          ...kernelAskContext(call.op, call.input),
-          ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
-            ? { notes: "[hidden]" }
-            : {}),
-        })
-      : organizeText(planned);
+  const restart = call.op === "pause.set" ? call.input.restartPages : undefined;
+  if (
+    restart &&
+    call.op === "pause.set" &&
+    (call.input.paused || call.input.lockdown || caller.plugin !== null)
+  )
+    throw invalid("Restart public pages separately from Pause.");
+  const text = restart
+    ? "Restart public pages"
+    : draft
+      ? pageText(draft.name, pageAddresses(address), false)
+      : planned === null
+        ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
+            ...kernelAskContext(call.op, call.input),
+            ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
+              ? { notes: "[hidden]" }
+              : {}),
+          })
+        : organizeText(planned);
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
@@ -903,7 +920,20 @@ async function run(
     if (verdict.verdict === "refuse") {
       if (verdict.reason === "missing" && verdict.passkeyHelps)
         throw new OpFailure("passkey", "Confirm with your passkey.");
-      throw new OpFailure("refused", "Check your Room and publishing domain access.");
+      const limit =
+        verdict.reason === "missing"
+          ? limitedShare(
+              sql,
+              graph,
+              caller.memberId,
+              verdict.missing.map(({ requirement }) => requirement),
+              now,
+            )
+          : null;
+      throw new OpFailure(
+        "refused",
+        limit === null ? "Check your Room and publishing domain access." : `Refused: ${limit}`,
+      );
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     for (const host of address) {
@@ -966,9 +996,11 @@ async function run(
             ...(call.op === "change.undo"
               ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
               : {}),
-            ...(call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
-              ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
-              : {}),
+            ...(restart
+              ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
+              : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
+                ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
+                : {}),
             ...(save && draft?.siteDrop
               ? {
                   oneUse: true,
@@ -1031,6 +1063,49 @@ async function run(
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
   if (taken !== null) throw new OpFailure("refused", `Hostname ${taken.host} is already in use.`);
   const used = gated.approval;
+  if (restart && call.op === "pause.set") {
+    if (!plugins.restartPages) throw new OpFailure("offline", "Site storage is unavailable.");
+    if (paused) throw new OpFailure("paused", "Resume kitshn before restarting public pages.");
+    await plugins.restartPages(restart, () => {
+      if (isPaused(sql) || caller.current?.() === false)
+        throw new OpFailure("refused", "The map changed. Reload before restarting.");
+      const at = Date.now();
+      const fresh = gate(
+        storage,
+        loadGraph(sql),
+        caller,
+        {
+          op: call.op,
+          text,
+          hash,
+          requirements,
+          after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+          recheckOnly: true,
+        },
+        false,
+        at,
+      );
+      if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
+        throw new OpFailure("refused", "Access changed. Review the restart again.");
+      storage.transactionSync(() => {
+        if (used) markUsed(sql, used.id as AskId, at);
+        plugins.command?.dispatch(used?.id);
+      });
+    });
+    recordChange(
+      sql,
+      new Writer(sql),
+      caller.memberId,
+      "pause.set restart-pages",
+      Date.now(),
+      null,
+      "Use /stop to close public pages.",
+    );
+    return {
+      result: { ok: true, data: { paused: false } },
+      events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
+    } satisfies OpOutcome;
+  }
   if (call.op === "card.stage_icon") {
     if (image === null) throw new Error("Missing validated icon.");
     getCard(graph, call.input.cardId);
@@ -1388,7 +1463,7 @@ export function gate(
   if (verdict.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
-    throw refusal(graph, caller.memberId, verdict, call.op, now);
+    throw refusal(storage.sql, graph, caller.memberId, verdict, call.op, now);
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1791,7 +1866,9 @@ async function runPlugin(
   };
   const output = await withJob(storage, graph, caller, call, now, plugins, () =>
     plugins.registry.run(call, context),
-  );
+  ).catch((error: unknown) => {
+    throw selfCheckedRefusal(sql, caller, call, error, now);
+  });
   const outcome = pluginResult(call, output);
   if (used && outcome.result.ok && unchanged(outcome.result.data))
     return {
@@ -1799,6 +1876,31 @@ async function runPlugin(
       events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],
     };
   return outcome;
+}
+
+/** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
+function selfCheckedRefusal(
+  sql: SqlStorage,
+  caller: Caller,
+  call: PreparedCall,
+  error: unknown,
+  now: number,
+): unknown {
+  if (!checksCallerItself(call.op) || !(error instanceof PluginError) || error.code !== "refused")
+    return error;
+  const id = isRecord(call.input) ? call.input["cardId"] : undefined;
+  const graph = loadGraph(sql);
+  if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
+  const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op: call.name };
+  const verdict = evaluateRule(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey, requirements: [need] },
+    now,
+  );
+  // With the card held, or held after a passkey, the limited Wire is not what stops the caller.
+  if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || verdict.passkeyHelps) return error;
+  const limit = limitedShare(sql, graph, caller.memberId, [need], now);
+  return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
 function pluginResult(call: PreparedCall, output: unknown): OpOutcome {
@@ -1947,14 +2049,28 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
-function refusal(graph: Graph, viewer: MemberId, verdict: Refuse, name: string, now: number): OpFailure {
+function refusal(
+  sql: SqlStorage,
+  graph: Graph,
+  viewer: MemberId,
+  verdict: Refuse,
+  name: string,
+  now: number,
+): OpFailure {
   if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
-  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.`);
+  const limit = limitedShare(
+    sql,
+    graph,
+    viewer,
+    verdict.missing.map(({ requirement }) => requirement),
+    now,
+  );
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
@@ -1979,21 +2095,20 @@ export function pickApprover(pending: readonly { readonly approvers: readonly Me
   return first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id))) ?? null;
 }
 
-/** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
+/** A granted Wire needs a passkey when every Wire that covers the caller does, so no grant lowers that bar. */
 function needsPasskey(
   graph: Graph,
   caller: Pick<Caller, "memberId" | "passkey">,
   requirement: Requirement,
   now: number,
 ) {
-  const asking = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
+  // For a pending requirement each of them asks, unless a first deploy asks again (`AskSpec.again`).
+  const covering = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
     (grant) =>
-      callerLeaves(graph, caller.memberId).has(grant.leafId) &&
-      grant.asks !== null &&
-      covers(grant, requirement, caller.passkey),
+      callerLeaves(graph, caller.memberId).has(grant.leafId) && covers(grant, requirement, caller.passkey),
   );
-  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no asks Wire of the caller.
-  return asking.length > 0 && asking.every((grant) => grant.needsPasskey);
+  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no Wire of the caller.
+  return covering.length > 0 && covering.every((grant) => grant.needsPasskey);
 }
 
 export function createAsk(
@@ -2014,12 +2129,15 @@ export function createAsk(
     run?: ApprovedRun;
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
+    again?: boolean;
     publish?: AskSpec["publish"];
     oneUse?: boolean;
     personPasskey?: boolean;
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
+    /** Why the request comes again. It leads, because the approval page folds a long list. */
+    why?: AskLine;
     headline?: string;
     /** The access that the caller of this function computed. null: it cannot tell. */
     gained?: Proposal["gained"] | null;
@@ -2046,10 +2164,13 @@ export function createAsk(
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
       ask.oneUse === true ||
+      // The caller holds the access already. A second, equal Wire would outlive the removal of the first.
+      ask.again === true ||
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
     ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
+    ...(ask.again ? { again: true } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
@@ -2074,7 +2195,7 @@ export function createAsk(
     answer: null,
   };
   const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
-  const lines = [...proposal.lines, ...(ask.lines ?? [])];
+  const lines = [...(ask.why ? [ask.why] : []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   if (
     op === "room.create" &&
@@ -2201,8 +2322,9 @@ function grantShape(
  * Shared One-Rule gate for `deploy.ensure_card`: evaluates `requirements`, reuses a matching approved Ask (returning
  * any approver-selected `choice` placeId), or throws `AskPendingSignal` to emit a pending Ask with optional live
  * `placeCriteria` and GitHub Actions `repoRun` auto-rerun metadata. An unused approval wins over a Run verdict, so the
- * machine that the approver chose stays the choice even when the caller also controls another machine. It reads the
- * graph after its only await, so the rule sees the current graph.
+ * machine that the approver chose stays the choice even when the caller also controls another machine. A changed answer
+ * that no longer counts makes a `first` deploy ask again, also for a caller that may run it. It reads the graph after
+ * its only await, so the rule sees the current graph.
  */
 export async function gateDeployEnsure(
   storage: Storage,
@@ -2223,6 +2345,8 @@ export async function gateDeployEnsure(
     readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
     readonly deploy?: AskSpec["deploy"];
+    /** The card of a first deploy. When an approver changed an earlier request for it, a Run asks again (#721). */
+    readonly first?: FirstDeploy;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -2268,8 +2392,12 @@ export async function gateDeployEnsure(
     options.askable ?? [],
     options.now,
   );
-  if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
+  if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
+  const changed = options.first
+    ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
+    : null;
+  if (options.noAsk && changed) throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
     approval !== null &&
@@ -2287,8 +2415,25 @@ export async function gateDeployEnsure(
       ...(options.deferUse ? { approvalId: approval.id as AskId } : {}),
     };
   }
-  if (verdict.verdict === "run") return { chosenPlaceId: null, answer: null };
+  if (verdict.verdict === "run" && !changed) return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
+  let pending: AskVerdict["pending"];
+  if (verdict.verdict === "ask") pending = verdict.pending;
+  else {
+    const approver = approverAgain(
+      graph,
+      caller,
+      options.requirements,
+      { earlier: changed!.approver, machines: options.first?.machines },
+      options.now,
+    );
+    if (approver === null)
+      throw new OpFailure(
+        "refused",
+        "An approver changed an earlier request for this app, and nobody can answer a new one now. Ask an owner to deploy it or to name an approver.",
+      );
+    pending = options.requirements.map((requirement) => ({ requirement, approvers: [approver] }));
+  }
   const outcome = createAsk(
     storage,
     graph,
@@ -2298,9 +2443,11 @@ export async function gateDeployEnsure(
       text: options.text,
       hash,
       requirements: options.requirements,
-      pending: verdict.pending,
+      pending,
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
+      ...(changed ? { why: changed.line } : {}),
+      ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
       ...options.page,
@@ -2356,8 +2503,33 @@ export function askableVerdict(
   };
 }
 
+/** The caller of an `again` Ask may still make the call, itself or through the same approver. */
+function requesterAsksAgain(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt: number) {
+  const caller = { memberId: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
+  const graph = caller.passkey
+    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
+    : full;
+  const verdict = askableVerdict(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey },
+    spec.requirements,
+    spec.askable ?? [],
+    now,
+  );
+  if (
+    verdict.verdict === "refuse" ||
+    (verdict.verdict === "ask" &&
+      !verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)))
+  )
+    return false;
+  return spec.pending.every(
+    (entry) => entry.needsPasskey === needsPasskey(graph, caller, entry.requirement, now),
+  );
+}
+
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
+  if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = spec.callerPasskey
     ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
     : full;
@@ -2792,7 +2964,7 @@ async function answer(
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
-    throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
+    throw refusal(storage.sql, graph, caller.memberId, verdict, "ask.answer", now);
   }
   if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
     throw new OpFailure("refused", UNBOUND_UPLOAD);
@@ -2853,6 +3025,7 @@ async function answer(
         });
     const answer = {
       by: caller.memberId,
+      at: now,
       ...(spec.publish ? { login: loginOfMember(graph, caller.memberId) ?? caller.memberId } : {}),
       passkey: caller.passkey,
       ...(caller.passkey ? { passkeyAt: caller.passkeyAt ?? now } : {}),

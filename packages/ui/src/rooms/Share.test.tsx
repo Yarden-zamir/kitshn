@@ -683,6 +683,33 @@ it("keeps explicit empty Wires off legacy writes and refuses mismatched review",
   expect(runCall).not.toHaveBeenCalled();
   expect(screen.queryByText("Confirm changes")).toBeNull();
 });
+it("says what a share allows before anyone saves requirements that only combined approvals can check", async () => {
+  const { open, click } = fixture();
+  open(graph, identityFixture());
+  await click(/^bob ends/);
+  const approver = async (name: string) => {
+    await click("+ Add requirement");
+    await click("Approval by Member or set");
+    fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: name } });
+    await click(name);
+  };
+  const limit = () => screen.queryByText(/^With these requirements, this share allows/)?.textContent;
+  await approver("team");
+  expect(limit()).toBeUndefined();
+  await approver("alice");
+  // The share of bob gives no control, which each of those changes needs.
+  expect(limit()).toMatch(/allows no changes\. kitshn refuses other operations, such as a deploy/);
+  await click("CTRL");
+  // This share is on a Card, so it can never rename a Room.
+  expect(limit()).toMatch(/allows only these changes: setting a Card's tags, /);
+  expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
+  await click("Review access");
+  expect(screen.getByText(/Operations limited by its requirements · .*Approval by alice/)).toBeTruthy();
+  await click("Edit draft");
+  await click("Remove requirement 2");
+  expect(limit()).toBeUndefined();
+  expect(screen.getByText(/All control operations/)).toBeTruthy();
+});
 it("disables edits for explicit Wires on a reader-only server", async () => {
   const identity = identityFixture();
   const wires = new Map(identity.wires);
@@ -931,6 +958,20 @@ it("lets another view replace a request for approval once the browser keeps it",
   await click("Review access");
   await screen.findByText("Request approval");
   expect(viewHeld()).toBe(true);
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await screen.findByText("Check approval");
+  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
+});
+
+it("lets another view replace a sent change although an op name was typed and not added", async () => {
+  const { open, click, runCall } = fixture(false, true);
+  open();
+  await click(/^bob ends/);
+  await click("USE");
+  await userEvent.click(screen.getByText("Operations, approval and passkey"));
+  await userEvent.type(screen.getByLabelText("Add an op"), "compose.lo");
+  await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
   await click("Request approval");
   await screen.findByText("Check approval");

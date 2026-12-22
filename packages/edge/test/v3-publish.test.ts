@@ -200,6 +200,21 @@ describe("the approval of a page", () => {
     expect(wires).toBe(3);
   });
 
+  it("tells a publisher that everyone can open a Room, also through a group", async () => {
+    const object = await seed();
+    const team = async () => (await op(object, agent, "state.read", {})).data.rooms[0];
+    expect(await team()).toMatchObject({ id: "team", publicView: false });
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "readers", kind: "set", body: { name: "Readers" } });
+      sql.exec("INSERT INTO member_edges(set_id,member_id) VALUES('readers','everyone')");
+      putWire(sql, wire("open", { targetId: "team", who: "readers", level: "view" }));
+    });
+    const room = await team();
+    expect(room.publicView).toBe(true);
+    // The Wires that it sees name only the group.
+    expect(room.wires.map(({ who }: { who: string }) => who)).toEqual(["agent", "readers"]);
+  });
+
   it("needs no request from a caller that controls the Room", async () => {
     const object = await seed();
     const input = await draft({ "index.html": "one" });
@@ -507,6 +522,8 @@ describe("the versions of a page", () => {
         ops.map(({ id, hits, rowsRead, rowsWritten }) => [id, { hits, rowsRead, rowsWritten }]),
       );
     };
+    // As for deploy, upload and activate in first(), pay the day's first-use write before measuring repeats.
+    await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
     const before = await cost();
     await op(object, agent, "release.inspect", { cardId, requestId: "unknown" });
     const update = await next(object, agent, cardId, files);

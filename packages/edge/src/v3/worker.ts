@@ -848,11 +848,28 @@ function hostLookup<T>(
 }
 
 export function createSiteCache(now = () => Date.now(), openAssets = () => caches.open("kitshn-site-v1")) {
+  let stopped = false,
+    stopRead = 0;
+  const cachedStop = hostLookup<boolean>(now, () => true);
   return {
     openAssets,
     now,
-    epoch: 0,
-    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number }>(
+    stopped: (bucket: R2Bucket | undefined, ctx?: SiteContext) =>
+      cachedStop(
+        "stop",
+        async () => {
+          try {
+            const read = ++stopRead;
+            const current = (await control(bucket))?.value.stopped ?? false;
+            if (read === stopRead) stopped = current;
+          } catch {
+            /* Keep the last confirmed decision through an R2 outage. */
+          }
+          return stopped;
+        },
+        ctx,
+      ),
+    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number; recheck?: number }>(
       now,
       (host) => host.kind !== "broken",
       (host) => host.endsAt ?? Infinity,
@@ -1093,23 +1110,20 @@ export async function serveHost(
     return Response.redirect(url.toString(), 308);
   }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
-  const epoch = cache.epoch;
-  const host =
-    library === null && !active
-      ? await cache.host(
-          epoch + "/" + url.hostname,
-          async () => {
-            const deadline = cache.now() + HOST_TTL_MS;
-            const answer =
-              (await publishedPage(env.BUCKET, url.hostname, cache.now)) ??
-              (await stub.publicHost(url.hostname));
-            return answer.kind === "public-file" || answer.kind === "public-site"
-              ? { ...answer, endsAt: Math.min(deadline, answer.endsAt ?? Infinity) }
-              : answer;
-          },
-          ctx,
-        )
-      : null;
+  const lookup = () =>
+    cache.host(
+      url.hostname,
+      async () => {
+        const recheck = cache.now() + HOST_TTL_MS;
+        const answer =
+          (await publishedPage(env.BUCKET, url.hostname, cache.now)) ?? (await stub.publicHost(url.hostname));
+        return answer.kind === "public-file" || answer.kind === "public-site"
+          ? { ...answer, recheck }
+          : answer;
+      },
+      ctx,
+    );
+  const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
     const response = await fromBucket(
       request,
@@ -1119,11 +1133,15 @@ export async function serveHost(
       cache.openAssets,
       ctx,
     );
-    const gate = await control(env.BUCKET);
-    if (gate?.value.stopped) return stoppedPage();
-    if (gate && gate.value.resumed > epoch) {
-      cache.epoch = Math.max(cache.epoch, gate.value.resumed);
-      return serveHost(request, env, stub, ctx, cache);
+    if (await cache.stopped(env.BUCKET, ctx)) return stoppedPage();
+    if (host.recheck !== undefined && cache.now() >= host.recheck) {
+      const fresh = await lookup();
+      if (fresh.kind !== "public-site" && fresh.kind !== "public-file")
+        return text("This address is private.", 403);
+      if (
+        JSON.stringify({ ...host, recheck: undefined }) !== JSON.stringify({ ...fresh, recheck: undefined })
+      )
+        return serveHost(request, env, stub, ctx, cache);
     }
     if (host.endsAt !== undefined && cache.now() >= host.endsAt) return text("This address is private.", 403);
     return response;
@@ -1152,20 +1170,16 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
-    const gate = await control(env.BUCKET);
+
     const site = anonymousRead
-      ? await cache.active(
-          (gate?.value.resumed ?? 0) + "/" + url.hostname,
-          () => stub.activeSite(url.hostname, null, null),
-          ctx,
-        )
+      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
       : await stub.activeSite(url.hostname, viewer, service);
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
     }
     if (site.kind === "site") {
-      if (gate?.value.stopped && site.everyoneLevel !== null) return stoppedPage();
+      if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
         login: viewer,
@@ -1201,7 +1215,7 @@ export async function serveHost(
         );
   if (answer.kind === "objects") {
     const response = await fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
-    return answer.public && (await control(env.BUCKET))?.value.stopped ? stoppedPage() : response;
+    return answer.public && (await cache.stopped(env.BUCKET, ctx)) ? stoppedPage() : response;
   }
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
@@ -1601,9 +1615,7 @@ const routes = {
     const url = new URL(request.url);
     if (url.hostname === env.KITSHN_HOST && url.pathname === "/stop") {
       if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
-      return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD), () =>
-        env.KITSHN.getByName("kitshn"),
-      );
+      return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD));
     }
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
       return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });

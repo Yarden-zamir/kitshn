@@ -45,12 +45,12 @@ const answers = (page) => {
 /** First the page of the target itself, then a map, which can show most targets without a load. */
 const rank = (page, href) => (page.url === href ? 0 : new URL(page.url).pathname === "/" ? 1 : 2);
 
-/** A browser lets a tap open or show a window only for about a second. Keep in step with src/lib/open.ts. */
+/** A browser lets a tap open or show a window only for about a second. */
 const ANSWER_MS = 300;
 
 /**
- * Asks a page to open `href`. true: it does, so show it. false: it holds unfinished work. null: no answer, such as from
- * a tab that the browser froze.
+ * Asks a page whether it can show `href`, which changes nothing there. false: it holds unfinished work. null: no
+ * answer, such as from a tab that the browser froze.
  */
 const ask = (page, href) =>
   new Promise((resolve) => {
@@ -65,6 +65,12 @@ const ask = (page, href) =>
     page.postMessage({ type: "kitshn:open", href, at: Date.now() }, [port2]);
   });
 
+/** Only this page shows `href`. A page that sleeps gets the message once it is on the screen. */
+const show = (page, href) => {
+  page.postMessage({ type: "kitshn:show", href, at: Date.now() });
+  return page.focus();
+};
+
 /** Opens `href` where nobody loses work. Only the page knows what it holds, so this never replaces one by itself. */
 const open = async (href) => {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -74,11 +80,11 @@ const open = async (href) => {
   for (const page of pages) {
     if (Date.now() >= until) break;
     const answer = await ask(page, href);
-    if (answer) return page.focus();
+    if (answer) return show(page, href);
     if (answer === null) silent ??= page;
   }
-  // A page that sleeps gets the message once it is on the screen. In an app on a phone a second window could take its place.
-  return silent === null ? self.clients.openWindow(href) : silent.focus();
+  // In an app on a phone a second window could take the place of a page that sleeps.
+  return silent === null ? self.clients.openWindow(href) : show(silent, href);
 };
 
 self.addEventListener("notificationclick", (event) => {

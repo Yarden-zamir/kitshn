@@ -1,11 +1,22 @@
 import { publishSeed } from "./kernel.ts";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { KITSHN_ROOM_ID } from "@kitshn/core";
-import type { UsageSummary } from "@kitshn/core/usage";
-import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
-import { getMeta, putCard, putMember, putMeta, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { utcDay, type UsageSummary } from "@kitshn/core/usage";
+import { sqlScope, trackSql, type SqlScope } from "../src/v3/db/cost.ts";
+import {
+  OPERATION_USAGE_KEY,
+  getMeta,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
+import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
@@ -176,7 +187,169 @@ const tick = (object: string, now: number) =>
   });
 
 describe("free-plan usage", () => {
-  it("counts requests per operation and card in memory: requests and reads write no row", async () => {
+  it("keeps all five sources, including refusals, across eviction without keeping input or unknown names", async () => {
+    const object = await seed();
+    const day = utcDay(Date.now());
+    const post = { method: "POST", body: "{}", headers: { "content-type": "application/json" } };
+    expect(
+      await (
+        await request(object, "ana", "/op/state.read", {
+          ...post,
+          headers: { ...post.headers, "sec-fetch-site": "same-origin" },
+        })
+      ).json(),
+    ).toMatchObject({ ok: true });
+    expect(await (await request(object, "ana", "/op/state.read", post)).json()).toMatchObject({ ok: true });
+    const mcp = await request(object, "ana", "/mcp", {
+      ...post,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "state.read", arguments: {} },
+      }),
+    });
+    expect(await mcp.json()).toMatchObject({ result: { isError: false } });
+    const refused = await request(object, "ana", "/deploy/op/pause.set", {
+      ...post,
+      body: JSON.stringify({ paused: true }),
+      headers: {
+        [TEST_IDENTITY_HEADER]: JSON.stringify({
+          verifier: "repo",
+          externalId: "example/test",
+          passkeyApp: false,
+        }),
+      },
+    });
+    expect(refused.status, await refused.text()).toBe(403);
+    await (await request(object, "ana", "/op/unknown.private", post)).text();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      putCard(
+        state.storage.sql,
+        legacyCard({
+          id: "board",
+          kind: "site",
+          placeId: null,
+          roomId: "team",
+          body: {
+            active: {
+              kv: true,
+              ops: {
+                save: { cardId: "app", op: "files.delete", grantedBy: "ana", fixedInput: { path: null } },
+              },
+            },
+          },
+        }),
+      );
+      expect(
+        await instance.siteOp("board", "save", { leafId: "bob" as MemberId, passkey: false }, {}),
+      ).toMatchObject({ status: "error", httpStatus: 403 });
+    });
+    await evictDurableObject(stub(object));
+    const report = (await usage(object)).body.operationUsage!;
+    expect(report.since).toBe(day);
+    expect(Object.keys(report.lastUsed)).toEqual([...builtinOperations]);
+    expect(report.lastUsed["state.read"]).toEqual({ map: day, cli: day, mcp: day });
+    expect(report.lastUsed["pause.set"]).toEqual({ ci: day });
+    expect(report.lastUsed["files.delete"]).toEqual({ kitshn: day });
+    expect(report.lastUsed["backup.restore"]).toEqual({});
+    const stored = await runInDurableObject(stub(object), (_, state) =>
+      getMeta(state.storage.sql, OPERATION_USAGE_KEY),
+    );
+    expect(JSON.parse(stored!)).toEqual({
+      since: day,
+      "map:state.read": day,
+      "cli:state.read": day,
+      "mcp:state.read": day,
+      "ci:pause.set": day,
+      "kitshn:files.delete": day,
+    });
+  });
+
+  it.each([
+    ["state.read", "ana", {}, 200],
+    ["pause.set", "bob", { paused: true }, 403],
+  ] as const)(
+    "persists a lone %s without a tick and writes nothing on repeats after eviction",
+    async (name, who, input, status) => {
+      const object = await seed();
+      const call = () =>
+        runInDurableObject(stub(object), async (instance) => {
+          const scope: SqlScope = { cursors: [] };
+          const result = await sqlScope.run(scope, () =>
+            instance.fetch(
+              new Request("https://kit.example.com/op/" + name, {
+                method: "POST",
+                body: JSON.stringify(input),
+                headers: {
+                  [CALLER_HEADER]: JSON.stringify({ ...people[who], passkey: false, preview: false }),
+                },
+              }),
+            ),
+          );
+          expect(result.status, await result.text()).toBe(status);
+          return scope.cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0);
+        });
+      expect(await call()).toBeGreaterThan(0);
+      expect(await storedRow(object)).toBeNull();
+      await evictDurableObject(stub(object));
+      const { body } = await usage(object);
+      expect(body.operationUsage?.lastUsed[name]).toEqual({ cli: body.day });
+      await evictDurableObject(stub(object));
+      expect(await call()).toBe(0);
+      expect(await call()).toBe(0);
+    },
+  );
+
+  it("answers a read although the count cannot be saved, and counts it once it can", async () => {
+    const object = await seed();
+    const read = () => request(object, "ana", "/op/state.read", { method: "POST", body: "{}" });
+    await runInDurableObject(stub(object), (_, state) =>
+      state.storage.sql.exec(
+        `CREATE TRIGGER write_limit BEFORE INSERT ON meta WHEN NEW.key='${OPERATION_USAGE_KEY}'
+         BEGIN SELECT RAISE(ABORT, 'Exceeded allowed rows written in Durable Objects free tier.'); END`,
+      ),
+    );
+    expect((await read()).status).toBe(200);
+    await runInDurableObject(stub(object), (_, state) => state.storage.sql.exec("DROP TRIGGER write_limit"));
+    expect((await read()).status).toBe(200);
+    const { body } = await usage(object);
+    expect(body.operationUsage?.lastUsed["state.read"]).toEqual({ cli: body.day });
+  });
+
+  it("keeps the first report day even if no operation has run", async () => {
+    const object = await seed();
+    const day = Date.parse("2026-12-01T00:00:00Z");
+    await runInDurableObject(stub(object), (instance) => instance.usageRead(day));
+    await evictDurableObject(stub(object));
+    const { body } = await usage(object);
+    expect(body.operationUsage?.since).toBe(utcDay(day));
+    expect(body.operationUsage?.lastUsed["backup.list"]).toEqual({});
+  });
+
+  it("writes once per source and UTC day, keeping earlier sources and the first day", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, state) => {
+      const { sql, cost } = trackSql(state.storage.sql);
+      const midnight = Date.parse("2026-12-22T00:00:00Z");
+      const meter = new OperationUsage();
+      meter.record(sql, "backup.list", "cli", midnight - 1);
+      const initial = cost().rowsWritten;
+      for (const source of OPERATION_SOURCES) {
+        meter.record(sql, "backup.list", source, midnight);
+        meter.record(sql, "backup.list", source, midnight + 1);
+      }
+      expect(cost().rowsWritten - initial).toBe(OPERATION_SOURCES.length);
+      const later = midnight + 31 * 24 * HOUR;
+      const restarted = new OperationUsage();
+      restarted.record(sql, "backup.list", "cli", later);
+      const report = restarted.report(sql, later);
+      expect(report.since).toBe("2026-12-21");
+      expect(report.lastUsed["backup.list"]).toMatchObject({ cli: utcDay(later), map: utcDay(midnight) });
+    });
+  });
+
+  it("counts requests per operation and card without writing the daily quota row", async () => {
     const object = await seed();
     for (let i = 0; i < 3; i++) expect((await request(object, "ana", "/api/state")).status).toBe(200);
     const read = await request(object, "ana", "/op/diagnostics.read", {

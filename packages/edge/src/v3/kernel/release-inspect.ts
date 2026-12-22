@@ -228,8 +228,10 @@ export function inspectReleases(
     input.requestId == null
       ? " AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL"
       : "";
+  // Without a Card, SQLite would read every confirmed release of the caller to find the few unfinished ones.
+  const from = args.length === 1 ? "site_releases INDEXED BY site_visible" : "site_releases";
   for (const row of sql.exec<ReleaseRow>(
-    `SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE ${where}${pending} ORDER BY revision DESC LIMIT 50`,
+    `SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM ${from} WHERE ${where}${pending} ORDER BY revision DESC LIMIT 50`,
     ...args,
   ))
     add(row, undefined);

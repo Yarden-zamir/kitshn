@@ -44,7 +44,7 @@ import {
   type RoomsSource,
 } from "./source.ts";
 import { holdPage, holdWhile, loginExpired, loginWorks, reloadView } from "../lib/reload.ts";
-import { onTabVisible, whenVisible, type VisibleWork } from "../lib/visible.ts";
+import { onVisibility, tabHidden, whenVisible, type VisibleWork } from "../lib/visible.ts";
 import { REQUEST_CLOSED, waitingChanges } from "../lib/waiting.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
@@ -702,7 +702,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         onReturn();
       }
     });
-    const stopVisible = onTabVisible(() => onReturn());
+    const stopVisible = onVisibility(() => {
+      // /stop runs without the kernel. Queue one check on return, shared with any socket changes.
+      if (tabHidden()) again.run();
+      else onReturn();
+    });
     return () => {
       again.cancel();
       stopVisible();

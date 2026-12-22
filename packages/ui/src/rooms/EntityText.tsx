@@ -449,7 +449,7 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         ];
       break;
     case "pause.set":
-      return ["Changed pause state"];
+      return [parts[1] === "restart-pages" ? "Restarted public pages" : "Changed pause state"];
     case "subscriptions.create":
     case "subscriptions.update":
     case "subscriptions.delete":

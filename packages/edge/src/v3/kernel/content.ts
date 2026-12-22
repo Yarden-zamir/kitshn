@@ -11,7 +11,6 @@ import {
   cardTarget,
   compileAccess,
   effectiveAudience,
-  everyoneViews,
   getLeaf,
   higherLevel,
   isFullGrant,
@@ -135,7 +134,11 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
   const pauseMode = pauseModeOf(sql);
   if (projection) {
     const access = projection.access(id, viewer.now, pauseMode);
-    if (access.bypass) return projection.compileOffline((g) => publicUntil(g, id, viewer.now));
+    if (access.bypass)
+      return (
+        projection.compileOffline((g) => publicUntil(effectiveAudience(g, cardTarget(id), viewer.now))) ||
+        false
+      );
     const { login } = viewer;
     if (
       !login ||
@@ -154,7 +157,8 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
       : false;
   }
   const audience = effectiveAudience(graph, cardTarget(id), viewer.now);
-  if (everyoneViews(audience) && pauseMode !== "lockdown") return publicUntil(graph, id, viewer.now);
+  const until = publicUntil(audience);
+  if (until && pauseMode !== "lockdown") return until;
   const { login } = viewer;
   if (login === null || pauseMode !== "off") return false;
   if (login.issuedAt * 1000 < signedOutAt(sql)) return false;
@@ -341,23 +345,22 @@ export function publicPages(sql: SqlStorage, graph: Graph, now: number) {
       continue;
     const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
     if (!data) continue;
-    const until = publicUntil(graph, card.id, now);
-    if (until <= now) continue;
+
     for (const name of siteHostnames(data)) {
       const host = name.toLowerCase();
       const answer = resolvePublicHost(sql, host, now);
       if (answer.kind === "public-site" || answer.kind === "public-file")
-        pages.set(host, { card: card.id, answer, until });
+        pages.set(host, { card: card.id, answer, until: answer.endsAt ?? Infinity });
     }
   }
   return pages;
 }
 
-function publicUntil(graph: Graph, id: CardId, now: number) {
+function publicUntil(audience: ReturnType<typeof effectiveAudience>) {
   return Math.max(
     0,
-    ...effectiveAudience(graph, cardTarget(id), now)
-      .grants.filter((g) => g.leafId === EVERYONE_MEMBER_ID && isFullGrant(g))
+    ...audience.grants
+      .filter((g) => g.leafId === EVERYONE_MEMBER_ID && isFullGrant(g))
       .map((g) => g.endsAt ?? Infinity),
   );
 }

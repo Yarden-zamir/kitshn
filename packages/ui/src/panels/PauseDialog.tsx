@@ -1,7 +1,7 @@
 // The Big Red Button (K-1504): Pause stops changes and new Asks, Lockdown also closes public cards behind Access, and
 // Resume opens again. The banner says which mode holds for as long as it holds.
 import type { OpInput, OpResult, PauseMode } from "@kitshn/core/client";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -35,6 +35,59 @@ export const PAUSE_PROGRESS: Record<PauseMode, string> = {
   pause: "Pausing…",
   lockdown: "Locking down…",
 };
+
+export function PageStop({
+  stop,
+  paused,
+  setPause,
+}: {
+  stop: { id: string; canRestart: boolean; closesAt: number };
+  paused: boolean;
+  setPause: SetPause;
+}) {
+  const [sent, setSent] = useState<Sent>({ status: "idle" });
+  const [closing, setClosing] = useState(() => stop.closesAt > Date.now());
+  useEffect(() => {
+    if (!closing) return;
+    const timer = setTimeout(() => setClosing(false), Math.max(0, stop.closesAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [closing, stop.closesAt]);
+  const restart = async () => {
+    setSent({ status: "sending" });
+    try {
+      const input = { paused: false, restartPages: stop.id };
+      let result = await setPause(input, false);
+      if (!result.ok && "error" in result && result.error.code === "passkey")
+        result = await setPause(input, true);
+      if (!result.ok)
+        setSent({
+          status: "failed",
+          message: "error" in result ? result.error.message : "Waiting for approval.",
+        });
+    } catch (error) {
+      setSent({ status: "failed", message: messageOf(error) });
+    }
+  };
+  return (
+    <div className="pause-banner lockdown" role="status">
+      <Tag tone="coral">{closing ? "Closing" : "Stopped"}</Tag>
+      <span className="pause-banner-text">
+        {sent.status === "failed"
+          ? sent.message
+          : paused
+            ? "Resume kitshn before restarting public pages."
+            : closing
+              ? "Public pages and files are closing."
+              : "Public pages and files are stopped."}
+      </span>
+      {stop.canRestart && !paused && (
+        <Button size="sm" disabled={sent.status === "sending"} onClick={() => void restart()}>
+          {sent.status === "sending" ? "Restarting…" : "Restart public pages"}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 export function PageClosures({ pages }: { pages: readonly { host: string; closed: boolean }[] }) {
   const pending = pages.filter((page) => !page.closed);

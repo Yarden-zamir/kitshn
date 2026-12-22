@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "../rooms/demo.ts";
-import { PageClosures, PauseDialog, type SetPause } from "./PauseDialog.tsx";
+import { PageClosures, PageStop, PauseDialog, type SetPause } from "./PauseDialog.tsx";
 
 beforeEach(() => localStorage.clear());
 
@@ -31,6 +31,22 @@ it("keeps the outstanding address visible until every closure is confirmed", () 
   expect(screen.getByRole("status").textContent).toBe("Closingmenu.example.com");
   rerender(<PageClosures pages={pages.map((page) => ({ ...page, closed: true }))} />);
   expect(screen.getByRole("status").textContent).toBe("Closed2 public pages");
+});
+
+it("shows the stop to everyone and retries a restart through the passkey route", async () => {
+  const setPause = vi
+    .fn<SetPause>()
+    .mockResolvedValueOnce({ ok: false, error: { code: "passkey", message: "Confirm" } })
+    .mockResolvedValueOnce({ ok: true, data: { paused: false } });
+  const banner = (canRestart: boolean) => (
+    <PageStop stop={{ id: "stop-1", closesAt: 0, canRestart }} paused={false} setPause={setPause} />
+  );
+  const { rerender } = render(banner(false));
+  expect(screen.getByText(/files are stopped/)).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+  rerender(banner(true));
+  await userEvent.click(screen.getByRole("button", { name: "Restart public pages" }));
+  expect(setPause).toHaveBeenLastCalledWith({ paused: false, restartPages: "stop-1" }, true);
 });
 
 describe("Pause controls", () => {

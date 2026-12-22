@@ -1248,7 +1248,10 @@ export function demoRoomsSource({
       return { ok: true, data: { changeId: commit({ ...snapshot, graph }, call) } };
     }
     if (call.name === "pause.set") {
-      snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
+      if (call.input.restartPages) {
+        const { pageStop: _, ...running } = snapshot;
+        snapshot = running;
+      } else snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
       emit({ type: "graph.changed", changeId: null });
       return { ok: true, data: { paused: paused() } };
     }

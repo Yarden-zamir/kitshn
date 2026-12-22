@@ -8,6 +8,7 @@
 // buttons and every consequence that cannot be undone on the first screen (`firstScreen`). With --out it also saves a
 // PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
+import { stopScreen } from "../../edge/src/v3/shared/stop-screen.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -449,6 +450,26 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
+  {
+    name: "stop",
+    path: "stop",
+    async open(page) {
+      const origin = "https://kit.example.com";
+      let posted: string | undefined;
+      const id = crypto.randomUUID();
+      await page.route(origin + "/stop**", async (route) => {
+        const request = route.request();
+        const stopped = request.method() === "POST";
+        if (stopped) posted = request.headers()["origin"];
+        const response = stopScreen({ stopped, id });
+        await route.fulfill({ headers: Object.fromEntries(response.headers), body: await response.text() });
+      });
+      await page.goto(origin + "/stop");
+      await page.getByRole("button", { name: "Stop all public pages" }).click();
+      await page.waitForURL(origin + "/stop?stop=" + id);
+      if (posted !== origin) throw new Error("Stop form sent Origin " + posted);
+    },
+  },
   map("map", tilesApart),
   ...["1", "large"].flatMap((demo): Check[] => [
     { name: `map-overview-${demo}`, path: `?demo=${demo}`, open: linesBelowThreshold },

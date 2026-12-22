@@ -12,9 +12,21 @@ export type Publication = { id: string; answer: PublicAnswer; endsAt: number } |
 
 export async function publishedPage(bucket: R2Bucket | undefined, host: string, now: () => number) {
   if (!bucket) return null;
-  const object = await bucket.get(pageKey(host));
-  if (!object) return null;
-  const page = await object.json<Publication>();
-  if (!page.answer || !(now() < page.endsAt)) return null;
-  return { ...page.answer, endsAt: page.endsAt };
+  try {
+    const object = await bucket.get(pageKey(host));
+    if (!object) return null;
+    const page = await object.json<Publication>();
+    if (!page.answer || !Number.isSafeInteger(page.endsAt) || !(now() < page.endsAt)) return null;
+    if (
+      page.answer.kind === "public-site"
+        ? typeof page.answer.prefix !== "string"
+        : page.answer.kind !== "public-file" ||
+          typeof page.answer.key !== "string" ||
+          typeof page.answer.fileName !== "string"
+    )
+      return null;
+    return { ...page.answer, endsAt: page.endsAt };
+  } catch {
+    return null;
+  }
 }

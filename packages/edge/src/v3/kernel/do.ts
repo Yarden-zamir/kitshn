@@ -1,12 +1,13 @@
-import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, type OperationSource } from "@kitshn/core/usage";
+import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
-import { pageOwners } from "./page-owners.ts";
-import { control, replaceControl, permits } from "../page-control.ts";
+import { HOST_TTL_MS } from "../public-page.ts";
+import { control, replaceControl } from "../page-control.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -358,6 +359,7 @@ import {
   type AnyOpResult,
   type AskHint,
   type Caller,
+  OpFailure,
   type OpOutcome,
   type PluginCaller,
 } from "./op.ts";
@@ -754,6 +756,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private opDrainAgain = false;
   /** The free-plan counters of this object, in memory until the next usage tick (usage.ts). */
   protected readonly usage = new UsageMeter();
+  private readonly operationUsage = new OperationUsage();
   /**
    * The earliest retry that `scheduleAlarm` was asked for since the last full alarm run; null: none. `unknown` until
    * this instance ran one, so a wake after a restart always runs the full alarm.
@@ -1268,7 +1271,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }, LEASE_MS / 4);
     try {
       const cause = { ...lease, depth };
-      return opHandlerOutcome((await this.op(subscriberCaller(owner, cause), op, input)).result);
+      return opHandlerOutcome((await this.internalOp(subscriberCaller(owner, cause), op, input)).result);
     } catch (opError) {
       console.error(`v3 op handler of delivery ${lease.deliveryId} failed`, opError);
       return { _tag: "retry" };
@@ -2358,14 +2361,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** `GET /api/usage`: the row and the counters in memory, merged without a write. */
+  /** `GET /api/usage`: daily quota estimates and the installation's last use of each operation. */
   usageRead(now: number) {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const pending = onlyCards(this.usage.peek(now), (id) => graph.cards.has(id as CardId));
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 ? claimedHostnames(sql, graph) : new Map();
-    return usageSummary(
+    const summary = usageSummary(
       this.storedUsage(sql, now),
       pending,
       hostCards,
@@ -2373,6 +2376,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.measuredR2Bytes(sql),
       this.usageAnalytics() !== null,
     );
+    return { ...summary, operationUsage: this.operationUsage.report(sql, now) };
   }
 
   /**
@@ -3110,6 +3114,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (ops === undefined || !Object.hasOwn(ops, button))
       return fail(404, "not-found", `This site has no op button ${button}.`);
     const config = ops[button]!;
+    this.recordOperation(config.op, "kitshn");
     if (caller.leafId === EVERYONE_MEMBER_ID) return fail(401, "sign-in", "Sign in to use this button.");
     const forbidden = opButtonOpProblem(config.op);
     if (forbidden !== null) return fail(403, "refused", forbidden);
@@ -3602,6 +3607,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       sql,
       isPaused: () => pauseModeOf(sql) !== "off",
       runtime: this.execRuntime(),
+      onOperation: (name) => this.recordOperation(name, "kitshn"),
       http: this.httpActionRuntime(),
       publish: (events) => this.publish(events),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
@@ -4177,6 +4183,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...(this.pageStop
+          ? { pageStop: { ...this.pageStop, canRestart: holdsTopRoom(graph, memberId, "pause.set", now) } }
+          : {}),
         connections: Object.fromEntries(
           state.cards
             .filter(isMachineCard)
@@ -4304,6 +4313,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.identityEnabled(sql) &&
       sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
     if (signedOut()) return error(401, "refused", "Sign in again.");
+    if (url.pathname === STATE_PATH) {
+      try {
+        const gate = await control(this.releaseBucket() ?? undefined);
+        this.pageStop = gate?.value.stopped
+          ? { id: gate.value.id, closesAt: gate.changedAt + HOST_TTL_MS }
+          : null;
+      } catch {
+        /* Keep the last observed state while storage is unavailable. */
+      }
+    }
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -4332,11 +4351,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
+      this.recordOperation(tool.name, "mcp");
       tag.op = this.registry().ops.has(tool.name) ? tool.name : "op.unknown";
       tag.card = cardOfInput(tool.arguments);
     } else if (opCall) {
       tag.op = this.registry().ops.has(opName) ? opName : "op.unknown";
       tag.card = cardOfInput(Option.getOrNull(input));
+    }
+    if (postOp) {
+      const name = machineRoute?.kind === "join" ? "machine.join" : opName;
+      this.recordOperation(
+        name,
+        forwarded.value.verifier === "repo"
+          ? "ci"
+          : tag.caller === "browser"
+            ? "map"
+            : tag.caller === "machine" || (forwarded.value.verifier === "token" && isMachineEventOp(name))
+              ? "kitshn"
+              : "cli",
+      );
     }
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
@@ -4806,6 +4839,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
         return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
       // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
+      this.recordOperation("plugins.list", tag.caller === "browser" ? "map" : "cli");
       const outcome = await this.op(caller, "plugins.list", {});
       return outcome.result.ok ? Response.json(outcome.result.data) : answer(outcome);
     }
@@ -5219,6 +5253,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.scheduleAlarm(Date.now());
   }
 
+  private recordOperation(name: string, source: OperationSource) {
+    // An Action name belongs to a card. Keep only its built-in operation.
+    const op = name.startsWith("action.") && isExecOp(name) ? "action.run" : name;
+    try {
+      this.operationUsage.record(this.ctx.storage.sql, op, source, Date.now());
+    } catch (error) {
+      // At the daily write limit, reads still work. A count that cannot be saved never stops the call.
+      console.error("v3 use of an operation not saved", error);
+    }
+  }
+
+  private internalOp(caller: Caller, name: string, input: unknown) {
+    this.recordOperation(name, "kitshn");
+    return this.op(caller, name, input);
+  }
+
   /** Runs one op, pushes its events, and moves the alarm for a timed Wire or for the reconciler. */
   async op(
     caller: Caller,
@@ -5260,6 +5310,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
       checkSiteFiles: this.checkSiteFiles,
+      restartPages: (id, authorize) => this.restartPages(id, authorize),
       onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
@@ -5275,7 +5326,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
-        runAs: (memberId, op, opInput) => this.op(subscriberCaller(memberId), op, opInput),
+        runAs: (memberId, op, opInput) => this.internalOp(subscriberCaller(memberId), op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
@@ -5437,17 +5488,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const purged: string[] = [];
     for (const { cardId } of deletedSites(sql)) {
-      if (
-        this.releaseBucket() &&
-        sql
-          .exec(
-            "SELECT 1 FROM public_pages WHERE card=? AND state!='closed' AND (state!='draining' OR due>?)",
-            cardId,
-            now,
-          )
-          .toArray().length
-      )
-        continue;
+      if (this.releaseBucket() && pagesPending(sql, cardId, now)) continue;
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {
         await this.purgeSite(cardId as CardId);
@@ -5469,8 +5510,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Removes the older versions of the Sites that are due at `now`. The alarm calls it; tests choose the time. */
   async pruneReleases(now: number, calls?: number): Promise<void> {
     const bucket = this.releaseBucket();
-    if (bucket && !pagesPending(this.ctx.storage.sql))
-      await pruneSites(this.ctx.storage.sql, bucket, this.siteUploads, now, calls);
+    if (bucket) await pruneSites(this.ctx.storage.sql, bucket, this.siteUploads, now, calls);
   }
 
   /** Subclasses with a `SITE_DO` binding override this to close live sockets on Lockdown or grant changes. */
@@ -5514,32 +5554,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
-  /** A stop can outlive the map. Only current, unconditional owners can lift it. */
-  async resumePages(email: string, issuedAt: number, expiresAt: number, id: string) {
+  private pageStop: { id: string; closesAt: number } | null = null;
+  private async restartPages(id: string, authorize: () => void) {
     const bucket = this.releaseBucket();
+    if (!bucket) throw new OpFailure("offline", "Site storage is unavailable.");
     const { sql } = this.ctx.storage;
-    const allowed = () =>
-      expiresAt * 1000 > Date.now() &&
-      permits(pageOwners(sql, unattendedGraph(sql)), email, issuedAt) &&
-      pauseModeOf(sql) !== "lockdown";
-    if (!bucket || !allowed()) return false;
-    const prior = await control(bucket);
-    if (!prior?.value.stopped || prior.value.id !== id || !allowed()) return false;
-    // First finish outstanding closes, then renew every live host from the current graph.
-    await this.syncPages();
-    // A retry continues the same rebuild, even when the installation needs multiple batches.
-    this.ctx.storage.transactionSync(() => {
-      if (store.getMeta(sql, "page_rebuild") !== id) {
-        sql.exec("UPDATE public_pages SET due=0 WHERE state='live'");
-        store.putMeta(sql, "page_rebuild", id);
-      }
-      sql.exec("UPDATE public_pages SET due=0 WHERE state IN ('writing','closing')");
-    });
-    await this.syncPages();
-    await this.scheduleAlarm(null);
-    return this.ctx.blockConcurrencyWhile(async () => {
+    try {
+      await this.syncPages();
+      this.ctx.storage.transactionSync(() => {
+        if (store.getMeta(sql, "page_rebuild") !== id) {
+          sql.exec("UPDATE public_pages SET due=0 WHERE state='live'");
+          store.putMeta(sql, "page_rebuild", id);
+        }
+        sql.exec("UPDATE public_pages SET due=0 WHERE state IN ('writing','closing')");
+      });
+      await this.syncPages();
+      await this.scheduleAlarm(null);
+      const prior = await control(bucket);
+      if (!prior?.value.stopped || prior.value.id !== id)
+        throw new OpFailure("refused", "The stop changed. Reload the map.");
       if (
-        !allowed() ||
         dirtyPages(sql) ||
         sql
           .exec(
@@ -5548,13 +5582,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           )
           .toArray().length
       )
-        return false;
-      return !!(await replaceControl(bucket, prior, {
-        ...prior.value,
-        stopped: false,
-        resumed: Math.max(Date.now(), prior.value.resumed + 1),
-      }));
-    });
+        throw new OpFailure("offline", "Some pages are still updating. Try again after they finish.");
+      authorize();
+      if (!(await replaceControl(bucket, prior, { ...prior.value, stopped: false })))
+        throw new OpFailure("refused", "The stop changed. Reload the map.");
+      this.pageStop = null;
+    } catch (error) {
+      if (error instanceof OpFailure || dailyLimit(error)) throw error;
+      throw new OpFailure("offline", "Could not confirm the restart. Reload the map to check.");
+    }
   }
 
   private readonly pages = new PageWriter();
@@ -5566,14 +5602,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  private startPages() {
+  private startPages(starting = false) {
     if (!this.releaseBucket() || !dirtyPages(this.ctx.storage.sql)) return;
     const running = this.syncPages();
-    this.planInBackground(null);
+    if (!starting) this.planInBackground(null);
     this.ctx.waitUntil(
       running
         .catch((error) => console.error("Public pages will retry", error))
-        .finally(() => this.scheduleAlarm(null)),
+        .finally(() => {
+          if (!starting || (nextPage(this.ctx.storage.sql) ?? Infinity) < this.alarmBy)
+            this.planInBackground(null);
+        }),
     );
   }
 
@@ -5599,7 +5638,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async repairAlarm(before: number) {
     const { sql } = this.ctx.storage;
     const unchanged = before === store.totalChanges(sql);
-    if (this.releaseBucket() && dirtyPages(sql)) await this.syncPages();
+    this.startPages(true);
     const config = this.createCloudflare();
     const account = this.accountApi() !== null;
     // Same-release configuration changes can enable work. Record capabilities, never credentials.
@@ -5612,20 +5651,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.dropBucket() !== null,
         this.releaseBucket() !== null,
         this.usageAnalytics() !== null,
+        this.identityBindings() !== null,
         config !== null,
         this.zones(),
       ]),
     );
     const [settings, time] = (store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "").split(":");
     const by = Number(time);
-    if (
-      settings === this.alarmSettings &&
-      Number.isFinite(by) &&
-      (!this.releaseBucket() || (nextPage(sql) ?? Infinity) >= by)
-    ) {
+    if (settings === this.alarmSettings && Number.isFinite(by)) {
       this.alarmBy = by;
       const armed = await this.ctx.storage.getAlarm();
-      if (armed !== null && unchanged) {
+      if (armed !== null && unchanged && (!this.releaseBucket() || armed <= (nextPage(sql) ?? Infinity))) {
         const expiry = store.nextWireExpiry(sql);
         if (armed <= by && (expiry === null || expiry >= armed)) return;
         // Keep a short scheduled retry for an expired Wire, but never skip a future deadline.
@@ -5736,7 +5772,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
-      pages === 0 ? now : pages,
+      pages === null || pages > now ? pages : now + ALARM_RETRY_MS,
       prune === null || prune > now ? prune : now + ALARM_RETRY_MS,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
