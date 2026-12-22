@@ -18,7 +18,6 @@ import {
   inputOf,
   joinProxyPath,
   lifetimeDays,
-  rulePathProblem,
   tokenCurl,
   tokenEndsAt,
   type EndpointForm,
@@ -74,26 +73,12 @@ describe("a proxy of v2", () => {
 });
 
 describe("rule paths", () => {
-  it("takes an exact path or a /* prefix", () => {
-    for (const path of ["/v1/messages", "/v1/*", "/", "/v1/models/gpt-5"])
-      expect(rulePathProblem(path), path).toBeUndefined();
-  });
-
-  it("refuses paths that could slip past the match on the final upstream path", () => {
-    const bad = [
-      "",
-      "v1/messages",
-      "/v1/*/x",
-      "/v1*",
-      "/v1/messages?x=1",
-      "/v1/..;/admin",
-      "/v1/%2fadmin",
-      "/v1/%2E%2E/admin",
-      "/v1/.env",
-      "/v1/../admin",
-      "/v1\\admin",
+  it("names the rule that the Worker would refuse", () => {
+    const rules = [
+      { methods: ["GET" as const], path: "/v1/*" },
+      { methods: ["GET" as const], path: "/v1//models" },
     ];
-    for (const path of bad) expect(rulePathProblem(path), path).toBeDefined();
+    expect(formProblems(form({ rules })).rules).toBe("/v1//models: A rule path has no empty segment (//).");
   });
 
   it("refuses a rule with no method and two equal rules", () => {

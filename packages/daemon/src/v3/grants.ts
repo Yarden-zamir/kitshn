@@ -2,6 +2,7 @@
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
 // grants of persons, tokens and places reach `check`. Client permissions stay separate from visitor access.
 import {
+  EMAIL_PATTERN,
   ACCOUNT_SLOT_ID,
   accessPathOrder,
   atLeast,
@@ -382,7 +383,7 @@ function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, 
     exp !== undefined &&
     Number.isSafeInteger(exp) &&
     exp > now &&
-    /^[^\s@]{1,64}@[^\s@]{1,253}$/.test(email) &&
+    EMAIL_PATTERN.test(email) &&
     (payload["common_name"] === undefined || payload["common_name"] === "")
   );
 }
