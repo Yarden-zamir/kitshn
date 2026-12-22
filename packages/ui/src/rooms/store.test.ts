@@ -77,6 +77,34 @@ describe("useRooms", () => {
     expect(hook.result.current.actions).toEqual([]);
   });
 
+  it("offers the passkey for a share, keeps its request id, and leaves a lost reply to the form", async () => {
+    const { source, hook } = await mountDemo();
+    const call = vi
+      .spyOn(source, "call")
+      .mockResolvedValueOnce({ ok: false, error: { code: "passkey", message: "Confirm with your passkey." } })
+      .mockRejectedValueOnce(new TypeError("offline"));
+    const input = {
+      targetKind: "card",
+      targetId: "docs" as CardId,
+      who: [{ create: { verifier: "person", externalId: "dana@example.com" } }],
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    } as const;
+    await act(async () => {
+      const options = { click: true, quiet: true, passkey: false, sharing: { requestId: "same" } };
+      const result = await hook.result.current.runCall({ name: "wire.share", input }, options);
+      expect(result).toMatchObject({ ok: false, error: { code: "internal" } });
+    });
+    expect(call.mock.calls.map(([name, , options]) => [name, options])).toEqual([
+      ["wire.share", { requestId: "same" }],
+      ["wire.share", { requestId: "same", passkey: true }],
+    ]);
+    expect(hook.result.current.notice).toBeNull();
+  });
+
   it("answers a call that does not reach kitshn as a failed result, with a notice and no rejection", async () => {
     const { source, hook } = await mountDemo();
     const before = hook.result.current.snapshot;

@@ -309,10 +309,14 @@ export function useSharing(props: Props) {
     snapshot,
     now,
     runCall,
-    onShared: ({ address, invitation }) => {
+    onShared: ({ address, invitation, existing }) => {
       setCommitted(null);
       setInvited(address && invitation ? { recipient: address, message: { text: invitation } } : null);
-      setStatus("Map updated. The destination has not confirmed the change.");
+      setStatus(
+        existing
+          ? "Nothing changed. This share is already there."
+          : "Map updated. The destination has not confirmed the change.",
+      );
       refresh();
     },
   });

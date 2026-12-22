@@ -1,5 +1,6 @@
 import { KITSHN_ROOM_ID, line } from "@kitshn/core/client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
@@ -544,9 +545,15 @@ describe("a share with people", () => {
     expect(pills).not.toContain("control");
     expect(who.textContent).toContain("New guest");
     expect(who.textContent).toContain("Typed by claude-laptop");
-    expect(screen.getByRole("region", { name: "Check the address" }).textContent).toContain(
-      "dana@example.com already exists, this is dana@examp1e.com.",
-    );
+    // Both addresses whole, below each other and in one typeface, so that one letter stands out.
+    const check = screen.getByRole("region", { name: "Check the address" });
+    expect([...check.querySelectorAll(".address-check > *")].map((each) => each.textContent)).toEqual([
+      "Already on this kitshn",
+      "dana@example.com",
+      "This request",
+      typed,
+    ]);
+    expect(check.querySelectorAll(".address-check .email-address")).toHaveLength(2);
     expect(screen.getByText("Access until Friday 4 December 2026, 23:59 (Europe/Berlin)")).toBeTruthy();
     // The conditions stay, the warning does not come twice, and this approval has no longer window to pick.
     const changes = screen.getAllByRole("list", { name: "What changes" })[0]!.textContent;
@@ -564,6 +571,59 @@ describe("a share with people", () => {
     const who = screen.getByRole("region", { name: "Who gets access" });
     // A name never stands in for the address.
     expect(within(who).getAllByRole("listitem")[1]!.textContent).toBe("sam@example.comSam");
+  });
+
+  it("shows two that carry one label as two, and holds Approve until each was on screen", async () => {
+    const name = "dana@example.com";
+    const named = { address: null, name, state: "member", notes: [] } as const;
+    screenOf.shows = (target) => !target.textContent!.includes("not an email address");
+    renderCard(share([{ ...newGuest, address: name, notes: [] }, named, named]));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Share Journal with 3 people");
+    const who = screen.getByRole("region", { name: "Who gets access" });
+    expect(
+      within(who)
+        .getAllByRole("listitem")
+        .map((each) => each.textContent),
+    ).toEqual([
+      `${name}New guestTyped by claude-laptop`,
+      `${name}A name, not an email address`,
+      `${name}A name, not an email address`,
+    ]);
+    await waitFor(() => expect(screen.getByText(/Read it all to approve/)).toBeTruthy());
+    expect(approveButton()).toHaveProperty("disabled", true);
+  });
+
+  it("shows an address in the other warnings in the same typeface", () => {
+    const address = "dánа@example.com";
+    renderCard(
+      share([
+        {
+          ...newGuest,
+          address,
+          notes: [{ kind: "unusual-letters" }, { kind: "new-domain", domain: "example.com" }],
+        },
+      ]),
+    );
+    const check = screen.getByRole("region", { name: "Check the address" });
+    expect(check.textContent).toContain(`${address} has letters that can look like others.`);
+    expect(check.textContent).toContain("Nobody from example.com is on this kitshn yet.");
+    expect([...check.querySelectorAll(".email-address")].map((each) => each.textContent)).toEqual([
+      address,
+      "example.com",
+    ]);
+  });
+
+  it("starts the domain on a line of its own before it breaks it", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(new URL("../styles/primitives.css", import.meta.url), "utf8");
+    document.head.append(style);
+    try {
+      renderCard(share([newGuest]));
+      const domain = getComputedStyle(document.querySelector(".email-address strong")!);
+      expect([domain.display, domain.maxWidth]).toEqual(["inline-block", "100%"]);
+    } finally {
+      style.remove();
+    }
   });
 
   it("says only what the call says to an approver who may not see who is on the map", () => {

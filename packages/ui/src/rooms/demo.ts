@@ -641,13 +641,21 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       const wires = who.map((each, index) => {
         const wireId = `${newId}-${index}` as WireId;
         if ("memberId" in each)
-          return { wireId, memberId: each.memberId, address: null, created: false, invitation: null };
+          return {
+            wireId,
+            memberId: each.memberId,
+            address: null,
+            created: false,
+            existing: false,
+            invitation: null,
+          };
         const address = normalAddress(each.create.externalId);
         return {
           wireId,
           memberId: `${newId}-guest-${index}` as MemberId,
           address,
           created: true,
+          existing: false,
           invitation: invitationText({
             name: call.input.targetId,
             link,

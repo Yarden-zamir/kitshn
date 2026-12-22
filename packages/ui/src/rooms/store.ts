@@ -128,7 +128,9 @@ export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-a
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
-  readonly sharing?: { readonly reviewedWire: ReviewedWire; readonly requestId: string };
+  readonly sharing?: { readonly reviewedWire?: ReviewedWire; readonly requestId: string };
+  /** The caller shows a failure or an Ask itself, next to its buttons, so no notice repeats it on top of them. */
+  readonly quiet?: boolean;
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
@@ -578,7 +580,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
             if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
             const lastResult = results.at(-1);
-            setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
+            setNotice(
+              reloaded.failure ??
+                (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
+            );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );

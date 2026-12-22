@@ -2,9 +2,11 @@
 // change. `state.access` cannot preview a Member that does not exist, so this review says what the call does.
 import {
   addressNotes,
-  addressNoteText,
   addressesOf,
+  asTarget,
   endText,
+  kernelRequirements,
+  targetKey,
   type AskId,
   type Graph,
   type OpInput,
@@ -13,39 +15,44 @@ import {
 } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
-import { Address } from "../primitives/Address.tsx";
+import { Address, AddressCheck } from "../primitives/Address.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { kernelCall } from "./apply.ts";
-import { kernelGate } from "./impact.ts";
+import { gateOf, kernelGate } from "./impact.ts";
 import { titleOf } from "./sharing.ts";
 
 export type ShareInput = OpInput<"wire.share">;
 type Shared = OpOutput<"wire.share">["wires"][number];
-interface Waiting {
-  readonly askId: AskId;
+/** One request to share. Its id stays until its outcome is known, so that sending it again never shares twice. */
+interface Request {
+  readonly requestId: string;
   readonly input: ShareInput;
+  readonly askId: AskId | null;
+  /** The reply was lost, so kitshn may have shared already. */
+  readonly lost?: boolean;
 }
-type Stage = { readonly input: ShareInput; readonly askId: AskId | null; readonly error: string | null };
+type Stage = Request & { readonly error: string | null };
+const LOST = "The reply was lost. Try again: it is the same request, so nobody gets access twice.";
 
 /** The one address of a share that this editor makes. */
 export const guestOf = ({ who }: ShareInput) =>
   who.flatMap((each) => ("create" in each ? [each.create.externalId] : []))[0] ?? "";
 
-function saved(key: string): readonly Waiting[] {
+function saved(key: string): readonly Request[] {
   try {
     const items: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
     return Array.isArray(items)
-      ? items.filter((item: Waiting) => item?.askId && Array.isArray(item.input?.who))
+      ? items.filter((item: Request) => item?.requestId && Array.isArray(item.input?.who))
       : [];
   } catch {
     return [];
   }
 }
 /** Whether this tab keeps `items`, so that another view loses nothing. */
-function save(key: string, items: readonly Waiting[]) {
+function save(key: string, items: readonly Request[]) {
   try {
     sessionStorage.setItem(key, JSON.stringify(items));
     return true;
@@ -65,18 +72,20 @@ export function useGuestShare(props: {
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
   readonly onShared: (shared: Shared) => void;
 }) {
-  const { storageKey, graph, snapshot, runCall } = props;
+  const { storageKey, graph, snapshot, now, runCall } = props;
   const [stage, setStage] = useState<Stage | null>(null);
   const [requests, setRequests] = useState(() => saved(storageKey));
   const [kept, setKept] = useState(true);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   useHold(stage !== null, ASK_HOLD_MS);
-  useHold(stage !== null && !(stage.askId && kept));
+  /** This tab keeps the request on screen, so that another view loses nothing. */
+  const sent = kept && requests.some((each) => each.requestId === stage?.requestId);
+  useHold(stage !== null && !sent);
 
-  /** Forgets the request `old`, and keeps `item`. */
-  const remember = (old: AskId | null, item?: Waiting) => {
-    const next = requests.filter((each) => each.askId !== old && each.askId !== item?.askId);
+  /** Forgets the request, or keeps `item` in its place. */
+  const remember = (requestId: string, item?: Request) => {
+    const next = requests.filter((each) => each.requestId !== requestId);
     if (item) next.unshift(item);
     setRequests(next);
     setKept(save(storageKey, next));
@@ -96,26 +105,53 @@ export function useGuestShare(props: {
       setBusy(false);
     }
   };
-  const send = async ({ input, askId }: Stage) => {
-    const answer = (await runCall({ name: "wire.share", input }, { click: true })) as OpResult<"wire.share">;
-    if (answer.ok) {
-      remember(askId);
+  /** What the rule says about `input`, and whether the passkey of the viewer helps with any of it. */
+  const gateFor = (input: ShareInput) => {
+    const call = kernelCall({ name: "wire.share", input });
+    const options = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+    const { kind } = kernelGate(graph, snapshot.viewer, call, now, options);
+    // Who may not create people still shares the target itself, which can need a passkey of its own.
+    const own = kernelRequirements(graph, call).filter(
+      (need) => targetKey(asTarget(need)) === targetKey(asTarget(input)),
+    );
+    const passkey = [kind, gateOf(graph, snapshot.viewer, own, now, options).kind].includes("passkey");
+    return { waits: kind === "ask" || kind === "deny", passkey };
+  };
+  const send = async ({ requestId, input, askId }: Request) => {
+    const { passkey } = gateFor(input);
+    const answer = (await runCall(
+      { name: "wire.share", input },
+      { click: true, quiet: true, ...(passkey && { passkey }), sharing: { requestId } },
+    ).catch(() => null)) as OpResult<"wire.share"> | null;
+    if (answer?.ok) {
+      remember(requestId);
       setStage(null);
       props.onShared(answer.data.wires[0]!);
-    } else if ("askId" in answer) {
-      remember(askId, { askId: answer.askId, input });
-      setStage({ input, askId: answer.askId, error: null });
-    } else setStage({ input, askId, error: answer.error.message });
+    } else if (answer && "askId" in answer) {
+      const request = { requestId, input, askId: answer.askId };
+      remember(requestId, request);
+      setStage({ ...request, error: null });
+    } else if (!answer || answer.error.code === "internal") {
+      const request = { requestId, input, askId, lost: true };
+      remember(requestId, request);
+      setStage({ ...request, error: LOST });
+    } else {
+      // A refusal ends the request, unless an approval still waits for it.
+      const request = { requestId: askId ? requestId : crypto.randomUUID(), input, askId };
+      remember(requestId, askId ? request : undefined);
+      setStage({ ...request, error: answer.error.message });
+    }
   };
   /** Sends the same share again once it is approved. Sending it after a refusal would ask the approver again. */
   const finish = async (now: Stage, askId: AskId) => {
+    const ended = { askId: null, requestId: crypto.randomUUID() };
     const answer = await runCall({ name: "ask.read", input: { askId } });
     if (!answer.ok) {
       const gone = "error" in answer && answer.error.code === "not-found";
-      if (gone) remember(askId);
+      if (gone) remember(now.requestId);
       setStage({
         ...now,
-        askId: gone ? null : askId,
+        ...(gone && ended),
         error: "error" in answer ? answer.error.message : null,
       });
       return;
@@ -123,17 +159,22 @@ export function useGuestShare(props: {
     const { state, next, nextAction } = answer.data as OpOutput<"ask.read">;
     if (nextAction?.kind === "retryExact") return send(now);
     const waits = state === "pending" || (nextAction?.kind === "verify" && nextAction.reason === "paused");
-    if (!waits) remember(askId);
-    setStage({ ...now, askId: waits ? askId : null, error: next });
+    if (!waits) remember(now.requestId);
+    setStage({ ...now, ...(!waits && ended), error: next });
   };
-  const cancel = (askId: AskId) =>
+  const cancel = ({ requestId, askId, lost }: Request) =>
     locked(async () => {
+      if (!askId || lost) {
+        remember(requestId);
+        setStage(null);
+        return;
+      }
       const answer = await runCall({ name: "ask.cancel", input: { askId } });
       if (!answer.ok && "error" in answer && answer.error.code !== "not-found") {
         setStage((now) => now && { ...now, error: answer.error.message });
         return;
       }
-      remember(askId);
+      remember(requestId);
       setStage(null);
     });
   const back = () => {
@@ -141,14 +182,11 @@ export function useGuestShare(props: {
   };
 
   const review = (now: Stage) => {
-    const { input, askId, error } = now;
+    const { input, askId, lost, error } = now;
     const address = guestOf(input);
-    const call = kernelCall({ name: "wire.share", input });
-    const { admin: complete, pauseMode } = snapshot;
-    const gate = kernelGate(graph, snapshot.viewer, call, props.now, { complete, pauseMode }).kind;
-    const waits = gate === "ask" || gate === "deny";
+    const { waits, passkey } = gateFor(input);
     // A viewer who sees only a part of the map learns nothing here about an address that may be on it.
-    const notes = complete ? addressNotes(address, addressesOf(graph.members.values())) : [];
+    const notes = snapshot.admin ? addressNotes(address, addressesOf(graph.members.values())) : [];
     return (
       <>
         <h3>Review access</h3>
@@ -161,14 +199,15 @@ export function useGuestShare(props: {
         </div>
         {notes.map((note) => (
           <p className="share-warning" key={note.kind + ("address" in note ? note.address : "")}>
-            {addressNoteText(address, note)}
+            <AddressCheck address={address} note={note} />
           </p>
         ))}
         <p>
           A guest gets only what is shared with them, and leaves the map with their last share.
           {waits && !askId && " Somebody who controls the whole map must approve this first."}
         </p>
-        {askId && <p role="status">Waits for approval. Then choose Finish sharing.</p>}
+        {passkey && <p>Your passkey is required.</p>}
+        {askId && !lost && <p role="status">Waits for approval. Then choose Finish sharing.</p>}
         {error && (
           <p role="alert" className="share-warning">
             {error}
@@ -176,24 +215,34 @@ export function useGuestShare(props: {
         )}
         <div className="share-line">
           <Button disabled={busy} onClick={back}>
-            {askId ? "View access" : "Back"}
+            {askId || lost ? "View access" : "Back"}
           </Button>
           {askId && (
             <>
               <a target="_blank" rel="noreferrer" href={"/ask/" + encodeURIComponent(askId)}>
                 Open approval
               </a>
-              <Button disabled={busy} onClick={() => void cancel(askId)}>
-                Cancel request
-              </Button>
+              {!lost && (
+                <Button disabled={busy} onClick={() => void cancel(now)}>
+                  Cancel request
+                </Button>
+              )}
             </>
           )}
           <Button
             variant="primary"
             disabled={busy}
-            onClick={() => void locked(() => (askId ? finish(now, askId) : send(now)))}
+            onClick={() => void locked(() => (askId && !lost ? finish(now, askId) : send(now)))}
           >
-            {busy ? "Updating…" : askId ? "Finish sharing" : waits ? "Request approval" : "Share"}
+            {busy
+              ? "Updating…"
+              : lost
+                ? "Try again"
+                : askId
+                  ? "Finish sharing"
+                  : waits
+                    ? "Request approval"
+                    : "Share"}
           </Button>
         </div>
       </>
@@ -203,23 +252,25 @@ export function useGuestShare(props: {
   return {
     active: stage !== null,
     /** This tab keeps the request, so the draft behind it holds nothing any more. */
-    sent: stage?.askId != null && kept,
+    sent,
     busy,
     back,
-    start: (input: ShareInput) => setStage({ input, askId: null, error: null }),
+    start: (input: ShareInput) =>
+      setStage({ requestId: crypto.randomUUID(), input, askId: null, error: null }),
     controls: stage && review(stage),
     waiting: requests.map((request) => (
-      <div className="share-note" key={request.askId}>
+      <div className="share-note" key={request.requestId}>
         <p>
           Share with <Address address={guestOf(request.input)} /> · {request.input.level} ·{" "}
           {endText(request.input.endsAt, request.input.timeZone)}
+          {request.lost && " · the reply was lost"}
         </p>
         <div className="share-line">
-          <Button disabled={busy} onClick={() => setStage({ ...request, error: null })}>
-            Resume approval
+          <Button disabled={busy} onClick={() => setStage({ ...request, error: request.lost ? LOST : null })}>
+            {request.lost ? "Resume request" : "Resume approval"}
           </Button>
-          <Button disabled={busy} onClick={() => void cancel(request.askId)}>
-            Cancel request
+          <Button disabled={busy} onClick={() => void cancel(request)}>
+            {request.lost ? "Dismiss" : "Cancel request"}
           </Button>
         </div>
       </div>

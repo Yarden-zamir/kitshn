@@ -978,12 +978,19 @@ it("lets another view replace a sent change although an op name was typed and no
   expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
 });
 
-const guestAnswer = (invitation: string) => ({
+const guestAnswer = (invitation: string, existing = false) => ({
   ok: true as const,
   data: {
-    changeId: "1" as ChangeId,
+    changeId: (existing ? "0" : "1") as ChangeId,
     wires: [
-      { wireId: "w" as WireId, memberId: M("guest"), address: "dana@example.com", created: true, invitation },
+      {
+        wireId: "w" as WireId,
+        memberId: M("guest"),
+        address: "dana@example.com",
+        created: !existing,
+        existing,
+        invitation,
+      },
     ],
     endsAt: null,
     timeZone: null,
@@ -1003,7 +1010,9 @@ it("invites an address that nobody has as a guest, in the review of the same cha
   await click("Review access");
   expect(screen.getByText("Review access", { selector: "h3" })).toBeTruthy();
   expect(document.querySelector(".share-guest .email-address strong")?.textContent).toBe("example.com");
-  expect(screen.getByText("Nobody from example.com is on this kitshn yet.")).toBeTruthy();
+  expect(document.querySelector(".share-warning")?.textContent).toBe(
+    "Nobody from example.com is on this kitshn yet.",
+  );
   expect(runCall).not.toHaveBeenCalled();
   // Back keeps the draft.
   await click("Back");
@@ -1024,13 +1033,136 @@ it("invites an address that nobody has as a guest, in the review of the same cha
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     },
-    { click: true },
+    { click: true, quiet: true, sharing: { requestId: expect.any(String) } },
   );
   expect(await screen.findByText("dana@example.com")).toBeTruthy();
   await click("Copy invitation");
   // The text of the Worker holds the link, so nothing adds another one.
   expect(await navigator.clipboard.readText()).toBe("app is shared with you: https://app.example.com/");
   expect(read.mock.calls.slice(reads).some(([query]) => "call" in query)).toBe(false);
+});
+
+const review = () => screen.getByRole("button", { name: /^Review access/ });
+
+it("takes a whole address as it is typed, and drops it with the next letter that changes it", async () => {
+  const people = [{ ...leaf("sam", "person"), name: "Sam", externalId: "xdana@example.com" }];
+  const { open, click, runCall } = fixture();
+  open(buildGraph({ ...input, members: [...input.members, ...people] }));
+  await click("Invite someone");
+  await typeAddress("dana@example");
+  expect(review()).toHaveProperty("disabled", true);
+  await typeAddress(".com");
+  expect(review()).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: /New guest/ }).getAttribute("aria-pressed")).toBe("true");
+  await typeAddress("@");
+  expect(review()).toHaveProperty("disabled", true);
+  // Enter takes the address, and not the one person whose address holds it.
+  await typeAddress("{Backspace}{Enter}");
+  runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+  await click("Review access");
+  await click(/^(Share|Request approval)$/);
+  expect(runCall.mock.calls[0]?.[0].input).toMatchObject({
+    who: [{ create: { externalId: "dana@example.com" } }],
+  });
+});
+
+it("takes the person who has the address that was typed, and lets go of them with the next letter", async () => {
+  const people = [{ ...leaf("dana", "person"), name: "Dana", externalId: "dana@example.co" }];
+  const { open, click, read } = fixture();
+  open(buildGraph({ ...input, members: [...input.members, ...people] }));
+  await click("Invite someone");
+  await typeAddress("dana@example.co");
+  expect(review()).toHaveProperty("disabled", false);
+  await typeAddress("m");
+  expect(screen.getByRole("button", { name: /New guest/ }).getAttribute("aria-pressed")).toBe("true");
+  await typeAddress("{Backspace}");
+  await click("Review access");
+  expect(read.mock.calls.at(-1)?.[0]).toMatchObject({ call: { op: "wire.set", input: { who: "dana" } } });
+});
+
+/** Opens the review of a share with `dana@example.com`. */
+async function reviewGuest({ open, click }: ReturnType<typeof fixture>, localGraph = graph) {
+  const view = open(localGraph);
+  await click("Invite someone");
+  await typeAddress("dana@example.com");
+  await click("Review access");
+  return view;
+}
+const requestIds = (runCall: ReturnType<typeof fixture>["runCall"]) =>
+  runCall.mock.calls.map(([, options]) => options?.sharing?.requestId);
+
+it("sends one request until its outcome is known, also after the view was closed", async () => {
+  const world = fixture();
+  const { open, click, runCall } = world;
+  const first = await reviewGuest(world);
+  const lost = { ok: false as const, error: { code: "internal" as const, message: "Lost." } };
+  runCall.mockResolvedValueOnce(lost).mockRejectedValueOnce(Error("gone"));
+  await click(/^(Share|Request approval)$/);
+  expect((await screen.findByRole("alert")).textContent).toContain("The reply was lost.");
+  await click("Try again");
+  first.unmount();
+  open();
+  expect(await screen.findByText(/the reply was lost/)).toBeTruthy();
+  await click("Resume request");
+  runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+  await click("Try again");
+  await screen.findByText(/Map updated/);
+  const [id, ...others] = requestIds(runCall);
+  expect(id).toEqual(expect.any(String));
+  expect(others).toEqual([id, id]);
+  expect(runCall.mock.calls[2]).toEqual(runCall.mock.calls[0]);
+  expect(screen.queryByText("Resume request")).toBeNull();
+});
+
+it("starts a new request once the last one was refused", async () => {
+  const world = fixture();
+  const { click, runCall } = world;
+  await reviewGuest(world);
+  runCall
+    .mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "Not now." } })
+    .mockResolvedValueOnce(guestAnswer("Hello"));
+  await click(/^(Share|Request approval)$/);
+  expect((await screen.findByRole("alert")).textContent).toBe("Not now.");
+  await click(/^(Share|Request approval)$/);
+  await screen.findByText(/Map updated/);
+  const [first, second] = requestIds(runCall);
+  expect(second).toEqual(expect.any(String));
+  expect(second).not.toBe(first);
+});
+
+it("says that a share which is already there changed nothing", async () => {
+  const world = fixture();
+  await reviewGuest(world);
+  world.runCall.mockResolvedValueOnce(guestAnswer("Hello", true));
+  await world.click(/^(Share|Request approval)$/);
+  expect(await screen.findByText("Nothing changed. This share is already there.")).toBeTruthy();
+  expect(screen.queryByText(/Map updated/)).toBeNull();
+});
+
+it("asks for the passkey of a viewer whose own access to the target needs one", async () => {
+  const world = fixture();
+  const mine = wire("mine", target, "alice", { level: "control", needsPasskey: true });
+  await reviewGuest(world, buildGraph({ ...input, wires: [...input.wires, mine] }));
+  expect(screen.getByText("Your passkey is required.")).toBeTruthy();
+  // Who may not create people asks for the rest.
+  world.runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
+  await world.click("Request approval");
+  expect(world.runCall.mock.calls[0]?.[1]).toMatchObject({ click: true, passkey: true });
+});
+
+it("leaves out a time zone that kitshn does not take", async () => {
+  const zone = vi
+    .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+    .mockReturnValue({ timeZone: "Etc/Unknown" } as Intl.ResolvedDateTimeFormatOptions);
+  try {
+    const world = fixture();
+    await reviewGuest(world);
+    world.runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+    await world.click(/^(Share|Request approval)$/);
+    expect(world.runCall.mock.calls[0]?.[0].input).not.toHaveProperty("timeZone");
+  } finally {
+    zone.mockRestore();
+  }
 });
 
 it("finds a person by address, and offers no second one", async () => {

@@ -3,6 +3,7 @@
 import {
   LEVELS,
   isAddress,
+  localTimeZone,
   normalAddress,
   personAt,
   cardTarget,
@@ -55,6 +56,8 @@ import {
 import type { Call } from "./source.ts";
 import { useDraftHold } from "../lib/reload.ts";
 
+/** An address that can be whole. One whose domain has no dot is still being typed, so it waits for a tap. */
+const COMPLETE = /@.+\.[^.]{2,}$/;
 const MINUTE = 60_000;
 /** The levels that every form of a Wire offers. */
 export const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
@@ -226,8 +229,24 @@ function MemberChoices({
     ].some((value) => value.toLowerCase().includes(needle)),
   );
   const current = members.find((m) => m.id === selected);
-  const typed = normalAddress(query);
-  const unknown = guest && isAddress(typed) && personAt(members, typed) === null ? typed : null;
+  /** Whom a whole address names: a person among `members`, or somebody new. */
+  const named = (text: string) => {
+    const address = normalAddress(text);
+    if (!guest || !isAddress(address)) return null;
+    const id = personAt(members, address);
+    return id === null ? { address } : { id };
+  };
+  const typed = named(query);
+  const unknown = typed?.address ?? null;
+  /** A complete address is chosen as it is typed, and goes with the next letter that makes it another one. */
+  const type = (text: string) => {
+    const next = named(text);
+    if (next?.address && COMPLETE.test(next.address)) guest?.choose(next.address);
+    else if (next?.id) choose(next.id);
+    else if (guest?.address || (typed?.id && typed.id === selected)) guest?.choose(null);
+    setQuery(text);
+    setLimit(PAGE);
+  };
   const duplicates = duplicateNames(members);
   const choice = (m: Member) => (
     <Button
@@ -246,18 +265,6 @@ function MemberChoices({
       )}
     </Button>
   );
-  if (guest?.address)
-    return (
-      <>
-        <Button size="sm" pressed>
-          <Address address={guest.address} />
-          <Tag tone="violet">New guest</Tag>
-        </Button>
-        <Button size="sm" autoFocus onClick={() => guest.choose(null)}>
-          Change recipient
-        </Button>
-      </>
-    );
   if (compact && current && collapsed)
     return (
       <button
@@ -296,23 +303,19 @@ function MemberChoices({
             label={label}
             placeholder={guest ? "dana@example.com" : "Name, type or ID"}
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setLimit(PAGE);
-            }}
+            onChange={(e) => type(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape" && query) {
                 e.stopPropagation();
                 e.preventDefault();
-                setQuery("");
-                setLimit(PAGE);
+                type("");
               }
-              if (e.key === "Enter" && matches.length === 1) {
+              // A whole address never means another person whose address holds it.
+              const match = typed ? typed.id : matches.length === 1 ? matches[0]!.id : undefined;
+              if (e.key === "Enter" && (typed || match)) {
                 e.preventDefault();
-                select(matches[0]!.id);
-              } else if (e.key === "Enter" && unknown) {
-                e.preventDefault();
-                guest?.choose(unknown);
+                if (match) select(match);
+                else if (unknown) guest?.choose(unknown);
               }
             }}
           />
@@ -328,7 +331,7 @@ function MemberChoices({
         </div>
       )}
       {unknown && (
-        <Button size="sm" onClick={() => guest?.choose(unknown)}>
+        <Button size="sm" pressed={guest?.address === unknown} onClick={() => guest?.choose(unknown)}>
           <Address address={unknown} />
           <Tag tone="violet">New guest</Tag>
         </Button>
@@ -484,6 +487,7 @@ export function WireEditor(props: WireEditorProps) {
     }
     const endsAt = end ?? endsAtOf(expiry, wire?.endsAt ?? null, at);
     if (guest !== null) {
+      const timeZone = localTimeZone();
       props.onShare?.({
         ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
         who: [{ create: { verifier: "person", externalId: guest } }],
@@ -492,7 +496,7 @@ export function WireEditor(props: WireEditorProps) {
         needsPasskey: false,
         asks: null,
         endsAt,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(timeZone && { timeZone }),
       });
       return;
     }
@@ -645,6 +649,7 @@ export function WireEditor(props: WireEditorProps) {
               }
               choose={(id) => {
                 setPersonId("");
+                setGuest(null);
                 setWho(id);
               }}
               label={props.invite ? "Name or email address" : "Find a Member"}

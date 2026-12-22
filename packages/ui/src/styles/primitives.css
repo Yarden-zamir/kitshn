@@ -241,5 +241,14 @@ body:has(.reload-prompt > span) :is(.toasts, .ask-toasts) {
   word-break: break-all;
 }
 .email-address strong {
+  display: inline-block;
+  max-width: 100%;
   font-weight: 800;
+}
+.address-check {
+  display: grid;
+  gap: 1px;
+}
+.address-check small:not(:first-child) {
+  margin-top: 5px;
 }
