@@ -19,6 +19,7 @@ const PAGES = ["one.example.com", "two.example.com", "three.example.com"];
 const uuid = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
 const OLD = uuid(0);
 const OTHER = uuid(999);
+const ASSET = "ab".repeat(16);
 
 interface Answer {
   map: boolean;
@@ -90,6 +91,9 @@ class Cloudflare {
   /** Seconds until the edge serves a new version, and what the list of deployments names. */
   lag = 0;
   listed = (): string[] => this.deployed;
+  /** The version that each of the two lists of secrets describes. */
+  settingsOf: "running" | "last" = "running";
+  secretsOf: "running" | "last" = "running";
   /** `undefined` lets the call through. */
   intercept: (method: string, path: string, cloud: Cloudflare) => unknown = () => undefined;
 
@@ -101,6 +105,8 @@ class Cloudflare {
     return current !== OLD && this.after() < this.lag ? OLD : current;
   }
   bindings = (version = this.deployed[0]!) => this.versions.get(version) ?? [];
+  described = (version: "running" | "last") =>
+    this.bindings(version === "last" ? [...this.versions.keys()].at(-1) : undefined);
   secrets = (version?: string) =>
     Object.fromEntries(
       this.bindings(version)
@@ -113,10 +119,10 @@ class Cloudflare {
       this.bindings(OLD).filter((binding) => binding.name !== name),
     );
   }
-  /** A new version with the secrets of the last one, except those that it brings itself. */
+  /** A new version. It inherits from the version that was uploaded last, which may not be the one that runs. */
   upload(body: string) {
     const metadata = JSON.parse(/\{"main_module".*\}/.exec(body)![0]) as { bindings: Binding[] };
-    const kept = this.bindings().filter(
+    const kept = this.described("last").filter(
       ({ type, name }) => type === "secret_text" && !metadata.bindings.some((each) => each.name === name),
     );
     const id = uuid(this.versions.size);
@@ -138,10 +144,10 @@ class Cloudflare {
     switch (`${method} ${bare}`) {
       case `GET ${SCRIPT}/settings`:
         if (this.routes[`GET ${SCRIPT}/settings`] !== migratedRoutes[`GET ${SCRIPT}/settings`]) break;
-        return ok({ bindings: this.bindings().map(hide) });
+        return ok({ bindings: this.described(this.settingsOf).map(hide) });
       case `GET ${SCRIPT}/secrets`:
         return ok(
-          this.bindings()
+          this.described(this.secretsOf)
             .filter(({ type }) => type === "secret_text")
             .map(hide),
         );
@@ -200,17 +206,20 @@ const path = (program: string) =>
   spawnSync("sh", ["-c", "command -v " + program], { encoding: "utf8" }).stdout.trim();
 const CURL = `#!/bin/sh
 # The real curl, with each https address on the local port.
-start=$(cat "$CLOCK") limit="" visit="" last=""
+start=$(cat "$CLOCK") limit=none visit="" last="" url=""
 for arg do
   shift
   [ "$last" != --max-time ] || limit=$arg
   last=$arg
   case "$arg" in
-  https://*) arg="http://127.0.0.1:$PORT/\${arg#https://}" ;;
+  https://*)
+    url=$arg
+    arg="http://127.0.0.1:$PORT/\${arg#https://}" ;;
   "%{http_code} "*) visit=1 ;;
   esac
   set -- "$@" "$arg"
 done
+echo "$limit $url" >>"$CLOCK.limits"
 [ -n "$visit" ] || exec ${path("curl")} -q "$@"
 out=$(${path("curl")} -q "$@")
 code=$?
@@ -269,7 +278,12 @@ async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal 
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);
     writeFileSync(join(bundle, "version"), "release-new\n");
-    writeFileSync(join(bundle, "assets.json"), "{}");
+    writeFileSync(
+      join(bundle, "assets.json"),
+      JSON.stringify({ "/a.png": { hash: ASSET, type: "image/png", size: 1 } }),
+    );
+    mkdirSync(join(bundle, "assets", "ab"), { recursive: true });
+    writeFileSync(join(bundle, "assets", "ab", ASSET), "a");
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     if (needs !== null) writeFileSync(join(bundle, "needs-reader"), needs + "\n");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
@@ -300,7 +314,16 @@ async function update(cloud: Cloudflare, { env = {}, needs = "19", jq, terminal 
     // Code, variables and secrets become one version. A write of one secret would make another one.
     const writes = cloud.calls.filter((call) => call.method !== "GET" && call.path.startsWith(SCRIPT));
     expect(writes.filter((call) => call.path.endsWith("/secrets"))).toEqual([]);
-    return { status, out, err, waited: cloud.now() - 1000000 };
+    // A request that hangs must not hold the run, least of all between the upload and the check.
+    const limits = readFileSync(clock + ".limits", "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split(" "));
+    for (const [limit, url] of limits) {
+      expect(Number(limit), url).toBeGreaterThan(0);
+      expect(Number(limit), url).toBeLessThanOrEqual(300);
+    }
+    return { status, out, err, limits, waited: cloud.now() - 1000000 };
   } finally {
     end = cloud.now();
     server.close();
@@ -582,7 +605,7 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
   });
 
   it("does not check a first installation, whose new address may need minutes", async () => {
-    const cloud = cloudflare({ routes: freshRoutes, fresh: () => null, deployed: [] });
+    const cloud = cloudflare({ routes: freshRoutes, versions: new Map(), deployed: [] });
     const { status, out, err } = await update(cloud);
     expect(status, err).toBe(0);
     expect(out).toContain("this update cannot go back by itself, because this is the first installation.");
@@ -611,34 +634,45 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
 });
 
 describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
-  it("holds the changed secrets and keeps the others, and the way back brings the old ones", async () => {
-    const cloud = cloudflare({ fresh: () => ({ files: false }) });
-    const before = cloud.secrets();
-    const { status, out } = await update(cloud, {
-      env: { KITSHN_SET_TOKEN: "1", KITSHN_GITHUB_WEBHOOK_SECRET: "hook", KITSHN_V3_RECONCILE: "0" },
-    });
-    expect(status).toBe(3);
-    expect(cloud.uploads()).toHaveLength(1);
-    expect(cloud.secrets(uuid(1))).toEqual({
-      ...before,
-      CLOUDFLARE_API_TOKEN: TOKEN,
-      GITHUB_WEBHOOK_SECRET: "hook",
-      KITSHN_V3_RECONCILE: "0",
-      ACCESS_PASSKEY_AUD: expect.stringMatching(/^aud-/) as string,
-    });
-    // The log names a secret only once it is there.
-    expect(out.indexOf("as the Worker secret CLOUDFLARE_API_TOKEN")).toBeGreaterThan(
-      out.indexOf("uploaded the Worker"),
-    );
-    expect(cloud.secrets()).toEqual(before);
+  // Which version the two lists describe after a way back is not documented.
+  it.each<[string, string, Partial<Cloudflare>]>([
+    ["running", "running", {}],
+    ["running", "last", { secretsOf: "last" }],
+    ["last", "running", { settingsOf: "last" }],
+    ["last", "last", { settingsOf: "last", secretsOf: "last" }],
+  ])(
+    "holds the changed secrets, and the next one after a way back brings them again (settings of the %s, secrets of the %s version)",
+    async (_, __, lists) => {
+      const cloud = cloudflare({ fresh: () => ({ files: false }), ...lists });
+      const before = cloud.secrets();
+      const { status, out } = await update(cloud, {
+        env: { KITSHN_SET_TOKEN: "1", KITSHN_GITHUB_WEBHOOK_SECRET: "hook", KITSHN_V3_RECONCILE: "0" },
+      });
+      expect(status).toBe(3);
+      expect(cloud.uploads()).toHaveLength(1);
+      const changed = {
+        CLOUDFLARE_API_TOKEN: TOKEN,
+        GITHUB_WEBHOOK_SECRET: "hook",
+        KITSHN_V3_RECONCILE: "0",
+        ACCESS_PASSKEY_AUD: expect.stringMatching(/^aud-/) as string,
+      };
+      expect(cloud.secrets(uuid(1))).toEqual({ ...before, ...changed });
+      // The log names a secret only once it is there.
+      expect(out.indexOf("as the Worker secret CLOUDFLARE_API_TOKEN")).toBeGreaterThan(
+        out.indexOf("uploaded the Worker"),
+      );
+      expect(cloud.secrets()).toEqual(before);
+      const named =
+        /The next update brings these secrets of this run again, unless you set them then:\n +(.*)\n/;
+      expect(named.exec(out)?.[1]?.split(", ").sort()).toEqual(Object.keys(changed).sort());
 
-    // Cloudflare refuses the write of a single secret now. The next update brings them all the same.
-    cloud.fresh = () => ({});
-    cloud.uploadedAt = null;
-    const next = await update(cloud, { env: { KITSHN_SET_TOKEN: "1" } });
-    expect(next.status, next.err).toBe(0);
-    expect(cloud.secrets()["CLOUDFLARE_API_TOKEN"]).toBe(TOKEN);
-  });
+      cloud.fresh = () => ({});
+      cloud.uploadedAt = null;
+      const next = await update(cloud);
+      expect(next.status, next.err).toBe(0);
+      expect(cloud.secrets()).toEqual({ ...before, ...changed });
+    },
+  );
 
   it.each(["settings", "secrets"])(
     "does not happen when the %s miss a secret that the other list names, so no second master key",
@@ -654,7 +688,9 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       };
       const { status, err } = await update(cloud);
       expect(status).toBe(1);
-      expect(err).toContain("Cloudflare gives two different lists of the secrets of the Worker");
+      expect(err).toContain(
+        "Only one of Cloudflare's two lists of the secrets of the Worker names KITSHN_STORES_KEY",
+      );
       expect(cloud.calls.filter((call) => /^(PUT|PATCH|DELETE)$/.test(call.method))).toEqual([]);
     },
   );
@@ -676,37 +712,53 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     });
   const gateway = { httpStatus: 502, success: false, errors: [{ code: 10013, message: "unknown error" }] };
 
-  it("without an answer changed nothing when the old version still serves", async () => {
+  it("without an answer changed nothing when the old version still serves after a minute", async () => {
     for (const answer of [LOST, gateway]) {
       const cloud = answers(answer, false);
-      const { status, err } = await update(cloud);
+      const { status, err, waited } = await update(cloud);
       expect(lastLine(err)).toBe(
         "kitshn: release-old still runs, so the upload changed nothing. Run setup again.",
       );
       expect(status).toBe(1);
+      expect(waited).toBeGreaterThanOrEqual(60);
       expect(cloud.backs()).toEqual([]);
     }
   });
 
-  it("without an answer is not known when another version serves, also when the list names it late", async () => {
-    for (const cloud of [
-      answers(LOST, true),
-      answers(gateway, true),
-      // The list lags, and the edge tells.
-      answers(LOST, true, { listed: () => [OLD] }),
-      // The edge lags, and the list tells some seconds later.
-      ...[answers(LOST, true, { lag: 100 })].map((late) =>
-        Object.assign(late, { listed: () => (late.after() < 8 ? [OLD] : late.deployed) }),
+  const stale = { listed: () => [OLD] };
+  it.each<[string, Cloudflare]>([
+    ["the new version serves", answers(LOST, true)],
+    ["the new version serves after a server error", answers(gateway, true)],
+    ["the new version answers under a list that lags", answers(LOST, true, stale)],
+    ["the new version answers only after 25 seconds", answers(LOST, true, { ...stale, lag: 25 })],
+    ["the same happens after a server error", answers(gateway, true, { ...stale, lag: 25 })],
+    ["nothing answers", answers(LOST, true, { ...stale, fresh: () => null })],
+    ["the old version stops to answer", answers(LOST, true, { ...stale, lag: 40, fresh: () => null })],
+    [
+      "the list names the new version late",
+      ((late) => Object.assign(late, { listed: () => (late.after() < 8 ? [OLD] : late.deployed) }))(
+        answers(LOST, true, { lag: 100 }),
       ),
-    ]) {
-      const { status, err } = await update(cloud);
-      expect(lastLine(err)).toContain(UNKNOWN);
-      // The release must not try again over a version that nobody checked.
-      expect(status).toBe(4);
-      expect(cloud.backs()).toEqual([]);
-      const after = cloud.calls.slice(cloud.calls.findIndex((call) => upload(call.method, call.path)) + 1);
-      expect(after.filter((call) => call.method !== "GET")).toEqual([]);
-    }
+    ],
+    [
+      "there is no list",
+      ((cloud) => {
+        const answer = cloud.intercept;
+        return Object.assign(cloud, {
+          intercept: (method: string, path: string) =>
+            path === SCRIPT + "/deployments" && cloud.uploadedAt !== null
+              ? LOST
+              : answer(method, path, cloud),
+        });
+      })(answers(LOST, false)),
+    ],
+  ])("without an answer is not known when %s", async (_, cloud) => {
+    const { status, err } = await update(cloud);
+    expect(lastLine(err)).toContain(UNKNOWN);
+    // The release must not try again over a version that nobody checked.
+    expect(status).toBe(4);
+    const after = cloud.calls.slice(cloud.calls.findIndex((call) => upload(call.method, call.path)) + 1);
+    expect(after.filter((call) => call.method !== "GET")).toEqual([]);
   });
 
   it("shows a new backup key only after it is there", async () => {
@@ -722,7 +774,7 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
 
     const back = await update(cloudflare({ fresh: () => ({ files: false }) }), run);
     expect(back.out).toMatch(shown);
-    expect(back.out).toContain("The backup key above is void.");
+    expect(back.out).toContain("Keep the backup key above, because the next update brings it again.");
 
     const lost = await update(answers(LOST, true), run);
     expect(lost.out).not.toMatch(anyKey);
@@ -740,13 +792,34 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     expect([status, waited]).toEqual([1, 0]);
   });
 
-  it("whose answer names no version cannot pass, and nothing goes back", async () => {
-    const cloud = answers(ok({ id: "kitshn" }), true);
-    const { status, err } = await update(cloud);
-    expect(err).toContain("the check of release-new failed: another version answers.");
-    expect(lastLine(err)).toContain(UNKNOWN);
-    expect(status).toBe(4);
-    expect(cloud.backs()).toEqual([]);
+  it.each(["new", "old"])(
+    "whose answer has no id never goes back, also when the list names the %s version",
+    async (named) => {
+      const cloud = answers(ok({ id: "kitshn" }), true, named === "old" ? stale : {});
+      const { status, err } = await update(cloud);
+      expect(err).toContain("the check of release-new failed: the answer to its upload names no version.");
+      expect(lastLine(err)).toContain(UNKNOWN);
+      expect(status).toBe(4);
+      expect(cloud.backs()).toEqual([]);
+    },
+  );
+
+  it("has a limit for each request, and a longer one for what moves a file", async () => {
+    const cloud = cloudflare();
+    const session = { jwt: "upload-jwt", buckets: [[ASSET]] };
+    cloud.routes[`POST ${SCRIPT}/assets-upload-session`] = ok(session);
+    const { status, limits } = await update(cloud);
+    expect(status).toBe(0);
+    const of = (part: string) => limits.filter(([, url]) => url!.includes(part)).map(([limit]) => limit);
+    expect(of("/workers/assets/upload?")).toEqual(["300"]);
+    expect(of("?excludeScript=true")).toEqual(["300"]);
+    expect(of("/http_config_settings/")).toEqual(["60"]);
+    expect(of("/access/organizations").at(0)).toBe("60");
+
+    const bundle = await update(cloudflare(), {
+      env: { KITSHN_BUNDLE: "https://bundle.example.com/kitshn" },
+    });
+    expect(bundle.limits.at(-1)).toEqual(["300", "https://bundle.example.com/kitshn"]);
   });
 });
 
@@ -794,11 +867,43 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     });
     const { status, err } = await update(cloud);
     expect(err).toContain("the check of release-new failed: another version answers.");
-    expect(err).toContain("Cloudflare does not name the version of this run as the one that runs");
+    expect(err).toContain("this run cannot tell that its own version runs, so it replaces nothing.");
     expect(lastLine(err)).toContain(UNKNOWN);
     expect(status).toBe(4);
     expect(cloud.backs()).toEqual([]);
     expect(cloud.deployed).toEqual([OTHER]);
+  });
+
+  const taken = (method: string, path: string, c: Cloudflare) => {
+    if (method === "POST" && path === SCRIPT + "/subdomain") c.deployed = [OTHER];
+  };
+  const listed = (...ids: string[]) => {
+    const cloud = cloudflare();
+    return Object.assign(cloud, { listed: () => (cloud.after() < 0 ? [OLD] : ids) });
+  };
+  it.each<[string, Cloudflare]>([
+    ["answers while the list names the old one", Object.assign(listed(OLD), { intercept: taken })],
+    ["answers while the list names the new one", Object.assign(listed(uuid(1)), { intercept: taken })],
+    ["is in the list while the new one answers well", listed(OTHER)],
+    ["shares the requests with the new one", listed(uuid(1), OTHER)],
+    ["is in the list while the new one fails", Object.assign(listed(OTHER), broken)],
+    [
+      "replaces the old one after the way back",
+      cloudflare({
+        ...broken,
+        intercept: (method, path, c) => {
+          if (!isBack(method, path)) return;
+          c.deployed = [OTHER];
+          return ok({ id: "deployment" });
+        },
+      }),
+    ],
+  ])("is not known when another version %s", async (_, cloud) => {
+    const { status, out, err } = await update(cloud);
+    expect(lastLine(err)).toContain(UNKNOWN);
+    expect(out).not.toContain("Installed kitshn");
+    expect(status).toBe(4);
+    expect(cloud.deployed).not.toEqual([OLD]);
   });
 
   it("replaces nothing when Cloudflare does not say what runs", async () => {
@@ -828,35 +933,61 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     expect(status).toBe(3);
   });
 
-  it("believes the version that answers when the answer to its write is lost", async () => {
+  it.each<[string, Partial<Cloudflare>]>([
+    ["the new version", broken],
+    ["nothing", { fresh: () => null }],
+    ["the old version", { lag: 1000 }],
+  ])("says that the new version stays when Cloudflare refuses, although %s answers", async (_, changes) => {
     const cloud = cloudflare({
-      ...broken,
+      ...changes,
+      intercept: (method, path) =>
+        isBack(method, path)
+          ? { httpStatus: 400, success: false, errors: [{ code: 10220, message: "secret changed" }] }
+          : undefined,
+    });
+    const { status, err } = await update(cloud);
+    expect(err).toContain("Cloudflare refused the way back: 10220: secret changed");
+    expect(lastLine(err)).toContain(STAYS);
+    expect(status).toBe(4);
+    expect(cloud.deployed).toEqual([uuid(1)]);
+  });
+
+  /** The answer to the way back is lost. With `made` it took effect all the same. */
+  const loses = (made: boolean, changes: Partial<Cloudflare>) =>
+    cloudflare({
+      ...changes,
       intercept: (method, path, c) => {
         if (!isBack(method, path)) return;
-        c.deployed = [OLD];
+        c.backAt = c.now();
+        if (made) c.deployed = [OLD];
         return LOST;
       },
     });
+
+  it("believes a lost answer when the old version answers and the list names it", async () => {
+    const cloud = loses(true, broken);
+    cloud.listed = () =>
+      cloud.backAt !== null && cloud.now() < cloud.backAt + 20 ? [uuid(1)] : cloud.deployed;
     const { status, err } = await update(cloud);
     expect(lastLine(err)).toBe(`${BACK} It passes the same check.`);
     expect(status).toBe(3);
   });
 
-  it("says that the new version stays only when that one answers", async () => {
-    const refuse = (method: string, path: string) =>
-      isBack(method, path)
-        ? { httpStatus: 400, success: false, errors: [{ code: 10220, message: "secret changed" }] }
-        : undefined;
-    const refused = cloudflare({ ...broken, intercept: refuse });
-    const stays = await update(refused);
-    expect(stays.err).toContain("Cloudflare did not confirm the way back: 10220: secret changed");
-    expect(lastLine(stays.err)).toContain(STAYS);
-    expect(stays.status).toBe(4);
-    expect(refused.live()).toBe(uuid(1));
-
-    const silent = await update(cloudflare({ fresh: () => null, intercept: refuse }));
-    expect(lastLine(silent.err)).toContain(UNKNOWN);
-    expect(silent.status).toBe(4);
+  it.each<[string, string, Cloudflare]>([
+    ["stays when the new version answers", STAYS, loses(false, broken)],
+    ["is not known when nothing answers", UNKNOWN, loses(false, { fresh: () => null })],
+    [
+      "is not known when only the edge still has the old version",
+      UNKNOWN,
+      ((cloud) => Object.assign(cloud, { listed: () => (cloud.after() < 0 ? [OLD] : [uuid(1)]) }))(
+        loses(false, { lag: 1000 }),
+      ),
+    ],
+  ])("after a lost answer %s", async (_, line, cloud) => {
+    const { status, err } = await update(cloud);
+    expect(err).toContain("Cloudflare did not confirm the way back.");
+    expect(lastLine(err)).toContain(line);
+    expect(status).toBe(4);
   });
 
   it("lists what is not part of a version", async () => {

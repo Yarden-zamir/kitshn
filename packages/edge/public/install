@@ -75,7 +75,7 @@ fetch_jq() {
     *) die "Install jq for this platform, then run setup again." ;;
   esac
   say "Getting a temporary copy of jq from jqlang."
-  curl -fsSL "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-$asset" -o "$WORK/jq" ||
+  curl --max-time 300 -fsSL "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-$asset" -o "$WORK/jq" ||
     die "Could not download jq. Install jq and run setup again."
   if command -v sha256sum >/dev/null; then sum=$(sha256sum <"$WORK/jq")
   elif command -v shasum >/dev/null; then sum=$(shasum -a 256 <"$WORK/jq")
@@ -110,6 +110,8 @@ $(
 )"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+# Every request has an end. The last --max-time counts, so a call that moves a file sets 300.
+curl() { command curl --max-time 60 "$@"; }
 # Read only from the controlling terminal. Standard input may still contain the rest of this script.
 if [ "${1:-}" = --interactive ]; then
   set +x
@@ -320,15 +322,17 @@ worker_settings() {
 worker=$(worker_revision)
 settings=$(worker_settings "$worker")
 WORKER_PAGE="https://dash.cloudflare.com/$ACCOUNT/workers/services/view/$SCRIPT"
-# The secrets that the Worker holds. When one of the two lists misses a key, this run could make a second one, and
-# nobody could read what the first one wrote.
+# The secrets that the Worker holds. After a way back the two lists can describe different versions, and the next upload
+# keeps what either names. Only the master key has to be in both or in neither: a second one could not read what the
+# first one wrote.
 secrets='[]'
 if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ]; then
-  names='[.[] | select(.type == "secret_text") | .name] | sort'
+  names='[.[] | select(.type == "secret_text") | .name]'
   secrets=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets") || exit 1
   secrets=$(printf '%s' "$secrets" | jq -ce "$names") || die "cannot read the list of secrets of the Worker."
-  [ "$secrets" = "$(printf '%s' "$settings" | jq -c ".bindings | $names")" ] ||
-    die "Cloudflare gives two different lists of the secrets of the Worker, so this run changes nothing. Run setup again in a minute. If this stays, compare them at $WORKER_PAGE/production/settings."
+  secrets=$(printf '%s' "$settings" | jq -ce --argjson listed "$secrets" ".bindings | $names"' |
+    select(any(. == "KITSHN_STORES_KEY") == any($listed[]; . == "KITSHN_STORES_KEY")) | . + $listed') ||
+    die "Only one of Cloudflare's two lists of the secrets of the Worker names KITSHN_STORES_KEY, so this run changes nothing. Run setup again in a minute. If this stays, compare them at $WORKER_PAGE/production/settings."
 fi
 has_secret() {
   case "$(printf '%s' "$secrets" | jq -c --arg n "$1" 'any(.[]; . == $n)')" in
@@ -410,13 +414,15 @@ OLD_NAME=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KIT
 # BACK: the version from before this run. NEW: the version that this run made, as the answer of the upload names it.
 BACK=""
 NEW=""
-# The one version that Cloudflare lists as deployed. The list can lag. Nothing when several share the requests.
+# SEEN: the version in the last answer of the check.
+SEEN=""
+# The one version that Cloudflare lists as deployed, or "several" when they share the requests. The list can lag.
 running() {
   for pause in 2 2 last; do
     if answer=$(curl -sS --max-time 10 "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments" \
       -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 2>/dev/null) &&
       printf '%s' "$answer" | jq -re 'select(.success == true) | .result.deployments[0].versions |
-        select(length == 1) | .[0].version_id | strings' 2>/dev/null; then
+        if length > 1 then "several" else .[0].version_id | strings end' 2>/dev/null; then
       return
     fi
     [ "$pause" = last ] || sleep "$pause"
@@ -520,49 +526,85 @@ end_new() {
     printf 'kitshn: the new version stays. To choose another one, open %s/production/deployments.\n' "$WORKER_PAGE" >&2
   fi
 }
+# ours: whether the last answer of the check and Cloudflare's list, in LISTED, name no version but NEW and BACK. No
+# answer names none, so whoever needs BACK or NEW asks for it. Another version belongs to somebody else.
+ours() {
+  LISTED=$(running)
+  if [ -z "$SEEN" ] && ask; then SEEN=$(jq -r .worker "$WORK/now"); fi
+  for version in "$SEEN" "$LISTED"; do
+    case "$version" in "" | "$NEW" | "$BACK") ;; *) return 1 ;; esac
+  done
+}
+# said STATUS FILE: what Cloudflare answered to a write: yes, no, or unclear, because it can have taken effect.
+said() {
+  case "$1:$(jq -r .success "$2" 2>/dev/null)" in
+  5*) echo unclear ;;
+  *:true) echo yes ;;
+  4* | *:false) echo no ;;
+  *) echo unclear ;;
+  esac
+}
 # go_back: puts BACK in place of NEW and says what runs then. It returns 1 when that is not known to be BACK.
 go_back() {
-  now=$(running)
-  # A list that lags can still name BACK. Any other version is not ours to replace.
-  if [ "$now" != "$NEW" ] && [ "$now" != "$BACK" ]; then
-    printf 'kitshn: Cloudflare does not name the version of this run as the one that runs, so it is not replaced.\n' >&2
+  # A list that lags can still name BACK. No list and an upload without an id prove nothing.
+  if [ "$NEW" = unnamed ] || ! ours || [ -z "$LISTED" ]; then
+    printf 'kitshn: this run cannot tell that its own version runs, so it replaces nothing.\n' >&2
     end_unknown
     return 1
   fi
   # force: a secret that changed since then would stop it. immediate: an object may keep its old code for 5 minutes.
-  jq -nc --arg id "$BACK" '{strategy: "percentage", versions: [{version_id: $id, percentage: 100}],
+  http_status=$(jq -nc --arg id "$BACK" '{strategy: "percentage", versions: [{version_id: $id, percentage: 100}],
     annotations: {"workers/message": "kitshn went back"}, code_update_strategy: {mode: "immediate"}}' |
-    curl -sS --max-time 30 -X POST "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments?force=true" \
-      -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
-      --data-binary @- >"$WORK/back" 2>/dev/null || :
+    curl -sS -o "$WORK/back" -w '%{http_code}' -X POST "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments?force=true" \
+      -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data-binary @- 2>/dev/null) || http_status=""
+  answer=$(said "$http_status" "$WORK/back")
+  if [ "$answer" = no ]; then
+    printf 'kitshn: Cloudflare refused the way back: %s\n' \
+      "$(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/back" 2>/dev/null || head -c 300 "$WORK/back")" >&2
+    end_new
+    return 1
+  fi
   if settle "$BACK"; then
     back="It passes the same check."
   else
     back="It does not pass the check either: $WHY. Look at the logs of the Worker at $WORKER_PAGE/production/observability and at https://www.cloudflarestatus.com."
   fi
   [ -z "$STILL" ] || back="$back As before this update, $STILL."
-  # The answer to the write can get lost, and the list of deployments can lag. Then the version that answers counts.
-  if [ "$(jq -r '.success' "$WORK/back" 2>/dev/null)" != true ] && [ "$SEEN" != "$BACK" ]; then
-    printf 'kitshn: Cloudflare did not confirm the way back: %s\n' \
-      "$(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/back" 2>/dev/null)" >&2
-    if [ "$SEEN" = "$NEW" ]; then end_new; else end_unknown; fi
+  # Without a clear answer BACK has to answer, and the list, which can lag, has to name it.
+  known=1
+  until ours || known=""; [ "$answer$known" = yes1 ] || [ "$SEEN $LISTED" = "$BACK $BACK" ]; do
+    if [ "$answer$known$SEEN" = "unclear1$BACK" ] && [ "$(date +%s)" -lt "$end" ]; then
+      sleep 5
+      continue
+    fi
+    [ "$answer" = yes ] || printf 'kitshn: Cloudflare did not confirm the way back.\n' >&2
+    if [ "$SEEN $LISTED" = "$NEW $NEW" ]; then end_new; else end_unknown; fi
     return 1
-  fi
+  done
   if [ -s "$WORK/changed" ]; then
     say "These changes of this run are not part of a version, so they stay:"
     cat "$WORK/changed"
   fi
+  # An upload takes the secrets that it does not bring from the last upload, not from the version that runs.
+  if [ -s "$WORK/secrets" ]; then
+    say "The next update brings these secrets of this run again, unless you set them then:"
+    say "  $(jq -rs 'map(.name) | join(", ")' "$WORK/secrets")"
+  fi
   printf 'kitshn: went back to %s: its code, variables and secrets.%s %s\n' "$OLD_NAME" \
-    "${backup_key:+ The backup key above is void.}" "$back" >&2
+    "${backup_key:+ Keep the backup key above, because the next update brings it again.}" "$back" >&2
 }
-# unchanged: whether BACK still serves after an upload without an answer. The list can lag, so it looks for a while.
+# unchanged: whether an upload without a clear answer changed nothing. For a whole minute nothing but BACK shows, and at
+# its end BACK answers and the list names it.
 unchanged() {
-  [ -n "$BACK" ] || return 1
-  for pause in 5 5 5 last; do
-    [ "$(running)" = "$BACK" ] || return 1
-    if ask && [ "$(jq -r .worker "$WORK/now")" != "$BACK" ]; then return 1; fi
-    [ "$pause" = last ] || sleep "$pause"
+  end=$(($(date +%s) + 60))
+  while SEEN="" && ours; do
+    if [ "$(date +%s)" -ge "$end" ]; then
+      [ -n "$BACK" ] && [ "$SEEN" = "$BACK" ] && [ "$LISTED" = "$BACK" ]
+      return
+    fi
+    sleep 5
   done
+  return 1
 }
 # A run that stops after it began its one write to the Worker leaves the previous version, or says that it cannot tell.
 unfinished() {
@@ -929,7 +971,7 @@ if [ "${1:-}" = --interactive ]; then
 fi
 
 case "$BUNDLE" in
-http*) curl -fsSL "$BUNDLE" -o "$WORK/bundle.tar.gz" || die "cannot download the kitshn bundle from $BUNDLE." ;;
+http*) curl --max-time 300 -fsSL "$BUNDLE" -o "$WORK/bundle.tar.gz" || die "cannot download the kitshn bundle from $BUNDLE." ;;
 *) cp "$BUNDLE" "$WORK/bundle.tar.gz" ;;
 esac
 mkdir "$WORK/bundle"
@@ -1294,7 +1336,7 @@ for bucket in $(printf '%s' "$session" | jq -r '.buckets[]? | join(",")'); do
   done
   # Files are keyed by their hash, so a failed upload is safe to repeat; it tries again after 5 s and 15 s.
   for pause in 5 15 last; do
-    curl -sS -X POST "$API/accounts/$ACCOUNT/workers/assets/upload?base64=true" -H "Authorization: Bearer $assets_jwt" "$@" >"$WORK/out" || true
+    curl -sS --max-time 300 -X POST "$API/accounts/$ACCOUNT/workers/assets/upload?base64=true" -H "Authorization: Bearer $assets_jwt" "$@" >"$WORK/out" || true
     [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" = true ] && break
     [ "$pause" = last ] && break
     sleep "$pause"
@@ -1488,6 +1530,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
 printf '%s' "$metadata" >"$WORK/metadata.json"
 # What works now, and the version to go back to. Asset staging can take minutes, so this comes right before the write.
 if [ "$settings" != "{}" ]; then BACK=$(running); fi
+[ "$BACK" != several ] || BACK=""
 echo '{}' >"$WORK/before"
 if [ -n "$BACK" ] && [ -n "$known_key" ]; then
   for pause in 2 2 last; do
@@ -1522,17 +1565,15 @@ http_status=$(curl -sS --max-time 300 -o "$WORK/out" -w '%{http_code}' -X PUT "$
   -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
   -F "metadata=@$WORK/metadata.json;type=application/json" \
   -F "worker.js=@$WORK/bundle/worker.js;type=application/javascript+module") || exit 1
-if [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" != true ]; then
+answer=$(said "$http_status" "$WORK/out")
+if [ "$answer" != yes ]; then
   # An answer that is not JSON, such as a proxy error page, has no errors list; its start says more.
   errors=$(jq -r '[.errors[]? | "\(.code): \(.message)"] | join("; ")' "$WORK/out" 2>/dev/null || head -c 300 "$WORK/out")
-  # Only a refusal says that nothing changed. A server error can come after the write.
-  case "$http_status:$(jq -r .success "$WORK/out" 2>/dev/null)" in
-  5*) ;;
-  4* | *:false) trap 'rm -rf "$WORK"' EXIT ;;
-  esac
+  # Only a refusal says that nothing changed.
+  [ "$answer" != no ] || trap 'rm -rf "$WORK"' EXIT
   die "the Worker upload failed ($http_status): $errors"
 fi
-# Without a name it equals no version, so the check cannot pass and nothing goes back.
+# Without an id nothing can tell this version from another one, so the check cannot pass and nothing goes back.
 NEW=$(jq -r '.result.deployment_id | strings | gsub("-"; "") | select(test("^[0-9a-f]{32}$")) |
   [.[0:8], .[8:12], .[12:16], .[16:20], .[20:]] | join("-")' "$WORK/out") || NEW=""
 NEW=${NEW:-unnamed}
@@ -1583,7 +1624,8 @@ for zone_id in $zone_ids; do
 done
 
 if [ "$settings" != "{}" ] && [ -n "$needs" ]; then
-  settle "$NEW" || :
+  WHY="the answer to its upload names no version"
+  [ "$NEW" = unnamed ] || settle "$NEW" || :
   trap '' HUP INT TERM
   trap 'rm -rf "$WORK"' EXIT
   if [ -n "$WHY" ]; then
@@ -1592,9 +1634,14 @@ if [ "$settings" != "{}" ] && [ -n "$needs" ]; then
     printf 'kitshn: the check of %s failed: %s.\n' "$(cat "$WORK/bundle/version")" "$WHY" >&2
     if [ -z "$no_way" ]; then
       if go_back; then code=3; fi
-    elif [ -z "$SEEN" ] || [ "$SEEN" = "$NEW" ]; then end_new
+    elif [ "$NEW" != unnamed ] && ours && { [ -z "$SEEN" ] || [ "$SEEN" = "$NEW" ]; }; then end_new
     else end_unknown; fi
     exit "$code"
+  fi
+  if ! ours; then
+    printf 'kitshn: %s passes the check, but Cloudflare names another version as the one that runs.\n' "$(cat "$WORK/bundle/version")" >&2
+    end_unknown
+    exit 4
   fi
   trap - HUP INT TERM
   if [ -n "$STILL" ]; then

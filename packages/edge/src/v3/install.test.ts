@@ -1056,7 +1056,7 @@ describe("the install and join scripts", () => {
 });
 
 const FAKE_BODIES: Record<string, string> = {
-  curl: 'echo corrupt > "$4"',
+  curl: 'for path do :; done; echo corrupt > "$path"',
   uname: "echo MINGW64_NT-10.0-26100",
 };
 
