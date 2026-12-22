@@ -3,10 +3,13 @@
 // once. A run heartbeats its lease every `KEEPALIVE_MS`. It is killed (its whole process group) and never completes
 // when kitshn answers `fenced` or `canceled`, and when `LEASE_MS` passes with no heartbeat that kitshn took: by then
 // kitshn may have given the delivery to another machine. A run longer than its `timeoutMs` is killed and retried.
+// An event with a file gets a copy of it first (event-file.ts), which goes again before the run ends.
 // Otherwise it ends with `deliveries.complete`; a complete that fails a few times is left, so the lease runs out and
 // `onLost` decides on the Worker (K-2105).
 import type { EventOpInput, EventOpOutput, Outcome } from "@kitshn/core";
+import { namesUpload } from "@kitshn/core";
 import { KEEPALIVE_MS, LEASE_MS } from "@kitshn/core/client";
+import type { EventFile, EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused, isTransient } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
 
@@ -20,6 +23,8 @@ export interface HandlerRun {
   readonly lease: Lease;
   /** Values only in memory: they go into the child environment and never to a log or a file. */
   readonly credentials: Credentials;
+  /** The path of the copy of the file that the event is about, or null for an event without one. */
+  readonly file: string | null;
   /** Aborts when the lease is lost, fenced or canceled, the run timed out, or the daemon stops: kill the group. */
   readonly signal: AbortSignal;
   /** Extends the lease now and keeps `checkpoint` when given. Throws when kitshn cannot be reached. */
@@ -39,6 +44,8 @@ const CLAIM_RETRY_MS = [5000, 30_000, 120_000] as const;
 export interface DeliveryWorkerOptions {
   readonly ops: MachineOps;
   readonly handlers: { readonly command: DeliveryHandler; readonly recipe: DeliveryHandler };
+  /** Downloads the file of an event before its handler starts. */
+  readonly files: EventFiles;
   readonly log: (text: string) => void;
   readonly keepaliveMs?: number;
   /** How long a lease holds after the last heartbeat that kitshn took; `LEASE_MS` when missing. */
@@ -266,12 +273,52 @@ export class DeliveryWorker {
         this.options.log(`delivery ${lease.deliveryId}: no credentials: ${errorText(error)}`);
         return { _tag: "retry" };
       }
+    let file: EventFile | null = null;
     try {
-      return await this.options.handlers[handler.kind]({ lease, credentials, signal, heartbeat });
+      file = await this.#file(lease, signal, heartbeat);
+      return await this.options.handlers[handler.kind]({
+        lease,
+        credentials,
+        file: file?.path ?? null,
+        signal,
+        heartbeat,
+      });
     } catch (error) {
       // A message of our own code (a spawn, git or kitshn call), never output of the handler.
       this.options.log(`delivery ${lease.deliveryId} failed: ${errorText(error)}`);
       return { _tag: "retry" };
+    } finally {
+      // Before the run completes, so that no copy outlives it.
+      await file?.release();
+    }
+  }
+
+  /**
+   * The copy of the file of the event. Afterwards kitshn confirms the lease, also when there is no file: a run that was
+   * fenced, canceled or dropped meanwhile stops here, and never starts its handler or asks for another attempt.
+   */
+  async #file(
+    lease: Lease,
+    signal: AbortSignal,
+    heartbeat: HandlerRun["heartbeat"],
+  ): Promise<EventFile | null> {
+    if (!namesUpload(lease.event.type)) return null;
+    let file: EventFile | null = null;
+    let failed: unknown;
+    try {
+      file = await this.options.files.take(lease, signal);
+    } catch (error) {
+      failed = error;
+    }
+    try {
+      if (signal.aborted) throw new Error("the run stopped during the download");
+      const status = await heartbeat();
+      if (failed !== undefined) throw failed;
+      if (status !== "ok" || signal.aborted) throw new Error("the run stopped before its handler started");
+      return file;
+    } catch (error) {
+      await file?.release();
+      throw error;
     }
   }
 

@@ -61,7 +61,9 @@ describe("Pause controls", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(call).toHaveBeenCalledWith("pause.set", { paused: true, lockdown: false }, { passkey: false });
     expect(await screen.findByText("PAUSED")).toBeTruthy();
-    expect(document.querySelector(".pause-banner.pause")?.textContent).toMatch(/Changes and new Asks wait/);
+    expect(document.querySelector(".pause-banner.pause")?.textContent).toMatch(
+      /Changes and new requests wait/,
+    );
 
     await openPause("Resume…");
     const resume = await screen.findByRole("dialog", { name: "kitshn is paused" });

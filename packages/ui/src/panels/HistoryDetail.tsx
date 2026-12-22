@@ -72,7 +72,7 @@ export function HistoryDetail(props: HistoryDetailProps) {
   );
 }
 
-const KIND_LABEL: Record<HistoryItem["kind"], string> = { change: "Change", job: "Job", ask: "Ask" };
+const KIND_LABEL: Record<HistoryItem["kind"], string> = { change: "Change", job: "Job", ask: "Request" };
 
 function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
@@ -143,8 +143,8 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
         </Fact>
       </dl>
       {item.linkedAsk !== null && (
-        <section className="history-section" aria-label="Approved Ask">
-          <span className="label">Approved Ask · {item.linkedAsk.duration}</span>
+        <section className="history-section" aria-label="Approved request">
+          <span className="label">Approved request · {item.linkedAsk.duration}</span>
           <pre className="history-code mono">{item.linkedAsk.text}</pre>
           <Review item={item.linkedAsk} />
           <span className="muted">

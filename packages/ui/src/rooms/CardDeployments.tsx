@@ -129,7 +129,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
           <span>{outcome.text}</span>
           {outcome.askId !== null && (
             <a href={`/ask/${encodeURIComponent(outcome.askId)}`} target="_blank" rel="noreferrer">
-              Open the Ask ↗
+              Open the request ↗
             </a>
           )}
         </p>
@@ -330,7 +330,7 @@ export function RedeployResult({ title, result }: { readonly title: string; read
       )}
       {result.kind === "refused" && result.askId !== null && (
         <a href={`/ask/${encodeURIComponent(result.askId)}`} target="_blank" rel="noreferrer">
-          Open the Ask ↗
+          Open the request ↗
         </a>
       )}
     </span>

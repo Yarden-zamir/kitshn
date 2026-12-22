@@ -14,8 +14,8 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
 - `kitshn deploy` stages the files and activates the Active Site fields with the same release. A recipe with no Active Site field leaves the config of the card as it is.
-- On the edge, a new collection row and its `site.submitted` event share one transaction. A successful write confirms the row. [Event handlers](events.md) run separately.
-- If delivery to the kernel stops, the site retries with the original event ID and time. If the event budget runs out, the site resumes at midnight UTC. Machine sites and local previews publish no `site.submitted` events.
+- On the edge, a new collection row and its `site.submitted` event share one transaction, and so do a finished upload and its `site.uploaded` event. A successful write confirms the row or the file. [Event handlers](events.md#work-on-an-uploaded-file) run separately.
+- If delivery to the kernel stops, the site retries with the original event ID and time. If the event budget runs out, the site resumes at midnight UTC. Machine sites and local previews publish neither event.
 - `kitshn try` runs the same routes on your computer with local data. See [Try it locally](#try-it-locally).
 
 ## The recipe

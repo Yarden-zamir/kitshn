@@ -47,7 +47,7 @@ The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages]
 
 The [router](../../packages/edge/src/v3/shared/site-router.ts) and [data layer](../../packages/edge/src/v3/shared/site-data.ts) serve `/_kitshn/*`. The [edge](../../packages/edge/src/v3/site/do.ts), [machine](../../packages/daemon/src/v3/plugins/site-active.ts) and [local trial](../../packages/kitshn/src/v3/active-try.ts) supply identity, storage and external services. They share [permission scenarios](../../packages/edge/test/site-conformance.ts). Local trials use an explicit test identity. See the [runtime limits](../user/active-sites.md#limits).
 
-The edge Site saves a submission with the data change and schedules delivery. Its [outbox](../../packages/edge/src/v3/site/submissions.ts) keeps the event ID across retries until the kernel acknowledges it. Machine Sites do not publish `site.submitted`.
+The edge Site saves a submission with the new row or the finished upload and schedules delivery. Its [outbox](../../packages/edge/src/v3/site/submissions.ts) keeps the event ID across retries until the kernel acknowledges it. Machine Sites publish neither `site.submitted` nor `site.uploaded`.
 
 ### 1.6 Events, subscriptions and deliveries
 

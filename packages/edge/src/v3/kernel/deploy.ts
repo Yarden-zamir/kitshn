@@ -836,7 +836,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (caller.preview) {
               if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
-            } else {
+            } else if (input.driver !== "site" || runs(graph, caller, need, now).verdict !== "ask") {
+              // A site changes nothing here, and `release.deploy` asks for its files, so one approval covers both.
               await gateDeployEnsure(storage, gateCaller(caller), {
                 askKey: await config.askKey(),
                 op: ENSURE_OP,

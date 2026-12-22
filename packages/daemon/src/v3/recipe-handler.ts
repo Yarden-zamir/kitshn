@@ -157,6 +157,7 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
         event: lease.event,
         attempt: lease.attempt,
         checkpoint: lease.checkpoint,
+        ...(run.file === null ? {} : { file: { path: run.file } }),
       };
       const base = options.baseEnv === undefined ? recipeChildEnv(daemonEnv()) : await options.baseEnv();
       const env = {
@@ -166,8 +167,12 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
           deliveryId: lease.deliveryId,
           attempt: lease.attempt,
           checkpoint: lease.checkpoint,
+          file: run.file,
         }),
       };
+      // The fetch and the checkout can take minutes. A run that lost its lease meanwhile never starts with the file.
+      if (run.file !== null && ((await run.heartbeat()) !== "ok" || run.signal.aborted))
+        return { _tag: "retry" };
       const outcome = await (options.child ?? spawnEventRun())(folder, start, env, run);
       // The reason goes to History and the Events panel, so a secret that the callback put in it never does.
       return outcome._tag === "term" ? { ...outcome, reason: scrubSecrets(outcome.reason, masks) } : outcome;

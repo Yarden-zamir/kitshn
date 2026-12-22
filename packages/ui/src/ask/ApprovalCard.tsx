@@ -293,7 +293,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         ])
                       : status === "replaced"
                         ? stamp("expired", "REPLACED", ["A newer request for this app took its place."])
-                        : stamp("expired", "EXPIRED", ["The call waited too long. The caller can ask again."]),
+                        : stamp("expired", "EXPIRED", [
+                            "The call waited too long. The caller can ask again.",
+                          ]),
             actions: (revocable || newer || nextButton) && (
               <>
                 {newer && (
@@ -469,7 +471,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <Button
               size="sm"
               icon
-              aria-label="Previous ask"
+              aria-label="Previous request"
               disabled={position === 0}
               onClick={() => onGo(position - 1)}
             >
@@ -481,7 +483,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <Button
               size="sm"
               icon
-              aria-label="Next ask"
+              aria-label="Next request"
               disabled={position >= total - 1}
               onClick={() => onGo(position + 1)}
             >

@@ -7,7 +7,15 @@ import { Toast } from "../primitives/Toast.tsx";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { revisionOf } from "./consequences.ts";
 import { Gone } from "./Decision.tsx";
-import { DURATIONS, statusAt, targetName, type AskAnswer, type AskState, type AskView } from "./model.ts";
+import {
+  DURATIONS,
+  statusAt,
+  targetName,
+  wants,
+  type AskAnswer,
+  type AskState,
+  type AskView,
+} from "./model.ts";
 import { EMPTY_QUEUE, nextPending, queueReducer } from "./queue.ts";
 import type { AskSource } from "./source.ts";
 import { useHold } from "../lib/reload.ts";
@@ -123,7 +131,7 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
         ? revisionOf(latest) === waiting.revision
           ? null
           : "The request changed, so nothing was sent. Look at it again."
-        : "Someone else answered this ask first.";
+        : "Someone else answered this request first.";
     if (text === null) return;
     waiting.decide("undo");
     setNotice({ text });
@@ -351,8 +359,7 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
           action={{ label: "Use passkey", onClick: () => void answerWithPasskey(retry, notice.revision) }}
           onDismiss={() => setNotice(null)}
         >
-          {retry.answer === "approve" ? "Approve" : "Deny"} {original.op} on {targetName(original)} for{" "}
-          {original.caller.name}?
+          {retry.answer === "approve" ? "Approve" : "Deny"}: {original.caller.name} wants to {wants(original)}
         </Toast>
       )}
       {shownUndo && !queued && (
@@ -362,17 +369,17 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
       )}
     </>
   );
-  if (load.status === "loading") return <p className="ask-note">Loading the ask…</p>;
+  if (load.status === "loading") return <p className="ask-note">Loading the request…</p>;
   if (load.status === "failed")
     return (
       <div className="ask-note">
-        <p>Could not load this ask: {load.message}</p>
+        <p>Could not load this request: {load.message}</p>
         <Button onClick={reload}>Retry</Button>
       </div>
     );
   if (!ask)
     return asks.length === 0 ? (
-      <p className="ask-note">No asks wait for you.</p>
+      <p className="ask-note">No requests wait for you.</p>
     ) : (
       <Gone
         text="This request is closed. It was decided, or the caller canceled it."

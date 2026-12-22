@@ -46,13 +46,16 @@ import {
 import {
   EventEngine,
   EventError,
-  keyNameProblem,
+  deliveryProblem,
   keySubscriptionProblem,
+  showsEvent,
   showsSubscription,
   specProblem,
   speaksOfItself,
   subjectTarget,
   subscriberProblem,
+  uploadSubscriptionProblem,
+  waitsForUpdate,
   type IsOnline,
   type Subscription,
 } from "./pubsub.ts";
@@ -63,6 +66,8 @@ export interface EventRuntime {
   readonly isOnline: IsOnline;
   /** Online machines that have not declined pinned recipe deliveries (defaults to `isOnline`). */
   readonly canRunRecipes?: IsOnline;
+  /** Online machines whose version of kitshn downloads the file of a run (defaults to `isOnline`). */
+  readonly takesFiles?: IsOnline;
   /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
   readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
@@ -257,7 +262,7 @@ async function credentials(
   if (held === null) throw fenced();
   const { owner, spec } = held.sub;
   if (held.row.target !== "machine") throw fenced();
-  const problem = subscriberProblem(graph, owner, spec, now, placeId);
+  const problem = deliveryProblem(graph, held.sub, held.row, now, placeId);
   if (problem !== null) throw refused(`Refused: ${problem}`);
   if (runAs === undefined)
     throw new OpFailure("not-found", "This kitshn reads no credentials of deliveries.");
@@ -289,10 +294,11 @@ async function credentials(
   }
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
   const at = Date.now();
+  const still = engine.held(placeId, lease, at);
   if (
-    engine.held(placeId, lease, at) === null ||
+    still === null ||
     pauseModeOf(sql) !== "off" ||
-    subscriberProblem(unattendedGraph(sql), owner, spec, at, placeId) !== null
+    deliveryProblem(unattendedGraph(sql), still.sub, still.row, at, placeId) !== null
   )
     throw fenced();
   return { secrets, secretKeys: [...secretKeys], repo };
@@ -316,7 +322,7 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
-  { engine, isOnline, canRunRecipes, onRecipeCapability }: EventRuntime,
+  { engine, isOnline, canRunRecipes, takesFiles = isOnline, onRecipeCapability }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
@@ -328,7 +334,8 @@ function run(
     if (problem !== null) throw invalid(problem);
     const lacks =
       subscriberProblem(graph, caller.memberId, spec, now) ??
-      keySubscriptionProblem(graph, caller.memberId, spec, now);
+      keySubscriptionProblem(graph, caller.memberId, spec, now) ??
+      uploadSubscriptionProblem(graph, caller.memberId, spec, now);
     if (lacks !== null) throw refused(`Refused: ${lacks}`);
   };
   switch (name) {
@@ -521,18 +528,21 @@ function run(
           .retiredIds(caller.memberId)
           .filter((id) => input.subscriptionId === undefined || input.subscriptionId === id),
       );
-      // K-2119: a delivery of an event that names a key shows only to a caller who may name that key now. Known limit:
-      // it filters after `limit`, so a page may hold fewer rows; revisit if a page of hidden rows hides older ones.
+      // K-2119: a delivery of an event that names a key or an upload shows only to a caller who may read it now. Known
+      // limit: it filters after `limit`, so a page may hold fewer rows; revisit if a page of hidden rows hides older ones.
       return plain({
         deliveries: engine
           .deliveries(ids, {
             ...(input.state === undefined ? {} : { state: input.state }),
             limit: input.limit ?? 50,
           })
-          .filter(
-            (delivery) =>
-              keyNameProblem(graph, caller.memberId, delivery.event, now, caller.passkey) === null,
-          ),
+          .filter((delivery) => showsEvent(graph, caller.memberId, delivery.event, now, caller.passkey))
+          .map((delivery) => {
+            const sub = engine.subscription(delivery.subscriptionId);
+            const waits =
+              sub === null ? null : waitsForUpdate(graph, sub, delivery, now, isOnline, takesFiles);
+            return waits === null ? delivery : { ...delivery, error: waits };
+          }),
       });
     }
     case "deliveries.replay":
@@ -540,12 +550,15 @@ function run(
       const input = rawInput as EventOpInput<"deliveries.replay">;
       const found = engine.delivery(input.deliveryId);
       const sub = found === null ? null : engine.subscription(found.row.subscription_id);
-      if (found === null || sub === null || !manages(graph, caller, sub, name, now))
+      // A delivery that `deliveries.list` hides is unknown here too.
+      const shows = (passkey: boolean) =>
+        found !== null && showsEvent(graph, caller.memberId, found.view.event, now, passkey);
+      if (found === null || sub === null || !manages(graph, caller, sub, name, now) || !shows(caller.passkey))
         // Only the subscriber replays, and a subscriber needs no passkey here: one helps only with a cancel.
         throw unmanaged(
           graph,
           caller,
-          name === "deliveries.cancel" ? sub : null,
+          name === "deliveries.cancel" && shows(true) ? sub : null,
           name,
           now,
           `delivery ${input.deliveryId}`,
@@ -570,7 +583,7 @@ function run(
       const input = rawInput as EventOpInput<"deliveries.claim">;
       if (typeof input.pinnedRecipes === "boolean") onRecipeCapability?.(placeId, input.pinnedRecipes);
       const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
-      const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline);
+      const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline, takesFiles);
       if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
       return plain({
         delivery: {

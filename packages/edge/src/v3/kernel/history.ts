@@ -38,7 +38,7 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { decisionDetails, answersAsk, askState, decodeSpec, ownRequest } from "./asks.ts";
+import { decisionDetails, answersAsk, askState, askTarget, decodeSpec, ownRequest } from "./asks.ts";
 import {
   decodePatch,
   hasDependents,
@@ -535,10 +535,8 @@ function askItems(
       if (!includeChanges && !readable) return null;
       const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${ask.id}`);
       if (spec === null) return null;
-      const [main] =
-        spec.pending.length > 0 ? spec.pending.map((entry) => entry.requirement) : spec.requirements;
       const mine = ownRequest(ask, spec, viewer);
-      const target = mine === null ? main : undefined;
+      const target = mine === null ? askTarget(spec) : undefined;
       const cardId = target?.targetKind === "card" ? target.targetId : null;
       const roomId = target?.targetKind === "room" ? target.targetId : null;
       const text = mine?.text ?? spec.text;

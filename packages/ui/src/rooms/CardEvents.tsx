@@ -19,6 +19,7 @@ import {
   handlerText,
   placeTitle,
   runOnText,
+  uploadOf,
   type EventsSource,
 } from "./events.ts";
 import "./events.css";
@@ -203,6 +204,7 @@ function DeliveryRow(props: {
   const { delivery } = props;
   const badge = DELIVERY_BADGE[delivery.state];
   const attempts = attemptsText(delivery);
+  const upload = uploadOf(delivery);
   return (
     <li className="ops-item" aria-label={`${delivery.event.type} ${badge.text}`}>
       <div className="ops-item-main">
@@ -212,6 +214,12 @@ function DeliveryRow(props: {
           {delivery.fallback && <Tag tone="info">fallback</Tag>}
           {delivery.event.depth > 0 && <Tag tone="plain">{`depth ${delivery.event.depth}`}</Tag>}
         </span>
+        {upload !== null && (
+          <span className="ops-meta card-ops-wrap">
+            {/* A visitor chose the name: `bdi` keeps its direction marks away from the size. */}
+            <bdi>{upload.name}</bdi> · {upload.size}
+          </span>
+        )}
         <span className="muted ops-meta">
           {when(delivery.event.time)}
           {attempts === null ? "" : ` · ${attempts}`}

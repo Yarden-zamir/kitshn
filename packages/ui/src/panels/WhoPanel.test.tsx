@@ -176,7 +176,7 @@ describe("WhoPanel", () => {
     });
     const { inspector, open } = setup({ asks: [ask] });
     await open("sam");
-    expect(inspector.textContent).toContain("ops bot → compose.deploy");
+    expect(inspector.textContent).toContain("ops bot wants to deploy riffle");
     await open("dana");
     expect(inspector.textContent).not.toContain("compose.deploy");
   });

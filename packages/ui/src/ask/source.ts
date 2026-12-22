@@ -1,6 +1,7 @@
 // Where the Approval UI reads Asks and sends answers. `httpSource` talks to the Worker; demo.ts fakes it.
 import {
   higherLevel,
+  targetKey,
   type AskDecision,
   type AskId,
   type CardId,
@@ -85,9 +86,7 @@ function stateOf(
     case "pending":
       return { status: ask.state };
     case "expired":
-      return ask.replaced === true
-        ? { status: "replaced", newer: ask.newer ?? null }
-        : { status: ask.state };
+      return ask.replaced === true ? { status: "replaced", newer: ask.newer ?? null } : { status: ask.state };
     case "denied":
       return ask.answeredBy === null
         ? { status: "canceled" }
@@ -131,6 +130,7 @@ export function toAskView(ask: Review): AskView {
   const shown: readonly Requirement[] =
     ask.pending.length > 0 ? ask.pending.map((entry) => entry.requirement) : ask.requirements;
   if (shown.length === 0) throw new Error(`Ask ${ask.id} has no requirement`);
+  const part = targetKey(shown[0]!) !== targetKey(ask.requirements[0] ?? shown[0]!);
   const card = ask.cardId === null ? null : { id: ask.cardId as CardId, name: ask.cardName ?? ask.cardId };
   const room = ask.roomId === null ? null : { id: ask.roomId as RoomId, name: ask.roomName ?? ask.roomId };
   const choices = ask.choices?.map((each) => ({ ...each })) ?? null;
@@ -148,6 +148,7 @@ export function toAskView(ask: Review): AskView {
     approver: ask.approverName,
     approverId: ask.approver,
     card,
+    ...(part && { part }),
     room,
     op: ask.op,
     level: shown.map((need) => need.level).reduce(higherLevel),

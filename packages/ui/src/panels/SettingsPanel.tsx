@@ -39,7 +39,7 @@ const THEME_OPTIONS = [
 
 const HOUR = 60 * 60 * 1000;
 const KIND_LABEL: Record<NotificationKind, string> = {
-  ask: "Asks",
+  ask: "Requests",
   job: "Failed jobs",
   machine: "Offline machines",
 };

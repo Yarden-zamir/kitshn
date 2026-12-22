@@ -1,6 +1,6 @@
 // The demo of the Events of a card: subscriptions of the repo card example/riffle (a CI build with an all-offline
 // fallback to GitHub Actions, a pull request check with an untrusted-fork fallback, a Check Run op of dana's whose
-// command you do not read), of riffle and of studio, and deliveries in every state. Replay, Cancel and Delete change
+// command you do not read), of riffle, of studio and of the uploads of trek-site, and deliveries in every state. Replay, Cancel and Delete change
 // the demo state as the Worker would.
 import type {
   CardId,
@@ -90,6 +90,12 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       handler: { kind: "command", run: "open -a Mail" },
       offline: true,
     }),
+    subscription("sub-upload", {
+      on: "site.uploaded",
+      where: { subject: "trek-site" as CardId },
+      runOn: "t3-studio" as MemberId,
+      handler: { kind: "command", run: '~/bin/sort-files "$KITSHN_FILE"' },
+    }),
   ];
   let seq = 0;
   const delivery = (
@@ -147,6 +153,14 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     fork: !trusted,
     trusted,
   });
+  const photo = (filename: string, sizeBytes: number) => ({
+    uploadId: `${filename.length}`,
+    filename,
+    contentType: filename.endsWith(".pdf")
+      ? "application/pdf"
+      : `image/${filename.endsWith(".png") ? "png" : "jpeg"}`,
+    sizeBytes,
+  });
   const deliveries = [
     delivery("sub-ci", "github.pushed", "riffle-gh", 3, "leased", { placeId: "studio" as CardId }, pushed),
     delivery("sub-pr", "github.pr_synced", "riffle-gh", 9, "pending", {}, pr(415, true)),
@@ -202,6 +216,45 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       placeId: "studio" as CardId,
       error: "exit 1",
     }),
+    delivery(
+      "sub-upload",
+      "site.uploaded",
+      "trek-site",
+      1,
+      "pending",
+      {
+        error:
+          "It waits for a machine that can take the file: the version of kitshn on each online machine is too old. Update kitshn there.",
+      },
+      photo("Summit_at_dawn.jpg", 4_812_300),
+    ),
+    delivery(
+      "sub-upload",
+      "site.uploaded",
+      "trek-site",
+      4,
+      "leased",
+      { placeId: "studio" as CardId },
+      photo("Route_day_3.pdf", 912_400),
+    ),
+    delivery(
+      "sub-upload",
+      "site.uploaded",
+      "trek-site",
+      18,
+      "succeeded",
+      { placeId: "studio" as CardId },
+      photo("Packing_list.pdf", 48_200),
+    ),
+    delivery(
+      "sub-upload",
+      "site.uploaded",
+      "trek-site",
+      40,
+      "dropped",
+      { attempt: 1, error: "The upload was deleted before the handler started." },
+      photo("Wrong_file.png", 210_000),
+    ),
   ];
   // A chain of handlers that publish stops at depth 4: a dead letter that its subscriber can replay.
   const deep = delivery("sub-crash", "service.crashed", "riffle", 300, "dead", {

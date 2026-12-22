@@ -218,7 +218,7 @@ describe("AskApp", () => {
     await mount([makeAsk(), makeAsk({ id: "ask-2" as AskId })]);
     await press(/^Approve/);
     expect(screen.queryByText("✓ APPROVED")).toBeNull();
-    await press("Next ask");
+    await press("Next request");
     expect(screen.getByText("2 of 2")).toBeTruthy();
     await wait(UNDO_MS);
   });
@@ -282,7 +282,7 @@ describe("AskApp", () => {
     await wait(UNDO_MS);
     expect(source.answer).not.toHaveBeenCalled();
     expect(screen.getByText("Answered by dana@example.com")).toBeTruthy();
-    expect(screen.getByText("Someone else answered this ask first.")).toBeTruthy();
+    expect(screen.getByText("Someone else answered this request first.")).toBeTruthy();
   });
 
   it("rolls back and explains when kitshn refuses the answer", async () => {
@@ -442,7 +442,7 @@ describe("AskApp", () => {
       vi.fn(async () => redirect()),
     );
     await press(/^Approve/);
-    await press("Next ask");
+    await press("Next request");
     await settle();
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     // Approving Ask 2 sends Ask 1 at once: its Undo goes, and Ask 2 has its own.
@@ -450,7 +450,7 @@ describe("AskApp", () => {
     await wait(0);
     expect(source.answer).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
-    expect(screen.getByText(/Approve compose.deploy on riffle for claude-laptop\?/)).toBeTruthy();
+    expect(screen.getByText(/Approve: claude-laptop wants to deploy riffle/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     await press("Use passkey");
     expect(open).toHaveBeenCalledTimes(1);

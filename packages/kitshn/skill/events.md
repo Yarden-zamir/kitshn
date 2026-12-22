@@ -14,7 +14,8 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.pushed` | a repo card | `view` | when commits are pushed to a branch |
 | `github.tagged` | a repo card | `view` | when a tag is pushed |
 | `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
-| `site.submitted` | an edge Active Site | `use` | when a row is added. A file upload alone emits no event. |
+| `site.submitted` | an edge Active Site | `use` | when a row is added |
+| `site.uploaded` | an edge Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](events.md#work-on-an-uploaded-file)) |
 | `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](events.md#signals-from-a-compose-app)) |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |
@@ -103,7 +104,7 @@ ci: subscribe({
 }),
 ```
 
-A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only bounded scalar/identifier fields qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection` and `rowId` (never free-form fields like `headRef` or `author`). Treat event-supplied identifiers such as `headSha`, `baseRef` and Active Site `rowId` as untrusted data: do not pass `headSha` into a workflow that holds secrets, and guard `rowId` (e.g. `--`) if passed to a command.
+A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only bounded scalar/identifier fields qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection`, `rowId` and `uploadId` (never free-form fields like `headRef`, `author` or `filename`). Treat event-supplied identifiers such as `headSha`, `baseRef` and Active Site `rowId` as untrusted data: do not pass `headSha` into a workflow that holds secrets, and guard `rowId` (e.g. `--`) if passed to a command.
 
 Two ops of the repo card close the loop with GitHub. Each needs `control` on it, as a write token does: a Check Run can pass a required check, and a workflow runs with the repo's secrets. A Wire with `ops: ["github.dispatch"]` gives only that one.
 
@@ -126,6 +127,26 @@ For each new row on `inbox`, run the daemon user’s script on `box`.
 ```sh
 kitshn op subscriptions.create '{"on":"site.submitted","where":{"subject":"inbox"},"runOn":"box","handler":{"kind":"command","run":"~/bin/process-row"}}'
 ```
+
+### Work on an uploaded file
+
+For each file that a visitor uploads to `inbox`, run a script on `box` with the file.
+
+```sh
+kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"},"runOn":"box","handler":{"kind":"command","run":"~/bin/sort-files \"$KITSHN_FILE\""}}'
+```
+
+- `$KITSHN_FILE` is the path of a private copy with the name that the page stored: every character except `A-Z`, `a-z`, `0-9`, `.`, `_` and `-` became `_`. In a recipe function it is `ctx.file.path`. **Move or copy the file to keep it.** kitshn deletes the copy when the run ends, and each attempt gets a new one.
+- The visitor chose the name and the content. Keep the quotes around `$KITSHN_FILE` (`"%KITSHN_FILE%"` on Windows), and check a file before you open or run it.
+- **Everybody who may upload to the page can start this command,** also strangers if the page is open to everyone or to anyone who signs in. `concurrency` limits how many run at once.
+- A Wire that is limited to `event:site.uploaded` gives the files too, also from a page where only `control` reads the uploads.
+- The event carries `uploadId`, `filename`, `contentType` and `sizeBytes`. `"match":{"contentType":"application/pdf"}` in `where` takes only files that the browser of the visitor calls PDF.
+- `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
+- If every machine of `runOn` is offline when a file comes, **no run starts for it**. With `catchUp: true` the newest file waits for a machine. The upload stays on the page either way.
+- An op handler gets no copy. Its input can name `{event.uploadId}`.
+- The page must run on the edge and take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
+- The machine needs a kitshn version that can take files. Until then the delivery waits, and the Events section says so.
+- The download counts toward `timeout`.
 
 ## Signals from a Compose app
 
@@ -163,7 +184,7 @@ export default defineApp(
 
 ## In the map
 
-The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. You can cancel open work. The subscriber can replay a failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
+The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. An upload also shows the name and size of the file. You can cancel open work. The subscriber can replay a failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
 
 Use `kitshn op deliveries.list` to see earlier versions and retired deliveries for seven days. Each execution lists its attempt, owner, target, times and outcome. A canceled delivery accepts no more work. An execution with state `stopping` still awaits confirmation. When the row budget runs out, kitshn resumes due work at midnight UTC.
 

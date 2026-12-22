@@ -1,17 +1,18 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
-import type {
-  AddressNote,
-  AskDecision,
-  ApprovedRoom,
-  ApprovedWire,
-  AskId,
-  CardId,
-  Level,
-  MemberId,
-  OpInput,
-  RoomId,
-  Verifier,
-  OpOutput,
+import {
+  wantWords,
+  type AddressNote,
+  type AskDecision,
+  type ApprovedRoom,
+  type ApprovedWire,
+  type AskId,
+  type CardId,
+  type Level,
+  type MemberId,
+  type OpInput,
+  type RoomId,
+  type Verifier,
+  type OpOutput,
 } from "@kitshn/core/client";
 
 type Approve = Extract<OpInput<"ask.answer">, { answer: "approve" }>;
@@ -211,6 +212,8 @@ export interface AskView {
   readonly approverId?: MemberId;
   /** null: the Ask acts on a whole Room. */
   readonly card: { readonly id: CardId; readonly name: string } | null;
+  /** The card or Room only takes part, such as the machine of a deploy: the operation acts on something else. */
+  readonly part?: boolean;
   /** null: this viewer does not see the Room of the card. */
   readonly room: { readonly id: RoomId; readonly name: string } | null;
   /** The namespaced op, such as `compose.deploy`. */
@@ -290,6 +293,13 @@ export const targetName = (ask: AskView): string =>
   ask.deploy?.transition?.cardName ??
   ask.card?.name ??
   (ask.room === null ? "an unknown Room" : `Room ${ask.room.name}`);
+
+/** What the caller wants, after "wants to": `deploy shop`. The details show the exact operation. */
+export const wants = (ask: AskView): string => {
+  const moved = ask.deploy?.transition != null;
+  const kind = moved || ask.card !== null ? "card" : "room";
+  return `${wantWords(ask.op, { kind, part: ask.part === true && !moved })} ${targetName(ask)}`;
+};
 
 /** The status at `now`: a pending Ask past its expiry shows as expired before the server says so. */
 export const statusAt = (ask: AskView, now: number): AskStatus =>

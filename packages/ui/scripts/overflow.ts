@@ -525,7 +525,7 @@ const CHECKS: readonly Check[] = [
   // Every request of the Inbox, one after the other.
   map("inbox", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
-    const next = page.getByRole("button", { name: "Next ask" });
+    const next = page.getByRole("button", { name: "Next request" });
     for (;;) {
       const title = await page.locator(".decision-title").textContent();
       await firstScreen(page).catch((error: Error) => {
@@ -541,7 +541,7 @@ const CHECKS: readonly Check[] = [
   map("inbox-account", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
     await page.getByRole("button", { name: "Account" }).click();
-    await page.getByRole("button", { name: /^Change access to Journal/ }).click();
+    await page.getByRole("button", { name: /^Change who can use Journal/ }).click();
     await firstScreen(page);
   }),
   map("pending-move", async (page) => {
@@ -802,7 +802,7 @@ const CHECKS: readonly Check[] = [
   map("wizard", async (page) => {
     const panel = await openWho(page);
     await panel.getByRole("button", { name: "+ Add member" }).click();
-    const wizard = page.getByRole("dialog", { name: /^New Member/ });
+    const wizard = page.getByRole("dialog", { name: /^Add someone/ });
     await wizard.getByRole("button", { name: /^Person/ }).click();
     await wizard.getByLabel("Email address").fill("someone.with.a.long.name@example-organisation.com");
     await wizard.getByRole("button", { name: /^Next: Grant access/ }).click();

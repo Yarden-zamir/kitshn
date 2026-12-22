@@ -1,0 +1,212 @@
+// What an operation does, in the words that a person reads: the push and the bell of the Worker, Activity and every
+// request screen take them from here. Details keep the exact operation and its input.
+// Free of `effect`: the UI imports it.
+
+/**
+ * What somebody wants to do and what they did, each before the name of a card or a Room. `into`: the same for a target
+ * that only takes part, such as the machine of a deploy or the vault of a command.
+ */
+export type OpWords = readonly [want: string, did: string, into?: string];
+
+const SETTINGS: OpWords = ["change the settings of", "changed the settings of"];
+const DEPLOY: OpWords = ["deploy", "deployed", "deploy an app to"];
+const REMOVE: OpWords = ["take down", "took down"];
+const RESTART: OpWords = ["restart", "restarted"];
+const ROLL_BACK: OpWords = ["roll back", "rolled back"];
+const BACK_UP: OpWords = ["back up", "backed up"];
+const RESTORE: OpWords = ["restore", "restored"];
+const VALUES: OpWords = ["change the values in", "changed the values in"];
+const READ_VALUES: OpWords = ["read the values in", "read the values in"];
+const CONNECT: OpWords = ["connect to", "connected to"];
+const PORT: OpWords = ["open a port of", "opened a port of"];
+const LOGS: OpWords = ["read the logs of", "read the logs of"];
+const STATUS: OpWords = ["read the status of", "read the status of"];
+const DATA: OpWords = ["change the data of", "changed the data of"];
+const READ_DATA: OpWords = ["read the data of", "read the data of"];
+const COMMAND: OpWords = ["run a command on", "ran a command on", "run a command with the values in"];
+const ACTION: OpWords = ["run an Action on", "ran an Action on", "run an Action with the values in"];
+const JOBS: OpWords = ["read the Jobs of", "read the Jobs of"];
+const FILES: OpWords = ["delete files of", "deleted files of"];
+const SEND: OpWords = ["send a file to", "sent a file to"];
+const CHECK_RUN: OpWords = ["set a check on GitHub for", "set a check on GitHub for"];
+const REPO: OpWords = ["look up a repository through", "looked up a repository through"];
+const PREVIEW: OpWords = ["deploy a preview of", "deployed a preview of", "deploy a preview to"];
+const DEVICE: OpWords = ["remove a device from", "removed a device from"];
+
+/** By operation for a request or a change, and by kind for a Job. */
+export const OP_WORDS: Readonly<Record<string, OpWords>> = {
+  deploy: DEPLOY,
+  "compose.deploy": DEPLOY,
+  "cf-app.deploy": DEPLOY,
+  "cf-app.assets_session": DEPLOY,
+  "cf-app.assets_upload": DEPLOY,
+  "cf-app.storage": ["create storage for", "created storage for"],
+  "release.deploy": DEPLOY,
+  "deploy.start": DEPLOY,
+  "deploy.ensure_card": DEPLOY,
+  "deploy.redeploy": ["redeploy", "redeployed"],
+  "deploy.preview_ensure": PREVIEW,
+  "deploy.preview_remove": ["remove the preview of", "removed the preview of"],
+  "deploy.recipe_save": ["save the recipe of", "saved the recipe of", "save the recipe of"],
+  "deploy.job_status": JOBS,
+  "service.apply": DEPLOY,
+  "service.publish": DEPLOY,
+  "github.rerun_on_allow": DEPLOY,
+  teardown: REMOVE,
+  "compose.remove": REMOVE,
+  "cf-app.teardown": REMOVE,
+  "service.remove": REMOVE,
+  "site.remove": REMOVE,
+  "localhost.stop": REMOVE,
+  restart: RESTART,
+  "compose.restart": RESTART,
+  rollback: ROLL_BACK,
+  "compose.rollback": ROLL_BACK,
+  "site.rollback": ROLL_BACK,
+  backup: BACK_UP,
+  "backup.run": BACK_UP,
+  "backup.list": ["read the backups of", "read the backups of"],
+  restore: RESTORE,
+  "backup.restore": RESTORE,
+  "service.start": ["start", "started"],
+  "service.stop": ["stop", "stopped"],
+  "service.status": STATUS,
+  "service.logs": LOGS,
+  "compose.logs": LOGS,
+  "compose.logs_live": LOGS,
+  "cf-app.logs": LOGS,
+  "cf-app.logs_live": LOGS,
+  "exec.run": COMMAND,
+  "exec.ssh": ["open a terminal on", "opened a terminal on"],
+  "exec.forward": PORT,
+  action: ACTION,
+  "action.run": ACTION,
+  "jobs.list": JOBS,
+  "jobs.get": JOBS,
+  "jobs.output": JOBS,
+  "jobs.attach": ["join a running Job on", "joined a running Job on"],
+  "jobs.stop": ["stop a Job on", "stopped a Job on"],
+  "localhost.share": ["share a local port of", "shared a local port of"],
+  "ports.open_door": PORT,
+  "ports.set": PORT,
+  "ports.remove": ["close a port of", "closed a port of"],
+  "ports.connect": CONNECT,
+  session: CONNECT,
+  "beam.send": SEND,
+  "files.drop_offline": SEND,
+  "files.publish": ["upload a file to", "uploaded a file to"],
+  "files.delete": FILES,
+  "ssh-agent.identities": ["read the SSH keys of", "read the SSH keys of"],
+  "ssh-agent.sign": ["sign with an SSH key of", "signed with an SSH key of"],
+  "clipboard.write": ["write to the clipboard of", "wrote to the clipboard of"],
+  "clipboard.read": ["read the clipboard of", "read the clipboard of"],
+  "clipboard.clear": ["clear the clipboard of", "cleared the clipboard of"],
+  "values.set": VALUES,
+  "values.delete": VALUES,
+  "secrets.set": VALUES,
+  "secrets.delete": VALUES,
+  "stores.set_bindings": ["change which values go to", "changed which values go to"],
+  "values.read": READ_VALUES,
+  "secrets.read": READ_VALUES,
+  "secrets.inject": READ_VALUES,
+  "stores.env": READ_VALUES,
+  "stores.check": ["check the values for", "checked the values for"],
+  "stores.consumers": ["see which apps use the values in", "saw which apps use the values in"],
+  "card.create": ["create a card in", "created a card in", "create a card on"],
+  "card.set_data": ["edit", "edited"],
+  "card.stage_icon": ["upload an icon for", "uploaded an icon for"],
+  "card.move": ["move", "moved", "move a card to"],
+  "card.delete": ["delete", "deleted"],
+  "card.set_place": ["move", "moved", "move a card to"],
+  "card.set_tags": ["change the tags of", "changed the tags of"],
+  "card.set_capability": SETTINGS,
+  "card.remove_capability": SETTINGS,
+  "routes.configure": ["change the addresses of", "changed the addresses of"],
+  "actions.configure": SETTINGS,
+  "actions.schedules": ["read the schedules of", "read the schedules of"],
+  "actions.webhook_token": ["read the webhook key of", "read the webhook key of"],
+  "accounts.configure": SETTINGS,
+  "accounts.login": ["sign in an account on", "signed in an account on"],
+  "accounts.logout": ["sign out an account on", "signed out an account on"],
+  "proxy.configure": SETTINGS,
+  "site.configure": SETTINGS,
+  "place.set_ingress": SETTINGS,
+  "place.set_mesh": SETTINGS,
+  "site.releases": ["read the versions of", "read the versions of"],
+  "site.time": ["see how far back the data goes of", "saw how far back the data goes of"],
+  "site.go_back": ["go back in time with the data of", "went back in time with the data of"],
+  "site.undo_go_back": ["undo going back in time with", "undid going back in time with"],
+  "site.deliveries": ["read the hook calls of", "read the hook calls of"],
+  "site.replay": ["repeat a hook call of", "repeated a hook call of"],
+  "site.rows_list": READ_DATA,
+  "site.sql": READ_DATA,
+  "site.kv_get": READ_DATA,
+  "site.uploads_stats": READ_DATA,
+  "site.export": ["export the data of", "exported the data of"],
+  "site.import": ["replace the data of", "replaced the data of"],
+  "site.rows_mutate": DATA,
+  "site.kv_set": DATA,
+  "site.kv_patch": DATA,
+  "site.kv_delete": DATA,
+  "proxy.issue_token": ["make a key for", "made a key for"],
+  "proxy.revoke_token": ["end a key of", "ended a key of"],
+  "proxy.list_tokens": ["list the keys of", "listed the keys of"],
+  "github.link_repo": ["link a repository to", "linked a repository to", "link a repository to"],
+  "github.mint_token": ["get a GitHub key for", "got a GitHub key for"],
+  "github.set_check_run": CHECK_RUN,
+  "github.dispatch": ["start a workflow of", "started a workflow of"],
+  "github.delete_run_logs": ["delete workflow logs of", "deleted workflow logs of"],
+  "github.resolve_repo": REPO,
+  "client.grant": ["connect an app to", "connected an app to", "connect an app to"],
+  "wire.set": ["change who can use", "changed who can use", "change who can use"],
+  "wire.share": ["share", "shared", "add someone to"],
+  "wire.delete": ["remove access to", "removed access to"],
+  "room.create": ["create a Room in", "created a Room in"],
+  "room.rename": ["rename", "renamed"],
+  "room.delete": ["delete", "deleted"],
+  "room.move": ["move", "moved", "move a Folder to"],
+  "room.turn_into_room": ["make a Room of its own from", "made a Room of its own from", "add a Room to"],
+  "organize.createRoomAndMove": ["create a Room in", "created a Room in", "create a Room with"],
+  "machine.join": ["add a machine to", "added a machine to"],
+  "member.set": ["add or change a Member of", "added or changed a Member of"],
+  "member.delete": ["remove a Member from", "removed a Member from"],
+  "device.invite": ["add a device to", "added a device to"],
+  "device.revoke": DEVICE,
+  "identity.set": ["change how people approve in", "changed how people approve in"],
+  "identity.status": ["read how people approve in", "read how people approve in"],
+  "pause.set": ["pause or resume", "paused or resumed"],
+  "change.undo": ["undo a change of", "undid a change of", "undo a change of"],
+  "plugins.list": ["read the plugins of", "read the plugins of"],
+  "diagnostics.read": ["look for problems in", "looked for problems in"],
+  "subscriptions.create": ["set up automatic work for events of", "set up automatic work for events of"],
+  "subscriptions.update": [
+    "change the automatic work for events of",
+    "changed the automatic work for events of",
+  ],
+  "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
+};
+
+/** For an operation of an outside plugin: its name never shows. */
+const OTHER: OpWords = ["change", "changed"];
+
+/** Each Action is an operation of its own, `action.<name>`. */
+export const opWords = (op: string): OpWords =>
+  Object.hasOwn(OP_WORDS, op) ? OP_WORDS[op]! : op.startsWith("action.") ? ACTION : OTHER;
+
+/** The card or Room that an approver answers for. */
+export interface RequestTarget {
+  readonly kind: "card" | "room";
+  /** The operation acts on something else, and this only takes part, such as the machine of a deploy. */
+  readonly part?: boolean | undefined;
+}
+
+/** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */
+const ON_ROOM = /^(?:card\.create|organize|room|wire)\b/;
+
+/** What a request wants, before the name of its target: `deploy`, or `deploy an app to` for the Room of a new app. */
+export function wantWords(op: string, { kind, part }: RequestTarget): string {
+  const [want, , into] = opWords(op);
+  // Without words for its part, "use" is still true: the operation needs that card, and does not act on it.
+  if (part === true) return into ?? "use";
+  return kind === "room" && !ON_ROOM.test(op) ? (into ?? want) : want;
+}

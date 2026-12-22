@@ -240,7 +240,7 @@ export function SessionViewer({
           <span>{note}</span>
           {end?.kind === "asked" && (
             <a href={`/ask/${encodeURIComponent(end.askId)}`} target="_blank" rel="noreferrer">
-              Open the Ask ↗
+              Open the request ↗
             </a>
           )}
         </p>
