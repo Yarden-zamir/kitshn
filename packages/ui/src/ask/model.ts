@@ -58,7 +58,9 @@ export type AskState =
   | { readonly status: "canceled" }
   /** It left the queue while it was on screen: answered elsewhere, or canceled. Only the Worker knows which. */
   | { readonly status: "gone" }
-  | { readonly status: "expired" };
+  | { readonly status: "expired" }
+  /** A newer request for the same app took its place. `newer`: its id, when the viewer may read it. */
+  | { readonly status: "replaced"; readonly newer: AskId | null };
 
 export type AskStatus = AskState["status"];
 

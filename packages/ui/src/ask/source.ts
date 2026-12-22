@@ -71,6 +71,8 @@ type Review = KernelAsk & {
   readonly byYou?: boolean;
   readonly scopes?: Pick<Choice, "targetScope" | "opScope">;
   readonly grants?: Grants;
+  readonly replaced?: boolean;
+  readonly newer?: AskId | null;
   readonly job?: string;
   readonly pendingGrants?: AskView["pendingGrants"];
 };
@@ -81,8 +83,11 @@ function stateOf(
   const by = ask.answeredByName ?? SOMEONE;
   switch (ask.state) {
     case "pending":
-    case "expired":
       return { status: ask.state };
+    case "expired":
+      return ask.replaced === true
+        ? { status: "replaced", newer: ask.newer ?? null }
+        : { status: ask.state };
     case "denied":
       return ask.answeredBy === null
         ? { status: "canceled" }

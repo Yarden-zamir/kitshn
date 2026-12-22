@@ -169,6 +169,8 @@ describe("who gets the question", () => {
     expect(request.effects[0]).toBe(
       `acme/shop has no app here yet. Check that the name is yours. Its GitHub number is 777.`,
     );
+    // Nothing that reads as access to the Room or the domain.
+    expect(request.effects.slice(1)).toEqual(["Give the deployer permanent control of the new card."]);
     expect(await wiresOfRepo(object)).toEqual([]);
     // The answer counts once, whatever the client sends.
     expect(await respond(object, askId, { duration: "forever" })).toMatchObject({

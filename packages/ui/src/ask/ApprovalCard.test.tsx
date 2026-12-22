@@ -210,6 +210,18 @@ describe("ApprovalCard", () => {
       expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
+  it("says that a newer request took the place of this one, and links it for who may read it", () => {
+    renderCard(makeAsk({ state: { status: "replaced", newer: "ask/2" as AskView["id"] } }));
+    expect(screen.getByRole("status").textContent).toContain("A newer request for this app took its place.");
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open the newer request" }).getAttribute("href")).toBe(
+      "/ask/ask%2F2",
+    );
+    cleanup();
+    renderCard(makeAsk({ state: { status: "replaced", newer: null } }));
+    expect(screen.queryByRole("link", { name: "Open the newer request" })).toBeNull();
+  });
+
   it("names the other approver on an Ask answered elsewhere and offers no revoke", () => {
     renderCard(makeAsk({ state: { status: "denied", by: "dana@example.com", byYou: false } }));
     expect(screen.getByRole("status").textContent).toContain("DENIED");

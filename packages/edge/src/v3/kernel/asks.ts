@@ -1367,7 +1367,8 @@ export function proposedEffects(
   }
   if (droppedWires(graph, spec).some((wire) => isOAuth(graph.members.get(wire.who))))
     lines.push(line.final("Undo cannot give a connected app its access back."));
-  if (spec.requirements.length > 1 && !moves.has(spec.op))
+  // What a new app needs is what its approver holds. The repository gets none of it.
+  if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
     for (const need of spec.requirements)
       add(`${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`);
   return { ...(headline === undefined ? {} : { headline }), lines, gained };

@@ -94,6 +94,10 @@ describe("toAskView", () => {
 
   it("names the answerer and the chosen window of an answered Ask", () => {
     expect(view(askBody({ state: "expired" })).state).toEqual({ status: "expired" });
+    expect(view({ ...askBody({ state: "expired" }), replaced: true, newer: "ask-2" }).state).toEqual({
+      status: "replaced",
+      newer: "ask-2",
+    });
     expect(view(askBody({ state: "denied", answeredBy: "ana", answeredByName: "Ana" })).state).toEqual({
       status: "denied",
       by: "Ana",

@@ -246,6 +246,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       Next ({next.count})
     </Button>
   );
+  const newer = state.status === "replaced" ? state.newer : null;
   const outcome = sent
     ? {
         key: "sent",
@@ -287,10 +288,19 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   : status === "canceled"
                     ? stamp("expired", "CANCELED", ["The caller canceled this request."])
                     : status === "gone"
-                      ? stamp("expired", "CLOSED", ["Someone else decided it, or the caller canceled it."])
-                      : stamp("expired", "EXPIRED", ["The call waited too long. The caller can ask again."]),
-            actions: (revocable || nextButton) && (
+                      ? stamp("expired", "CLOSED", [
+                          "Someone else decided it, the caller canceled it, or a newer request took its place.",
+                        ])
+                      : status === "replaced"
+                        ? stamp("expired", "REPLACED", ["A newer request for this app took its place."])
+                        : stamp("expired", "EXPIRED", ["The call waited too long. The caller can ask again."]),
+            actions: (revocable || newer || nextButton) && (
               <>
+                {newer && (
+                  <a className="btn primary" href={`/ask/${encodeURIComponent(newer)}`}>
+                    Open the newer request
+                  </a>
+                )}
                 {revocable && (
                   <Button variant="danger" disabled={busy} onClick={props.onRevoke}>
                     {busy ? "Revoking…" : "Revoke now"}
