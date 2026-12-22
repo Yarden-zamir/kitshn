@@ -11,6 +11,8 @@ import { PUBLIC_ROOT } from "../src/v3/public-page.ts";
 import type { Deployment } from "../src/v3/kernel/introspect.ts";
 import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
+import { placeMachines } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
@@ -133,17 +135,25 @@ const RELAY_ROTATE = "/access/service_tokens/st-relay/rotate";
 /** The Cloudflare account calls of a machine join. Each made object gets the next number. */
 export class FakeAccount {
   readonly calls: string[] = [];
-  /** A call whose path holds this text throws, as a refusal of Cloudflare. */
+  /** A call whose `<method> <path>` holds this text throws, as a refusal of Cloudflare. */
   fail: string | null = null;
   /** The status of that refusal; null throws an error with none, as a lost connection does. */
   failStatus: number | null = null;
   /** The sign-in seats in use. One more user of the account holds none. */
   seats = 3;
+  /** The name of each tunnel that exists: Cloudflare takes a name once. */
+  readonly tunnels = new Map<string, string>();
+  /** The tunnels that a computer keeps open. It connects again by itself for as long as its tunnel token works. */
+  readonly connected = new Set<string>();
+  /** Runs inside each call, as a request that lands while Cloudflare answers. */
+  during: ((call: string) => Promise<void>) | null = null;
+  private readonly rotated = new Set<string>();
   private made = 0;
-  readonly call: CloudflareApi["call"] = async <T>(method: string, path: string) => {
+  readonly call: CloudflareApi["call"] = async <T>(method: string, path: string, body?: unknown) => {
     // A reconciler run in the background may rotate the relay token at any time, so no call list holds it.
     if (!path.endsWith(RELAY_ROTATE)) this.calls.push(`${method} ${path}`);
-    if (this.fail !== null && path.includes(this.fail))
+    await this.during?.(`${method} ${path}`);
+    if (this.fail !== null && `${method} ${path}`.includes(this.fail))
       throw this.failStatus === null
         ? new Error(`Cloudflare refused ${path}`)
         : new CloudflareError(this.failStatus, `Cloudflare refused ${path}`);
@@ -156,12 +166,32 @@ export class FakeAccount {
     if (path.endsWith(RELAY_ROTATE)) return { client_id: "relay.access", client_secret: "secret" } as T;
     if (method === "GET" && path.endsWith("/deployments"))
       return { deployments: [{ id: "deployment-one" }] } as T;
+    const tunnel = /\/cfd_tunnel\/([^/]+)/.exec(path)?.[1];
+    if (method === "PATCH" && tunnel !== undefined) {
+      this.rotated.add(tunnel);
+      return {} as T;
+    }
+    if (method === "DELETE" && tunnel !== undefined) {
+      if (path.endsWith("/connections")) {
+        if (this.rotated.has(tunnel)) this.connected.delete(tunnel);
+      } else if (this.connected.has(tunnel))
+        throw new CloudflareError(400, `The tunnel ${tunnel} has active connections`);
+      else this.tunnels.delete(tunnel);
+      return {} as T;
+    }
     if (method === "DELETE") return {} as T;
     if (method === "POST" && path.endsWith("/access/service_tokens")) {
       const n = ++this.made;
       return { id: `st-${n}`, client_id: `client-${n}.access`, client_secret: `secret-${n}` } as T;
     }
-    if (method === "POST" && path.endsWith("/cfd_tunnel")) return { id: `tun-${++this.made}` } as T;
+    if (method === "POST" && path.endsWith("/cfd_tunnel")) {
+      const { name } = body as { readonly name: string };
+      if ([...this.tunnels.values()].includes(name))
+        throw new CloudflareError(409, `A tunnel with the name ${name} exists`);
+      const id = `tun-${++this.made}`;
+      this.tunnels.set(id, name);
+      return { id } as T;
+    }
     if (method === "GET" && path.endsWith("/token")) return "tunnel-token" as T;
     if (method === "GET" && path.includes("/access/users?"))
       return Array.from({ length: this.seats + 1 }, (_, i) => ({
@@ -441,7 +471,10 @@ export class TestKitshnV3 extends KitshnV3 {
       client: this.cf,
       zoneId: "zone-1",
       edgeScript: "kitshn",
-      tunnelOf: (placeId) => this.tunnels.get(placeId) ?? null,
+      tunnelOf: (placeId) =>
+        this.tunnels.get(placeId) ??
+        placeMachines(loadGraph(this.ctx.storage.sql)).get(placeId)?.tunnelId ??
+        null,
       teamName: "team",
       zone: null,
       reservedHosts: new Set(),

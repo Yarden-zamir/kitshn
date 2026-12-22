@@ -83,7 +83,11 @@ const CfAppBody = Schema.Struct({
 /** The Cloudflare API. Each call is one subrequest. Tests pass a fake. */
 export interface CloudflareApi {
   /** A JSON call; a path starts after `/client/v4`. Throws a `CloudflareError`. */
-  readonly call: <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
+  readonly call: <T>(
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown,
+  ) => Promise<T>;
   /** A multipart upload, such as a Worker script. */
   readonly upload: (path: string, form: FormData) => Promise<void | string>;
   /**

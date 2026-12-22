@@ -239,7 +239,7 @@ import {
   type Share,
 } from "./share.ts";
 import { approverAgain, changedAnswer, type FirstDeploy } from "./first-deploy.ts";
-import { newJoinCode, storeJoin } from "./join.ts";
+import { connectAgainLines, cutOffComputer, newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
@@ -763,6 +763,15 @@ async function run(
     );
   if (call.op === "machine.join" && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
+  if (
+    call.op === "machine.join" &&
+    (call.input.placeId === undefined
+      ? call.input.cutOff !== undefined
+      : call.input.name !== undefined || call.input.roomId !== undefined)
+  )
+    throw invalid(
+      "Send placeId with cutOff only: a machine that connects again keeps its name and its Room.",
+    );
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
   if (
@@ -1103,6 +1112,14 @@ async function run(
                 }
               : {}),
             ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
+            ...(call.op === "machine.join" && call.input.placeId !== undefined
+              ? {
+                  // One approval lets one computer in, never later ones.
+                  oneUse: true,
+                  lines: connectAgainLines(call.input.cutOff === true),
+                  beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
+                }
+              : {}),
           },
           paused,
           now,
@@ -1201,11 +1218,15 @@ async function run(
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
       const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
-      plugins.command?.confirm(result, used?.id);
+      plugins.command?.confirm(result.data, used?.id);
       return result;
     });
-    // A join code changes no row of the map until a machine trades it.
-    return { result: { ok: true, data: joined }, events: [] } satisfies OpOutcome;
+    // A join code changes no row of the map until a machine trades it, unless the present computer is cut off now.
+    const { data, changeId } = joined;
+    return {
+      result: { ok: true, data },
+      events: changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }],
+    } satisfies OpOutcome;
   }
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
@@ -3746,7 +3767,14 @@ function changesTopRoom(call: AnyCall): boolean {
   }
 }
 
-/** `machine.join` after the one rule: a code for a machine whose place card lands in `roomId` (default Private). */
+function knownMachine(graph: Graph, placeId: CardId) {
+  if (!placeMachines(graph).has(placeId)) throw new OpFailure("not-found", `No machine ${placeId}.`);
+}
+
+/**
+ * `machine.join` after the one rule: a code for a machine whose place card lands in `roomId` (default Private), or for
+ * the card of the machine `placeId`.
+ */
 function joinMachine(
   sql: SqlStorage,
   graph: Graph,
@@ -3754,9 +3782,30 @@ function joinMachine(
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
   now: number,
-): OpOutput<"machine.join"> {
+): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;
   if (roomId !== null) getRoom(graph, roomId);
+  if (input.placeId !== undefined) {
+    const { placeId } = input;
+    knownMachine(graph, placeId);
+    const changeId = input.cutOff ? cutOffComputer(sql, graph, placeId, caller.memberId, now) : null;
+    const clientId = input.cutOff ? null : (placeMachines(graph).get(placeId)?.clientId ?? null);
+    const expiresAt = storeJoin(
+      sql,
+      code,
+      placeId,
+      {
+        name: null,
+        roomId: null,
+        createdBy: caller.memberId,
+        createdPasskey: caller.passkey,
+        again: { clientId },
+      },
+      now,
+    );
+    const { roomId } = getCard(graph, placeId);
+    return { data: { token: code.token, expiresAt, roomId, placeId }, changeId };
+  }
   // Known before the machine trades the code, so the map can follow the new place card as it lands.
   const placeId = crypto.randomUUID() as CardId;
   const expiresAt = storeJoin(
@@ -3766,7 +3815,10 @@ function joinMachine(
     { name: input.name ?? null, roomId, createdBy: caller.memberId, createdPasskey: caller.passkey },
     now,
   );
-  return { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID, placeId };
+  return {
+    data: { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID, placeId },
+    changeId: null,
+  };
 }
 
 /**

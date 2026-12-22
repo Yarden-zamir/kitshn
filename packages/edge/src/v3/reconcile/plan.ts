@@ -66,8 +66,11 @@ export interface PlanInput {
   readonly now: number;
   /** The script of the kitshn Worker: it serves R2 files and the offline page (K-1108). */
   readonly edgeScript: string;
-  /** K-402, K-107: the Access service token id of a token leaf (its client id) or a machine (its place card id). */
-  readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
+  /**
+   * K-402, K-107: the Access service token id of a token leaf (its client id) or a machine (its place card id). null:
+   * it is missing, so the Access of its cards stays as it is. undefined: the machine was cut off and gets no access.
+   */
+  readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null | undefined;
   /** `lockdown` drops every Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
   /** `access/signed-in`: the account has seats for strangers. Missing: no Access policy lets in just anyone. */
@@ -454,6 +457,7 @@ function policiesOf(
       throw new Error(`The ${entry.verifier} ${entry.leafId} holds a passkey grant (guardrail 1)`);
     else {
       const tokenId = serviceTokenId({ verifier: entry.verifier, externalId: entry.externalId });
+      if (tokenId === undefined) continue;
       if (tokenId === null) {
         missingTokens.add(`${entry.verifier}:${entry.externalId}`);
         heldCards.set(cardId, "A service token is missing.");

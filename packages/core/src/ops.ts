@@ -679,12 +679,21 @@ export const kernelOps = {
     after: BY_CALL,
   }),
   "machine.join": defineOp({
-    input: Schema.Struct({ name: Schema.optionalKey(Name), roomId: Schema.optionalKey(RoomId) }),
+    /**
+     * `placeId`: connect an existing machine again, so another computer or a new installation takes over its card.
+     * `cutOff` ends the access of the present computer at once instead of when the code is used.
+     */
+    input: Schema.Struct({
+      name: Schema.optionalKey(Name),
+      roomId: Schema.optionalKey(RoomId),
+      placeId: Schema.optionalKey(CardId),
+      cutOff: Schema.optionalKey(Schema.Boolean),
+    }),
     /** `placeId`: the id of the place card that the machine gets when it trades the code. */
     output: Schema.Struct({ token: Schema.String, expiresAt: Time, roomId: RoomId, placeId: CardId }),
     description:
-      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`.",
-    ask: { text: "add a new machine[ named {name}][ to the Room {roomId}]" },
+      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff ends the access of the present computer at once.",
+    ask: { text: "{join}[ named {name}][ to the Room {roomId}]" },
     after: { undo: "call", access: "forever" },
   }),
   "ask.answer": defineOp({
@@ -800,7 +809,6 @@ export const routeOpNames = [
   "change.read",
   "layout.set",
   "machine.read",
-  "machine.reset",
   "session.sign_out_all",
   "zone.expose",
 ] as const;
@@ -841,6 +849,16 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
         .map((each) => showValue("memberId" in each ? each.memberId : each.create.externalId.toLowerCase()))
         .join(", "),
       end: endText(share.endsAt, share.timeZone),
+    };
+  }
+  if (name === "machine.join") {
+    const { placeId, cutOff } = input as OpInput<"machine.join">;
+    if (placeId === undefined) return { join: "add a new machine" };
+    const machine = showValue(placeId);
+    return {
+      join: cutOff
+        ? `cut off the computer of the machine ${machine} now and let another computer take its place`
+        : `let another computer take the place of the machine ${machine}`,
     };
   }
   if (name === "card.set_data" && (input as OpInput<"card.set_data">).icon === null)

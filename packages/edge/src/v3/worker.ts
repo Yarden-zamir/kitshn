@@ -1779,7 +1779,7 @@ const routes = {
     if (url.pathname.startsWith(ACTION_WEBHOOK_PREFIX)) return actionWebhook(request, url, stub);
     // K-2118: the webhook of the kitshn GitHub App, below `/join` too: its signature, not Access, proves GitHub.
     if (url.pathname === GITHUB_WEBHOOK_PATH) return githubWebhook(request, env, stub);
-    // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
+    // K-602: `kitshn join` trades a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;
     const kernel = await routeKernel(request, stub, verify);

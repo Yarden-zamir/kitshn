@@ -179,7 +179,7 @@ export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
 export const PROTOCOL_ERROR = 4400;
 /** A newer connection of the same machine replaced this one. */
 export const REPLACED = 4001;
-/** K-1706: the key of the machine changed, so its daemon connects again (the v2 code of Reset key). */
+/** Another computer takes the place of this one, so its access ended. */
 export const KEY_CHANGED = 4005;
 
 /**
@@ -339,7 +339,8 @@ export function acceptExposures(
  */
 const PlaceMachine = Schema.Struct({
   machine: Schema.Struct({
-    clientId: Schema.String,
+    /** Missing: the machine was cut off, and no computer connects as it until one uses a new join code. */
+    clientId: Schema.optionalKey(Schema.String),
     /** The Member that made the join code (join.ts). Machines that joined before it was recorded have none. */
     joinedBy: Schema.optionalKey(Schema.String),
     /** Whether the joiner proved a passkey when creating the join code. */
@@ -355,6 +356,7 @@ const PlaceMachine = Schema.Struct({
           publicKey: Schema.String,
           fingerprint: Schema.String,
         }),
+        // No computer has the key of this machine: it was cut off, or an older kitshn reset its key (K-1708).
         Schema.Struct({ kind: Schema.Literal("waiting") }),
       ]),
     ),
@@ -379,8 +381,8 @@ interface MachineKey {
 }
 
 /**
- * K-1714: the place leaf of the machine that holds this Access service token, or null. A machine with no key (a reset
- * key that waits for `kitshn rekey`, K-1708) acts as no one, so a revoked key also stops its service token.
+ * K-1714: the place leaf of the machine that holds this Access service token, or null. A machine with no key (K-1708)
+ * acts as no one, so a revoked key also stops its service token.
  */
 export function machineMember(graph: Graph, clientId: string): MemberId | null {
   const place = placeOfClient(graph, clientId);
@@ -502,6 +504,9 @@ interface Attachment {
  * place goes. Revisit if a manual daemon-update op or per-place meta cleanup is added.
  */
 const installedKey = (placeId: CardId) => `daemon-update:${placeId}`;
+/** Another computer took the place of this machine, so an update that the old one got says nothing about it. */
+export const forgetUpdate = (sql: SqlStorage, placeId: CardId) =>
+  store.deleteMeta(sql, installedKey(placeId));
 
 function readUpdateAttempt(
   sql: SqlStorage,
@@ -821,10 +826,17 @@ export class ConnectBridge {
     return reports;
   }
 
-  /** K-1708: closes every socket of the place, so its daemon connects again and gets a challenge for its new key. */
-  reconnect(placeId: CardId): void {
-    for (const socket of this.ctx.getWebSockets(placeTag(placeId)))
-      socket.close(KEY_CHANGED, "The key of this machine changed; connect again.");
+  /**
+   * The computer of this place lost its credentials: closes every socket of it. The place goes offline now, not when
+   * the old computer confirms the close, so nothing takes it for the computer that comes next.
+   */
+  disconnect(placeId: CardId): void {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      socket.close(KEY_CHANGED, "Another computer takes the place of this one.");
+      this.closed(socket);
+      const attachment = attachmentOf(socket);
+      if (attachment !== null) socket.serializeAttachment({ ...attachment, phase: "challenged" });
+    }
   }
 
   /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */

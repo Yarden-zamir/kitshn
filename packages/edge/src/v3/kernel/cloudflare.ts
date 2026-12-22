@@ -257,10 +257,35 @@ const rulesOf = (ingress: unknown): CloudflaredRule[] | null =>
 const fieldOf = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 
-/** The ingress that the reconciler last wrote to a tunnel, or null when it wrote none. */
+/** `plugin_kv` rows keyed by tunnel id: the ingress of the tunnel that this one replaced (`carryIngress`). */
+const CARRIED_INGRESS_KIND = "carried-ingress";
+
+/**
+ * The ingress that the reconciler last wrote to a tunnel, or null when it wrote none. A tunnel that replaced another
+ * one answers with the rules of that one until it has its own.
+ */
 function appliedRules(sql: SqlStorage, tunnelId: string): CloudflaredRule[] | null {
   const applied = store.getCfObject(sql, "tunnel_ingress", tunnelId)?.applied ?? null;
-  return rulesOf(fieldOf(fieldOf(applied, "body"), "ingress"));
+  const written = rulesOf(fieldOf(fieldOf(applied, "body"), "ingress"));
+  if (written !== null) return written;
+  const carried = store.getPluginKv(sql, CARRIED_INGRESS_KIND, tunnelId);
+  return carried === null ? null : rulesOf(JSON.parse(new TextDecoder().decode(carried)));
+}
+
+/**
+ * The machine of `from` gets the tunnel `to`. The plan holds a tunnel with an address that no daemon reports and no
+ * known rule serves (#348). So the rules go along, or one app that is not on the new computer would hold up all others.
+ */
+export function carryIngress(sql: SqlStorage, from: string, to: string) {
+  const rules = appliedRules(sql, from);
+  store.deletePluginKv(sql, CARRIED_INGRESS_KIND, from);
+  if (rules !== null)
+    store.putPluginKv(
+      sql,
+      CARRIED_INGRESS_KIND,
+      to,
+      new TextEncoder().encode(JSON.stringify(rules)).buffer as ArrayBuffer,
+    );
 }
 
 /**
@@ -541,9 +566,12 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
   }
   const machines = placeMachines(graph);
   for (const machine of machines.values())
-    if (machine.serviceTokenId !== undefined) add(machine.clientId, machine.serviceTokenId);
+    if (machine.clientId !== undefined && machine.serviceTokenId !== undefined)
+      add(machine.clientId, machine.serviceTokenId);
   return ({ verifier, externalId }) => {
-    const clientId = verifier === "token" ? externalId : machines.get(externalId as CardId)?.clientId;
+    const machine = verifier === "place" ? machines.get(externalId as CardId) : undefined;
+    if (machine !== undefined && machine.clientId === undefined) return undefined;
+    const clientId = verifier === "token" ? externalId : machine?.clientId;
     return clientId === undefined ? null : (ids.get(clientId) ?? null);
   };
 }
@@ -583,7 +611,7 @@ export function sessionsAccess(
       (member.verifier === "place" && machines.has(member.externalId as CardId))
     ) {
       const tokenId = serviceTokenId({ verifier: member.verifier, externalId: member.externalId });
-      if (tokenId !== null) tokenIds.push(tokenId);
+      if (typeof tokenId === "string") tokenIds.push(tokenId);
     }
   }
   return { hostnames, people, tokenIds };
