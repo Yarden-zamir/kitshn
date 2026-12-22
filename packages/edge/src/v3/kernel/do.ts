@@ -5314,12 +5314,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       workloadDriver(card) !== "site" ||
       card.placeId !== PLACE_EDGE_ID ||
       activeSiteRevision(sql, card.id) !== null ||
-      isLibraryCard(sql, card.id)
+      isLibraryCard(sql, card.id) ||
+      // A release that waits for its files compares the head with the one it started from.
+      sql.exec("SELECT 1 FROM site_releases WHERE card_id=? LIMIT 1", card.id).toArray().length
     )
       return;
     const file = siteFile(card);
-    const prefix = file === null ? cardPrefix(card.id) : singleFileKey(sql, card.id, file);
-    const missing = async () => (await bucket.list({ prefix, limit: 1 })).objects.length === 0;
+    const missing = async () => {
+      // A verified first upload moves the file to a key of its own.
+      const prefix = file === null ? cardPrefix(card.id) : singleFileKey(sql, card.id, file);
+      return (await bucket.list({ prefix, limit: 1 })).objects.length === 0;
+    };
     if (!(await missing()) || store.getCard(sql, card.id) === null) return;
     if (activeSiteRevision(sql, card.id) !== null) return;
     reserveSite(sql, card.id);
@@ -5630,6 +5635,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const writer = new Writer(sql);
       writer.card(card.id, null);
+      // Without its request the Card is nobody's page. So it stays when Undo brings it back.
+      sql.exec("DELETE FROM site_drops WHERE card_id=?", card.id);
       return commit(sql, writer, caller, `card.delete ${cardTitle(card)} ${card.id}`, Date.now(), null);
     });
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);

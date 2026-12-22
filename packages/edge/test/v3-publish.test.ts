@@ -13,6 +13,7 @@ import { resolveContent } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
   PRUNE_KIND,
+  fillSite,
   observeSiteRoutes,
   pendingSiteRoutes,
   pruneAt,
@@ -20,11 +21,11 @@ import {
 } from "../src/v3/kernel/release-store.ts";
 import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
 import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
+import { siteFileWrites } from "../src/v3/kernel/site-file.ts";
 import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
-import { runAlarm } from "./alarm.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
 
 type Identity = { verifier: string; externalId: string };
@@ -1219,6 +1220,16 @@ describe("a Card without a file", () => {
     return { object, cardId: cardId as string };
   }
 
+  /** The map asks for the title of the address, and then looks for a file. */
+  async function lookOnMap(object: string, cardId: string) {
+    const headers = {
+      [TEST_OBJECT_HEADER]: object,
+      [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...ana }),
+    };
+    const url = `https://kit.example.com/api/cards/${cardId}/meta`;
+    expect((await worker.fetch(new Request(url, { headers }), testEnv)).status).toBe(200);
+  }
+
   it("says so, and tells how only to who may publish", async () => {
     const { object, cardId } = await made();
     expect(await seen(object, null)).toEqual({ kind: "empty", how: null });
@@ -1246,14 +1257,17 @@ describe("a Card without a file", () => {
     });
   });
 
-  it.each([{}, { file: "app.apk" }])("ends with the first upload into %o", async (workload) => {
-    const { object, cardId } = await made(workload);
-    const input = { cardId, path: "file" in workload ? null : "index.html", contentType: "text/html" };
-    const upload = await op(object, ana, "files.publish", input, "hi");
-    expect(upload).toMatchObject({ ok: true });
-    expect((await seen(object, null)).kind).not.toBe("empty");
-    expect(await emptyFor(object, ana, cardId)).toBeUndefined();
-  });
+  it.each([{}, { file: "app.apk" }, { file: "app.apk", appKey: "notes/web" }])(
+    "ends with the first upload into %o",
+    async (workload) => {
+      const { object, cardId } = await made(workload);
+      const input = { cardId, path: "file" in workload ? null : "index.html", contentType: "text/html" };
+      const upload = await op(object, ana, "files.publish", input, "hi");
+      expect(upload).toMatchObject({ ok: true });
+      expect((await seen(object, null)).kind).not.toBe("empty");
+      expect(await emptyFor(object, ana, cardId)).toBeUndefined();
+    },
+  );
 
   it("ends with the first release", async () => {
     const { object, cardId } = await made();
@@ -1278,19 +1292,47 @@ describe("a Card without a file", () => {
     );
     if (!missing) await bucket.put(`files/${id}/app.apk`, "file");
     expect(await emptyFor(object, ana, id)).toBeUndefined();
-    const headers = {
-      [TEST_OBJECT_HEADER]: object,
-      [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...ana }),
-    };
-    const meta = await worker.fetch(
-      new Request(`https://kit.example.com/api/cards/${id}/meta`, { headers }),
-      testEnv,
-    );
-    expect(meta.status).toBe(200);
+    await lookOnMap(object, id);
     expect(await emptyFor(object, ana, id)).toBe(missing ? "publish" : undefined);
     // Its owner decides about the Card.
     await runInDurableObject(stub(object), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
     expect(await inDb(object, (sql) => getCard(sql, id) !== null)).toBe(true);
+  });
+
+  it("leaves an older Card alone while a release or a first upload is on its way", async () => {
+    const older = async () => {
+      const card = await made({ file: "app.apk" });
+      await inDb(card.object, (sql) => fillSite(sql, card.cardId));
+      return card;
+    };
+    const deployed = await older();
+    const release = await next(deployed.object, ana, deployed.cardId, { "app.apk": "file" });
+    await lookOnMap(deployed.object, deployed.cardId);
+    expect(await release.finish()).toMatchObject({ ok: true });
+
+    // A verified upload goes live under a key of its own between the two looks.
+    const { object, cardId } = await older();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const { sql } = state.storage;
+      const writes = siteFileWrites(sql, cardId);
+      const key = writes.prefix + "upload";
+      writes.stage(key, 0);
+      const list = vi.spyOn(bucket, "list").mockImplementationOnce(async () => {
+        await bucket.put(key, "file");
+        writes.activate(key, 0, `files/${cardId}/app.apk`);
+        fillSite(sql, cardId);
+        return { objects: [], delimitedPrefixes: [], truncated: false };
+      });
+      const kernel = instance as unknown as {
+        releaseBucket(): R2Bucket;
+        noteEmptySite(card: unknown): Promise<void>;
+      };
+      vi.spyOn(kernel, "releaseBucket").mockReturnValue(bucket);
+      await kernel.noteEmptySite(getCard(sql, cardId)!);
+      expect(list).toHaveBeenCalledTimes(2);
+      vi.restoreAllMocks();
+    });
+    expect((await seen(object, null)).kind).toBe("objects");
   });
 
   /** An approved page whose publisher stopped before the files. */
@@ -1304,9 +1346,16 @@ describe("a Card without a file", () => {
     const { requestId } = input.siteDrop;
     const deploy = { cardId, requestId, manifest: dropManifest(input.siteDrop) };
     const pass = (now: number) => runInDurableObject(stub(object), (instance) => instance.pruneReleases(now));
+    /** A pass that looks at this Card, whether or not it is due. */
+    const look = async (now: number) => {
+      await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+      await pass(now);
+    };
     const there = () => inDb(object, (sql) => getCard(sql, cardId) !== null);
-    return { object, cardId: cardId as string, requestId, deploy, pass, there };
+    return { object, cardId: cardId as string, requestId, deploy, pass, look, there };
   }
+  const decline = async (object: string, askId: string | undefined) =>
+    expect(await op(object, ana, "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
   /** Other files: the publisher drops its first request and asks again. */
   async function again({ object, cardId, requestId }: Awaited<ReturnType<typeof stopped>>) {
     expect(await op(object, agent, "release.cancel", { requestId })).toMatchObject({ ok: true });
@@ -1315,37 +1364,43 @@ describe("a Card without a file", () => {
     return reply.askId;
   }
 
-  it.each(["denied", "withdrawn"])("goes when the next request is %s", async (how) => {
+  /** The day of the approval that made the page is over. */
+  const expire = (object: string) =>
+    inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=1 WHERE shape='card.create'"));
+
+  it("goes with its approval, whatever happened to the next request", async () => {
     const page = await stopped();
-    const { object, pass, there } = page;
-    const askId = await again(page);
-    await pass(Date.now());
+    const { object, look, there } = page;
+    await decline(object, await again(page));
+    await look(Date.now());
     expect(await there()).toBe(true);
-    const reply =
-      how === "denied"
-        ? await op(object, ana, "ask.answer", { askId, answer: "deny" })
-        : await op(object, agent, "ask.cancel", { askId });
-    expect(reply).toMatchObject({ ok: true });
-    await pass(Date.now());
+    await expire(object);
+    await look(Date.now());
     expect(await there()).toBe(false);
   });
 
-  it.each(["deny", "cancel"])("goes in the alarm that a %s owes", async (how) => {
-    const page = await stopped();
-    const { object, there } = page;
-    const askId = await again(page);
-    await runInDurableObject(stub(object), async (_, state) => state.storage.deleteAlarm());
-    await (how === "deny"
-      ? op(object, ana, "ask.answer", { askId, answer: "deny" })
-      : op(object, agent, "ask.cancel", { askId }));
-    await vi.waitFor(async () => {
-      await runAlarm(stub(object));
+  it.each(["an older request of its publisher", "a recipe"])(
+    "stays while %s waits for an answer",
+    async (what) => {
+      const page = await stopped();
+      const { object, cardId, look, there } = page;
+      if (what === "a recipe") {
+        const manifest = { key: "notes", move: false, files: await filesOf({ "index.html": "new" }) };
+        const input = { cardId, requestId: crypto.randomUUID(), manifest };
+        expect((await op(object, second, "release.deploy", input)).askId).toBeTruthy();
+      } else await again(page);
+      // The approval of the page is over, and its newest request is declined.
+      await expire(object);
+      await decline(object, (await next(object, agent, cardId, { "index.html": "three" })).reply.askId);
+      await look(Date.now());
+      expect(await there()).toBe(true);
+      await look(Date.now() + DAY + 60_000);
       expect(await there()).toBe(false);
-    });
-  });
+    },
+  );
 
   it("goes when its approval expires, and Undo brings it back for good", async () => {
-    const { object, cardId, deploy, pass, there } = await stopped();
+    const { object, cardId, deploy, pass, look, there } = await stopped();
     // The files are on their way, but never all arrive.
     expect(await op(object, agent, "release.deploy", deploy)).toMatchObject({ ok: true });
     await pass(Date.now() + DAY / 2);
@@ -1359,13 +1414,16 @@ describe("a Card without a file", () => {
     expect(await op(object, ana, "change.undo", { changeId: `${change["id"] as number}` })).toMatchObject({
       ok: true,
     });
-    await pass(Date.now() + 3 * DAY);
+    await look(Date.now() + 3 * DAY);
+    expect(await there()).toBe(true);
+    await decline(object, (await next(object, second, cardId, { "index.html": "two" })).reply.askId);
+    await look(Date.now() + 3 * DAY);
     expect(await there()).toBe(true);
   });
 
   it("stays while an approval, a publisher or somebody's change needs it", async () => {
     const day = await stopped("24h");
-    await day.pass(Date.now() + DAY / 2);
+    await day.look(Date.now() + DAY / 2);
     expect(await day.there()).toBe(true);
 
     for (const change of [{ notes: "For the board" }, { name: "Board report" }]) {
@@ -1374,7 +1432,7 @@ describe("a Card without a file", () => {
       expect(await op(changed.object, ana, "card.set_data", { cardId, ...change })).toMatchObject({
         ok: true,
       });
-      await changed.pass(Date.now() + 2 * DAY);
+      await changed.look(Date.now() + 2 * DAY);
       expect(await changed.there()).toBe(true);
     }
 
@@ -1382,6 +1440,7 @@ describe("a Card without a file", () => {
     const own = await seed();
     await runInDurableObject(stub(own), (instance) => instance.stopReconciler());
     const { cardId } = (await op(own, ana, "card.create", await draft({ "index.html": "one" }))).data;
+    await decline(own, (await next(own, second, cardId, { "index.html": "two" })).reply.askId);
     await inDb(own, (sql) => pruneAt(sql, cardId, 0));
     await runInDurableObject(stub(own), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
     expect(await inDb(own, (sql) => getCard(sql, cardId) !== null)).toBe(true);

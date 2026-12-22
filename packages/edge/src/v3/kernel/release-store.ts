@@ -216,12 +216,9 @@ const takesUploads = (sql: SqlStorage, cardId: string) =>
 /** The revision that keeps `files.publish` out of a Site, or null. */
 export const uploadRevision = (sql: SqlStorage, cardId: string) =>
   takesUploads(sql, cardId) ? null : activeSiteRevision(sql, cardId);
-/** A file is there after all. */
+/** A file is there. Returns whether that is news. */
 export const fillSite = (sql: SqlStorage, cardId: string) =>
   sql.exec("DELETE FROM site_heads WHERE card_id=? AND revision=''", cardId).rowsWritten > 0;
-/** Its first upload arrived. Returns whether that is news. */
-export const fileArrived = (sql: SqlStorage, cardId: string) =>
-  takesUploads(sql, cardId) && fillSite(sql, cardId);
 
 // Reserve the address of a new Site without exposing legacy objects that share its card id.
 export const reserveSite = (sql: SqlStorage, cardId: CardId) => {

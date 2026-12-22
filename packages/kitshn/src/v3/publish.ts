@@ -330,7 +330,9 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
   const say = (line: string) => io.err(safeText(line));
 
   const gone = (name: string, cardId: string): never =>
-    fail(`The page ${nameWithId(name, cardId)} is gone. Make another one with --new.`);
+    fail(
+      `The page ${nameWithId(name, cardId)} is gone, or you can no longer see it. Make another one with --new.`,
+    );
 
   // Which page. A first publish that did not finish always continues, so a lost answer never makes a second page.
   let page = store?.read() ?? null;
@@ -359,13 +361,12 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     row = await inspect(page.requestId, page.cardId);
     if (row?.cardId) page = { ...page, cardId: row.cardId };
   }
-  // The page went before it was live, so there is nothing left to continue: kitshn deletes it when its approval ends.
+  // kitshn deletes a page that never got its files, so there is nothing left to continue. A page that this caller only
+  // cannot see still answers for its request.
   if (page?.cardId && page.host !== null && !page.live && options.to === undefined) {
-    const { cardId } = page;
-    if (!state.cards.some((card) => card.id === cardId)) {
+    const { cardId, requestId } = page;
+    if (!state.cards.some((card) => card.id === cardId) && !(row ?? (await inspect(requestId, cardId))))
       page = { ...page, cardId: null, requestId: "", digest: "" };
-      row = undefined;
-    }
   }
   if (options.fresh && page) {
     const { cardId, digest } = page;

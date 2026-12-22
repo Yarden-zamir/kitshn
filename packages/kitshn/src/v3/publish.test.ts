@@ -33,6 +33,8 @@ let lose: string[];
 /** Every page and version needs an approval. */
 let asks: boolean;
 let requests: Request[];
+/** The caller sees no Card. */
+let hidden: boolean;
 let cards: {
   id: string;
   name: string;
@@ -95,7 +97,7 @@ function answer(call: Recorded): Reply {
         viewer: { memberId: "me", name: "Me" },
         zone: "example.com",
         rooms,
-        cards: cards.map(({ host, ...card }) => ({
+        cards: (hidden ? [] : cards).map(({ host, ...card }) => ({
           ...card,
           capabilities: { workload: { config: { driver: "site", hostname: host } } },
         })),
@@ -103,7 +105,8 @@ function answer(call: Recorded): Reply {
     case "release.inspect": {
       const found = find(input.requestId);
       const state = found?.state === "asked" ? (found.cardId ? "deploy" : "create") : found?.state;
-      return run(found ? [{ requestId: found.id, cardId: found.cardId, askId: found.askId, state }] : []);
+      const there = found && (!found.cardId || cards.some((card) => card.id === found.cardId));
+      return run(there ? [{ requestId: found.id, cardId: found.cardId, askId: found.askId, state }] : []);
     }
     case "release.cancel": {
       const found = find(input.requestId);
@@ -211,7 +214,7 @@ const decide = (state: Request["state"]) => {
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kitshn-publish-"));
   [out, err, lose, requests, cards] = [[], [], [], [], []];
-  asks = false;
+  asks = hidden = false;
   rooms = ROOMS;
   viewers = { everyone: false, people: 2 };
   refuseNext = {};
@@ -540,7 +543,7 @@ describe("kitshn publish", () => {
     expect(err.at(-1)).toContain("is in another Room");
     cards.length = 0;
     expect(await publish(["report"])).toBe(EXIT.failed);
-    expect(err.at(-1)).toContain("is gone. Make another one with --new.");
+    expect(err.at(-1)).toContain("is gone, or you can no longer see it. Make another one with --new.");
     expect(await publish(["report", "--new"])).toBe(EXIT.ok);
   });
 
@@ -552,6 +555,12 @@ describe("kitshn publish", () => {
     lose.push("release.deploy");
     expect(await publish(["report"])).toBe(EXIT.failed);
     expect(cards).toHaveLength(1);
+    // Its publisher only lost sight of it.
+    hidden = true;
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("is gone, or you can no longer see it. Make another one with --new.");
+    expect(requests).toHaveLength(1);
+    hidden = false;
     cards.length = 0;
     expect(await publish(["report"])).toBe(EXIT.asked);
     expect(err.join("\n")).toContain("https://report.example.com");
@@ -571,7 +580,7 @@ describe("kitshn publish", () => {
       if (name === "release.deploy") cards.length = 0;
     };
     expect(await publish(["report"])).toBe(EXIT.failed);
-    expect(err.at(-1)).toContain("is gone. Make another one with --new.");
+    expect(err.at(-1)).toContain("is gone, or you can no longer see it. Make another one with --new.");
   });
 
   it("says so when it publishes the same files again over newer versions", async () => {
