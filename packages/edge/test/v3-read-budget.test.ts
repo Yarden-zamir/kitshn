@@ -915,6 +915,22 @@ it("restores the earliest token and object retries after a deploy loses the alar
     expect(armed()).toBe(object);
   }));
 
+it("wakes for the restart of an approved run, also after a deploy loses the alarm", () =>
+  alarmTest(async ({ wake, sql, armed, advance }) => {
+    await wake();
+    const due = Date.now() + 5 * 60_000;
+    sql.exec(
+      `INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+         VALUES('approved','everyone','op','target',?,'hash','everyone','approved',?,?)`,
+      JSON.stringify({ restart: { until: due + 60_000, due } }),
+      Date.now(),
+      due + 60_000,
+    );
+    advance(0);
+    await wake();
+    expect(armed()).toBe(due);
+  }));
+
 it("repairs a failed offline notification alarm on the next wake", () =>
   alarmTest(async ({ wake, armed, set, drain }) => {
     const app = await wake();
