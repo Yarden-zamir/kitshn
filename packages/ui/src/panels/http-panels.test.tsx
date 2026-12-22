@@ -556,7 +556,7 @@ describe("over the Worker", () => {
     expect(within(runtime).queryByText(/KITSHN_|_TOKEN|_ID/)).toBeNull();
     await userEvent.click(within(runtime).getByRole("button", { name: /kitshn\.studio\.workers\.dev/ }));
     expect(within(runtime).getByText("No custom domain")).toBeTruthy();
-    await userEvent.click(within(runtime).getByRole("button", { name: /No backups/ }));
+    await userEvent.click(within(runtime).getByRole("button", { name: /Backups are off/ }));
     expect(within(runtime).getByText("KITSHN_V3_BACKUP and KITSHN_BACKUP_KEY")).toBeTruthy();
     expect(within(runtime).getByText("1 of 2 connected")).toBeTruthy();
     await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
