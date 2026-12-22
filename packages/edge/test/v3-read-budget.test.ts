@@ -1817,8 +1817,7 @@ it("uses partial indexes for service recovery, placements, active History and As
         "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
       asks_app:
         "SELECT * FROM asks WHERE json_extract(spec,'$.app')='1:app' ORDER BY created_at DESC LIMIT 1",
-      asks_restarted:
-        "SELECT 1 FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1' AND json_extract(spec,'$.restart.attempt') IS NOT NULL",
+      asks_run: "SELECT id FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1'",
       asks_restart_due:
         "SELECT id FROM asks WHERE json_extract(spec,'$.restart.due') IS NOT NULL ORDER BY json_extract(spec,'$.restart.due') LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,

@@ -990,9 +990,9 @@ const BUDGET_INDEXES = [
   // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
   "site_card ON site_releases(card_id)",
   "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
-  // The requests for one new app of a repository, and the runs that kitshn started again (kernel/first-deploy.ts).
+  // The requests for one new app of a repository, all requests of one run (kernel/first-deploy.ts), and the restarts that wait (kernel/run-restarts.ts).
   "asks_app ON asks(json_extract(spec,'$.app'),created_at) WHERE json_extract(spec,'$.app') IS NOT NULL",
-  "asks_restarted ON asks(json_extract(spec,'$.repoRun.runId')) WHERE json_extract(spec,'$.restart.attempt') IS NOT NULL",
+  "asks_run ON asks(json_extract(spec,'$.repoRun.runId')) WHERE json_extract(spec,'$.repoRun.runId') IS NOT NULL",
   "asks_restart_due ON asks(json_extract(spec,'$.restart.due')) WHERE json_extract(spec,'$.restart.due') IS NOT NULL",
 ].map((index) => "CREATE INDEX IF NOT EXISTS " + index);
 

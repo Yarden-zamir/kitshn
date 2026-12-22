@@ -380,25 +380,17 @@ export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null 
  */
 function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp) {
   const attempt = run.attempt ?? 1;
-  const { asked } = sql
-    .exec<{ asked: number | null }>(
-      `SELECT max(coalesce(json_extract(spec,'$.repoRun.attempt'),1)) AS asked FROM asks
-         WHERE json_extract(spec,'$.app') = ? AND json_extract(spec,'$.repoRun.runId') = ?`,
-      key,
+  const requests = sql
+    .exec<{ app: string | null; attempt: number; started: number | null }>(
+      `SELECT json_extract(spec,'$.app') AS app, coalesce(json_extract(spec,'$.repoRun.attempt'),1) AS attempt,
+         json_extract(spec,'$.restart.attempt') AS started
+         FROM asks WHERE json_extract(spec,'$.repoRun.runId') = ?`,
       run.runId,
     )
-    .one();
-  const own = new Set(
-    sql
-      .exec<{ attempt: number }>(
-        `SELECT json_extract(spec,'$.restart.attempt') AS attempt FROM asks
-           WHERE json_extract(spec,'$.repoRun.runId') = ? AND json_extract(spec,'$.restart.attempt') IS NOT NULL`,
-        run.runId,
-      )
-      .toArray()
-      .map((row) => row.attempt),
-  );
-  const hand = (each: number) => each > (asked ?? 0) && (each === 1 ? dispatched : !own.has(each));
+    .toArray();
+  const asked = Math.max(0, ...requests.filter(({ app }) => app === key).map((row) => row.attempt));
+  const own = new Set(requests.map((row) => row.started));
+  const hand = (each: number) => each > asked && (each === 1 ? dispatched : !own.has(each));
   return {
     now: hand(attempt),
     since: Array.from({ length: attempt }, (_, index) => index + 1).some(hand),
