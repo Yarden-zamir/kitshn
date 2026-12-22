@@ -2072,6 +2072,19 @@ body:has(.pick-bar) {
     display: none;
   }
 }
+/* Below 72% a mouse opens the menu of a card or a Room with a right-click. A finger has only the `⋯` for that, so on
+   a touch screen the `⋯` stays wherever names are text. The other buttons of a Room are also in its menu. */
+.map[data-lod~="3"] .world .room-actions .btn:not([aria-haspopup="menu"]) {
+  display: none;
+}
+@media (hover: hover) {
+  .map[data-lod~="3"] .world :is(.tile-more, .room-actions) {
+    display: none;
+  }
+}
+.map[data-overview] .world :is(.tile-more, .room-actions) {
+  display: none;
+}
 /* 60–71%: no status text, no description and no tags on 1×1 tiles. */
 .map[data-lod~="3"] .world {
   & .room-tab-wrap {
@@ -2082,7 +2095,7 @@ body:has(.pick-bar) {
     height: 40px;
     font-size: 24px;
   }
-  & :is(.tile-more, .room-actions, .room-note, .tile-sub, .tile-job, .tile-drift, .kind-tag, .art-desc),
+  & :is(.room-note, .tile-sub, .tile-job, .tile-drift, .kind-tag, .art-desc),
   &
     .tile.s1x1
     :is(
