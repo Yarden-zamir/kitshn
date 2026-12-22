@@ -494,15 +494,17 @@ describe("Settings", () => {
     expect(within(again).getByRole("button", { name: "Hand" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows the runtime flags and jumps to Plugins, and opens the Pause dialog", async () => {
+  it("shows the state of the installation and jumps to Plugins, and opens the Pause dialog", async () => {
     renderApp();
     const panel = await openPanel("Settings");
-    const runtime = within(panel).getByRole("region", { name: "Runtime and Worker" });
+    const runtime = within(panel).getByRole("region", { name: "This installation" });
     expect(await within(runtime).findByText("3.0.0-demo")).toBeTruthy();
     expect(
-      within(within(runtime).getByRole("listitem", { name: "Daemon auto-upgrade" })).getByText("OFF"),
+      within(runtime).getByRole("button", { name: /Machines do not update themselves 2 of 3/ }),
     ).toBeTruthy();
-    expect(within(runtime).getByText("2 / 3")).toBeTruthy();
+    expect(await within(runtime).findByRole("button", { name: /1 app without a backup/ })).toBeTruthy();
+    // They are states, not switches.
+    expect(within(runtime).queryByRole("switch")).toBeNull();
     await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
     expect(await screen.findByRole("dialog", { name: "Plugins" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
@@ -537,7 +539,7 @@ describe("panel menu", () => {
     const panel = screen.getByRole("dialog", { name: "Settings" });
     await within(panel).findByRole("list", { name: "Feed" });
     expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();
-    expect(within(panel).queryByRole("region", { name: "Runtime and Worker" })).toBeNull();
+    expect(within(panel).queryByRole("region", { name: "This installation" })).toBeNull();
     expect(within(panel).getByRole("region", { name: "Security and sessions" })).toBeTruthy();
   });
 });

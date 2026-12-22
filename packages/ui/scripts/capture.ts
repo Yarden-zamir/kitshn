@@ -27,7 +27,7 @@ interface View {
  * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
  * `who`: the Who panel on sam. `who-lens`: sam focused on the map. `who-group`: family with `you` staged in, and the
  * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
- * `create`: the topbar `+` menu. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
+ * `create`: the topbar `+` menu. `new-page`: Put a page online. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
  * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
  * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `pending`: changes
  * that wait for the Worker at once (wiki and handbook grouped into a new Folder, config deleted, the Folder Media
@@ -60,6 +60,7 @@ type Shot =
   | "full"
   | "overview"
   | "settings"
+  | "installation"
   | "ask"
   | "why"
   | "actions"
@@ -75,6 +76,7 @@ type Shot =
   | "who-group"
   | "wizard"
   | "create"
+  | "new-page"
   | "new-card"
   | "palette"
   | "machines"
@@ -120,6 +122,7 @@ type Shot =
   | "usage";
 const UI_SHOTS = [
   "create",
+  "new-page",
   "new-card",
   "palette",
   "machines",
@@ -189,6 +192,7 @@ const VIEWS: readonly View[] = [
       "public-full",
       "public-overview",
       "settings",
+      "installation",
       ...EXEC_SHOTS,
       "history",
       "history-split",
@@ -210,6 +214,7 @@ const VIEWS: readonly View[] = [
     // `who-lens` on a phone: Focus on map closes the panel, and the highlight pill holds the Member.
     shots: [
       "fit",
+      "installation",
       ...EXEC_SHOTS,
       "history",
       "who",
@@ -414,12 +419,12 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     await dragFileOverGames(page, shot === "drop-dialog");
   } else if (shot === "join") {
     await page.getByRole("button", { name: "New" }).click();
-    await page.getByRole("menuitem", { name: "Add machine" }).click();
+    await page.getByRole("menuitem", { name: "Add a machine" }).click();
     await page.getByRole("dialog", { name: "Add a machine" }).getByLabel("Name (optional)").fill("garage");
   } else if (shot === "join-command" || shot === "join-live" || shot === "join-online") {
     // The demo join goes on by itself: the place card lands after 6 s, the daemon reports after 14 s (demo.ts).
     await page.getByRole("button", { name: "New" }).click();
-    await page.getByRole("menuitem", { name: "Add machine" }).click();
+    await page.getByRole("menuitem", { name: "Add a machine" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a machine" });
     await dialog.getByLabel("Name (optional)").fill("garage");
     await dialog.getByRole("button", { name: "Make join command" }).click();
@@ -451,10 +456,11 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   } else if (shot === "zone") {
     const panel = await openCard(page, "example.com");
     await panel.getByRole("note").first().scrollIntoViewIfNeeded();
-  } else if (shot === "create" || shot === "new-card") {
+  } else if (shot === "create" || shot === "new-page" || shot === "new-card") {
     await page.getByRole("button", { name: "New" }).click();
+    if (shot === "new-page") await page.getByRole("menuitem", { name: "Put a page online" }).click();
     if (shot === "new-card") {
-      await page.getByRole("menuitem", { name: "New Card" }).click();
+      await page.getByRole("menuitem", { name: "Something else" }).click();
       await page.getByRole("dialog", { name: "New Card" }).getByLabel("Name").fill("flags");
     }
   } else if (shot === "panels-menu") {
@@ -692,10 +698,15 @@ async function shoot(page: Page, shot: Shot) {
     const box = await games.boundingBox();
     if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
   }
-  if (shot === "settings") {
+  if (shot === "settings" || shot === "installation") {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();
+    if (shot === "installation") {
+      const section = page.getByRole("region", { name: "This installation" });
+      await section.getByRole("list").first().waitFor();
+      await section.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    }
   }
   // Pan and zoom ease in; let the last frame settle.
   await page.waitForTimeout(400);

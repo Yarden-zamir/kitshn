@@ -148,6 +148,8 @@ export const PLUGINS_PATH = "/api/plugins";
 export const DIAGNOSTICS_PATH = "/api/diagnostics";
 /** The free-plan usage (usage.ts), under the rule of `DIAGNOSTICS_PATH`. */
 export const USAGE_PATH = "/api/usage";
+/** What Settings says about this installation (installation.ts), under the rule of `DIAGNOSTICS_PATH`. */
+export const INSTALLATION_PATH = "/api/installation";
 /** Read card metadata, the site favicon or the selected custom image. */
 export const CARDS_PREFIX = "/api/cards/";
 const SITE_ROUTES = ["meta", "favicon", "icon"] as const;
@@ -201,6 +203,7 @@ export const isKernelPath = (path: string) =>
   path === PLUGINS_PATH ||
   path === DIAGNOSTICS_PATH ||
   path === USAGE_PATH ||
+  path === INSTALLATION_PATH ||
   path === PASSKEY_CLI_API_PATH ||
   path === PASSKEY_CLI_POLL_PATH ||
   path === AUTH_START_PATH ||

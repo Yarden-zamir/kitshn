@@ -9,7 +9,7 @@ import {
   type HistoryResponse,
 } from "@kitshn/core/history";
 import type { UsageSummary } from "@kitshn/core/usage";
-import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
+import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
@@ -56,7 +56,7 @@ export interface Machine {
   readonly sets: readonly string[];
 }
 
-export type { PluginsList };
+export type { InstallationRead, PluginsList };
 export type EdgePluginInfo = PluginsList["edgePlugins"][number];
 export type MachinePluginsInfo = PluginsList["machines"][number];
 export type RuntimeInfo = PluginsList["runtime"];
@@ -181,6 +181,8 @@ export interface PanelsSource {
   readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
   /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
   readonly plugins: () => Promise<PluginsList>;
+  /** `GET /api/installation`: the newest version and the last good backups. Admin only. */
+  readonly installation: () => Promise<InstallationRead>;
   readonly library: () => Promise<readonly LibraryItem[]>;
   /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
   readonly deleteFiles: (cardId: CardId) => Promise<void>;
@@ -556,6 +558,12 @@ export const httpPanelsSource: PanelsSource = {
     return body as unknown as UsageSummary;
   },
   plugins: async () => decodePlugins(await getJson("/api/plugins")),
+  async installation() {
+    const body = await getJson("/api/installation");
+    if (!isRecord(body) || !Array.isArray(body.backups))
+      throw new Error("/api/installation: expected the state of the installation.");
+    return body as unknown as InstallationRead;
+  },
   library: async () =>
     listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
       id: str,

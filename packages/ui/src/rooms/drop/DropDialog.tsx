@@ -34,7 +34,8 @@ export interface DropDialogProps {
   readonly demo?: boolean;
   readonly formats?: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
-  readonly fromPicker?: boolean;
+  /** The dialog of `+` that chose the file. */
+  readonly heading?: string;
   /** The Room under the drop. */
   readonly roomId: RoomId;
   /** The Rooms the person may pick instead; none hides the picker. */
@@ -97,7 +98,7 @@ export function DropDialog({
   candidates: original,
   demo,
   roomId: dropRoomId,
-  fromPicker,
+  heading = "Drop on the map",
   rooms,
   publicRooms,
   audienceComplete,
@@ -230,7 +231,7 @@ export function DropDialog({
       onClose={() => {
         if (!sending) onClose();
       }}
-      heading={fromPicker ? "New Card" : "Drop on the map"}
+      heading={heading}
       className="drop-dialog"
       footer={
         <>

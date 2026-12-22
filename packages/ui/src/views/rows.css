@@ -1,5 +1,7 @@
-/* The rows of Health and Activity (Row.tsx): one bordered list, one line per row. */
+/* The rows of Health, Activity and Settings (Row.tsx): one bordered list, one line per row. */
 .rows {
+  /* The list decides its layout, not the page: a panel on a desktop is as narrow as a phone. */
+  container: rows / inline-size;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -191,14 +193,14 @@ button.row-hit:focus-visible::after {
   font-size: 0.86em;
 }
 /* One row with a button keeps its place free in the others, so the times stay in one column. */
-@media (min-width: 721px) {
+@container rows (min-width: 681px) {
   .rows:has(> .row > .row-line > .row-action) > .row > .row-line:not(:has(> .row-action)) {
     padding-right: calc(7.5rem + 24px);
   }
 }
 
-/* A phone: the name and the time, up to two lines of words below them, and the button beside both. */
-@media (max-width: 720px) {
+/* A phone or a panel: the name and the time, up to two lines of words below them, and the button beside both. */
+@container rows (max-width: 680px) {
   .row-line {
     gap: 8px;
     padding: 7px 10px;

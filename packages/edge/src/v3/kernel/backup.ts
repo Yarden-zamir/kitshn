@@ -209,7 +209,7 @@ const BACKUP_CARDS = `SELECT c.id FROM cards c JOIN card_capabilities w ON w.car
 export const hasDailyBackupCards = (sql: SqlStorage): boolean =>
   sql.exec<{ eligible: number }>(`SELECT EXISTS(${BACKUP_CARDS}) AS eligible`).one().eligible === 1;
 
-const dailyBackupCards = (sql: SqlStorage): CardId[] =>
+export const dailyBackupCards = (sql: SqlStorage): CardId[] =>
   sql
     .exec<{ id: string }>(`${BACKUP_CARDS} ORDER BY c.id`)
     .toArray()

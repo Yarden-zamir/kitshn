@@ -120,10 +120,22 @@ async function walk(entry: FileSystemEntry, prefix: string, out: { path: string;
 export const normalizeDataTransfer = (dt: DataTransfer): Promise<DroppedPayload> =>
   normalizeTaken(takeDataTransfer(dt));
 
+/** The folder that a picker chose: its files carry their path below it, with its own name first. */
+function pickedFolder(files: readonly File[]) {
+  const folderName = files[0]?.webkitRelativePath?.split("/")[0];
+  if (!folderName) return null;
+  return {
+    folderName,
+    files: files.map((file) => ({ path: file.webkitRelativePath.slice(folderName.length + 1), file })),
+  };
+}
+
 /** Reads what `takeDataTransfer` took during the `drop` event: walks the folders, then the URL list, then the text. */
 export async function normalizeTaken(taken: TakenDrop): Promise<DroppedPayload> {
-  const { entries } = taken;
-  const files: { path: string; file: File }[] = taken.looseFiles.map((file) => ({ path: file.name, file }));
+  const { entries, looseFiles } = taken;
+  const picked = pickedFolder(looseFiles);
+  if (picked !== null) return payloadOf(picked);
+  const files: { path: string; file: File }[] = looseFiles.map((file) => ({ path: file.name, file }));
   const single =
     entries.length === 1 && entries[0] !== undefined && isFolderEntry(entries[0]) ? entries[0] : null;
   if (single !== null) for (const child of await entriesOf(single)) await walk(child, "", files);
