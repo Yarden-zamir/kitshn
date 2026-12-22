@@ -227,6 +227,8 @@ jobs:
     needs: [source, plan]
     name: daemon ${{ matrix.platform }}
     strategy:
+      # A platform that is done stays done, so a retry builds only the one that failed (edge-retry.yml).
+      fail-fast: false
       matrix:
         include:
           - platform: linux-x64

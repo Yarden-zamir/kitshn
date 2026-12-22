@@ -88,6 +88,8 @@ Compare both `edge-<version>` and `edge` with the full checked revision. The rol
 | Wrong version tag, incomplete files or invalid checksums | Stop before promotion. Investigate the original release. | Stop. |
 | Newer rolling tag | Refuse the stale update. | Refuse the stale retry. |
 
+A run on the default branch that stops at a network step, such as an artifact upload, starts its failed jobs once more by itself ([retry workflow](../../.github/workflows/edge-retry.yml)). Finished jobs keep their results, so only the missing platform builds again. It never retries a failed test, a second failure or a commit that is no longer the newest. The summary of the retry run gives the reason. To continue such a run by hand, use `gh run rerun <run> --failed`.
+
 If the rolling upload fails, retry publication for the same revision after you check both tags. Do not replace files under a version tag. Before each install attempt, the deploy job checks both tags again. If either lookup fails or returns another revision, inspect the current release before you retry.
 
 Deployment checks both public versions. `/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both.

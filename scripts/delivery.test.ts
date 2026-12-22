@@ -183,7 +183,7 @@ function workflow(name: string) {
         needs?: string | string[];
         "runs-on"?: string;
         environment?: unknown;
-        strategy?: { matrix: { include: Record<string, string>[] } };
+        strategy?: { "fail-fast"?: boolean; matrix: { include: Record<string, string>[] } };
         concurrency?: { group: string; queue: string };
         permissions?: Record<string, string>;
         outputs?: Record<string, string>;
@@ -1137,4 +1137,74 @@ fi
     rmSync(join(release, "SHA256SUMS"));
     expect(run().status).not.toBe(0);
   });
+});
+
+const retryStep = workflow("edge-retry").jobs.retry!.steps[0]!;
+
+test("a stopped release retries network steps and never a test", () => {
+  // GitHub names a step without a name after its action or the first line of its command.
+  const names = Object.values(edge.jobs).flatMap((job) =>
+    job.steps.map((step) => step.name ?? "Run " + (step.uses ?? step.run!.trim().split("\n")[0])),
+  );
+  const network = new RegExp(retryStep.env!.NETWORK!);
+  const commands = names.filter((name) => network.test(name) && !/^Run [\w-]+\/[\w-]+@/.test(name));
+  expect([...new Set(commands)].sort()).toEqual([
+    "Build the daemon of this platform (K-601)",
+    "Deploy v3 Worker via bootstrap",
+    "Publish edge-<version> and the rolling edge release, or pr-<n>-<version>",
+    "Reuse the original daemon downloads",
+    "Run pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
+    "Run pnpm install --frozen-lockfile",
+  ]);
+  expect(edge.jobs.daemon!.strategy!["fail-fast"]).toBe(false);
+});
+
+test("the second try starts only for the newest commit, when every failed job stopped at a network step", () => {
+  const failed = (name: string, ...steps: string[]) => ({
+    name,
+    conclusion: "failure",
+    steps: [
+      { name: "Set up job", conclusion: "success" },
+      ...steps.map((step) => ({ name: step, conclusion: "failure" })),
+    ],
+  });
+  const upload = failed("daemon darwin-x64", "Run actions/upload-artifact@v7");
+  const gate = failed("kitshn v3 checks", "Require every check");
+  const suite = failed("tests", "Run pnpm run test");
+  const run = (jobs: object[], head = sha) =>
+    sandbox(
+      `case "$*" in
+         *attempts/1/jobs*) echo "$JOBS" | jq -c '.[]' ;;
+         *commits/main*) echo "$HEAD" ;;
+         *) echo "$*" >> calls ;;
+       esac`,
+      (dir) => {
+        const result = shell(dir, ["-c", retryStep.run!], {
+          ...retryStep.env,
+          RUN: "7",
+          BRANCH: "main",
+          SHA: sha,
+          HEAD: head,
+          JOBS: JSON.stringify(jobs),
+          GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        });
+        expect(result.status, result.output).toBe(0);
+        return result;
+      },
+    );
+  for (const jobs of [[upload], [upload, failed("static", "Run pnpm/action-setup@v6"), gate]]) {
+    const result = run(jobs);
+    expect(result.calls.trim(), result.output).toBe("run rerun 7 --failed");
+    expect(result.output).toContain("daemon darwin-x64 stopped at Run actions/upload-artifact@v7");
+  }
+  expect(run([upload], other).calls).toBe("");
+  for (const jobs of [
+    [suite, gate],
+    [upload, suite, gate],
+    [failed("build-release", "Run node scripts/check-app-skill-package.ts")],
+    [failed("daemon linux-x64")],
+    [{ ...upload, conclusion: "cancelled" }],
+    [upload, { name: "deploy", conclusion: "success", steps: [] }],
+  ])
+    expect(run(jobs).calls, JSON.stringify(jobs)).toBe("");
 });
