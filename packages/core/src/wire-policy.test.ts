@@ -5,9 +5,11 @@ import { ApprovedWireSchema, decodeOpInput } from "./ops.ts";
 import { M, W, identity, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
 import { buildWirePolicy, type PolicyCall, type PolicyWire } from "./wire-policy.ts";
 import {
+  ACCESS_WINDOW_MS,
   checkWireWrite,
   legacyConditions,
   normalizeWireRequirements,
+  ordinaryConditions,
   parseWireRequirements,
   preservesRequirements,
   requirementKey,
@@ -360,4 +362,24 @@ it("retains the separate verification used to delegate even after it is satisfie
 it("normalizes provider order and rejects invalid defaults up front", () => {
   expect(unionRequirements([verify(), verify(null, "trusted-device", "access-passkey")])).toEqual([verify()]);
   expect(() => buildWirePolicy(world(), { ...settings, defaultAgeMs: -1 })).toThrow();
+});
+
+it("reads combined requirements for the ordinary kernel only when one Ask and a passkey login meet them all", () => {
+  const read = (requirements: WireRequirement[], age = ACCESS_WINDOW_MS) =>
+    ordinaryConditions({ requirements }, age);
+  expect(read([])).toEqual({ asks: null, needsPasskey: false });
+  expect(read([approval("a"), verify()])).toEqual({ asks: M("a"), needsPasskey: true });
+  expect(read([verify(ACCESS_WINDOW_MS)])).toEqual({ asks: null, needsPasskey: true });
+  for (const rows of [
+    [approval("a"), approval("b")],
+    [check],
+    [approval("a"), check],
+    [verify(null, "trusted-device")],
+    [verify(0)],
+    [verify(), verify(0, "trusted-device")],
+  ])
+    expect(read(rows)).toBeNull();
+  // A shorter installation window also closes the plain passkey flag.
+  expect(read([verify()], 60_000)).toBeNull();
+  expect(ordinaryConditions({ asks: null, needsPasskey: true }, 60_000)).toBeNull();
 });

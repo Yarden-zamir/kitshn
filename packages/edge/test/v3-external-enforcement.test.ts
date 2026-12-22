@@ -1,11 +1,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { CONTENT_MFA_MS, LEASE_MS, type CardId, type MemberId } from "@kitshn/core/client";
+import { ACCESS_WINDOW_MS, CONTENT_MFA_MS, LEASE_MS, type CardId, type MemberId } from "@kitshn/core/client";
 import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { WorkerMessage } from "../../daemon/src/v3/protocol.ts";
-import type { V3Env } from "../src/v3/worker.ts";
+import { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import {
@@ -15,6 +15,7 @@ import {
   putMember,
   putMeta,
   putCfObject,
+  putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
@@ -41,6 +42,8 @@ const wire = {
   endsAt: null,
   requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: null }],
 } as const;
+const { requirements: _, ...plainScope } = wire;
+const plainWire = { ...plainScope, asks: null, needsPasskey: false };
 function seed(storage: DurableObjectStorage) {
   const { sql } = storage;
   migrateV3(storage);
@@ -200,6 +203,7 @@ it("keeps kernel discovery separate from Access and rechecks actual and hypothet
       policy,
     );
     expect(view()).toMatchObject({ caller: { level: null, passkeyLevel: "use", passkey: false } });
+    expect(read()).toEqual({ kind: "private", unprovenLogin: true });
     expect(
       plan()
         .objects.filter((o) => o.kind === "access_app")
@@ -340,5 +344,81 @@ it("requires a complete unprotected Wire for an offline slot, a job and a named 
     expect(clientGrants(sql, graph, place, now + 3000).size).toBe(0);
     expect(currentProjection(sql)?.permits(ana, required, now)).toBe(true);
     await expect(door()).rejects.toThrow("not connected");
+  });
+});
+
+// Regression: with identity on, the site sent a person with a passkey login to sign in with a passkey, forever.
+it("opens a passkey site on the first visit after sign-in, and never redirects an unproven login", async () => {
+  await runInDurableObject(db(), async (_, ctx) => {
+    const { storage } = ctx;
+    const { sql } = storage;
+    seed(storage);
+    putWire(sql, { ...plainWire, needsPasskey: true });
+    migrateV3(storage, "activate-identity");
+    const domain = host + LOGIN_PASSKEY_PATH;
+    const role = "login-passkey-people-passkey";
+    const updated_at = new Date(Date.now() - ACCESS_WINDOW_MS).toISOString();
+    putCfObject(sql, {
+      kind: "access_app",
+      key: appKey(id, domain),
+      error: null,
+      retryAt: null,
+      desired: { domain, policyKeys: [id + ":" + role] },
+      applied: {
+        id: "a",
+        aud: "aud",
+        revoke: false,
+        body: { domain, policies: [{ id: "p", precedence: 1 }] },
+      },
+    });
+    let reads = 0;
+    const app = {
+      domain,
+      id: "a",
+      aud: "aud",
+      updated_at,
+      name: "kitshn " + domain,
+      session_duration: "24h",
+      policies: [
+        {
+          id: "p",
+          name: "kitshn site " + role,
+          updated_at,
+          decision: "allow",
+          mfa_config: {
+            session_duration: "24h",
+            mfa_disabled: false,
+            allowed_authenticators: ["security_key"],
+          },
+        },
+      ],
+    };
+    class Observed extends ProductionKitshnV3 {
+      protected override createCloudflare() {
+        return { client: { listAccessApps: async () => (reads++, [app]) } } as unknown as ReturnType<
+          ProductionKitshnV3["createCloudflare"]
+        >;
+      }
+    }
+    const map = new Observed(ctx, env as unknown as V3Env);
+    const token = "e30." + btoa(JSON.stringify({ aud: "aud" })) + ".x";
+    const login = (issuedAt: number) => ({
+      email,
+      issuedAt,
+      expiresAt: issuedAt + 86_400,
+      token,
+      passkey: true,
+    });
+    const open = (at: number) =>
+      map.content({ kind: "host", hostname: host, pathname: "/" }, login(Math.floor(at / 1000)));
+    expect(await open(Date.now())).toMatchObject({ kind: "objects", public: false });
+    expect(await map.activeSite(host, login(Math.floor(Date.now() / 1000)))).toMatchObject({
+      caller: { passkey: true, level: "use" },
+    });
+    // Older than the current rules of the app: a further redirect would bring the same login back.
+    expect(await open(Date.parse(updated_at) - 1000)).toEqual({ kind: "private", unprovenLogin: true });
+    const before = reads;
+    for (let i = 0; i < 5; i++) await open(Date.parse(updated_at) - 1000);
+    expect(reads - before).toBeLessThanOrEqual(2);
   });
 });

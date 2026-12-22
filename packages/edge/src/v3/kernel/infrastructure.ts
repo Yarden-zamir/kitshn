@@ -48,7 +48,7 @@ function dependents(
       card.links.length ||
       card.tags.length ||
       Object.keys(card.capabilities).length !== 1 ||
-      store.wiresOn(sql, "card", id).length)
+      store.wireCount(sql, "card", id) > 0)
   )
     used.push("Zone Card edits or Wires");
   if (

@@ -12,6 +12,7 @@
 | Choose a machine or the edge | [Places and ingress](user/places.md) |
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |
 | Add Google sign-in to the map | [Google login](user/google-login.md) |
+| Require several approvals or a trusted device | [Combined approvals](user/combined-approvals.md) |
 | Identify visitors | [App identity](user/app-identity.md) |
 | Call an API without sharing its key, from a machine, a container or outside kitshn | [Proxies](user/proxies.md) |
 | Manage local account slots and guided login on a machine | [Managed local accounts](user/accounts.md) |
