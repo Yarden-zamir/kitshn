@@ -3,6 +3,7 @@
 import type { CardId, Graph } from "@kitshn/core/client";
 import type { EnvSpec, RecipeSnapshot } from "@kitshn/edge/store-env";
 import { useState, type ReactNode } from "react";
+import { ago } from "../panels/history.ts";
 import { Locked, useLoad } from "../panels/load.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Icon } from "../primitives/Icons.tsx";
@@ -16,16 +17,6 @@ import { typeLabel } from "./env-model.ts";
 import { recipeApps, type RecipesSource } from "./recipes.ts";
 import { envChanges, foldDiff, lineDiff, specText, type DiffLine } from "./recipe-diff.ts";
 import "./env.css";
-
-const MINUTE = 60_000;
-
-/** `5m ago`, `2h ago`, `3d ago`. */
-export function ago(at: number, now: number): string {
-  const minutes = Math.max(0, Math.round((now - at) / MINUTE));
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
-}
 
 const short = (commit: string | null) => (commit === null ? "no commit" : commit.slice(0, 7));
 const json = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));

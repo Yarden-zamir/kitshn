@@ -2,7 +2,14 @@ import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cloudflaredLogin, fileStore, systemStore, type Keychain, type LoginTokens } from "./login.ts";
+import {
+  cloudflaredLogin,
+  fileStore,
+  KeychainUnavailable,
+  systemStore,
+  type Keychain,
+  type LoginTokens,
+} from "./login.ts";
 
 const jwt = (exp: number) =>
   `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + exp })).toString("base64url")}.s`;
@@ -51,6 +58,24 @@ describe("systemStore", () => {
     const store = systemStore({ XDG_CONFIG_HOME: dir }, keychain(newer, true));
     expect(await store.read(origin)).toEqual(newer);
     expect(await store.write(origin, newer)).toBe("the test keychain");
+  });
+
+  it("says that a locked keychain does not answer, unless the file holds a login that still works", async () => {
+    const locked: Keychain = {
+      name: "the test keychain",
+      get: async () => {
+        throw new KeychainUnavailable("security failed (exit 36)");
+      },
+      set: async () => false,
+    };
+    const store = systemStore({ XDG_CONFIG_HOME: dir }, locked);
+    const says = /^the test keychain does not answer.*Unlock it.*\n {2}kitshn login$/;
+    await expect(store.read(origin)).rejects.toThrow(says);
+    await store.write(origin, { kitshn: jwt(-60), sessions: null, passkey: null });
+    await expect(store.read(origin)).rejects.toThrow(says);
+    const live: LoginTokens = { kitshn: jwt(3600), sessions: null, passkey: null };
+    expect(await store.write(origin, live)).toBe(join(dir, "kitshn", "login.json"));
+    expect(await store.read(origin)).toEqual(live);
   });
 });
 

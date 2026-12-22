@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DevicesSource } from "./devices.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
-import { NewMemberWizard, type NewMemberWizardProps } from "./NewMemberWizard.tsx";
+import { emailError, NewMemberWizard, type NewMemberWizardProps } from "./NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -104,6 +104,12 @@ describe("NewMemberWizard", () => {
     });
     expect(onCreated).toHaveBeenCalledWith("new-1");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("takes the emails that a recipe takes", () => {
+    for (const email of ["", " alex@example.com ", "alex@localhost"]) expect(emailError(email)).toBeNull();
+    for (const email of ["alex", "a@b@example.com", "al ex@example.com", `${"a".repeat(65)}@example.com`])
+      expect(emailError(email)).toBe("An email looks like alex@example.com.");
   });
 
   it("refuses a duplicate identity before it calls member.set", async () => {

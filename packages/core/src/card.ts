@@ -172,6 +172,9 @@ export function siteFile(card: HasCapabilities): string | null {
   return typeof config["file"] === "string" ? config["file"] : null;
 }
 
+/** The longest name of a card. */
+export const CARD_NAME_MAX = 120;
+
 export const isPlaceCard = (card: HasCapabilities) => hasCapability(card, "place");
 
 /** What a place is: a machine with a daemon, or the built-in edge (`PLACE_EDGE_ID`). */
