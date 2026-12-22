@@ -43,6 +43,7 @@ import { passiveEnvInputs } from "../plugins/stores.ts";
 import { envStoreIds } from "../shared/store-env.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
+import { emptySites } from "./release-store.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
@@ -366,12 +367,7 @@ export function readState(
   const storesRevision = digest(
     JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
   );
-  const reserved = new Set(
-    sql
-      .exec<{ card_id: CardId }>("SELECT card_id FROM site_heads WHERE revision=''")
-      .toArray()
-      .map((row) => row.card_id),
-  );
+  const reserved = emptySites(sql);
   return {
     rooms,
     cards: shownCards,

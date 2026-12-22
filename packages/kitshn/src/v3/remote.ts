@@ -158,6 +158,7 @@ export interface CardRef {
   readonly ingress?: "lan" | "tunnel";
   /** Everyone can open it. */
   readonly public: boolean;
+  readonly empty?: "publish" | "view";
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
 }
@@ -248,6 +249,7 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       roomId: text(card["roomId"]),
       placeId: typeof card["placeId"] === "string" ? card["placeId"] : null,
       public: card["publicView"] === true,
+      ...(card["empty"] === "publish" || card["empty"] === "view" ? { empty: card["empty"] } : {}),
       ...(card["ingress"] === "lan" || card["ingress"] === "tunnel" ? { ingress: card["ingress"] } : {}),
       configs: Object.fromEntries(
         Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [

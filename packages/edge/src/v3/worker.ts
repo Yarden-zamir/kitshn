@@ -56,7 +56,8 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { activeSiteRevision } from "./kernel/release-store.ts";
+import { activeSiteRevision, fileArrived, uploadRevision } from "./kernel/release-store.ts";
+import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
@@ -480,7 +481,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             siteFile: (id) => siteFileWrites(sql, id),
             bucket: r2Bucket(env.BUCKET),
             cards,
-            revision: (id) => activeSiteRevision(sql, id),
+            revision: (id) => uploadRevision(sql, id),
+            arrived: (id) => {
+              if (fileArrived(sql, id))
+                this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+            },
             drops: this.dropQueue(sql),
           })
         : off("files", "The R2 binding BUCKET"),
@@ -1035,7 +1040,8 @@ async function fromBucket(
       ctx?.waitUntil(storeAsset(entry, response));
     return response;
   }
-  const miss = text("Not found.", 404);
+  // A file card without a release has one object. When that is missing, its file never arrived.
+  const miss = text(answer.fileName !== null && !answer.revision && !v2 ? NO_FILE : "Not found.", 404);
   revisionHeaders(miss.headers);
   miss.headers.set("cache-control", answer.public && !v2 ? "no-store" : "private, no-store");
   return miss;
@@ -1085,6 +1091,8 @@ export async function serveHost(
     return fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx);
 
   if (host?.kind === "none") return serveOrigin(request, url.hostname, env);
+  // Only a login can add how to publish.
+  if (host?.kind === "empty" && contentTokens(request).length === 0) return noFile(null);
 
   const tokens = contentTokens(request);
   // K-415: when choosing between different logins, a newly issued audience must win immediately.
@@ -1176,8 +1184,15 @@ export async function serveHost(
     // The reason names cards, so only the log gets it.
     return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
   }
+  if (answer.kind === "empty") return noFile(answer.how);
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
   return serveOrigin(request, url.hostname, env);
+}
+
+function noFile(how: string | null) {
+  const answer = text(how === null ? NO_FILE : `${NO_FILE}\n${how}`, 404);
+  answer.headers.set("cache-control", "private, no-store");
+  return answer;
 }
 
 async function serveOrigin(request: Request, hostname: string, env: V3Env) {

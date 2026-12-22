@@ -241,3 +241,11 @@ export async function sendRelease(
   }
   return { release: (await flow.call("release.activate", { ...ref, manifest })) as SiteRelease };
 }
+
+/** What a Site or file card says until its first file arrives. */
+export const NO_FILE = "No file has arrived yet.";
+/** How somebody who may publish to it fills it. `to` is its address or id; a card of a recipe deploys from its project. */
+export const howToPublish = (to: string, workload: unknown) =>
+  typeof workload === "object" && workload !== null && "appKey" in workload
+    ? "Deploy it from its project."
+    : `Publish one with: kitshn publish <file or folder> --to ${to}`;

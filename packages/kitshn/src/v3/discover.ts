@@ -6,6 +6,7 @@ import {
   type DiscoveryParam,
 } from "@kitshn/core/discovery";
 import { parseDoDraft } from "@kitshn/core/client";
+import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 import { fail, usage } from "../cli-error.ts";
 import { isOidc, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
@@ -157,6 +158,11 @@ export async function discover(
     io.out(summary(target));
     if (target.kind === "card") {
       for (const host of target.hosts) io.out("  " + safeText(host));
+      if (target.empty) io.out("  " + NO_FILE);
+      if (target.empty === "publish") {
+        const { configs } = state.cards.find((card) => card.id === target.id)!;
+        io.out("  " + safeText(howToPublish(target.hosts[0] ?? target.id, configs["workload"])));
+      }
       for (const item of target.actions) io.out("  " + nameWithId(item.label, item.id));
       if (target.actions.length) io.out("Use kitshn show <card> <action> to see inputs.");
     }

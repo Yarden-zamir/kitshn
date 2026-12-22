@@ -127,7 +127,7 @@ import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
-import { singleFileKey } from "./library.ts";
+import { isLibraryCard, singleFileKey } from "./library.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
   DEFAULT_TRUSTED_REFS,
@@ -141,7 +141,7 @@ import {
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
-import { pendingSiteRoutes } from "./release-store.ts";
+import { activeSiteRevision, fillSite, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import {
   answerableAsks,
@@ -298,7 +298,7 @@ import {
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
-import { SitePublications, type Bucket } from "../plugins/files.ts";
+import { SitePublications, cardPrefix, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
 import {
   deleteDrop,
@@ -5127,10 +5127,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         card.id,
         address,
       ));
+    if (!meta.frameable) await this.noteEmptySite(card);
     if (route.what === "meta")
       return Response.json(meta, { headers: { "cache-control": "private, no-store" } });
     const blob = meta.faviconUrl === null ? null : store.getBlob(sql, faviconBlobId(card.id));
     return blob === null ? error(404, "not-found", `Card ${card.id} has no favicon.`) : faviconResponse(blob);
+  }
+
+  /**
+   * A card from before kitshn kept this state: its address shows nothing, so R2 tells whether a file ever arrived. An
+   * upload can end in between, so R2 has the last word.
+   */
+  private async noteEmptySite(card: Card): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const bucket = this.releaseBucket();
+    if (
+      bucket === null ||
+      workloadDriver(card) !== "site" ||
+      card.placeId !== PLACE_EDGE_ID ||
+      activeSiteRevision(sql, card.id) !== null ||
+      isLibraryCard(sql, card.id)
+    )
+      return;
+    const file = siteFile(card);
+    const prefix = file === null ? cardPrefix(card.id) : singleFileKey(sql, card.id, file);
+    const missing = async () => (await bucket.list({ prefix, limit: 1 })).objects.length === 0;
+    if (!(await missing()) || store.getCard(sql, card.id) === null) return;
+    if (activeSiteRevision(sql, card.id) !== null) return;
+    reserveSite(sql, card.id);
+    if (!(await missing())) fillSite(sql, card.id);
+    this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */
