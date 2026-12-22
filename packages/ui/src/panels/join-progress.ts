@@ -1,7 +1,6 @@
 // The live steps of a machine join in the join dialog, from the map's own live state: the place card that the trade of
 // the code writes (`graph.changed`), then the daemon's first status (`place.status`). Nothing here polls.
-import type { Card, CardId, Graph, PlaceLive } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
+import { type Card, type CardId, type Graph, type PlaceLive, isRecord } from "@kitshn/core/client";
 
 /**
  * `command`: the code exists and waits for the machine. `registered`: the machine traded it, so its place card is on
