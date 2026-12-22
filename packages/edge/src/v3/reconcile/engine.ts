@@ -23,6 +23,7 @@ export class CfApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retrySoon = false,
   ) {
     super(message);
   }
@@ -42,7 +43,7 @@ export type CfRequest =
   | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody }
   | { readonly kind: "tunnel_ingress"; readonly key: string; readonly body: ResolvedIngressBody };
 
-/** The Cloudflare API, injected so the engine runs without real calls. Each method is one API call (K-406). */
+/** The Cloudflare API, injected so the engine runs without real calls. Count nested conflict recovery calls too (K-406). */
 export interface CfApiClient {
   /** Read account defaults or live settings through the run budget before an app write. */
   prepareLogin?(id: string | null, read: <T>(run: () => Promise<T>) => Promise<T>): Promise<LoginMethods>;
@@ -51,6 +52,11 @@ export interface CfApiClient {
     request: CfRequest,
     id: string | null,
     login?: LoginMethods,
+    recovery?: {
+      call: <T>(run: () => Promise<T>, read?: boolean, required?: number) => Promise<T>;
+      served: () => boolean;
+      reservedHosts: ReadonlySet<string>;
+    },
   ): Promise<{ readonly id: string; readonly aud: string }>;
   /** `applied` is the last body that Cloudflare accepted; it names the zone or tunnel of the object. */
   remove(kind: CfKind, id: string, applied: Json | null): Promise<void>;
@@ -205,6 +211,7 @@ export interface ReconcileInput {
   readonly store: CfObjectStore;
   readonly client: CfApiClient;
   readonly now: number;
+  readonly reservedHosts?: ReadonlySet<string>;
   readonly maxCalls?: number;
   /** A single-effect checkpoint may also spend the remaining run budget on prerequisite reads. */
   readonly maxWithReads?: number;
@@ -242,6 +249,7 @@ export async function reconcile({
   store,
   client,
   now,
+  reservedHosts = new Set<string>(),
   maxCalls = CALLS_PER_RUN,
   maxWithReads = maxCalls,
   beforeCreate,
@@ -357,8 +365,9 @@ export async function reconcile({
   let calls = 0;
   let outOfCalls = false;
   let effects = 0;
-  const call = async <T>(run: () => Promise<T>, read = false): Promise<T> => {
-    if (effects >= maxCalls || calls >= Math.min(maxWithReads, CALLS_PER_RUN)) throw new OutOfCalls();
+  const call = async <T>(run: () => Promise<T>, read = false, required = 1): Promise<T> => {
+    if (effects + required > maxCalls || calls + required > Math.min(maxWithReads, CALLS_PER_RUN))
+      throw new OutOfCalls();
     if (!read) effects++;
     calls += 1;
     return run();
@@ -400,7 +409,7 @@ export async function reconcile({
         attempts,
         ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
       };
-      row.retryAt = now + backoffMs(error.status, attempts);
+      row.retryAt = now + (error.retrySoon ? BACKOFF_BASE_MS : backoffMs(error.status, attempts));
       row.dirty = true;
     }
   };
@@ -413,7 +422,7 @@ export async function reconcile({
           : undefined;
       return call(() => {
         if (target === null) beforeCreate?.(request);
-        return client.put(request, target, login);
+        return client.put(request, target, login, { call, reservedHosts, served: () => serves(request) });
       });
     };
     if (id === null) return write(null);
@@ -503,6 +512,26 @@ export async function reconcile({
       return { kind: "tunnel_ingress", key: object.key, body: resolveIngress(object.body).body };
     return object;
   };
+  // Only an applied path to this target counts. A route planned later in this run must wait for the next try.
+  function serves(request: CfRequest) {
+    if (request.kind !== "dns") return false;
+    const { name, content, zoneId } = request.body;
+    const route = rows.get(rowId("worker_route", name));
+    if (
+      route?.desired?.kind === "worker_route" &&
+      route.desired.body.zoneId === zoneId &&
+      route.desired.body.pattern === name + "/*" &&
+      sameJson(route.desired.body, route.applied?.body)
+    )
+      return true;
+    return ofKind("tunnel_ingress").some(
+      ({ desired, applied }) =>
+        desired?.kind === "tunnel_ingress" &&
+        content === desired.body.tunnelId + ".cfargotunnel.com" &&
+        desired.body.ingress.some((rule) => rule.hostname === name && rule.path === undefined) &&
+        sameJson(resolveIngress(desired.body).body, applied?.body),
+    );
+  }
   /** Hostnames that a kitshn Access application guards in Cloudflare. */
   const appliedDomains = () =>
     new Set(

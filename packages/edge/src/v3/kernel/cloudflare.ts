@@ -748,6 +748,7 @@ export async function reconcileCloudflare(input: {
     store: objects,
     client: config.client,
     now,
+    reservedHosts: config.reservedHosts,
     heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
     keptHostnames: [...plan.keptHostnames, ...blockedHosts],
     kitshnApps: listed?.kitshn ?? [],
