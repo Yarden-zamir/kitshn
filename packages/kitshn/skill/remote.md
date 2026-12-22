@@ -20,18 +20,18 @@ A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost
 
 `--notify` pushes to your devices when the Job ends, unless you muted Jobs. For an agent or a machine, it pushes to the person who joined that machine. The command says when it reaches no device.
 
-| Task                                                                                             | Example                                                                                                                              |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Check the Session route without executing a command                                              | `kitshn connection box --json`                                                                                                       |
-| Build a local folder remotely and copy back the result                                           | `kitshn run box --sync --out dist -- make build`                                                                                     |
-| Open an SSH session with a short-lived certificate                                               | `kitshn ssh box`                                                                                                                     |
-| Forward a loopback port or connect to a TCP card, both at the local port that the command prints | `kitshn forward box 8080` or `kitshn connect game`                                                                                   |
-| Copy a folder or send a file to the inbox                                                        | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box`                                                                     |
-| Queue a file in R2 until the machine returns                                                     | `kitshn send report.pdf box --offline --ttl 1d`                                                                                      |
-| Publish a file or folder                                                                         | `kitshn publish report.pdf`                                                                                                          |
-| Authenticate GitHub over HTTPS                                                                   | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
-| Pass text once between devices                                                                   | `kitshn clip --once` then `kitshn paste`                                                                                             |
-| Sign on another machine                                                                          | `kitshn ssh-agent --target box -- git commit -S`                                                                                     |
+| Task | Example |
+| --- | --- |
+| Check the Session route without executing a command | `kitshn connection box --json` |
+| Build a local folder remotely and copy back the result | `kitshn run box --sync --out dist -- make build` |
+| Open an SSH session with a short-lived certificate | `kitshn ssh box` |
+| Forward a loopback port or connect to a TCP card, both at the local port that the command prints | `kitshn forward box 8080` or `kitshn connect game` |
+| Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
+| Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
+| Publish a file or folder | `kitshn publish report.pdf` |
+| Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
+| Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
+| Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
 
 ## Publish a file or folder: `kitshn publish`
 
@@ -47,44 +47,27 @@ Version 2 of "report".
 
 Publish the same path again to update its page. Another folder with the same name gets a page of its own at the next free address. This machine remembers which page belongs to which path, under `~/.local/state/kitshn/pages` or `$XDG_STATE_HOME`.
 
-| You want                                             | Use                                                                                                                               |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Another Room than Private                            | `--room Team`. If you cannot see Private and exactly one other Room is visible, the page goes there, unless everyone can open it. |
-| A page that anyone can open                          | `--public`. It picks a Room that everyone can open already and never changes access.                                              |
-| Another name and address                             | `--name "Trip report"`                                                                                                            |
-| A second page from the same path                     | `--new`                                                                                                                           |
-| A new version of a page from another path or machine | `--to report.example.com`, or its Card ID or name                                                                                 |
-| Output for a script                                  | `--json`                                                                                                                          |
+| You want | Use |
+| --- | --- |
+| Another Room than Private | `--room Team`. If you cannot see Private and exactly one other Room is visible, the page goes there, unless everyone can open it. |
+| A page that anyone can open | `--public`. It picks a Room that everyone can open already and never changes access. |
+| Another name and address | `--name "Trip report"` |
+| A second page from the same path | `--new` |
+| A new version of a page from another path or machine | `--to report.example.com`, or its Card ID or name |
+| Output for a script | `--json` |
 
 A folder with `index.html` becomes a site. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
 
 `--json` answers for a live page:
 
 ```json
-{
-  "state": "live",
-  "change": "new",
-  "page": { "id": "report-1", "name": "report", "room": "Private" },
-  "address": "https://report.example.com",
-  "version": 1,
-  "viewers": { "everyone": false, "people": 2 },
-  "leftOut": [".env"]
-}
+{"state":"live","change":"new","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":1,"viewers":{"everyone":false,"people":2},"leftOut":[".env"]}
 ```
 
 `state` is `starting` until the address answers. `change` is `new`, `updated` or `none`. While it waits for an approval:
 
 ```json
-{
-  "state": "waiting",
-  "page": { "id": "report-1", "name": "report", "room": "Private" },
-  "address": "https://report.example.com",
-  "version": null,
-  "viewers": null,
-  "leftOut": [".env"],
-  "askId": "ask-123",
-  "askUrl": "https://kitshn.example.com/ask/ask-123"
-}
+{"state":"waiting","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":null,"viewers":null,"leftOut":[".env"],"askId":"ask-123","askUrl":"https://kitshn.example.com/ask/ask-123"}
 ```
 
 ### When a page needs an approval

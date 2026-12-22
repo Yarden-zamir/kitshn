@@ -26,20 +26,20 @@ Edge Sites now honor explicit SPA settings on new releases. Machine Sites that p
 
 Put the features on `site()` next to `output`. Every field is optional.
 
-| Field                  | Route                                       | What it gives                                                                                                                                                                                                       |
-| ---------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state: true`          | `/_kitshn/state`                            | One shared JSON document. Readers need `view` and writers need `use`.                                                                                                                                               |
-| `kv: true`             | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys are readable with `view` and writable with `use`. Personal keys require sign-in and `use`. For editor-only writes, use a collection with `control` write rules.                                         |
-| `visitorChoices: true` | `/_kitshn/live?table=<id>`                  | Visitors at one table share temporary picks. Each tab controls its own pick.                                                                                                                                        |
-| `live: true`           | `/_kitshn/live`                             | Live updates include presence. Connected viewers, including anonymous visitors on a public Site, can see the names and IDs of signed-in participants. Leave live updates off if those identities must stay private. |
-| `collections`          | `/_kitshn/data/<name>`                      | JSON rows with row rules, filters, sorts and pages.                                                                                                                                                                 |
-| `queries`              | `/_kitshn/query/<name>`                     | Named read-only SQL over the tables `rows`, `kv` and `uploads`.                                                                                                                                                     |
-| `uploads`              | `/_kitshn/uploads`                          | Files in R2, served with a sandbox CSP and byte ranges.                                                                                                                                                             |
-| `hooks`                | `/_kitshn/hook/<name>`                      | Calls to a card or an external URL, now (`sync`) or through a retry queue (`queue`).                                                                                                                                |
-| `ops`                  | `/_kitshn/op/<name>`                        | Buttons that run one op on one card as the caller.                                                                                                                                                                  |
-| `inbound`              | `/_kitshn/in/<name>`                        | Webhooks from servers that write a row or a shared key.                                                                                                                                                             |
-| `notify`               | `/_kitshn/notify`                           | Web Push to fixed Members.                                                                                                                                                                                          |
-| `crons`                | none                                        | Scheduled calls of a hook (UTC).                                                                                                                                                                                    |
+| Field | Route | What it gives |
+| --- | --- | --- |
+| `state: true` | `/_kitshn/state` | One shared JSON document. Readers need `view` and writers need `use`. |
+| `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys are readable with `view` and writable with `use`. Personal keys require sign-in and `use`. For editor-only writes, use a collection with `control` write rules. |
+| `visitorChoices: true` | `/_kitshn/live?table=<id>` | Visitors at one table share temporary picks. Each tab controls its own pick. |
+| `live: true` | `/_kitshn/live` | Live updates include presence. Connected viewers, including anonymous visitors on a public Site, can see the names and IDs of signed-in participants. Leave live updates off if those identities must stay private. |
+| `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
+| `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
+| `uploads` | `/_kitshn/uploads` | Files in R2, served with a sandbox CSP and byte ranges. |
+| `hooks` | `/_kitshn/hook/<name>` | Calls to a card or an external URL, now (`sync`) or through a retry queue (`queue`). |
+| `ops` | `/_kitshn/op/<name>` | Buttons that run one op on one card as the caller. |
+| `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
+| `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
+| `crons` | none | Scheduled calls of a hook (UTC). |
 
 For owner-only editing, check who actually holds `control`, including inherited grants. A collection with `rules: { read: "view", create: "control", update: "control", delete: "control" }` allows all controllers to edit. Hiding the editor does not restrict writes. Test a valid same-origin write on a test Site. A signed-out visitor should get 401, a signed-in reader without permission should get 403 or a passkey challenge, and an authorized controller should succeed.
 
@@ -103,9 +103,7 @@ On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe
 site({
   output: "public",
   collections: {
-    requests: {
-      rules: { create: "use", read: "author | control", update: "none", delete: "author | control" },
-    },
+    requests: { rules: { create: "use", read: "author | control", update: "none", delete: "author | control" } },
   },
 });
 ```
@@ -149,21 +147,13 @@ function Notes() {
   const error = me.error ?? page.error ?? add.error;
   if (error) return <p role="alert">{error.message}</p>;
   if (!page.data) return <p>Loading notes…</p>;
-  return (
-    <>
-      {page.data.rows.map((row) => (
-        <p key={row.id}>{row.data.text}</p>
-      ))}
-      {me.data?.canUse && (
-        <button
-          disabled={add.loading}
-          onClick={() => void add.mutate({ text: "Back at six" }).catch(() => {})}
-        >
-          Leave a note
-        </button>
-      )}
-    </>
-  );
+  return <>
+    {page.data.rows.map(row => <p key={row.id}>{row.data.text}</p>)}
+    {me.data?.canUse && <button disabled={add.loading}
+      onClick={() => void add.mutate({ text: "Back at six" }).catch(() => {})}>
+      Leave a note
+    </button>}
+  </>;
 }
 ```
 
@@ -261,20 +251,17 @@ Install the watcher when the page opens. It compares the document’s release wi
 
 ```js
 const button = document.querySelector("#update");
-const watch = kitshn.watchRelease(
-  ({ update }) => {
-    button.hidden = false;
-    button.textContent = "Save and update";
-    button.onclick = async () => {
-      try {
-        await update();
-      } catch {
-        button.textContent = "Keep this tab open. Check unsaved changes.";
-      }
-    };
-  },
-  () => !document.querySelector("[data-unsaved]"),
-);
+const watch = kitshn.watchRelease(({ update }) => {
+  button.hidden = false;
+  button.textContent = "Save and update";
+  button.onclick = async () => {
+    try {
+      await update();
+    } catch {
+      button.textContent = "Keep this tab open. Check unsaved changes.";
+    }
+  };
+}, () => !document.querySelector("[data-unsaved]"));
 ```
 
 Mark work outside debounced state and KV with `data-unsaved` until saved. The SDK offers the update and waits for a click in this example. It flushes debounced editors first. The second callback must confirm with `true` that other work is safe. A failed save, a new edit during the flush or a missing confirmation prevents reload. Use `watch.stop()` on unmount. In `kitshn try`, a new preview process has a new release ID.
@@ -316,17 +303,17 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 
 ## Limits
 
-| What                                | Limit                                                                                      |
-| ----------------------------------- | ------------------------------------------------------------------------------------------ |
-| Keys                                | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/`  |
-| Value or row                        | 256 KiB of JSON                                                                            |
-| Collections                         | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
-| List                                | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly                  |
-| Queries                             | 32 per site, 500 rows per answer                                                           |
-| Uploads                             | 10,000 files; `maxBytes` and `maxTotalBytes` above                                         |
-| Hooks                               | 32 per site; 256 KiB body by default, 1 MiB at most                                        |
-| Op buttons, inbound webhooks, crons | 32, 16 and 16 per site                                                                     |
-| Queue                               | 200 waiting calls per site                                                                 |
+| What | Limit |
+| --- | --- |
+| Keys | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/` |
+| Value or row | 256 KiB of JSON |
+| Collections | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
+| List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
+| Queries | 32 per site, 500 rows per answer |
+| Uploads | 10,000 files; `maxBytes` and `maxTotalBytes` above |
+| Hooks | 32 per site; 256 KiB body by default, 1 MiB at most |
+| Op buttons, inbound webhooks, crons | 32, 16 and 16 per site |
+| Queue | 200 waiting calls per site |
 
 ## Cost on the Cloudflare Free plan
 
@@ -359,15 +346,15 @@ The default test Member has `use`. To check another permission, stop the preview
 KITSHN_TRY_AS=view kitshn try --port 8787
 ```
 
-| `KITSHN_TRY_AS` | What the site sees                                                                     |
-| --------------- | -------------------------------------------------------------------------------------- |
-| `anonymous`     | An anonymous visitor with `view` and no personal keys.                                 |
-| `view`          | A signed-in Member with read access.                                                   |
-| `use`           | A signed-in Member who can write subject to the row and upload rules.                  |
-| `visitor`       | A person with no Member who signed in through a `use` Wire to **Anyone who signs in**. |
-| `owner`         | A Member with `control`. A rule of `none` still denies access.                         |
-| `expired`       | A signed-in Member whose grant expired, with no other access.                          |
-| `paused`        | A Member with `use` on a public site during a Pause. Reads work and writes return 503. |
+| `KITSHN_TRY_AS` | What the site sees |
+| --- | --- |
+| `anonymous` | An anonymous visitor with `view` and no personal keys. |
+| `view` | A signed-in Member with read access. |
+| `use` | A signed-in Member who can write subject to the row and upload rules. |
+| `visitor` | A person with no Member who signed in through a `use` Wire to **Anyone who signs in**. |
+| `owner` | A Member with `control`. A rule of `none` still denies access. |
+| `expired` | A signed-in Member whose grant expired, with no other access. |
+| `paused` | A Member with `use` on a public site during a Pause. Reads work and writes return 503. |
 
 The preview uses the same routes, CSRF checks, rate limits and data rules as the edge. It uses local SQLite and files. When you stop it, kitshn removes the data. Each identity represents the result of a permission check. The preview reads no live Wires.
 

@@ -61,14 +61,7 @@ The UI opens `verificationUrl` or `authUrl` only when it parses as `https:` with
 A calling plugin requests an audience-bound attestation from the daemon with `{"type":"attest","subject":"...","group":"...","aud":"accounts:<cardId>"}`. The manager plugin verifies it locally against the daemon's lease:
 
 ```json
-{
-  "type": "check",
-  "id": "c1",
-  "cardId": "<cardId>",
-  "level": "use",
-  "op": "accounts.use.<slotId>",
-  "attest": "<token>"
-}
+{"type":"check","id":"c1","cardId":"<cardId>","level":"use","op":"accounts.use.<slotId>","attest":"<token>"}
 ```
 
 - The daemon verifies the attestation signature, requires `aud === "accounts:<cardId>"`, checks the leased `clientGrants` (respecting `paused`, `endsAt`, and group `excluded` lists), and answers without calling the Worker.
@@ -84,7 +77,7 @@ A plugin reports active issues for a card with its capability on `plugins.sock`:
   "id": "i1",
   "cardId": "<cardId>",
   "issues": [
-    { "kind": "accounts.logged_out", "severity": "warning", "slotId": "codex", "since": 1700000000000 }
+    {"kind": "accounts.logged_out", "severity": "warning", "slotId": "codex", "since": 1700000000000}
   ]
 }
 ```

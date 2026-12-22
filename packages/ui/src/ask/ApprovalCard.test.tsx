@@ -357,6 +357,23 @@ describe("ApprovalCard", () => {
       expect(approveButton()).toHaveProperty("disabled", true);
     });
 
+    it("holds Approve until the inputs that decide were read, and keeps the others in Details", async () => {
+      const command = `Command: node ${"x".repeat(200)} --end`;
+      screenOf.shows = (target) => !target.textContent!.includes("--end");
+      const lines = [line.decides(command), line.detail("Starts again: always")];
+      renderCard(makeAsk({ decision: { headline: "Start the app", lines, undo: "call", access: "none" } }));
+      await waitFor(() => expect(note()).toBeTruthy());
+      expect(approveButton()).toHaveProperty("disabled", true);
+      const block = screen.getByRole("region", { name: "What it asks for" });
+      expect(block.textContent).toContain(command);
+      expect(block.closest("details")).toBeNull();
+      const other = screen.getAllByText("Starts again: always");
+      expect(other.map((each) => each.closest("details") !== null)).toEqual([true]);
+      screenOf.shows = () => true;
+      act(() => screenOf.scroll());
+      await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
+    });
+
     it("starts again after another look, and reads new lines of the same request", async () => {
       const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
       const { rerender } = render(<ApprovalCard ask={final()} onAnswer={vi.fn()} {...props} />);

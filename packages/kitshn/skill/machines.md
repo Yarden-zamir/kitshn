@@ -36,11 +36,11 @@ The map command includes all install steps. With an existing daemon binary, `kit
 
 ### What stays on the machine
 
-| OS      | Services                                                        | Default configuration and data                 |
-| ------- | --------------------------------------------------------------- | ---------------------------------------------- |
-| Linux   | systemd user units `kitshn.service` and `kitshn-tunnel.service` | `~/.config/kitshn` and `~/.local/share/kitshn` |
-| macOS   | launchd agents `com.kitshn.daemon` and `com.kitshn.tunnel`      | `~/Library/Application Support/kitshn`         |
-| Windows | Task Scheduler tasks `\kitshn\daemon` and `\kitshn\tunnel`      | `%LOCALAPPDATA%\kitshn`                        |
+| OS | Services | Default configuration and data |
+| --- | --- | --- |
+| Linux | systemd user units `kitshn.service` and `kitshn-tunnel.service` | `~/.config/kitshn` and `~/.local/share/kitshn` |
+| macOS | launchd agents `com.kitshn.daemon` and `com.kitshn.tunnel` | `~/Library/Application Support/kitshn` |
+| Windows | Task Scheduler tasks `\kitshn\daemon` and `\kitshn\tunnel` | `%LOCALAPPDATA%\kitshn` |
 
 Keep these folders private. They contain the machine key and service credentials. The daemon includes its runtime. The join works without Node.js or Docker.
 

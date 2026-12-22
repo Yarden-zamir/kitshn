@@ -4,23 +4,23 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 
 ## Events
 
-| Event              | About               | Level you need                                          | Fires                                                                                                                                                                                       |
-| ------------------ | ------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `place.boot`       | a machine           | `control`                                               | once per boot of the machine                                                                                                                                                                |
-| `place.login`      | a machine           | `control`                                               | once per desktop login on the machine                                                                                                                                                       |
-| `place.wake`       | a machine           | `control`                                               | when the machine wakes from sleep                                                                                                                                                           |
-| `service.crashed`  | a service card      | `view`                                                  | when its process ends on its own                                                                                                                                                            |
-| `job.ended`        | any card            | `view`                                                  | when a Job of the card ends                                                                                                                                                                 |
-| `github.pushed`    | a repo card         | `view`                                                  | when commits are pushed to a branch                                                                                                                                                         |
-| `github.tagged`    | a repo card         | `view`                                                  | when a tag is pushed                                                                                                                                                                        |
-| `github.pr_synced` | a repo card         | `view`                                                  | when a pull request is opened, updated or reopened                                                                                                                                          |
-| `site.submitted`   | an edge Active Site | `use`                                                   | when a row is added                                                                                                                                                                         |
-| `site.uploaded`    | an edge Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](events.md#work-on-an-uploaded-file))                                                                                                             |
-| `app.event`        | a Compose card      | `view`                                                  | when its app sends a signal on its own mesh socket ([below](events.md#signals-from-a-compose-app))                                                                                          |
-| `action.failed`    | any card            | `control`                                               | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
-| `action.recovered` | any card            | `control`                                               | when such an Action passes again                                                                                                                                                            |
-| `value.expiring`   | any card            | `control`                                               | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests))                                                 |
-| `value.expired`    | any card            | `control`                                               | when a key reaches its `expiresAt`                                                                                                                                                          |
+| Event | About | Level you need | Fires |
+| --- | --- | --- | --- |
+| `place.boot` | a machine | `control` | once per boot of the machine |
+| `place.login` | a machine | `control` | once per desktop login on the machine |
+| `place.wake` | a machine | `control` | when the machine wakes from sleep |
+| `service.crashed` | a service card | `view` | when its process ends on its own |
+| `job.ended` | any card | `view` | when a Job of the card ends |
+| `github.pushed` | a repo card | `view` | when commits are pushed to a branch |
+| `github.tagged` | a repo card | `view` | when a tag is pushed |
+| `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
+| `site.submitted` | an edge Active Site | `use` | when a row is added |
+| `site.uploaded` | an edge Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](events.md#work-on-an-uploaded-file)) |
+| `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](events.md#signals-from-a-compose-app)) |
+| `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
+| `action.recovered` | any card | `control` | when such an Action passes again |
+| `value.expiring` | any card | `control` | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests)) |
+| `value.expired` | any card | `control` | when a key reaches its `expiresAt` |
 
 You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one. `value.expiring` and `value.expired` name a key, so you also need `secrets.list` on the card, or the read of that key (`secrets.read.<KEY>` or `values.read.<KEY>`) with `where.match.key` set to it; kitshn refuses the subscription otherwise. Someone who manages the subscriptions of the card but may not name the key sees neither its deliveries nor a subscription that matches it.
 

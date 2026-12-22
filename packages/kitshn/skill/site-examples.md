@@ -43,8 +43,7 @@ export default defineApp(site({ output: "public", card: "quiz", state: true, kv:
       }
     }
   }
-  for (const button of document.querySelectorAll("button"))
-    button.onclick = () => vote(button.dataset.answer);
+  for (const button of document.querySelectorAll("button")) button.onclick = () => vote(button.dataset.answer);
 
   kitshn.onPresence(({ members, anonymous }) => {
     document.querySelector("#here").textContent = `${members.length + anonymous} here`;
@@ -67,17 +66,10 @@ export default defineApp(
     card: "todo",
     live: true,
     collections: {
-      todos: {
-        rules: { read: "author | control", update: "author", delete: "author | control" },
-        indexes: ["done"],
-      },
+      todos: { rules: { read: "author | control", update: "author", delete: "author | control" }, indexes: ["done"] },
     },
     hooks: {
-      agent: {
-        target: { kind: "card", cardId: "laptop-agent", path: "/todo" },
-        delivery: "queue",
-        maxAttempts: 20,
-      },
+      agent: { target: { kind: "card", cardId: "laptop-agent", path: "/todo" }, delivery: "queue", maxAttempts: 20 },
     },
   }),
 );
@@ -100,12 +92,7 @@ export default defineApp(
         const item = document.createElement("li");
         item.textContent = row.data.title + " ";
         const done = Object.assign(document.createElement("button"), { textContent: "Done" });
-        done.onclick = () =>
-          todos.patch(
-            row.id,
-            { done: true },
-            row.revision ? { ifRevision: row.revision } : { ifVersion: row.version },
-          );
+        done.onclick = () => todos.patch(row.id, { done: true }, row.revision ? { ifRevision: row.revision } : { ifVersion: row.version });
         const ask = Object.assign(document.createElement("button"), { textContent: "Ask the agent" });
         ask.onclick = async () => {
           const call = await kitshn.hook("agent", { id: row.id, title: row.data.title });
@@ -153,11 +140,8 @@ async function submitTask(data, retry = false) {
     return proof.id;
   } catch (error) {
     // A refused retry says nothing about the first attempt.
-    if (
-      !saved &&
-      error instanceof kitshn.KitshnError &&
-      ((error.status >= 400 && error.status < 500) || error.code === "paused")
-    ) {
+    if (!saved && error instanceof kitshn.KitshnError &&
+        ((error.status >= 400 && error.status < 500) || error.code === "paused")) {
       sessionStorage.removeItem(pending);
     }
     throw error;
@@ -199,13 +183,13 @@ if (saved) {
 }
 ```
 
-| Prepare with `kitshn.prepare(...)` | Send with the same handle                              | What to check                                                                                             |
-| ---------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `"patch", "todos"`                 | `todos.submitPatch(id, patch, handle, { ifRevision })` | `committed` confirms the original edit. Read again for current data.                                      |
-| `"delete", "todos"`                | `todos.submitDelete(id, handle, { ifRevision })`       | `committed` still identifies that deletion if the ID was reused.                                          |
-| `"upload"`                         | `kitshn.submitUpload(file, handle)`                    | `committed` includes `upload` and `attachment`. An identical retry returns the original file.             |
-| `"hook", "agent"`                  | `kitshn.submitHook("agent", payload, handle)`          | `saved: true` confirms the queue accepted one delivery.                                                   |
-| `"op", "restart"`                  | `kitshn.submitOp("restart", input, handle)`            | `pending` includes the Ask URL. Only `approved` asks you to submit the same handle and input to continue. |
+| Prepare with `kitshn.prepare(...)` | Send with the same handle | What to check |
+| --- | --- | --- |
+| `"patch", "todos"` | `todos.submitPatch(id, patch, handle, { ifRevision })` | `committed` confirms the original edit. Read again for current data. |
+| `"delete", "todos"` | `todos.submitDelete(id, handle, { ifRevision })` | `committed` still identifies that deletion if the ID was reused. |
+| `"upload"` | `kitshn.submitUpload(file, handle)` | `committed` includes `upload` and `attachment`. An identical retry returns the original file. |
+| `"hook", "agent"` | `kitshn.submitHook("agent", payload, handle)` | `saved: true` confirms the queue accepted one delivery. |
+| `"op", "restart"` | `kitshn.submitOp("restart", input, handle)` | `pending` includes the Ask URL. Only `approved` asks you to submit the same handle and input to continue. |
 
 Use the original row revision on every retry. A fresh revision could apply the intent to a different row. Changed input is refused. Clear the slot after resolving the outcome. The same seven-day lifetime, receipt cap and caller binding apply as for creates. `unknown` gives no proof either way. Never switch to an ordinary write or a new handle to recover a lost reply. Older servers reject recovery routes.
 
@@ -280,13 +264,12 @@ export default defineApp(
   const read = () => JSON.parse(localStorage.getItem(slot));
   async function refresh() {
     const handle = read();
-    const result = handle && (await kitshn.status(handle));
+    const result = handle && await kitshn.status(handle);
     output.textContent = result?.status ?? "Ready";
     link.hidden = result?.status !== "pending";
     if (!link.hidden) link.href = result.url;
     button.disabled = !me.signedIn || (handle && result.status !== "approved");
-    button.textContent =
-      result?.status === "approved" ? "Continue approved restart" : "Restart the app service";
+    button.textContent = result?.status === "approved" ? "Continue approved restart" : "Restart the app service";
   }
   button.onclick = async () => {
     button.disabled = true;
@@ -327,12 +310,7 @@ export default defineApp(
     card: "photos",
     live: true,
     collections: { photos: { rules: { delete: "author | control" } } },
-    uploads: {
-      enabled: true,
-      maxBytes: 20_000_000,
-      maxTotalBytes: 1_000_000_000,
-      delete: "author | control",
-    },
+    uploads: { enabled: true, maxBytes: 20_000_000, maxTotalBytes: 1_000_000_000, delete: "author | control" },
   }),
 );
 ```
@@ -357,13 +335,9 @@ export default defineApp(
 
   async function render() {
     const { rows } = await photos.list({ limit: 200 });
-    document
-      .querySelector("#grid")
-      .replaceChildren(
-        ...rows.map((row) =>
-          Object.assign(document.createElement("img"), { src: row.data.url, alt: row.data.name }),
-        ),
-      );
+    document.querySelector("#grid").replaceChildren(
+      ...rows.map((row) => Object.assign(document.createElement("img"), { src: row.data.url, alt: row.data.name })),
+    );
   }
   photos.subscribe(render);
 </script>

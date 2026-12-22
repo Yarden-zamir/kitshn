@@ -295,8 +295,9 @@ export const onCard = (level: Level) => ({
 });
 
 /**
- * An op says what an approval of it leaves behind. Only an op that never raises an Ask by itself leaves it out: a
- * `caller` read, and one whose handler says it at its own gate (`gateDeployEnsure`).
+ * An op says what an approval of it leaves behind (`after`) and where each input stands on the page of the request
+ * (`shows`). Only an op that never raises an Ask by itself leaves both out: a `caller` read, and one whose handler asks
+ * at its own gate, which then says why its request has a screen of its own (`ownScreen`).
  */
 export const callOp = <I extends Schema.Top, O extends Schema.Top>(
   op: Omit<CallOp<I, O>, "mode" | "after" | "shows" | "passesOn" | "ownScreen"> &

@@ -9,15 +9,7 @@ GitHub Actions can authenticate directly with OIDC. Give the workflow `id-token:
 To accept a repository without trusting its whole organization, set the Worker secret `DEPLOY_REPOSITORIES` (preserved during installation upgrades) to a JSON array like this one.
 
 ```json
-[
-  {
-    "ownerId": "7",
-    "repoId": "42",
-    "repository": "example/site",
-    "ref": "refs/heads/main",
-    "environment": "prod"
-  }
-]
+[{"ownerId":"7","repoId":"42","repository":"example/site","ref":"refs/heads/main","environment":"prod"}]
 ```
 
 Use numeric GitHub IDs as strings, a lowercase repository name, an exact branch ref and the job's GitHub environment. Protect the environment in GitHub. A malformed list grants no repository access. Only production events qualify. Existing owner-wide trust still applies independently. Check inherited Wires on **Repos** before adding trust. Authorize the repo Member for its Cards and destinations separately.
@@ -32,16 +24,16 @@ import { defineApp, site } from "kitshn";
 export default defineApp(site({ build: "npm ci && npm run build", output: "dist", hostname: true }));
 ```
 
-| Need                                                                  | Recipe                                                                          |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Static files or an [Active Site](active-sites.md) with shared data    | `site({ output: "public" })` on the edge, or add `runsOn` for a machine         |
+| Need | Recipe |
+| --- | --- |
+| Static files or an [Active Site](active-sites.md) with shared data | `site({ output: "public" })` on the edge, or add `runsOn` for a machine |
 | Custom Worker code with optional assets, KV, Durable Objects or crons | `cfApp({ main: "src/worker.ts", compatibilityDate: "2026-01-01" })` on the edge |
-| Docker on a machine                                                   | `compose()` reads `compose.yaml` or `compose.yml`                               |
-| A process without Docker                                              | `service({ source: true, command: ["bun", "server.ts"] })` on a machine         |
-| [Commands or HTTPS checks](actions.md) on an existing card            | `cardActions({ card, actions })`                                                |
-| One file                                                              | `file({ path: "report.pdf" })`                                                  |
-| A TCP or UDP port on a machine                                        | `ports({ hostname: "game", protocol: "tcp", port: 25565 })`                     |
-| A custom deployment                                                   | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy`      |
+| Docker on a machine | `compose()` reads `compose.yaml` or `compose.yml` |
+| A process without Docker | `service({ source: true, command: ["bun", "server.ts"] })` on a machine |
+| [Commands or HTTPS checks](actions.md) on an existing card | `cardActions({ card, actions })` |
+| One file | `file({ path: "report.pdf" })` |
+| A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
+| A custom deployment | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy` |
 
 ## Deploy a service with a recurring command
 

@@ -47,20 +47,20 @@ Run the example with `kitshn do nas backup`. Use `kitshn op actions.schedules '{
 
 ### Command fields
 
-| Field            | What it does                                                                                                                                                                                                          |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `title`, `level` | The button text, and what a caller needs on the card: `use` or `control`.                                                                                                                                             |
-| `run`            | Returns the argv. Each param becomes `{name}` inside one argument.                                                                                                                                                    |
-| `params`         | Typed params: `param.int`, `param.oneOf` or `param.string`. A scheduled Action takes no params.                                                                                                                       |
-| `service`        | The Compose service that runs it (compose apps only). Without it, it runs on the host.                                                                                                                                |
-| `schedule`       | A 5-field cron in UTC, such as `0 3 * * *`.                                                                                                                                                                           |
-| `trigger`        | What else starts it: `login` (the daemon of its machine starts), `wake` (the machine connects to kitshn again) or `webhook` (a `POST` with the token of `actions.webhook_token`). A triggered Action takes no params. |
-| `concurrency`    | While its last scheduled or triggered run still runs: `forbid` (default) skips the new run, `replace` stops the last run first.                                                                                       |
-| `timeoutMs`      | Stops the program after this long, from 1 s to 1 day: TERM, then KILL.                                                                                                                                                |
-| `notify`         | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell.                                                      |
-| `cwd`            | The folder of a host Action. An Action with a `service` takes no `cwd`.                                                                                                                                               |
-| `secrets`        | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike.                                                                                                                              |
-| `hidden`         | No button on the card. It still runs by name, and its schedule and Jobs still show. Use it for Actions that only a schedule or a script needs, such as a test of a key.                                               |
+| Field | What it does |
+| --- | --- |
+| `title`, `level` | The button text, and what a caller needs on the card: `use` or `control`. |
+| `run` | Returns the argv. Each param becomes `{name}` inside one argument. |
+| `params` | Typed params: `param.int`, `param.oneOf` or `param.string`. A scheduled Action takes no params. |
+| `service` | The Compose service that runs it (compose apps only). Without it, it runs on the host. |
+| `schedule` | A 5-field cron in UTC, such as `0 3 * * *`. |
+| `trigger` | What else starts it: `login` (the daemon of its machine starts), `wake` (the machine connects to kitshn again) or `webhook` (a `POST` with the token of `actions.webhook_token`). A triggered Action takes no params. |
+| `concurrency` | While its last scheduled or triggered run still runs: `forbid` (default) skips the new run, `replace` stops the last run first. |
+| `timeoutMs` | Stops the program after this long, from 1 s to 1 day: TERM, then KILL. |
+| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
+| `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
+| `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
+| `hidden` | No button on the card. It still runs by name, and its schedule and Jobs still show. Use it for Actions that only a schedule or a script needs, such as a test of a key. |
 
 ## HTTP Actions
 
@@ -92,18 +92,18 @@ Use `{secret:KEY}` or `{value:KEY}` from this card in headers or a POST body. Ke
 
 ### HTTP fields
 
-| Field                                         | What it does                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                                        | `"http"`.                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `url`                                         | HTTPS on a public name, at most 2048 characters: no IP address, no private name such as `.local`, no port, no user or password, no fragment, and not kitshn itself or a host in its zones. A query is fine. The URL never holds a key and stays plain in the recipe, History, Ask text and map (never put a secret webhook token in the URL; pass credentials in a header with `{secret:KEY}`, or use a machine Action with `secrets`). |
-| `method`                                      | `GET` (default), `POST` or `HEAD`.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `headers`                                     | Up to 16 headers. `Authorization` is allowed. kitshn refuses hop headers, `host`, `cookie`, `origin`, `referer` and headers that start with `cf-`, `x-kitshn-`, `x-forwarded-`, `proxy-` or `sec-`.                                                                                                                                                                                                                                     |
-| `body`                                        | The request body of a `POST`, within the 16 KB `actions` capability config limit (up to 64 KB schema cap).                                                                                                                                                                                                                                                                                                                              |
-| `expectStatus`                                | One status or a list of statuses that pass. Default: 200 to 299. A redirect fails unless you expect it: kitshn never follows one.                                                                                                                                                                                                                                                                                                       |
-| `expectJsonPath`                              | `{ path, equals }`: a dotted path such as `result.status` into the JSON answer, and the string, number or boolean that it must hold. At most 16 parts, and never `__proto__`, `constructor` or `prototype`.                                                                                                                                                                                                                             |
-| `timeoutMs`                                   | 1 to 30 seconds. Default: 15 seconds.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `schedule`, `notify`, `concurrency`, `hidden` | As for a command Action.                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `trigger`                                     | Only `webhook`: an `http` Action runs on no machine, so it has no `login` or `wake`.                                                                                                                                                                                                                                                                                                                                                    |
+| Field | What it does |
+| --- | --- |
+| `kind` | `"http"`. |
+| `url` | HTTPS on a public name, at most 2048 characters: no IP address, no private name such as `.local`, no port, no user or password, no fragment, and not kitshn itself or a host in its zones. A query is fine. The URL never holds a key and stays plain in the recipe, History, Ask text and map (never put a secret webhook token in the URL; pass credentials in a header with `{secret:KEY}`, or use a machine Action with `secrets`). |
+| `method` | `GET` (default), `POST` or `HEAD`. |
+| `headers` | Up to 16 headers. `Authorization` is allowed. kitshn refuses hop headers, `host`, `cookie`, `origin`, `referer` and headers that start with `cf-`, `x-kitshn-`, `x-forwarded-`, `proxy-` or `sec-`. |
+| `body` | The request body of a `POST`, within the 16 KB `actions` capability config limit (up to 64 KB schema cap). |
+| `expectStatus` | One status or a list of statuses that pass. Default: 200 to 299. A redirect fails unless you expect it: kitshn never follows one. |
+| `expectJsonPath` | `{ path, equals }`: a dotted path such as `result.status` into the JSON answer, and the string, number or boolean that it must hold. At most 16 parts, and never `__proto__`, `constructor` or `prototype`. |
+| `timeoutMs` | 1 to 30 seconds. Default: 15 seconds. |
+| `schedule`, `notify`, `concurrency`, `hidden` | As for a command Action. |
+| `trigger` | Only `webhook`: an `http` Action runs on no machine, so it has no `login` or `wake`. |
 
 An `http` Action takes no `run`, `service`, `params`, `cwd` or `secrets`, and a command Action takes none of the fields above.
 
