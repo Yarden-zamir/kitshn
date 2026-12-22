@@ -3,7 +3,6 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
-import { MAX_UPLOAD_BYTES } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID } from "../rooms/model.ts";
 import { accessSummary, importOf } from "./active-site.ts";
 import { ActiveSitePanel } from "./ActiveSitePanel.tsx";
@@ -126,22 +125,23 @@ describe("ActiveSitePanel", () => {
 
   it("counts the uploads in R2", async () => {
     renderPanel();
-    expect(await screen.findByText("14 files · 39.8 MB of 262.1 MB")).toBeTruthy();
+    expect(await screen.findByText("14 files · 38 MB of 250 MB")).toBeTruthy();
   });
 
-  it("keeps the exact upload limits and takes new ones in MB", async () => {
-    const uploads = { enabled: true, maxBytes: MAX_UPLOAD_BYTES };
+  it("shows a saved upload limit with one decimal and changes only the limit that is edited", async () => {
+    // 100 MiB: an older version saved it, and it is over the limit of today.
+    const uploads = { enabled: true, maxBytes: 100 * 1024 * 1024 };
     const { configure } = renderPanel(graphWith("view", { state: true, uploads }));
     const file = screen.getByLabelText<HTMLInputElement>("Max file size (MB)");
     const total = screen.getByLabelText<HTMLInputElement>("Total storage (MB)");
-    expect([file.value, total.placeholder]).toEqual(["104.8576", "262.144"]);
+    expect([file.value, total.placeholder]).toEqual(["104.9", "250"]);
     const save = screen.getByRole("button", { name: "Save limits" });
     await userEvent.type(total, "500");
     await userEvent.click(save);
     expect(configure.mock.calls[0]![1].uploads).toEqual({ ...uploads, maxTotalBytes: 500_000_000 });
     await userEvent.clear(file);
-    await userEvent.type(file, "105");
-    expect(screen.getByText("At most 104.8576 MB.")).toBeTruthy();
+    await userEvent.type(file, "101");
+    expect(screen.getByText("At most 100 MB.")).toBeTruthy();
     expect(save).toHaveProperty("disabled", true);
   });
 

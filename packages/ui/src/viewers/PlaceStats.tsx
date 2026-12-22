@@ -1,7 +1,7 @@
 // The CPU, memory and disk of a machine over 1h, 6h or 24h, with the deploys on it (`place.stats`). It reads on open,
 // on a window change and on Refresh only: no polling. When reading would ask for an approval or a passkey, it reads
 // only on Load metrics.
-import { type CardId, type StatsWindow, bytesText } from "@kitshn/core/client";
+import { type CardId, type StatsWindow, memoryText, storageText } from "@kitshn/core/client";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -76,23 +76,23 @@ function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
                 markers={markers}
               />
               <Sparkline
-                label={`Memory · ${bytesText(data.memTotalBytes)}`}
+                label={`Memory · ${memoryText(data.memTotalBytes)}`}
                 points={data.samples.map((sample) => ({ at: sample.at, value: sample.memUsedBytes }))}
                 from={from}
                 to={to}
                 max={data.memTotalBytes}
                 tone="violet"
-                format={bytesText}
+                format={memoryText}
                 markers={markers}
               />
               <Sparkline
-                label={`Disk · ${bytesText(disk)}`}
+                label={`Disk · ${storageText(disk)}`}
                 points={data.samples.map((sample) => ({ at: sample.at, value: sample.diskUsedBytes }))}
                 from={from}
                 to={to}
                 max={disk}
                 tone="warning"
-                format={bytesText}
+                format={storageText}
                 markers={markers}
               />
             </>

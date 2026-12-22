@@ -4,8 +4,8 @@
 
 export const BEAM_OP = "beam.send";
 
-/** The largest file of one beam: 2 GiB. A Session has no cap of its own, so the daemon enforces this one. */
-export const MAX_BEAM_BYTES = 2 * 1024 ** 3;
+/** The largest file of one beam: 2 GB. A Session has no cap of its own, so the daemon enforces this one. */
+export const MAX_BEAM_BYTES = 2_000_000_000;
 
 /**
  * The longest file name in UTF-8 bytes. File systems take 255; the rest leaves room for the `-<n>` that the daemon adds
@@ -78,11 +78,11 @@ export interface BeamResult {
 
 export const DROP_OP = "files.drop_offline";
 
-/** The largest file of one offline drop: 100 MiB. R2 and the Worker hold it, so the cap is far below a beam's. */
-export const MAX_DROP_BYTES = 100 * 1024 ** 2;
+/** The largest file of one offline drop: 100 MB. R2 and the Worker hold it, so the cap is far below a beam's. */
+export const MAX_DROP_BYTES = 100_000_000;
 /** A machine holds at most this many pending drops, and at most `MAX_PENDING_DROP_BYTES` of them. */
 export const MAX_PENDING_DROPS = 32;
-export const MAX_PENDING_DROP_BYTES = 500 * 1024 ** 2;
+export const MAX_PENDING_DROP_BYTES = 500_000_000;
 
 export const DROP_MIN_TTL_SECONDS = 3600;
 export const DROP_MAX_TTL_SECONDS = 14 * 86_400;

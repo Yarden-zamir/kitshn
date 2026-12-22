@@ -94,13 +94,13 @@ Open a card and click the icon beside its name, or choose **Change icon…** in 
 - **Automatic → Best available** follows the site favicon, then existing map artwork, then the card symbol. Settings can hide automatic favicons in this browser.
 - **From capabilities** lists each supplied icon under its provider’s name. In the demo, open **trek-site** to see the website favicon, Camera 📷 and Journal 📔 together. Choose Journal to follow its icon. If Journal disappears, the map uses the card default until Journal returns or you choose another source.
 - **Website favicon** follows the first web address on the card, even if automatic favicons are off. Kitshn checks the workload first, then connected plugins. **Refresh** checks that address again. Deployment artwork appears separately. **Built-in symbol** uses the Kitshn default.
-- **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KiB. This works on cards without a site too.
+- **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KB. This works on cards without a site too.
 
 You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
 
 ### Set an icon from the CLI
 
-With `control`, use `card.set_data` to follow a capability that supplies an icon, set a custom symbol or reset the choice with `null`. The CLI and MCP use the same [operations](https://github.com/Yarden-zamir/kitshn/blob/main/docs/reference/operations.md). For a PNG, JPEG or WebP up to 100 KiB, call `card.stage_icon` with `cardId`, `contentType` and `base64`. Pass the returned `icon` to `card.set_data` on the same card. Reuse that reference if the second operation needs approval.
+With `control`, use `card.set_data` to follow a capability that supplies an icon, set a custom symbol or reset the choice with `null`. The CLI and MCP use the same [operations](https://github.com/Yarden-zamir/kitshn/blob/main/docs/reference/operations.md). For a PNG, JPEG or WebP up to 100 KB, call `card.stage_icon` with `cardId`, `contentType` and `base64`. Pass the returned `icon` to `card.set_data` on the same card. Reuse that reference if the second operation needs approval.
 
 ```sh
 kitshn op card.set_data '{"cardId":"<cardId>","icon":"cap:external:journal"}'

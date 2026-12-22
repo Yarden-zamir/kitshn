@@ -13,8 +13,8 @@ import {
   type CardId,
   type PreviewLimitMode,
   type PreviewLimitsView,
-  bytesText,
   isRecord,
+  memoryText,
 } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmdirSync, writeFileSync } from "node:fs";
@@ -69,7 +69,7 @@ export interface CgroupDeps {
 const describe = (limits: PreviewLimits) =>
   [
     limits.cpus === undefined ? null : `${limits.cpus} CPUs`,
-    limits.memoryBytes === undefined ? null : bytesText(limits.memoryBytes),
+    limits.memoryBytes === undefined ? null : memoryText(limits.memoryBytes),
   ]
     .filter((part) => part !== null)
     .join(" and ");

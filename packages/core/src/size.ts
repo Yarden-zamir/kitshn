@@ -1,0 +1,25 @@
+// How a person reads a size, and the limits on files that the browser and the Worker share.
+
+function inUnits(bytes: number, step: number, units: readonly string[]): string {
+  let value = bytes;
+  let unit = 0;
+  // Just below a step, one decimal would already read as a whole step of the smaller unit.
+  while (value >= step - 0.05 && unit < units.length - 1) {
+    value /= step;
+    unit += 1;
+  }
+  return `${Number(value.toFixed(1))} ${units[unit]}`;
+}
+
+/** Files, traffic and storage: `512 B`, `1.4 KB`, `23 MB`. A step is 1,000, as Cloudflare counts. */
+export const storageText = (bytes: number) => inUnits(bytes, 1000, ["B", "KB", "MB", "GB", "TB"]);
+
+/** Memory: `256 MiB`, `9.5 GiB`. A step is 1,024, as Docker and Linux count, so a limit of `256m` reads the same. */
+export const memoryText = (bytes: number) => inUnits(bytes, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
+
+/** The largest upload to an Active Site. Cloudflare refuses a request body that is not much larger. */
+export const MAX_UPLOAD_BYTES = 100_000_000;
+/** All uploads of a site together, when `uploads.maxTotalBytes` is omitted. */
+export const DEFAULT_MAX_TOTAL_UPLOAD_BYTES = 250_000_000;
+/** All uploads of a site together, at most. */
+export const MAX_TOTAL_UPLOAD_BYTES = 1_000_000_000;

@@ -1,7 +1,15 @@
 // The Active Site tab of a `site` card: who can open the site, in plain words, then its runtime features in four
 // sections (Overview, Data, Deliveries, Automation). Every config change goes through `site.configure` with the whole
 // `active` config; the card body then changes on the map, and the panel reads the config from it again.
-import { type Card, type Graph, type MemberId, bytesText } from "@kitshn/core/client";
+import {
+  type Card,
+  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+  type Graph,
+  MAX_TOTAL_UPLOAD_BYTES,
+  MAX_UPLOAD_BYTES,
+  type MemberId,
+  storageText,
+} from "@kitshn/core/client";
 import { useEffect, useState } from "react";
 import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -12,7 +20,6 @@ import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { MemberChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardOpGate, type Gate, type GateOptions } from "../rooms/impact.ts";
 import {
-  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   LEVEL_WORDS,
   accessSummary,
   activeOf,
@@ -317,11 +324,12 @@ function Overview({ card, graph, config, active, editable, save, sites, gates, n
   );
 }
 
-/** `MAX_UPLOAD_BYTES` and `MAX_TOTAL_UPLOAD_BYTES` of the runtime contract. */
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
-/** Every digit, so a save without a change keeps the exact limit. */
-const mbOf = (bytes: number | undefined) => (bytes === undefined ? "" : String(bytes / MB));
+/** One decimal. Only a limit under 0.1 MB shows every digit, because it would read as 0. */
+const mbOf = (bytes: number | undefined) =>
+  bytes === undefined ? "" : String(bytes < MB / 10 ? bytes / MB : Number((bytes / MB).toFixed(1)));
+/** The limit in a field. A text that nobody edited keeps the exact saved limit, which can have more digits. */
+const limitOf = (text: string, saved: number | undefined) =>
+  text === mbOf(saved) ? saved : text.trim() === "" ? undefined : Math.round(Number(text) * MB);
 
 function Uploads({
   card,
@@ -352,22 +360,19 @@ function Uploads({
     if (enabled && passive) void load(BACKGROUND);
   }, [enabled, passive]);
 
-  const parse = (text: string) => (text.trim() === "" ? undefined : Math.round(Number(text) * MB));
-  const limitProblem = (text: string, maxBytes: number): string | null => {
-    if (text.trim() === "") return null;
-    const value = Number(text);
-    if (!Number.isFinite(value) || value <= 0 || Math.round(value * MB) < 1) return "A positive number.";
-    if (Math.round(value * MB) > maxBytes) return `At most ${mbOf(maxBytes)} MB.`;
-    return null;
+  const maxBytes = limitOf(maxFile, uploads?.maxBytes);
+  const maxTotalBytes = limitOf(maxTotal, uploads?.maxTotalBytes);
+  const limitProblem = (bytes: number | undefined, saved: number | undefined, max: number): string | null => {
+    if (bytes === undefined || bytes === saved) return null;
+    if (!Number.isFinite(bytes) || bytes < 1) return "A positive number.";
+    return bytes > max ? `At most ${mbOf(max)} MB.` : null;
   };
-  const fileErr = limitProblem(maxFile, MAX_FILE_BYTES);
-  const totalErr = limitProblem(maxTotal, MAX_TOTAL_BYTES);
-  const limit = uploads?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES;
+  const fileErr = limitProblem(maxBytes, uploads?.maxBytes, MAX_UPLOAD_BYTES);
+  const totalErr = limitProblem(maxTotalBytes, uploads?.maxTotalBytes, MAX_TOTAL_UPLOAD_BYTES);
+  const limit = Math.min(uploads?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES);
 
   const saveLimits = () => {
     const { maxBytes: _a, maxTotalBytes: _b, ...rest } = uploads ?? { enabled: true };
-    const maxBytes = parse(maxFile);
-    const maxTotalBytes = parse(maxTotal);
     void save({
       ...config,
       uploads: {
@@ -413,7 +418,7 @@ function Uploads({
                   : "Not counted yet."
                 : "problem" in stats
                   ? stats.problem
-                  : `${stats.count} ${stats.count === 1 ? "file" : "files"} · ${bytesText(stats.totalBytes)} of ${bytesText(limit)}`}
+                  : `${stats.count} ${stats.count === 1 ? "file" : "files"} · ${storageText(stats.totalBytes)} of ${storageText(limit)}`}
             </span>
             <Button size="sm" onClick={() => void load()}>
               {stats === null && !passive ? "Count uploads" : "Recount"}

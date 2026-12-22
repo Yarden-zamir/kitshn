@@ -858,7 +858,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       if (!manifest.files.some((file) => file.path === name)) continue;
       const file = await bucket.get(prefix + name, { range: { length: EDGE_SITE_RULES_MAX_BYTES + 1 } });
       if (!file || file.size > EDGE_SITE_RULES_MAX_BYTES)
-        throw new PluginError("invalid", name + " must be at most 16 KiB.");
+        throw new PluginError("invalid", name + " must be at most 16 KB.");
       rules[name] = await file.text();
       if (name === "_redirects" && hasSiteRewrite(rules[name]))
         throw new PluginError(

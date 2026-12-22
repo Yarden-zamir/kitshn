@@ -90,8 +90,8 @@ const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   NO_ASK_HEADER,
 ]);
 
-/** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
-export const MAX_FORWARD_BYTES = 100 * 1024 * 1024;
+/** The largest body of a `forward`. Cloudflare takes about as much in one request on the Free and Pro plans. */
+export const MAX_FORWARD_BYTES = 100_000_000;
 
 /** One `forward-data` line carries at most this many bytes, so each line stays well below `MAX_LINE_BYTES`. */
 export const FORWARD_CHUNK_BYTES = 256 * 1024;

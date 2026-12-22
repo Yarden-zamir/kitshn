@@ -6,7 +6,7 @@
 // - Else: one pass while the workload runs.
 // restic runs in a pinned, network-less container and reaches R2 through a per-job Unix-socket proxy (K-1813).
 import { BACKUP_LIMIT_BYTES, BACKUP_POLICY, PACK_MIB } from "@kitshn/core/backups";
-import { bytesText } from "@kitshn/core/client";
+import { storageText } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -344,7 +344,7 @@ async function forget(restic: Restic, prune: boolean, now: number) {
 /** K-1818: backups wait while the bucket holds 8 GB or more of the 10 GB free plan. */
 export function bucketProblem(bucketBytes: number): string | null {
   return bucketBytes >= BACKUP_LIMIT_BYTES
-    ? `R2 holds ${bytesText(bucketBytes)}, and backups wait at ${bytesText(BACKUP_LIMIT_BYTES)} (K-1818). Free space, then run the backup again.`
+    ? `R2 holds ${storageText(bucketBytes)}, and backups wait at ${storageText(BACKUP_LIMIT_BYTES)} (K-1818). Free space, then run the backup again.`
     : null;
 }
 

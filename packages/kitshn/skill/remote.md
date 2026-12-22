@@ -130,7 +130,7 @@ kitshn send ./build.zip laptop --offline --ttl 1d    # 1h to 14d
 
 kitshn keeps the file in its R2 bucket until the daemon of the machine connects. If the machine is online, it takes the file at once. The daemon checks the size and the SHA-256, puts the file into the same inbox with the same notification, and only then tells kitshn to delete its copy. A file that the machine does not take before `--ttl` ends is deleted.
 
-A file is at most 100 MiB. A machine holds at most 32 waiting files and 500 MiB in total.
+A file is at most 100 MB. A machine holds at most 32 waiting files and 500 MB in total.
 
 `--offline` calls another op, `files.drop_offline`, also at `use` on the place card. So a Wire with `ops: ["beam.send"]` sends only to a machine that is online, and never stores a file in R2. To let a friend also send while you are offline, use `ops: ["beam.send", "files.drop_offline"]`.
 

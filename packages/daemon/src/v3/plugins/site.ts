@@ -6,7 +6,7 @@
 // Kept releases make `site.rollback` a swap of the link. A site with the `data` capability also answers `/_kitshn/*`
 // from its `site.db` (`site-active.ts`); a site without it opens no SQLite file.
 import { createHash } from "node:crypto";
-import { type CardId, bytesText, jobSpecHash, RELEASE_TAG, canonicalJson } from "@kitshn/core/client";
+import { type CardId, storageText, jobSpecHash, RELEASE_TAG, canonicalJson } from "@kitshn/core/client";
 import { Schema } from "effect";
 import {
   existsSync,
@@ -444,7 +444,7 @@ export function sitePlugin({
       const archive = folder + ".tar.gz";
       try {
         const { bytes } = await receiveBundle(io.stdin, archive);
-        await say(`kitshn: received the site of ${cardId} (${bytesText(bytes)}).\n`);
+        await say(`kitshn: received the site of ${cardId} (${storageText(bytes)}).\n`);
         // A site is files only: no symlink, so no link in a release can point at another folder of the machine.
         validateTarGz(readFileSync(archive), { symlinks: false });
         await must(

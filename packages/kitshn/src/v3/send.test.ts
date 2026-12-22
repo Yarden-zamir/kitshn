@@ -237,13 +237,13 @@ describe("kitshn send --offline", () => {
     expect(lines.join("\n")).toContain("/ask/ask-9");
   });
 
-  it("refuses a file over 100 MiB, a --ttl out of 1h to 14d, --ttl without --offline and --offline elsewhere", async () => {
+  it("refuses a file over 100 MB, a --ttl out of 1h to 14d, --ttl without --offline and --offline elsewhere", async () => {
     writeFileSync(join(dir, "a.txt"), "hi");
     const big = openSync(join(dir, "big.bin"), "w");
-    ftruncateSync(big, 100 * 1024 * 1024 + 1);
+    ftruncateSync(big, 100_000_001);
     closeSync(big);
     const cases: Array<[readonly string[], string]> = [
-      [["send", "big.bin", "box", "--offline"], "send --offline takes at most 104.9 MB"],
+      [["send", "big.bin", "box", "--offline"], "send --offline takes at most 100 MB"],
       [["send", "a.txt", "box", "--offline", "--ttl", "30m"], "takes 1h to 14d."],
       [["send", "a.txt", "box", "--offline", "--ttl", "15d"], "takes 1h to 14d."],
       [["send", "a.txt", "box", "--offline", "--ttl", "soon"], "--ttl takes a duration"],

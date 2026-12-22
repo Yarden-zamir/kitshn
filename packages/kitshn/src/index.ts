@@ -215,7 +215,7 @@ export interface HttpActionOptions extends ActionCommon {
   readonly method?: "GET" | "POST" | "HEAD";
   /** Up to 16 headers, such as `{ authorization: "Bearer {secret:API_TOKEN}" }`. */
   readonly headers?: Readonly<Record<string, string>>;
-  /** POST only, at most 64 KiB. */
+  /** POST only, at most 64 KB. */
   readonly body?: string;
   /** The status codes that pass. Default 200 to 299. */
   readonly expectStatus?: number | readonly number[];

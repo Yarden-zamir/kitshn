@@ -1,6 +1,6 @@
 // Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open, Delete files
 // (the card stays) and Delete card (`card.delete`, which Undo brings back).
-import { type CardId, type Graph, type OpResult, bytesText } from "@kitshn/core/client";
+import { type CardId, type Graph, type OpResult, storageText } from "@kitshn/core/client";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -92,7 +92,7 @@ export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClo
                         </span>
                         <Tag>{item.kind}</Tag>
                         {item.public && <Tag tone="green">PUBLIC</Tag>}
-                        {item.size !== null && <span className="muted mono">{bytesText(item.size)}</span>}
+                        {item.size !== null && <span className="muted mono">{storageText(item.size)}</span>}
                       </div>
                       {item.url !== null && <AddressPill address={item.url} status="online" />}
                       <div className="ops-row">
