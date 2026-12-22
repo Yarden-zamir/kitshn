@@ -96,6 +96,7 @@ import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
 import { meterStorageSql, sampleSql } from "../db/cost.ts";
 import {
   USAGE_META_KEY,
+  USAGE_TICK_MS,
   UsageMeter,
   alertKind,
   alertMessage,
@@ -837,11 +838,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (deliveries > 0) {
         this.deliveriesDue();
         // A debounce, a retry or a startTimeout of a new row comes due later: the alarm must know it.
-        this.ctx.waitUntil(
-          this.scheduleAlarm(null).catch((alarmError: unknown) => {
-            console.error("v3 alarm not armed for new deliveries", alarmError);
-          }),
-        );
+        this.planInBackground(null);
       }
       return deliveries;
     } catch (publishError) {
@@ -1678,6 +1675,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       sql,
       (memberId) => nameOf(loadGraph(sql), memberId),
       (placeId) => void this.bridge()?.wakeDrops(placeId),
+      () => this.planInBackground(null),
     );
   }
 
@@ -2191,9 +2189,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error(`v3 offline episode of ${placeId} not recorded`, noteError);
       return;
     }
-    void this.scheduleAlarm(null).catch((scheduleError: unknown) => {
-      console.error(`v3 alarm for the offline push of ${placeId} not scheduled`, scheduleError);
-    });
+    this.planInBackground(null);
   }
 
   /**
@@ -2262,13 +2258,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The usage tick: folds the counters into the one `meta` row, polls the analytics when they are due, and pushes the
-   * owners each quota tier once a UTC day and each anomaly once in its cooldown. At most once per active or idle interval unless
-   * `force`; it writes the row once. A push leaves its tier or cooldown before it is sent, so it never repeats.
+   * owners each quota tier once a UTC day and each anomaly once in its cooldown. A cold object still honors an active tick after `USAGE_TICK_MS`.
+   * The tick writes the row once. A push leaves its tier or cooldown before it is sent, so it never repeats.
    */
   async usageTickNow(now: number, force = false): Promise<void> {
     const sql = this.ctx.storage.sql;
     const stored = this.storedUsage(sql, now);
-    if (!force && now - stored.flushedAt < this.usage.interval) {
+    if (!force && now - stored.flushedAt < USAGE_TICK_MS) {
       this.usageTickAt = stored.flushedAt;
       return;
     }
@@ -2447,7 +2443,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     if (this.cloudflare() !== null) {
       this.reconcileAgain = true;
-      void this.scheduleAlarm(Date.now());
+      this.planInBackground(Date.now());
     }
   }
 
@@ -3543,9 +3539,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 Action schedules not synced", syncError);
       return;
     }
-    void this.scheduleAlarm(null).catch((scheduleError: unknown) => {
-      console.error("v3 alarm for Action schedules not scheduled", scheduleError);
-    });
+    this.planInBackground(null);
   }
 
   /** What `resolveProxy` and `proxyTarget` read of the kernel for one call. */
@@ -4841,9 +4835,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // The leaf joins `all:repos` (schema 12), so the Access plan runs again as for any change of a set.
       if (this.cloudflare() !== null) {
         this.reconcileAgain = true;
-        void this.scheduleAlarm(Date.now()).catch((alarmError: unknown) => {
-          console.error("v3 alarm for a new repo leaf not scheduled", alarmError);
-        });
+        this.planInBackground(Date.now());
       }
     }
     return created.memberId;
@@ -5283,25 +5275,55 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
-  /** Changes plan their own deadlines. A normal wake inherits them, including retry backoff. */
+  private planInBackground(due: number | null) {
+    this.ctx.waitUntil(
+      this.scheduleAlarm(due).catch((error: unknown) => {
+        console.error("v3 alarm not scheduled", error);
+      }),
+    );
+  }
+
+  private alarmSettings = "";
+  private alarmBy = Infinity;
+
+  // Keep the earliest promised time through a sweep, even when a concurrent request
+  // arms a later alarm. Only the completed sweep can retire the old deadline.
+  private promiseAlarm(by: number, completed = false) {
+    if (by === this.alarmBy || (!completed && by > this.alarmBy)) return;
+    store.putMeta(this.ctx.storage.sql, store.ALARM_SETTINGS_KEY, this.alarmSettings + ":" + by);
+    this.alarmBy = by;
+  }
+
   private async repairAlarm(before: number) {
     const { sql } = this.ctx.storage;
-    const key = "alarm_settings";
-    // Binding names only. A rotated secret does not change the schedule.
-    const settings = digest(JSON.stringify([this.deployment()?.version, Object.keys(this.env ?? {}).sort()]));
-    const changed = store.getMeta(sql, key) !== settings;
-    if (!changed && before === store.totalChanges(sql)) {
+    // Same-release configuration changes can enable work. Record capabilities, never credentials.
+    this.alarmSettings = digest(
+      JSON.stringify([
+        this.deployment()?.version,
+        Object.keys(this.env ?? {}).sort(),
+        this.backupKey() !== null,
+        this.accountApi() !== null,
+        this.dropBucket() !== null,
+        this.usageAnalytics() !== null,
+        this.createCloudflare() !== null,
+        this.zones(),
+      ]),
+    );
+    const [settings, time] = (store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "").split(":");
+    const by = Number(time);
+    if (settings === this.alarmSettings && Number.isFinite(by)) {
+      this.alarmBy = by;
       const armed = await this.ctx.storage.getAlarm();
-      if (armed !== null) {
+      if (armed !== null && before === store.totalChanges(sql)) {
         const expiry = store.nextWireExpiry(sql);
-        if (expiry === null || expiry >= armed) return;
-        // Preserve a scheduled retry, but repair a stale alarm even if the Wire already ended.
+        if (armed <= by && (expiry === null || expiry >= armed)) return;
+        // Keep a short scheduled retry for an expired Wire, but never skip a future deadline.
         const now = Date.now();
-        if (expiry <= now && armed <= now + ALARM_RETRY_MS) return;
+        if (expiry !== null && expiry <= now && armed <= now + ALARM_RETRY_MS && (by <= now || by >= armed))
+          return;
       }
     }
-    await this.scheduleAlarm(null);
-    if (changed) store.putMeta(sql, key, settings);
+    await this.scheduleAlarm(null, { repairBy: Number.isFinite(by) ? by : Infinity });
   }
 
   /**
@@ -5313,13 +5335,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * that keeps failing cannot spin the alarm. The daily run counts only with backups on and a card to back up, so
    * an object without backups never wakes for it.
    */
-  private async scheduleAlarm(requested: number | null): Promise<void> {
+  private async scheduleAlarm(
+    requested: number | null,
+    { completed = false, repairBy = Infinity } = {},
+  ): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
     if (due !== null && this.alarmOwed !== "unknown")
       this.alarmOwed = this.alarmOwed === null ? due : Math.min(this.alarmOwed, due);
-    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
-    if (next === null) return;
+    let planned;
+    try {
+      planned = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
+    } catch (error) {
+      this.promiseAlarm(now);
+      throw error;
+    }
+    // A stored deadline bounds the new plan without suppressing overdue Wire expiry like a retry.
+    const next = Math.min(planned ?? Infinity, repairBy);
+    if (!Number.isFinite(next)) return;
+    // Save before yielding. If either storage call fails or the object stops,
+    // the next wake can compare the actual alarm with the promised deadline.
+    this.promiseAlarm(next, completed);
     const current = await this.ctx.storage.getAlarm();
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
@@ -5490,7 +5526,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 usage tick failed", tickError);
     }
     try {
-      await this.scheduleAlarm(this.alarmOwed === "unknown" ? null : this.alarmOwed);
+      await this.scheduleAlarm(this.alarmOwed === "unknown" ? null : this.alarmOwed, { completed: true });
     } catch (scheduleError) {
       console.error("v3 alarm after the usage tick not scheduled", scheduleError);
     }
@@ -5501,6 +5537,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.alarmOwed = null;
     try {
       const now = Date.now();
+      this.promiseAlarm(now);
       try {
         sampleSql(this.ctx.storage.sql, "alarm.expiry", (sql) => {
           sweepReceipts(sql, now);
@@ -5634,7 +5671,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 due deliveries not started", drainError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
-      await this.scheduleAlarm(due);
+      await this.scheduleAlarm(due, { completed: true });
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
     }

@@ -84,6 +84,7 @@ export const STORES_REVISION_KEY = "stores_revision";
  * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
  */
 export const USAGE_META_KEY = "usage_state";
+export const ALARM_SETTINGS_KEY = "alarm_settings";
 
 /**
  * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
@@ -1495,6 +1496,7 @@ const LOCAL_META_KEYS = [
   SHARING_SYNC_KEY,
   STORES_REVISION_KEY,
   USAGE_META_KEY,
+  ALARM_SETTINGS_KEY,
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",
 ];

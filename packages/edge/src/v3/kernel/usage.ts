@@ -144,6 +144,13 @@ export class UsageMeter {
           : "visitor";
     const tag: UsageTag = { op, caller, card: target?.card ?? null, host: normalHost(target?.host) };
     if (sqlScope.getStore() !== undefined) return fn(tag);
+    // The first mutation can plan the alarm before it settles. Only socket traffic
+    // needs the final row count to distinguish a quiet lease from other work.
+    if (!op.startsWith("alarm") && op !== "ws.message") {
+      this.roll(Date.now());
+      this.dirty = true;
+      this.interval = USAGE_TICK_MS;
+    }
     const scope: SqlScope = { cursors: [] };
     let result: T;
     try {

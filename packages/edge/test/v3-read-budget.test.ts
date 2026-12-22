@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import {
+  type CardId,
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
   KEEPALIVE_MS,
@@ -11,7 +12,9 @@ import {
   POLICY_REFRESH_MS,
 } from "@kitshn/core";
 import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
-import { IDLE_USAGE_MS } from "../src/v3/kernel/usage.ts";
+import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/parity.ts";
+import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
+import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { migrateV3, RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -751,6 +754,200 @@ it("recovers Access evidence when a graph change supersedes a cold provider read
   });
 });
 
+class AlarmInstallation extends Installation {
+  override offlineZones = true;
+  backup = false;
+  protected override backupKey() {
+    return this.backup ? "test-key" : null;
+  }
+  protected override dropBucket() {
+    return { delete: async () => {} };
+  }
+  reserve(now: number) {
+    this.dropQueue(this.ctx.storage.sql).reserve(
+      {
+        id: "drop",
+        placeId: "m0" as CardId,
+        filename: "file",
+        size: 1,
+        sha256: "a".repeat(64),
+        sender: "owner",
+        createdAt: now,
+        expiresAt: now + DAY,
+      },
+      now,
+    );
+  }
+}
+
+function alarmTest(
+  run: (fixture: {
+    wake: (backup?: boolean, analytics?: boolean) => Promise<AlarmInstallation>;
+    sql: SqlStorage;
+    armed: () => number | null;
+    set: ReturnType<typeof vi.fn<(at: number) => Promise<void>>>;
+    drain: () => Promise<void>;
+    advance: (ms: number) => void;
+  }) => Promise<void>,
+) {
+  return runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    store.putWire(sql, wire("owner"));
+    store.putCard(
+      sql,
+      card("m0", {
+        roomId: "team",
+        capabilities: { place: { kind: "machine", machine: { clientId: "c0" } } },
+      }),
+    );
+    store.putCard(
+      sql,
+      card("app", { roomId: "team", placeId: "m0", capabilities: { workload: { driver: "compose" } } }),
+    );
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let armed: number | null = null;
+    const set = vi.fn(async (at: number) => {
+      armed = at;
+    });
+    const get = vi.spyOn(state.storage, "getAlarm").mockImplementation(async () => armed);
+    const schedule = vi.spyOn(state.storage, "setAlarm").mockImplementation((at) => set(Number(at)));
+    const tasks: Promise<unknown>[] = [];
+    const drain = async () => {
+      while (tasks.length) await Promise.all(tasks.splice(0));
+    };
+    const startup = vi.spyOn(state, "blockConcurrencyWhile").mockImplementation((fn) => {
+      const task = fn();
+      tasks.push(task);
+      return task;
+    });
+    const wait = vi.spyOn(state, "waitUntil").mockImplementation((task) => {
+      tasks.push(task);
+    });
+    const wake = async (backup = false, analytics = false) => {
+      const app = new AlarmInstallation(state, env);
+      app.backup = backup;
+      if (analytics) {
+        app.analytics = { accountId: "test", token: "test", zoneIds: [] };
+        app.analyticsFetch = async () =>
+          Response.json({
+            data: { viewer: { accounts: [{ workers: [], objects: [], periodic: [], r2: [] }] } },
+          });
+      }
+      await drain();
+      return app;
+    };
+    try {
+      await run({
+        wake,
+        sql,
+        armed: () => armed,
+        set,
+        drain,
+        advance: (ms) => {
+          now += ms;
+          armed = null;
+        },
+      });
+    } finally {
+      for (const spy of [wait, startup, schedule, get, clock]) spy.mockRestore();
+    }
+  });
+}
+
+it("replans when backup availability changes with the same bindings and release", () =>
+  alarmTest(async ({ wake, sql }) => {
+    const backups = () =>
+      sql.exec("SELECT 1 FROM action_schedules WHERE action_name='backup'").toArray().length;
+    await wake();
+    expect(backups()).toBe(0);
+    await wake(true);
+    expect(backups()).toBe(1);
+    await wake(false);
+    expect(backups()).toBe(0);
+  }));
+
+it("keeps alarm settings local to the object", () =>
+  alarmTest(async ({ wake, sql }) => {
+    await wake();
+    expect(store.getMeta(sql, "alarm_settings")).not.toBeNull();
+    expect(store.stateRows(sql).meta.some((row) => row.key === "alarm_settings")).toBe(false);
+  }));
+
+it("repairs a failed offline notification alarm on the next wake", () =>
+  alarmTest(async ({ wake, armed, set, drain }) => {
+    const app = await wake();
+    set.mockRejectedValueOnce(new Error("failed alarm"));
+    app.machineWentOffline("m0" as CardId, Date.now());
+    await drain();
+    expect(armed()).toBeGreaterThan(Date.now() + MACHINE_OFFLINE_GRACE_MS);
+    await wake();
+    expect(armed()).toBe(Date.now() + MACHINE_OFFLINE_GRACE_MS);
+  }));
+
+it("keeps an interrupted sweep due when another request arms a later alarm", () =>
+  alarmTest(async ({ wake, sql, armed, advance, drain }) => {
+    const app = await wake();
+    let before: number | null = null;
+    let after: number | null = null;
+    vi.spyOn(app, "pushOfflineMachines").mockImplementationOnce(async () => {
+      // While the alarm is awaiting I/O another request takes a drop slot.
+      app.reserve(Date.now());
+      await drain();
+      before = armed();
+      // The sweep then commits an earlier deadline and stops before the final scheduling pass.
+      noteMachineOffline(sql, "m0" as CardId, Date.now());
+      await wake();
+      after = armed();
+    });
+    advance(0);
+    await app.alarm();
+    expect(before).toBe(Date.now() + DROP_UPLOAD_STALE_MS);
+    expect(after).toBeLessThanOrEqual(Date.now() + MACHINE_OFFLINE_GRACE_MS);
+  }));
+
+it("arms stale upload cleanup as soon as a drop reserves a slot", () =>
+  alarmTest(async ({ wake, armed, drain }) => {
+    const app = await wake();
+    app.reserve(Date.now());
+    await drain();
+    expect(armed()).toBe(Date.now() + DROP_UPLOAD_STALE_MS);
+  }));
+
+it("schedules the active tick during the first mutation of a cold object", () =>
+  alarmTest(async ({ wake, armed }) => {
+    const app = await wake(false, true);
+    const result = await app.fetch(
+      new Request("https://kit.example.com/op/room.create", {
+        method: "POST",
+        headers: { [CALLER_HEADER]: JSON.stringify(owner) },
+        body: JSON.stringify({ name: "New", parentRoomId: "team" }),
+      }),
+    );
+    expect(result.status).toBe(200);
+    expect(armed()).toBe(Date.now() + USAGE_TICK_MS);
+  }));
+
+it("polls analytics when an active tick wakes a hibernated object", () =>
+  alarmTest(async ({ wake, advance, sql }) => {
+    const app = await wake(false, true);
+    await app.usageTickNow(Date.now(), true);
+    advance(USAGE_TICK_MS);
+    const cold = await wake(false, true);
+    const poll = vi.spyOn(cold, "analyticsFetch");
+    await cold.alarm();
+    expect(poll).toHaveBeenCalled();
+    expect(decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt).toBe(Date.now());
+  }));
+
 async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;
   const db = original.sql;
@@ -1077,6 +1274,10 @@ async function measure(state: DurableObjectState, n: number) {
     armed = null;
     await Promise.all(start().started);
     expect(armed).toBe(endsAt);
+    // An idle tick consumes an alarm at its promised time, with no revocation due.
+    // Removing the timed Wire leaves that alarm intact, as in production.
+    store.deleteWire(db, "timed");
+    loadGraph(db); // Rebuild the snapshot once for the changed graph.
     const sweep = trackSql(db);
     const batch = state.storage.transactionSync(() => store.pruneHistory(sweep.sql, now + DAY));
     expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
@@ -1106,6 +1307,8 @@ async function measure(state: DurableObjectState, n: number) {
     store.putMeta(db, "pause_mode", "off");
     store.putMeta(db, "signed_out_at", "0");
     graphWake.app.offlineZones = true;
+    now = endsAt;
+    armed = null;
     await graphWake.app.alarm();
     await Promise.all(graphWake.started);
     graphWake.mark("alarmFirst");
@@ -1167,7 +1370,6 @@ async function measure(state: DurableObjectState, n: number) {
     store.putMeta(db, "signed_out_at", "0");
     store.deleteWire(db, "other");
     store.deleteWire(db, "changed");
-    store.deleteWire(db, "timed");
     store.putWire(db, wire("owner", { endsAt: now + 1 }));
     expect((await check()).status).toBe(200);
     expect((await check()).status).toBe(200);
