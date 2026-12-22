@@ -1124,6 +1124,11 @@ export const ADDITIONS: readonly Addition[] = [
     BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`;
     }),
   ),
+  ...["INSERT", "UPDATE"].map(
+    (action) => `CREATE TRIGGER IF NOT EXISTS public_signout_${action} AFTER ${action} ON meta
+  WHEN NEW.key='signed_out_at' AND CAST(NEW.value AS INTEGER)>0 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty')
+  BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`,
+  ),
   "INSERT OR IGNORE INTO meta(key,value) VALUES ('pages_dirty','1')",
   ...BUDGET_INDEXES,
   ...policyEpoch(),

@@ -5,6 +5,8 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
+import { pageOwners } from "./page-owners.ts";
+import { control, replaceControl, permits } from "../page-control.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -4404,7 +4406,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (path === "/mcp" && tool === null);
     if (!keepIdentity) {
       const seed = this.bootstrap(request);
-      if (seed) await seed;
+      if (seed) {
+        await seed;
+        this.startPages();
+      }
     }
     // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
     // only hands over the token, which is checked at each use.
@@ -4660,6 +4665,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return (
         topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
         signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+          this.startPages();
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());
         })
@@ -5506,6 +5512,38 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private isDaemon(socket: WebSocket): boolean {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
+  }
+
+  /** A stop can outlive the map. Only current, unconditional owners can lift it. */
+  async resumePages(email: string, issuedAt: number, expiresAt: number, id: string) {
+    const bucket = this.releaseBucket();
+    const { sql } = this.ctx.storage;
+    const allowed = () =>
+      expiresAt * 1000 > Date.now() &&
+      permits(pageOwners(sql, unattendedGraph(sql)), email, issuedAt) &&
+      pauseModeOf(sql) !== "lockdown";
+    if (!bucket || !allowed()) return false;
+    const prior = await control(bucket);
+    if (!prior?.value.stopped || prior.value.id !== id || !allowed()) return false;
+    // First finish outstanding closes, then renew every live host from the current graph.
+    await this.syncPages();
+    sql.exec("UPDATE public_pages SET due=0 WHERE state IN ('live','writing','closing')");
+    await this.syncPages();
+    await this.scheduleAlarm(null);
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (
+        !allowed() ||
+        dirtyPages(sql) ||
+        sql
+          .exec(
+            "SELECT 1 FROM public_pages WHERE state IN ('writing','closing') OR (state='live' AND until_ms<=?) LIMIT 1",
+            Date.now(),
+          )
+          .toArray().length
+      )
+        return false;
+      return !!(await replaceControl(bucket, prior, { ...prior.value, stopped: false, resumed: Date.now() }));
+    });
   }
 
   private readonly pages = new PageWriter();

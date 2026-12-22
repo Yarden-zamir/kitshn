@@ -35,6 +35,8 @@ import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
+import { control } from "./page-control.ts";
+import { stopRoute, stoppedPage } from "./stop.ts";
 import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
 import { hostObjects, siteLevel, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
@@ -849,6 +851,7 @@ export function createSiteCache(now = () => Date.now(), openAssets = () => cache
   return {
     openAssets,
     now,
+    epoch: 0,
     host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number }>(
       now,
       (host) => host.kind !== "broken",
@@ -882,6 +885,12 @@ function contentAudiences(
   return audiences ?? { login: [], passkey: [] };
 }
 
+function teamKeys(domain: string) {
+  let keys = contentKeys.get(domain);
+  if (!keys) contentKeys.set(domain, (keys = accessKeys(domain)));
+  return keys;
+}
+
 async function contentViewer(
   tokens: string[],
   url: URL,
@@ -892,9 +901,7 @@ async function contentViewer(
   ctx?: SiteContext,
 ) {
   if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
-  let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
-  if (keys === undefined)
-    contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
+  const keys = teamKeys(env.ACCESS_TEAM_DOMAIN);
   const auth = await lookup(
     url.hostname,
     () => stub.contentAuth(library === null ? url.hostname : null),
@@ -1086,10 +1093,11 @@ export async function serveHost(
     return Response.redirect(url.toString(), 308);
   }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
+  const epoch = cache.epoch;
   const host =
     library === null && !active
       ? await cache.host(
-          url.hostname,
+          epoch + "/" + url.hostname,
           async () => {
             const deadline = cache.now() + HOST_TTL_MS;
             const answer =
@@ -1111,6 +1119,12 @@ export async function serveHost(
       cache.openAssets,
       ctx,
     );
+    const gate = await control(env.BUCKET);
+    if (gate?.value.stopped) return stoppedPage();
+    if (gate && gate.value.resumed > epoch) {
+      cache.epoch = Math.max(cache.epoch, gate.value.resumed);
+      return serveHost(request, env, stub, ctx, cache);
+    }
     if (host.endsAt !== undefined && cache.now() >= host.endsAt) return text("This address is private.", 403);
     return response;
   }
@@ -1138,14 +1152,20 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
+    const gate = await control(env.BUCKET);
     const site = anonymousRead
-      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
+      ? await cache.active(
+          (gate?.value.resumed ?? 0) + "/" + url.hostname,
+          () => stub.activeSite(url.hostname, null, null),
+          ctx,
+        )
       : await stub.activeSite(url.hostname, viewer, service);
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
     }
     if (site.kind === "site") {
+      if (gate?.value.stopped && site.everyoneLevel !== null) return stoppedPage();
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
         login: viewer,
@@ -1179,8 +1199,10 @@ export async function serveHost(
             : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
           viewer,
         );
-  if (answer.kind === "objects")
-    return fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+  if (answer.kind === "objects") {
+    const response = await fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+    return answer.public && (await control(env.BUCKET))?.value.stopped ? stoppedPage() : response;
+  }
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
@@ -1577,6 +1599,12 @@ export default {
 const routes = {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.hostname === env.KITSHN_HOST && url.pathname === "/stop") {
+      if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
+      return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD), () =>
+        env.KITSHN.getByName("kitshn"),
+      );
+    }
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
       return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
     let verify = verifiers.get(env);

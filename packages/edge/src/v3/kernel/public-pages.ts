@@ -2,6 +2,7 @@ import { deleteMeta, getMeta } from "../db/store.ts";
 import { digest } from "../identity/session.ts";
 import { HOST_TTL_MS, pageKey, type Publication } from "../public-page.ts";
 import { publicPages, resolvePublicHost } from "./content.ts";
+import { planOwners, publishOwners } from "./page-owners.ts";
 import { unattendedGraph } from "./unattended.ts";
 
 const DAY = 86_400_000;
@@ -46,10 +47,12 @@ export function pageStatus(sql: SqlStorage) {
 // No await between reading authority and recording the intent, including the first publication.
 // The target never goes back to absent. A delayed create cannot win after a close, even across eviction.
 function plan(sql: SqlStorage, now: number) {
-  const wanted = publicPages(sql, unattendedGraph(sql), now);
+  const graph = unattendedGraph(sql);
+  const owners = planOwners(sql, graph, now + RETRY);
+  const wanted = publicPages(sql, graph, now);
   const rows = new Map(
     sql
-      .exec<Row>("SELECT * FROM public_pages")
+      .exec<Row>("SELECT * FROM public_pages WHERE host!=''")
       .toArray()
       .map((row) => [row.host, row]),
   );
@@ -94,7 +97,7 @@ function plan(sql: SqlStorage, now: number) {
     changed ||= !page || old?.state === "closed" || old?.state === "draining" || old?.state === "closing";
   }
   deleteMeta(sql, "pages_dirty");
-  return { work, changed };
+  return { work, changed, owners };
 }
 
 async function apply(sql: SqlStorage, bucket: Bucket, host: string, page: Publication) {
@@ -129,8 +132,14 @@ export class PageWriter {
     // Bound R2 calls per invocation. Unfinished rows keep a deadline.
     let left = 120;
     while (left > 0 && (nextPage(sql) ?? Infinity) <= Date.now()) {
-      const { work, changed } = storage.transactionSync(() => plan(sql, Date.now()));
+      const { work, changed, owners } = storage.transactionSync(() => plan(sql, Date.now()));
       if (changed) notify();
+      if (owners)
+        try {
+          await publishOwners(sql, bucket, owners);
+        } catch (error) {
+          console.error("Page owners will retry", error);
+        }
       const entries = [...work].sort(([, a], [, b]) => Number(!!a.answer) - Number(!!b.answer));
       for (let i = 0; i < entries.length && left > 0 && !dirtyPages(sql); i += 6) {
         const batch = entries.slice(i, i + Math.min(left, 6));

@@ -1,3 +1,9 @@
+import * as store from "../src/v3/db/store.ts";
+import { seedOwners } from "../src/v3/kernel/owners.ts";
+import { PageWriter } from "../src/v3/kernel/public-pages.ts";
+import { pageKey } from "../src/v3/public-page.ts";
+import { serveHost, createSiteCache } from "../src/v3/worker.ts";
+import { strangerKeys } from "./access.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
@@ -225,4 +231,113 @@ it("serves public releases and files through SQL exhaustion, including rules and
   } finally {
     clock.mockRestore();
   }
+});
+
+it("an owner stops even warm pages without the kernel, and resume rebuilds only current grants", async () => {
+  stubAccessCerts();
+  const owner = "owner@example.com";
+  const token = await accessToken("admin-aud", { email: owner });
+  const origin = "https://kit.example.com";
+  const stop = (path = "/stop", auth = token, from = origin) =>
+    worker.fetch(
+      new Request(origin + path, {
+        method: path === "/stop" ? "GET" : "POST",
+        headers: { origin: from, "cf-access-jwt-assertion": auth },
+      }),
+      settings,
+    );
+  const form = async (response: Response) => {
+    const html = await response.text();
+    expect(response.status, html).toBe(200);
+    expect(html).not.toContain("<script");
+    return html.match(/action="([^"]+)"/)![1]!;
+  };
+  const hosts = ["stay", "leave", "online"].map((id) => id + "-" + crypto.randomUUID() + ".example.com");
+  const visit = (index: number, path = "/") =>
+    worker.fetch(new Request("https://" + hosts[index] + path), settings);
+  const bucket = settings.BUCKET!;
+  await runInDurableObject(stub(), async (_, state) => {
+    const { storage } = state,
+      { sql } = storage;
+    if (!store.holdsMembers(sql)) seedOwners(storage, [owner, "second@example.com"], Date.now());
+    store.putMember(sql, {
+      id: "reader",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "reader@example.com",
+      body: {},
+    });
+    for (const [i, hostname] of hosts.entries()) {
+      const id = "page" + i;
+      putCard(
+        sql,
+        card(id, {
+          capabilities: {
+            workload: { driver: "site", hostname },
+            ...(i === 2 ? { data: { state: true } } : {}),
+          },
+        }),
+      );
+      store.putWire(sql, {
+        id,
+        who: "everyone",
+        targetKind: "card",
+        targetId: id,
+        level: "view",
+        ops: null,
+        asks: null,
+        needsPasskey: false,
+        endsAt: null,
+      });
+      await bucket.put("files/" + id + "/index.html", "hello");
+    }
+    await new PageWriter().sync(storage, bucket, () => {});
+  });
+  const old = await bucket.head(pageKey(hosts[0]!));
+  expect(old).not.toBeNull();
+  expect(await bucket.head(pageKey(hosts[2]!))).toBeNull();
+  for (const i of [0, 1, 2]) expect((await visit(i)).status).toBe(200);
+  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /.*/));
+  const action = await form(await stop());
+  expect(action).toMatch(/^\/stop\?stop=/);
+  for (const other of [
+    "",
+    await accessToken("admin-aud", { email: "reader@example.com" }),
+    await accessToken("agent-aud", { email: owner }),
+    await accessToken("admin-aud", { common_name: "bot" }),
+    await accessToken("admin-aud", { email: owner }, { key: strangerKeys.privateKey }),
+    await accessToken("admin-aud", { email: owner }, { expiresAt: Math.floor(Date.now() / 1000) - 1 }),
+  ]) {
+    expect((await stop(action, other)).status).toBe(403);
+  }
+  expect((await stop(action, token, "https://elsewhere.example.com")).status).toBe(403);
+  expect((await visit(0)).status).toBe(200);
+  const restart = await form(await stop(action));
+  expect(restart).toMatch(/^\/stop\?resume=/);
+  expect((await stop(action)).status).toBe(409);
+  for (const i of [0, 1, 2]) expect((await visit(i)).status).toBe(503);
+  expect(await (await stop(restart)).text()).toContain("Could not restart");
+  await runInDurableObject(stub(), (_, state) => {
+    restore?.();
+    restore = undefined;
+    store.deleteWire(state.storage.sql, "page1");
+  });
+  expect((await visit(2, "/_kitshn/me")).status).toBe(503);
+  expect(
+    (
+      await serveHost(
+        new Request("https://" + hosts[2] + "/"),
+        settings,
+        stub(),
+        undefined,
+        createSiteCache(),
+      )
+    ).status,
+  ).toBe(503);
+  expect(await form(await stop(restart))).toMatch(/^\/stop\?stop=/);
+  expect((await bucket.head(pageKey(hosts[0]!)))?.etag).not.toBe(old?.etag);
+  expect((await visit(0)).status).toBe(200);
+  expect((await visit(1)).status).toBe(403);
+  expect((await visit(2)).status).toBe(200);
+  expect((await stop(restart)).status).toBe(409);
 });
