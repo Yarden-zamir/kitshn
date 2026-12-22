@@ -750,6 +750,8 @@ describe("an app goes back in time", () => {
     let alarm: Promise<void> | null = null;
     vi.spyOn(site, "resolver").mockImplementation(function (this: unknown) {
       const kernelOf = resolver.call(this as never);
+      // The app of an earlier test can still have work that is due, and its alarm asks the kernel too.
+      if (!(this as { ctx: DurableObjectState }).ctx.id.equals(object(cardId).id)) return kernelOf;
       return Object.fromEntries(
         ["siteMayAct", "resolveHook", "resolveCron", "publishSiteSubmission"].map((name) => [
           name,
