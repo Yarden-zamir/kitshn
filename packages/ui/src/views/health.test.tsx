@@ -133,11 +133,11 @@ describe("what counts as Fix now", () => {
       {
         name: "riffle",
         when: "now",
-        text: "Another computer runs this machine now. Deploy the app again.",
+        text: "This machine was set up again. Deploy the app again.",
         fix: { kind: "redeploy", cardId: "riffle" },
       },
       {
-        text: "Another computer runs this machine now. Start the app there and connect its port again.",
+        text: "This machine was set up again. Start the app there and connect its port again.",
         fix: { kind: "card" },
       },
     ]);

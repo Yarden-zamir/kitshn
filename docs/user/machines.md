@@ -108,7 +108,7 @@ Use this after you set up the computer again, bought a new one or moved kitshn t
 3. Select **Make join command**, copy it and run it on the computer, as for a new machine. The code works once for one hour. A newer code ends an older one.
 4. Look at the list under the command.
    - **The same computer.** Its apps keep running. Their public addresses can fail for a short time while the new tunnel connects.
-   - **Another computer.** Each app shows **Not on this computer yet**. Deploy it again. For a shared port, start the app and connect the port again. Data of an app does not move. Restore it from your own copy.
+   - **Another computer, or a deleted data folder.** Each app shows **Not on this computer yet**. Deploy it again. For a shared port, start the app and connect the port again. Data of an app does not move. Restore it from your own copy.
 
 An old computer that you keep still has the kitshn services, but kitshn refuses them. Run `kitshn service uninstall` there. Connect again cannot be undone.
 

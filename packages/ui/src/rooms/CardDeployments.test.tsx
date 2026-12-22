@@ -229,7 +229,7 @@ describe("Out of date", () => {
       </Placements>,
     );
     expect(screen.getByText("Not on this computer yet")).toBeTruthy();
-    expect(screen.getByText("Another computer runs this machine now. Deploy the app again.")).toBeTruthy();
+    expect(screen.getByText("This machine was set up again. Deploy the app again.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Redeploy" })).toBeTruthy();
   });
 
