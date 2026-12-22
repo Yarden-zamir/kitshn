@@ -1007,7 +1007,7 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template: auto max-content / minmax(0, 1fr);
   align-content: center;
   justify-items: center;
   gap: 3px;
@@ -1991,6 +1991,15 @@ body:has(.pick-bar) {
   & .pending-to {
     display: none;
   }
+  & .dense .folder-slot {
+    gap: 1px;
+    padding: 0 3px;
+  }
+  & .dense .tile-icon {
+    width: 25px;
+    height: 25px;
+    font-size: 15px;
+  }
   & .pending-tag {
     padding: 0 2px;
     letter-spacing: 0;
@@ -2057,10 +2066,10 @@ body:has(.pick-bar) {
       font-size: 18px;
     }
   }
-  & .folder-slots.dense .tile-icon {
-    width: 24px;
-    height: 24px;
-    font-size: 14px;
+  & .dense .tile-icon {
+    width: 21px;
+    height: 21px;
+    font-size: 13px;
   }
 }
 /* Below 60%: no tags, no knobs and no buttons on a tile. */
@@ -2088,6 +2097,11 @@ body:has(.pick-bar) {
   }
   & .tile {
     border-width: 2px;
+  }
+  & .dense .tile-icon {
+    width: 15px;
+    height: 15px;
+    font-size: 10px;
   }
   & .tile.sev-warning .dot:not(.offline, .stopped) {
     background: var(--warning);
@@ -2125,6 +2139,11 @@ body:has(.pick-bar) {
     & .tile-name {
       line-height: 1.04;
     }
+  }
+  & .dense .tile-icon {
+    width: 22px;
+    height: 22px;
+    font-size: 13px;
   }
   & .dense .folder-slot-name {
     width: 70%;
@@ -2170,6 +2189,15 @@ body:has(.pick-bar) {
       height: 22px;
       font-size: 13px;
     }
+  }
+  & .dense .tile-icon {
+    width: 16px;
+    height: 16px;
+    font-size: 10px;
+  }
+  & .dense .dot {
+    align-self: center;
+    translate: 20px 0;
   }
   & .room-empty {
     line-height: 1.1;

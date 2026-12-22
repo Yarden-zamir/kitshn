@@ -209,6 +209,13 @@ function tileOverlaps(): string[] {
     for (const [i, a] of parts.entries())
       for (const b of parts.slice(i + 1)) {
         if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        // The dot of a card in a Folder tile sits on the corner of its icon.
+        if (
+          a.el.closest(".folder-slot") !== null &&
+          a.el.parentElement === b.el.parentElement &&
+          b.el.matches(".dot")
+        )
+          continue;
         const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
         const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
         if (w > 0.5 && h > 0.5)
@@ -244,6 +251,22 @@ function smallText(): string[] {
   return [...found];
 }
 
+/** Runs in the page. The names in Folder tiles that the title bar covers or that lose a part of their line. */
+function folderLabels(): string[] {
+  const found: string[] = [];
+  for (const label of document.querySelectorAll<HTMLElement>(".world .folder-slot-name")) {
+    // Far out a label is a line with no text.
+    if (getComputedStyle(label).color === "rgba(0, 0, 0, 0)") continue;
+    const bar = label.closest(".tile")!.querySelector(".tile-titlebar")!;
+    if (
+      label.clientHeight < Math.floor(Number.parseFloat(getComputedStyle(label).lineHeight)) ||
+      label.getBoundingClientRect().bottom > bar.getBoundingClientRect().top + 0.5
+    )
+      found.push(`the Folder tile clips ${label.textContent}`);
+  }
+  return found;
+}
+
 /** Zooms the map out step by step. Fails when a text is too small to read, or when a part of a tile covers another. */
 async function readableAtEveryZoom(page: Page) {
   const out = page.getByRole("button", { name: "Zoom out" });
@@ -252,7 +275,11 @@ async function readableAtEveryZoom(page: Page) {
   while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
   await page.waitForTimeout(250);
   for (let last = Infinity, now = await zoom(); now < last; last = now, now = await zoom()) {
-    const found = [...(await page.evaluate(smallText)), ...(await page.evaluate(tileOverlaps))];
+    const found = [
+      ...(await page.evaluate(smallText)),
+      ...(await page.evaluate(folderLabels)),
+      ...(await page.evaluate(tileOverlaps)),
+    ];
     if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
     await out.click();
     await page.waitForTimeout(250);
@@ -278,20 +305,7 @@ const CHECKS: readonly Check[] = [
     } finally {
       await page.evaluate(() => localStorage.removeItem("kitshn-layout-demo"));
     }
-    const folder = page.locator('.world [data-folder="previews"].s3x1');
-    await folder.focus();
-    // The title bar must leave a whole line for each label. Far out a label is a line with no text.
-    await folder.evaluate((tile) => {
-      const bottom = tile.querySelector(".tile-titlebar")!.getBoundingClientRect().top;
-      for (const label of tile.querySelectorAll<HTMLElement>(".folder-slot-name")) {
-        if (getComputedStyle(label).color === "rgba(0, 0, 0, 0)") continue;
-        if (
-          label.clientHeight < Math.round(parseFloat(getComputedStyle(label).lineHeight)) ||
-          label.getBoundingClientRect().bottom > bottom
-        )
-          throw new Error(`Folder preview clips ${label.textContent}`);
-      }
-    });
+    await readableAtEveryZoom(page);
   }),
   map("palette", async (page) => {
     await page.getByRole("button", { name: "Search cards" }).click();
