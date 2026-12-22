@@ -43,6 +43,12 @@ try {
         target: "doc",
         text: "Change access to doc",
         effects,
+        decision: {
+          headline: effects[0]!,
+          lines: effects.map((text) => ({ text, kind: "change" })),
+          undo: "history",
+          access: "none",
+        },
         expiresAt: Date.now() + 600000,
         state: "pending",
         rows: [

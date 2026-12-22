@@ -98,6 +98,17 @@ try {
                               (_, i) => "Delete page " + (i + 1) + " of the garden notes.",
                             )
                           : ["Replace the public site with revision 18ab92."],
+                        // The long one comes from a Worker that does not say what each line means.
+                        ...(!long && {
+                          decision: {
+                            headline: null,
+                            lines: [
+                              { text: "Replace the public site with revision 18ab92.", kind: "change" },
+                            ],
+                            undo: "history",
+                            access: "none",
+                          },
+                        }),
                         rows: [
                           {
                             id: "owner",
@@ -178,7 +189,7 @@ try {
       window.dispatchEvent(new Event("focus"));
     });
     await first.getByRole("button", { name: "Review", exact: true }).click();
-    await first.getByText("Read it all to approve.").waitFor();
+    await first.getByText("Read them all to approve.").waitFor();
     await shown(approve);
     await shown(first.getByRole("button", { name: "Deny" }));
     await page.screenshot({ path: out + "/long-" + colorScheme + ".png" });
