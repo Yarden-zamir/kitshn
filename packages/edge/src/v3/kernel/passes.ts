@@ -177,6 +177,8 @@ export function storePass(
     readonly placeId: CardId;
     readonly op: string;
     readonly keyThumbprint: string;
+    /** The client id with which the machine of the caller signed in this request, undefined for kitshn's own calls. */
+    readonly machineClient: string | undefined;
     readonly context: PassContext;
     readonly approvalId?: AskId;
   },
@@ -184,6 +186,9 @@ export function storePass(
   now: number,
 ): { readonly grant: SessionGrant; readonly ended: readonly store.Job[] } {
   const machineClient = machineClientOf(loadGraph(sql), claims.context.caller);
+  // The request came from the old computer, and another one took its place while the request ran, or it was cut off.
+  if (claims.machineClient !== undefined && claims.machineClient !== machineClient)
+    throw new OpFailure("refused", "Another computer took the place of this machine, so it gets no Session.");
   let context = { ...claims.context, ...(machineClient === undefined ? {} : { machineClient }) };
   if (claims.approvalId) {
     const ask = store.getAsk(sql, claims.approvalId);

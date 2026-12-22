@@ -1038,6 +1038,7 @@ describe("/connect", () => {
             "service.publish",
             { ...apply, key: "b".repeat(43) },
             {
+              machineClient: undefined,
               memberId: "owner" as never,
               preview: false,
               passkey: false,
@@ -6519,6 +6520,76 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       } finally {
         spy.mockRestore();
         await inObject((sql) => sql.exec("DELETE FROM wires WHERE id LIKE 'w-%vps-2%'"));
+        daemon.socket.close();
+      }
+    },
+  );
+
+  it.each(["machine", "agent"])(
+    "gives a request of the old computer (%s) no Pass when another one took its place meanwhile",
+    async (who) => {
+      const daemon = await execDaemon();
+      const key2 = await addSecondMachine();
+      const spy = await cloudflareGives("third.access");
+      const { thumbprint } = await sessionKey();
+      const run = async () => {
+        const claim = { placeId: "vps-2", plugin: "t3", subject: "helper" };
+        const attest = { "x-kitshn-attest": (await signAttestation(key2, claim, Date.now())).token };
+        return send("machine2", "/op/exec.run", {
+          method: "POST",
+          headers: who === "agent" ? attest : {},
+          body: JSON.stringify({ cardId: "vps-1", argv: ["top"], key: thumbprint }),
+        });
+      };
+      const counts = () =>
+        inObject((sql) =>
+          sql
+            .exec("SELECT (SELECT count(*) FROM passes) AS passes, (SELECT count(*) FROM jobs) AS jobs")
+            .one(),
+        );
+      const traded = Promise.withResolvers<void>();
+      let hold: { mockRestore: () => void } | null = null;
+      try {
+        await run();
+        await inObject((sql) => {
+          const member = findLeaf(loadGraph(sql), "place", who === "agent" ? "vps-2/t3:helper" : "vps-2")!;
+          putWire(sql, { ...shareWire("vps-1"), id: "w-old", who: member, level: "control" });
+        });
+        expect((await run()).status).toBe(200);
+        const joined = await op("owner", "machine.join", { placeId: "vps-2" });
+        const before = await counts();
+        let signedIn = false;
+        // The request signed in, and waits before the rule.
+        hold = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+          const object = instance as unknown as { askKey: () => Promise<unknown> };
+          const askKey = object.askKey.bind(instance);
+          return vi.spyOn(object, "askKey").mockImplementationOnce(async () => {
+            signedIn = true;
+            await traded.promise;
+            return askKey();
+          });
+        });
+        const late = run();
+        await until(() => signedIn, "the request");
+        const body = {
+          code: (joined.body.data as { token: string }).token,
+          publicKey: (await newMachineKey()).x,
+        };
+        const trade = await worker.fetch(
+          new Request(`https://${HOST}/join/exchange`, { method: "POST", body: JSON.stringify(body) }),
+          v3Env,
+        );
+        expect(trade.status).toBe(200);
+        traded.resolve();
+        const answer = await late;
+        expect(answer.status).toBe(403);
+        expect(await answer.text()).toContain("Another computer took the place of this machine");
+        expect(await counts()).toEqual(before);
+      } finally {
+        traded.resolve();
+        hold?.mockRestore();
+        spy.mockRestore();
+        await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-old'"));
         daemon.socket.close();
       }
     },

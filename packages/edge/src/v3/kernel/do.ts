@@ -552,6 +552,8 @@ interface OpCaller {
   readonly memberId: MemberId | null;
   readonly labels: Readonly<Record<string, string>> | null;
   readonly plugin: PluginCaller | null;
+  /** The client id of the machine that signed in, when the Member is this machine or an agent that it attests. */
+  readonly machineClient?: string;
 }
 
 /**
@@ -2786,6 +2788,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const input = { cardId, slotId, key };
         return bridge.sessionOp(placeId, cardId, loginOp, input, {
           memberId: caller.memberId,
+          machineClient: caller.machineClient,
           ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
           preview: caller.preview,
           passkey: true,
@@ -4887,6 +4890,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         !signedOut() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
+      ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
@@ -5245,7 +5249,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const leaf = await this.attestedLeaf(check.payload, path.makesLeaf);
       if (leaf === "paused")
         return error(423, "paused", "kitshn is paused, so it makes no new attested Member.");
-      return { memberId: leaf, labels: check.payload.labels ?? null, plugin: null };
+      return {
+        memberId: leaf,
+        labels: check.payload.labels ?? null,
+        plugin: null,
+        machineClient: identity.externalId,
+      };
     }
     let pluginName: string | null = null;
     if (plugin !== null && machine !== null) {
@@ -5277,6 +5286,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId,
       labels: null,
       plugin: pluginName === null || machine === null ? null : { name: pluginName, placeId: machine.placeId },
+      ...(own === null && machine !== null ? { machineClient: identity.externalId } : {}),
     };
   }
 

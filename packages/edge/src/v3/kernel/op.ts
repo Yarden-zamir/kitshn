@@ -265,6 +265,11 @@ export interface Caller {
    * it commits, because an owner can give the Member to another login meanwhile. Missing for kitshn's own calls.
    */
   readonly current?: () => boolean;
+  /**
+   * The client id with which a machine, or an agent that it attests, signed in this request. A Pass of the request
+   * names it (`storePass`). Missing for every other login and for kitshn's own calls.
+   */
+  readonly machineClient?: string;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -1966,6 +1971,7 @@ async function runPlugin(
     caller: {
       ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
+      ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
       preview: caller.preview,
       passkey: caller.passkey,
       ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
