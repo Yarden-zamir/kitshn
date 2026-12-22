@@ -1,5 +1,5 @@
+import { isRecord } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import { mapRequestsWait } from "../lib/map-requests.ts";
 import { checkPlan, identityLogin } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";

@@ -4,9 +4,9 @@ import {
   type PolicyWire,
   type Wire,
   type WireId,
+  isRecord,
 } from "@kitshn/core/client";
 import { check, type Identity } from "../ask/identity.ts";
-import { isRecord } from "../lib/kernel.ts";
 import {
   matchesSource,
   type IdentityReview,

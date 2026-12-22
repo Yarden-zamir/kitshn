@@ -1,4 +1,5 @@
 // The GitHub App calls of the `github` plugin.
+import { isRecord } from "@kitshn/core";
 import { SignJWT, importPKCS8 } from "jose";
 
 /** The kitshn GitHub App (K-908): its id and its private key, in the PKCS #1 PEM that GitHub gives, or PKCS #8. */
@@ -82,8 +83,7 @@ async function appJwt(app: GitHubApp) {
 }
 
 const record = (value: unknown): Record<string, unknown> => {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new Error("GitHub sent an answer that kitshn does not know.");
+  if (!isRecord(value)) throw new Error("GitHub sent an answer that kitshn does not know.");
   return value as Record<string, unknown>;
 };
 

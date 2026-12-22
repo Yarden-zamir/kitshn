@@ -10,8 +10,8 @@ import {
   type JobKind,
   type JobView,
   runtimeConfig,
+  isRecord,
 } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 
 const isDeployKind = (kind: JobKind) => (DEPLOY_JOB_KINDS as readonly string[]).includes(kind);
 /** A deploy, rollback or restart Job: the Deployments section lists it, not the Jobs list. */

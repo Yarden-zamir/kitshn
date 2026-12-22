@@ -720,7 +720,7 @@ class PluginSession {
       this.#forward = forward;
       // A refusal answers at once, so the CLI does not send a large body first.
       void forward.checked.then((checked) => {
-        if (typeof checked === "string") this.#forwardEnd(forward, checked);
+        if (typeof checked === "string") this.#forwardEnd(forward, checked, true);
       });
       return;
     }
@@ -736,7 +736,7 @@ class PluginSession {
     if (bytes.byteLength === 0) return;
     forward.size += bytes.byteLength;
     if (forward.size > MAX_FORWARD_BYTES)
-      return this.#forwardEnd(forward, `the body is larger than ${MAX_FORWARD_BYTES} bytes.`);
+      return this.#forwardEnd(forward, `the body is larger than ${MAX_FORWARD_BYTES} bytes.`, true);
     forward.chunks.push(bytes);
   }
 
@@ -817,11 +817,12 @@ class PluginSession {
     }
   }
 
-  #forwardEnd(forward: Forward, error: string | null) {
+  /** `refused`: the daemon would refuse the same request again, so the CLI does not repeat it. */
+  #forwardEnd(forward: Forward, error: string | null, refused = false) {
     if (forward.done) return;
     forward.done = true;
     if (error !== null) this.deps.log(`the daemon refused or lost a forward: ${error}`);
-    this.#send({ type: "forward-end", error });
+    this.#send({ type: "forward-end", error, ...(refused ? { refused } : {}) });
     this.socket.end();
   }
 

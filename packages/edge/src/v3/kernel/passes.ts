@@ -13,6 +13,7 @@ import {
   type MemberId,
   type Requirement,
   type SessionGrant,
+  isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { actionEnvProblem, type JobSpec, type Redeemed } from "../../../../daemon/src/v3/protocol.ts";
@@ -62,9 +63,6 @@ export type PassContext = typeof PassContext.Type;
 /** The `progress` of a Job with Sessions: the gate of each Session that opened on it. */
 const SessionsProgress = Schema.Struct({ sessions: Schema.Array(SessionGate) });
 const decodeSessions = Schema.decodeUnknownOption(SessionsProgress);
-
-const isRecord = (value: unknown): value is Record<string, store.Json> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The Session gates that a Job keeps in its `progress`. */
 const sessionsOf = (progress: store.Json | null): readonly SessionGate[] =>

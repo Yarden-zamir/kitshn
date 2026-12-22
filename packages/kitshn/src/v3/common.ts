@@ -45,6 +45,10 @@ export class AskedError extends CliError {
   }
 }
 
+/** Why the CLI cannot read an Ask, in one line. That is no answer, so nobody may take it for a denial. */
+export const askStaysOpen = (reason: string) =>
+  `Could not read the request: ${safeText(reason.replace(/\s+/g, " ").trim()).replace(/\.$/, "")}. It stays open until somebody answers it or it expires.`;
+
 export { isRecord };
 
 /** The answer's data, or a `CliError` that names the Ask link or the error. */

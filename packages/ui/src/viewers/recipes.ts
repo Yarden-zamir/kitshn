@@ -1,9 +1,9 @@
 // The compiled recipes that production deploys store (`deploy.recipe_read`, `deploy.recipe_list` of
 // packages/edge/src/v3/kernel/deploy.ts). The map reads this stored copy and never runs repo code.
+import { isRecord } from "@kitshn/core/client";
 import type { CardId } from "@kitshn/core/client";
 import type { RecipeList } from "@kitshn/edge/reads";
 import type { EnvSchema, RecipeSnapshot, StoredRecipe } from "@kitshn/edge/store-env";
-import { isRecord } from "../lib/kernel.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export type RecipeRef = { readonly cardId: CardId } | { readonly repoId: string } | { readonly repo: string };

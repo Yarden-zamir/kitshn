@@ -15,8 +15,8 @@ import {
   httpActionKeyRefs,
   secretReadOp,
   valueReadOp,
+  isRecord,
 } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { gateOf, type Gate, type GateOptions } from "./impact.ts";

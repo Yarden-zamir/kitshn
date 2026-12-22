@@ -42,7 +42,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { HttpAnswerError, askLink, type OpAnswer } from "./client.ts";
-import { EXIT, dataOf, isRecord, nameWithId, safeText, usage, type CliIo } from "./common.ts";
+import { EXIT, askStaysOpen, dataOf, isRecord, nameWithId, safeText, usage, type CliIo } from "./common.ts";
 import { pollAsk, readState, type CardRef, type Remote } from "./remote.ts";
 import { roomOf, zoneOf } from "./share.ts";
 import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
@@ -543,12 +543,14 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       if (error.lost) say(ASK_RECOVERY_LIMIT);
       // One approval that does not run the step never starts a loop.
       const left = until === null || approved.has(error.askId) ? 0 : until - Date.now();
-      const { state: answer } = left > 0 ? await pollAsk(remote, error.askId, left) : { state: "pending" };
+      const { state: answer, problem } =
+        left > 0 ? await pollAsk(remote, error.askId, left) : { state: "pending" };
       if (answer === "denied") return declined(saved);
       if (answer === "approved") {
         approved.add(error.askId);
         continue;
       }
+      if (problem !== undefined) say(askStaysOpen(problem));
       say(
         `${address ? `The page ${JSON.stringify(saved.name)} will be at ${address}` : `The new version of ${JSON.stringify(saved.name)} is not live yet`}. Run the same command again after the approval.`,
       );

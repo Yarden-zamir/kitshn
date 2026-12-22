@@ -11,6 +11,7 @@
     "./icon": "./src/icon.ts",
     "./skill": "./src/skill.ts",
     "./cli-error": "./src/cli-error.ts",
+    "./attest-source": "./src/attest-source.ts",
     "./beam": "./src/beam.ts",
     "./ssh-agent": "./src/ssh-agent.ts",
     "./ssh-key": "./src/ssh-key.ts",

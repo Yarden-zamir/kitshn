@@ -1,4 +1,5 @@
 // The real `CfApiClient` on the Cloudflare REST API, and the `cf_objects` store on the Durable Object SQLite.
+import { isRecord } from "@kitshn/core";
 import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
 import { cloudflare, cloudflarePage, CloudflareError } from "../plugins/cloudflare.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
@@ -43,10 +44,7 @@ function dnsFailure(
 const CATCH_ALL = { service: "http_status:404" } as const;
 
 const text = (body: Json | null, name: string): string => {
-  const value =
-    typeof body === "object" && body !== null && !Array.isArray(body)
-      ? (body as Readonly<Record<string, Json>>)[name]
-      : undefined;
+  const value = isRecord(body) ? body[name] : undefined;
   if (typeof value !== "string") throw new Error(`The applied body has no ${name}`);
   return value;
 };

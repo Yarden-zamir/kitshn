@@ -11,6 +11,7 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
@@ -487,14 +488,11 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   return answer(Response.json(box), changeId);
 }
 
-const isObject = (value: unknown): value is Record<string, store.Json> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /** Writes a new `machine.key` into the `place` capability of a card, keeping every other field of its config. */
 function writeKey(sql: SqlStorage, writer: Writer, placeId: CardId, key: store.Json) {
   const place = store.getCapability(sql, placeId, "place");
   const machine = place?.config["machine"];
-  if (place === null || !isObject(machine)) throw new Error(`the place ${placeId} has no machine`);
+  if (place === null || !isRecord(machine)) throw new Error(`the place ${placeId} has no machine`);
   writer.capability(placeId, "place", {
     config: { ...place.config, machine: { ...machine, key } },
     grantedBy: null,
