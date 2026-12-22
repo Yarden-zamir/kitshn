@@ -189,7 +189,7 @@ describe("Out of date", () => {
     const ops = source();
     banner(ops);
     expect(screen.getByText("Out of date")).toBeTruthy();
-    expect(screen.getByText(/Store values changed since the last deploy \(secrets\)/)).toBeTruthy();
+    expect(screen.getByText(/Its settings changed since the last deploy \(secrets\)/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Redeploy" }));
     expect(ops.redeploy).toHaveBeenCalledWith("riffle", { passkey: false, intent: undefined });
     expect(await screen.findByText("kitshn deploy --app web")).toBeTruthy();

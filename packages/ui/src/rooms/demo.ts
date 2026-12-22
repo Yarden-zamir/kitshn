@@ -834,7 +834,7 @@ export function demoRoomsSource({
         lastSeen: Date.now(),
         tunnel: { state: "ready", observedAt: Date.now() },
       },
-      pi: { agent: "disconnected", generation: null, lastSeen: null, tunnel: null },
+      pi: { agent: "disconnected", generation: null, lastSeen: Date.now() - 3 * HOUR, tunnel: null },
       attic: { agent: "connected", generation: null, lastSeen: null, tunnel: null },
     },
     cardHealth: demoHealth(Date.now()),

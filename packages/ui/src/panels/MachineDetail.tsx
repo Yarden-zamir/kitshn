@@ -171,27 +171,43 @@ export function MachineDetail({
         </div>
       )}
       {confirm.status === "shown" && (
-        <div className="ops-panel">
-          <p className="ops-meta">
-            {machine.name} cannot accept Jobs until you replace its key. Run this on the machine as the daemon
-            user. Use the one-time code before {when(confirm.rekey.expiresAt)}.
-          </p>
-          <pre className="mono ops-secret" aria-label={`Rekey command of ${machine.name}`}>
-            {confirm.rekey.command}
-          </pre>
-          <div className="ops-row">
-            <CopyButton text={confirm.rekey.command} label="Copy the rekey command" />
-            <Button size="sm" onClick={() => setConfirm({ status: "idle" })}>
-              Done
-            </Button>
-          </div>
-        </div>
+        <RekeyCommand
+          name={machine.name}
+          rekey={confirm.rekey}
+          onDone={() => setConfirm({ status: "idle" })}
+        />
       )}
       {confirm.status === "failed" && (
         <p className="panel-note" role="alert">
           <EntityText text={confirm.message} graph={graph ?? null} nav={nav} />
         </p>
       )}
+    </div>
+  );
+}
+
+/** The one command that gives a machine its new key. The Worker shows it once. */
+export function RekeyCommand(props: {
+  readonly name: string;
+  readonly rekey: RekeyCode;
+  readonly onDone: () => void;
+}) {
+  const { name, rekey, onDone } = props;
+  return (
+    <div className="ops-panel">
+      <p className="ops-meta">
+        {name} cannot accept Jobs until you replace its key. Run this on the machine as the daemon user. Use
+        the one-time code before {when(rekey.expiresAt)}.
+      </p>
+      <pre className="mono ops-secret" aria-label={`Rekey command of ${name}`}>
+        {rekey.command}
+      </pre>
+      <div className="ops-row">
+        <CopyButton text={rekey.command} label="Copy the rekey command" />
+        <Button size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </div>
     </div>
   );
 }
