@@ -1,10 +1,17 @@
 // Every release of a Site stores all of its files. R2 keeps the live version and the one before it, for each Site.
 // The alarm removes the rest: files first, then the row, so a failure leaves too much and the next pass goes on.
-import type { AskId, SiteReleaseState } from "@kitshn/core";
+// It also deletes the Card of a page that never went live, once nothing can fill it any more.
+import {
+  PLACE_EDGE_ID,
+  canonicalJson,
+  capabilityKeys,
+  type AskId,
+  type SiteReleaseState,
+} from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { pagesPending } from "./public-pages.ts";
-import { approvalEnds } from "./asks.ts";
-import { PRUNE_KIND, VIEW_MS, activeSiteRevision, revisionPrefix } from "./release-store.ts";
+import { approvalEnds, decodeSpec } from "./asks.ts";
+import { PRUNE_KIND, VIEW_MS, activeSiteRevision, isEmptySite, revisionPrefix } from "./release-store.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
@@ -100,7 +107,62 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
     );
     return [{ row, ends }];
   });
-  return { live, wentLive, versions, drafts };
+  return { card, live, wentLive, versions, drafts };
+}
+
+/** A page Card as its publish made it: nobody gave it anything that a delete would lose. */
+function untouched(sql: SqlStorage, card: store.Card): boolean {
+  const drop = sql
+    .exec<{ room: string }>("SELECT room FROM site_drops WHERE card_id=? LIMIT 1", card.id)
+    .toArray()[0];
+  const { config, version } = card.capabilities.workload!;
+  return (
+    drop?.room === card.roomId &&
+    card.placeId === PLACE_EDGE_ID &&
+    version === 1 &&
+    canonicalJson(config) === canonicalJson({ driver: "site", hostname: null, name: card.name }) &&
+    capabilityKeys(card).length === 1 &&
+    !card.notes &&
+    card.icon === null &&
+    card.tags.length === 0 &&
+    card.links.length === 0 &&
+    store.linksTo(sql, card.id).length === 0 &&
+    store.wireCount(sql, "card", card.id) === 0 &&
+    store.valueKeys(sql, card.id).length === 0
+  );
+}
+
+/**
+ * When nothing can bring the first file of a page any more, or null for a Card that stays. Every request that needs the
+ * Card and every approval counts, whoever asked. The approval of the page itself counts to its end, also after its
+ * publisher dropped the files of that request, because the next ones follow.
+ */
+function pageEnds(
+  sql: SqlStorage,
+  { card, drafts }: NonNullable<ReturnType<typeof releasesOf>>,
+  now: number,
+): number | null {
+  if (!isEmptySite(sql, card.id) || !untouched(sql, card)) return null;
+  // A publisher that needs no approval can go on at any time.
+  if (drafts.some(({ row, ends }) => !row.cancelled && ends === Infinity)) return null;
+  const asks = sql
+    .exec<{ id: AskId }>(
+      `SELECT id FROM asks WHERE json_extract(spec,'$.publish.cardId')=?1
+       UNION SELECT id FROM asks WHERE state IN ('pending','approved') AND expires_at>?2 AND instr(spec,?1)>0`,
+      card.id,
+      now,
+    )
+    .toArray()
+    .map(({ id }) => store.getAsk(sql, id)!);
+  if (!asks.some((ask) => ask.shape === "card.create")) return null;
+  return Math.max(
+    ...asks.map((ask) => {
+      const { revoked, superseded, answer } = decodeSpec(ask.spec);
+      return ask.state === "denied" || revoked || superseded
+        ? 0
+        : Math.max(ask.expiresAt, answer?.until ?? 0);
+    }),
+  );
 }
 
 interface Choice {
@@ -172,6 +234,7 @@ function nextDue(sql: SqlStorage, cardId: string, now: number): number | null {
   const times = site.drafts.filter(({ row }) => !row.cancelled).map(({ ends }) => ends);
   // A version that is not confirmed yet asks for its own pass.
   if (site.live?.state === "confirmed") times.push(site.wentLive + VIEW_MS);
+  times.push(pageEnds(sql, site, now) ?? Infinity);
   const next = Math.min(Infinity, ...times.filter((time) => time > now));
   return next === Infinity ? null : next;
 }
@@ -185,6 +248,8 @@ export async function pruneSites(
   bucket: PruneBucket,
   uploads: Uploads,
   now: number,
+  /** Deletes the Card of a page that can no longer get its first file. Undo brings it back. */
+  remove: (card: store.Card) => void,
   calls = PRUNE_CALLS,
 ): Promise<void> {
   const due = sql
@@ -246,7 +311,10 @@ export async function pruneSites(
       else set(id, at);
     };
     try {
-      settle((await prune(id)) ? nextDue(sql, id, now) : now + RETRY_MS);
+      const done = await prune(id);
+      const site = done ? releasesOf(sql, id) : null;
+      if (site && (pageEnds(sql, site, now) ?? Infinity) <= now) remove(site.card);
+      settle(done ? nextDue(sql, id, now) : now + RETRY_MS);
     } catch (error) {
       if (error instanceof Unexpected) {
         console.error(`v3 no versions of ${id} removed: ${error.message}`);

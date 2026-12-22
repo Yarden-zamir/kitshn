@@ -11,6 +11,7 @@ import {
   cardTarget,
   compileAccess,
   effectiveAudience,
+  evaluateRule,
   getLeaf,
   higherLevel,
   isFullGrant,
@@ -38,7 +39,8 @@ import { ACCESS_HOST, HAS_AUDIENCE } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
-import { revisionPrefix } from "./release-store.ts";
+import { isEmptySite, revisionPrefix } from "./release-store.ts";
+import { howToPublish } from "@kitshn/core/publish";
 import { FilesData, cardPrefix, siteHostnames } from "../plugins/files.ts";
 import { isRelativePath, validFallback } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
@@ -80,6 +82,8 @@ export type ContentAnswer =
    * of its Access app covers it. Another redirect would return the same login.
    */
   | { readonly kind: "private"; readonly passkeyLogin?: boolean; readonly unprovenLogin?: boolean }
+  /** A card owns the address, and no file arrived yet. `how`: for a viewer who may publish to it. */
+  | { readonly kind: "empty"; readonly public: boolean; readonly how: string | null }
   /** No card owns the address. */
   | { readonly kind: "none" }
   /** The cards of the address are broken (two claim it, or a body does not decode); the reason goes to the log. */
@@ -260,6 +264,16 @@ function currentAudience(sql: SqlStorage, card: Card, hostname: string, login: C
   return (login.passkey ? audiences.passkey : audiences.login).some((tag) => tags.includes(tag));
 }
 
+/** Who may publish reads how. Anybody else only learns that no file is there. */
+function howFor(sql: SqlStorage, card: Card, hostname: string, { login, now }: ContentViewer) {
+  if (!login || login.issuedAt * 1000 < signedOutAt(sql) || login.expiresAt * 1000 <= now) return null;
+  const graph = loadGraph(sql);
+  const member = findLeaf(graph, "person", login.email.toLowerCase());
+  return member && mayPublish(graph, member, card.id, now)
+    ? howToPublish(hostname, capabilityConfig(card, "workload"))
+    : null;
+}
+
 function hostContent(
   sql: SqlStorage,
   hostname: string,
@@ -300,7 +314,8 @@ function hostContent(
           .toArray()[0]
       : undefined;
   const revision = head?.revision ?? null;
-  if (revision === "") return NONE;
+  if (isEmptySite(sql, card.id))
+    return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
   const source = head?.only
     ? { key: prefix + head.only, fileName: head.only }
@@ -643,3 +658,15 @@ export function resolveActiveSite(
     caller,
   };
 }
+
+/** Whether a Member can publish to a card: outright, with a passkey, or after an approval. */
+export const mayPublish = (graph: Graph, member: MemberId, cardId: CardId, now: number) =>
+  evaluateRule(
+    graph,
+    {
+      caller: member,
+      passkey: true,
+      requirements: [{ ...cardTarget(cardId), level: "control", op: "release.deploy" }],
+    },
+    now,
+  ).verdict !== "refuse";

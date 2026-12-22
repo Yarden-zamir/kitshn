@@ -364,6 +364,13 @@ export function demoGraph(now: number): GraphInput {
           data: DEMO_ACTIVE as unknown as JsonObject,
         },
       }),
+      // Somebody made the card, and its file never came.
+      card("field-app", PRIVATE_ROOM_ID, {
+        placeId: PLACE_EDGE_ID,
+        capabilities: {
+          workload: { driver: "site", hostname: "field-app.example.com", file: "field-app.apk" },
+        },
+      }),
       // A static site that a machine serves instead of the edge.
       card("handbook", "office", {
         placeId: "attic",
@@ -873,6 +880,7 @@ export function demoRoomsSource({
     },
     cardHealth: demoHealth(Date.now()),
     placements: { riffle: { lastDeploy: "studio", deployed: true, busy: false } },
+    emptySites: ["field-app"],
     siteReleases: {
       "trek-site": {
         revision: "20261201134000000-239b468ac1f0b6774de752",

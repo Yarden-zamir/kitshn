@@ -59,6 +59,8 @@ import {
 } from "../shared/reads.ts";
 import type { PolicyMap } from "../sharing/map.ts";
 import { sampleSql } from "../db/cost.ts";
+import { mayPublish } from "./content.ts";
+import { emptySites } from "./release-store.ts";
 import * as store from "../db/store.ts";
 import {
   CardIdSchema,
@@ -232,6 +234,8 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 
 interface Scope {
   readonly map?: PolicyMap;
+  /** The Sites without a file. */
+  readonly empty?: ReadonlyMap<string, boolean>;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -291,6 +295,13 @@ function cardView(
     look: cardLook(card),
     roomId: card.roomId,
     placeId: card.placeId,
+    ...(scope.empty?.has(card.id)
+      ? {
+          empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
+            ? ("publish" as const)
+            : ("view" as const),
+        }
+      : {}),
     ...(card.capabilities.workload && machinePlace(card)
       ? { ingress: workloadIngress(scope.graph, card) }
       : {}),
@@ -370,13 +381,14 @@ export function readStateSummary(
   const registry = source.registry();
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
   const pauseMode = pauseModeOf(source.sql);
+  const empty = emptySites(source.sql);
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, scope, card, pauseMode)),
+    cards: visible.cards.map((card) => cardView(registry, { ...scope, empty }, card, pauseMode)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {

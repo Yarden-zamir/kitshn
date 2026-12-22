@@ -314,47 +314,58 @@ describe("App card tabs", () => {
     expect(await screen.findByText("example/Notes")).toBeTruthy();
   });
 
-  it.each(["editable", "staging", "reserved", "routing", "view only", "nested set"] as const)(
-    "shows replacement only on editable edge Sites (%s)",
-    async (mode) => {
-      const source = demoRoomsSource({ latencyMs: 0, live: false });
-      const snapshot = await source.load();
-      vi.spyOn(source, "load").mockResolvedValue({
-        ...snapshot,
-        ...(mode === "nested set"
-          ? {
-              graph: {
-                ...snapshot.graph,
-                wires: snapshot.graph.wires.map((w) =>
-                  w.id === "w-sites-you"
-                    ? { ...w, who: snapshot.graph.members.find((m) => m.id === "owners")!.id }
-                    : w,
-                ),
-              },
-            }
-          : {}),
-        ...(mode === "view only" || mode === "nested set"
-          ? { admin: false, viewer: snapshot.graph.members.find((m) => m.id === "dana")!.id }
-          : {}),
-        reservedSites: mode === "reserved" ? ["trek-site"] : [],
-        siteReleases:
-          mode === "routing"
-            ? { "trek-site": { revision: "next", active: "next", state: "routing" } }
-            : mode === "staging"
-              ? { "trek-site": { revision: "next", active: null, state: "staging" } }
-              : {},
-      });
-      render(<App demo source={source} />);
-      await room("Sites");
-      fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
-      await screen.findByRole("tab", { name: "Overview" });
-      expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(
-        mode === "editable" || mode === "nested set",
-      );
-      if (mode === "reserved") expect(screen.getByText(/no active release/)).toBeTruthy();
-      if (mode === "staging") expect(screen.getByText(/This site uses releases/)).toBeTruthy();
-    },
-  );
+  it.each([
+    "editable",
+    "staging",
+    "reserved",
+    "empty",
+    "empty view only",
+    "routing",
+    "view only",
+    "nested set",
+  ] as const)("shows replacement only on editable edge Sites (%s)", async (mode) => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    vi.spyOn(source, "load").mockResolvedValue({
+      ...snapshot,
+      ...(mode === "nested set"
+        ? {
+            graph: {
+              ...snapshot.graph,
+              wires: snapshot.graph.wires.map((w) =>
+                w.id === "w-sites-you"
+                  ? { ...w, who: snapshot.graph.members.find((m) => m.id === "owners")!.id }
+                  : w,
+              ),
+            },
+          }
+        : {}),
+      ...(["view only", "empty view only", "nested set"].includes(mode)
+        ? { admin: false, viewer: snapshot.graph.members.find((m) => m.id === "dana")!.id }
+        : {}),
+      emptySites: ["reserved", "empty", "empty view only"].includes(mode) ? ["trek-site"] : [],
+      reservedSites: mode === "reserved" ? ["trek-site"] : [],
+      siteReleases:
+        mode === "routing"
+          ? { "trek-site": { revision: "next", active: "next", state: "routing" } }
+          : mode === "staging"
+            ? { "trek-site": { revision: "next", active: null, state: "staging" } }
+            : {},
+    });
+    render(<App demo source={source} />);
+    await room("Sites");
+    fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
+    await screen.findByRole("tab", { name: "Overview" });
+    expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(
+      ["editable", "nested set", "empty"].includes(mode),
+    );
+    if (mode === "reserved" || mode === "empty")
+      expect(
+        screen.getByText(/^No file has arrived yet\. Publish one with: kitshn publish .* --to /),
+      ).toBeTruthy();
+    if (mode === "empty view only") expect(screen.getByText("No file has arrived yet.")).toBeTruthy();
+    if (mode === "staging") expect(screen.getByText(/This site uses releases/)).toBeTruthy();
+  });
   it("opens the Active Site tab of a site card, and saves its config through the site source", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const configure = vi.spyOn(source.sites, "configure");

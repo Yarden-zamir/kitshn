@@ -185,7 +185,7 @@ import {
   undoMoves,
   type RowPatch,
 } from "./changes.ts";
-import { hasPendingRetirement } from "./release-store.ts";
+import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -3938,6 +3938,8 @@ function execute(
           Object.entries(capabilities).map(([key, config]) => [key, { version: 1, config, grantedBy: null }]),
         ),
       });
+      if (capabilities["workload"]?.["driver"] === "site" && placeId === PLACE_EDGE_ID)
+        reserveSite(sql, cardId);
       const keys = Object.keys(capabilities).sort().join(",") || "plain";
       return { cardId, changeId: done(`card.create ${keys} ${cardId} in ${roomId}`) };
     }

@@ -5211,6 +5211,7 @@ describe("demo seed and /api/state", () => {
         "rooms",
         "siteMeta",
         "siteReleases",
+        "emptySites",
         "reservedSites",
         "canSwitchIdentity",
         "siteStorageBound",

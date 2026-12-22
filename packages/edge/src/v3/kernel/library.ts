@@ -48,6 +48,9 @@ export function singleFileKey(sql: SqlStorage, id: string, fileName: string) {
   return item ? key : publishedKey(sql, id, key);
 }
 
+export const isLibraryCard = (sql: SqlStorage, id: string) =>
+  hasLibrary(sql) && sql.exec("SELECT 1 FROM library WHERE id=?", id).toArray().length > 0;
+
 export function libraryAliases(sql: SqlStorage, id: string) {
   return sql
     .exec<{ name: string }>(

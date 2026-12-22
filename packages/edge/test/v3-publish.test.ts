@@ -5,20 +5,32 @@ import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { describe, expect, it, vi } from "vitest";
-import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import {
+  deleteCard,
+  getCard,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { resolveContent } from "../src/v3/kernel/content.ts";
+import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
   PRUNE_KIND,
+  fillSite,
+  isEmptySite,
   observeSiteRoutes,
   pendingSiteRoutes,
   pruneAt,
   revisionPrefix,
 } from "../src/v3/kernel/release-store.ts";
 import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
+import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
 import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
@@ -641,7 +653,7 @@ describe("what R2 keeps of a Site", () => {
       } as unknown as R2Bucket;
       const now = Date.now() + step * 120_000;
       await runInDurableObject(stub(object), (_, state) =>
-        pruneSites(state.storage.sql, flaky, new Map(), now),
+        pruneSites(state.storage.sql, flaky, new Map(), now, () => {}),
       );
       expect(await stored(cardId)).toEqual(expect.arrayContaining(kept));
       const due = await inDb(object, nextPrune);
@@ -911,7 +923,7 @@ describe("what R2 keeps of a Site", () => {
     } as unknown as R2Bucket;
     await release(object, cardId, "v2");
     await runInDurableObject(stub(object), (_, state) =>
-      pruneSites(state.storage.sql, slow, new Map(), Date.now() + 60_000),
+      pruneSites(state.storage.sql, slow, new Map(), Date.now() + 60_000, () => {}),
     );
     expect(staged).toBe(true);
     const until = await inDb(object, (sql) =>
@@ -1058,7 +1070,7 @@ describe("what R2 keeps of a Site", () => {
     } as unknown as R2Bucket;
     const now = Date.now() + 2 * DAY;
     await runInDurableObject(stub(object), (_instance, state) =>
-      pruneSites(state.storage.sql, racing, uploads, now),
+      pruneSites(state.storage.sql, racing, uploads, now, () => {}),
     );
     await end();
     expect(await stored(cardId)).toContain("old/index.html");
@@ -1173,7 +1185,7 @@ describe("what R2 keeps of a Site", () => {
     } as unknown as R2Bucket;
     const { rowsRead, rowsWritten } = await runInDurableObject(stub(object), async (_, state) => {
       const meter = trackSql(state.storage.sql);
-      await pruneSites(meter.sql, large, new Map(), Date.now() + 60_000);
+      await pruneSites(meter.sql, large, new Map(), Date.now() + 60_000, () => {});
       return meter.cost();
     });
     expect(keys.size).toBe(0);
@@ -1181,5 +1193,331 @@ describe("what R2 keeps of a Site", () => {
     // Measured: 15 read and 2 written, for a Site with three versions.
     expect(rowsRead).toBeLessThanOrEqual(18);
     expect(rowsWritten).toBeLessThanOrEqual(3);
+  });
+});
+
+describe("a Card without a file", () => {
+  const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+  const DAY = 24 * 60 * 60 * 1000;
+  const HOWTO = "Publish one with: kitshn publish <file or folder> --to " + HOST;
+  const seen = (object: string, email: string | null, ended: Partial<ContentLogin> = {}) =>
+    inDb(object, (sql) => {
+      const now = Date.now();
+      const login = { email, passkey: false, issuedAt: now / 1000, expiresAt: now / 1000 + 60, ...ended };
+      return resolveContent(sql, { kind: "host", hostname: HOST, pathname: "/" } as never, {
+        login: email === null ? null : (login as ContentLogin),
+        now,
+      });
+    });
+  const emptyFor = async (object: string, who: Identity, cardId: string) =>
+    (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId)
+      ?.empty;
+  /** A Site that somebody made on the map, public and with an address. */
+  async function made(workload: Record<string, unknown> = {}) {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const { cardId } = (
+      await op(object, ana, "card.create", {
+        name: "report",
+        roomId: "team",
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: HOST, ...workload } },
+      })
+    ).data;
+    await inDb(object, (sql) => {
+      putWire(sql, wire("public", { targetKind: "card", targetId: cardId, who: "everyone", level: "view" }));
+      putWire(sql, wire("cleo", { targetKind: "card", targetId: cardId, who: "cleo", level: "view" }));
+    });
+    return { object, cardId: cardId as string };
+  }
+
+  /** The map asks for the title of the address, and then looks for a file. */
+  async function lookOnMap(object: string, cardId: string) {
+    const headers = {
+      [TEST_OBJECT_HEADER]: object,
+      [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...ana }),
+    };
+    const url = `https://kit.example.com/api/cards/${cardId}/meta`;
+    expect((await worker.fetch(new Request(url, { headers }), testEnv)).status).toBe(200);
+  }
+
+  it("says so, and tells how only to who may publish", async () => {
+    const { object, cardId } = await made();
+    const nobody = { kind: "empty", public: true, how: null };
+    expect(await seen(object, null)).toEqual(nobody);
+    expect(await seen(object, "cleo@example.com")).toEqual(nobody);
+    expect(await seen(object, "ana@example.com")).toEqual({ ...nobody, how: HOWTO });
+    expect(await emptyFor(object, ana, cardId)).toBe("publish");
+    // An approval is enough to publish.
+    expect(await emptyFor(object, agent, cardId)).toBe("publish");
+    expect(await emptyFor(object, cleo, cardId)).toBe("view");
+    // A login that ended counts as none.
+    expect(await seen(object, "ana@example.com", { expiresAt: 1 })).toEqual(nobody);
+    await inDb(object, (sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + DAY)));
+    expect(await seen(object, "ana@example.com")).toEqual(nobody);
+  });
+
+  it("names the project of an app, which takes no other files", async () => {
+    const { object, cardId } = await made();
+    await inDb(object, (sql) => change(sql, cardId, { appKey: "notes/web" }));
+    expect(await seen(object, "ana@example.com")).toEqual({
+      kind: "empty",
+      public: true,
+      how: "Deploy it from its project.",
+    });
+  });
+
+  it.each([{}, { file: "app.apk" }, { file: "app.apk", appKey: "notes/web" }])(
+    "ends with the first upload into %o",
+    async (workload) => {
+      const { object, cardId } = await made(workload);
+      const input = { cardId, path: "file" in workload ? null : "index.html", contentType: "text/html" };
+      const upload = await op(object, ana, "files.publish", input, "hi");
+      expect(upload).toMatchObject({ ok: true });
+      expect((await seen(object, null)).kind).not.toBe("empty");
+      expect(await emptyFor(object, ana, cardId)).toBeUndefined();
+    },
+  );
+
+  it("ends with the first release", async () => {
+    const { object, cardId } = await made();
+    const release = await next(object, ana, cardId, { "index.html": "one" });
+    expect(await seen(object, null)).toEqual({ kind: "empty", public: true, how: null });
+    expect(await release.finish()).toMatchObject({ ok: true });
+    expect((await seen(object, null)).kind).not.toBe("empty");
+  });
+
+  it.each([true, false])("finds an older Card that never got its file: %s", async (missing) => {
+    const object = await seed();
+    const id = crypto.randomUUID();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card(id, {
+          roomId: "team",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site", hostname: HOST, file: "app.apk" } },
+        }),
+      ),
+    );
+    if (!missing) await bucket.put(`files/${id}/app.apk`, "file");
+    expect(await emptyFor(object, ana, id)).toBeUndefined();
+    await lookOnMap(object, id);
+    expect(await emptyFor(object, ana, id)).toBe(missing ? "publish" : undefined);
+    // Its owner decides about the Card.
+    await runInDurableObject(stub(object), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
+    expect(await inDb(object, (sql) => getCard(sql, id) !== null)).toBe(true);
+  });
+
+  /** A Card from before kitshn kept this state. */
+  const older = async () => {
+    const card = await made({ file: "app.apk" });
+    await inDb(card.object, (sql) => fillSite(sql, card.cardId));
+    return card;
+  };
+  type Look = {
+    releaseBucket(): unknown;
+    noteEmptySite(cardId: string): Promise<void>;
+    fileArrived(cardId: string): void;
+  };
+  const change = (sql: SqlStorage, cardId: string, fields: object) => {
+    const { capabilities, ...rest } = getCard(sql, cardId)!;
+    const { version, config, grantedBy } = capabilities["workload"]!;
+    const workload = { version, grantedBy, config: { ...config, ...fields } };
+    putCard(sql, { ...rest, capabilities: { workload } });
+  };
+
+  it("leaves an older Card alone while a release is on its way", async () => {
+    const { object, cardId } = await older();
+    const release = await next(object, ana, cardId, { "app.apk": "file" });
+    await lookOnMap(object, cardId);
+    expect(await release.finish()).toMatchObject({ ok: true });
+  });
+
+  it.each<[string, (sql: SqlStorage, cardId: string, kernel: Look) => void]>([
+    ["nothing", () => {}],
+    ["its file", (_, cardId, kernel) => kernel.fileArrived(cardId)],
+    [
+      "a release",
+      (sql, cardId) =>
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan) VALUES('first',?,'ana','one','digest','staging','{}')",
+          cardId,
+        ),
+    ],
+    ["another file name", (sql, cardId) => change(sql, cardId, { file: "other.apk" })],
+    ["a move", (sql, cardId) => sql.exec("UPDATE cards SET place_id=NULL WHERE id=?", cardId)],
+    ["its end", (sql, cardId) => deleteCard(sql, cardId)],
+  ])("looks once for the file of an older Card, and %s comes meanwhile", async (what, come) => {
+    const { object, cardId } = await older();
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      const kernel = instance as unknown as Look;
+      const list = vi.fn(async () => {
+        come(sql, cardId, kernel);
+        return { objects: [] };
+      });
+      vi.spyOn(kernel, "releaseBucket").mockReturnValue({ list });
+      await kernel.noteEmptySite(cardId);
+      vi.restoreAllMocks();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(isEmptySite(sql, cardId)).toBe(what === "nothing");
+    });
+  });
+
+  it("shows the title of an older Card while R2 does not answer", async () => {
+    const { object, cardId } = await older();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await runInDurableObject(stub(object), (instance) => {
+      const down = () => Promise.reject(new Error("R2 is down"));
+      vi.spyOn(instance as unknown as Look, "releaseBucket").mockReturnValue({ list: down, get: down });
+    });
+    // The next look waits until the title is asked for again.
+    for (let i = 0; i < 2; i++) await lookOnMap(object, cardId);
+    const failed = `v3 look for a file of the Site ${cardId} failed`;
+    expect(log.mock.calls.filter(([line]) => line === failed)).toHaveLength(1);
+    vi.restoreAllMocks();
+    expect(await emptyFor(object, ana, cardId)).toBeUndefined();
+  });
+
+  /** An approved page whose publisher stopped before the files. */
+  async function stopped(duration = "once") {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const input = await draft({ "index.html": "one" });
+    const { askId } = await op(object, agent, "card.create", input);
+    await approve(object, askId, duration);
+    const { cardId } = (await op(object, agent, "card.create", input)).data;
+    const { requestId } = input.siteDrop;
+    const deploy = { cardId, requestId, manifest: dropManifest(input.siteDrop) };
+    const pass = (now: number) => runInDurableObject(stub(object), (instance) => instance.pruneReleases(now));
+    /** A pass that looks at this Card, whether or not it is due. */
+    const look = async (now: number) => {
+      await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+      await pass(now);
+    };
+    const there = () => inDb(object, (sql) => getCard(sql, cardId) !== null);
+    return { object, cardId: cardId as string, requestId, deploy, pass, look, there };
+  }
+  const decline = async (object: string, askId: string | undefined) =>
+    expect(await op(object, ana, "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
+  /** Other files: the publisher drops its first request and asks again. */
+  async function again({ object, cardId, requestId }: Awaited<ReturnType<typeof stopped>>) {
+    expect(await op(object, agent, "release.cancel", { requestId })).toMatchObject({ ok: true });
+    const { reply } = await next(object, agent, cardId, { "index.html": "two" });
+    expect(reply.askId).toBeTruthy();
+    return reply.askId;
+  }
+
+  /** The day of the approval that made the page is over. */
+  const expire = (object: string) =>
+    inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=1 WHERE shape='card.create'"));
+
+  it("goes with its approval, whatever happened to the next request", async () => {
+    const page = await stopped();
+    const { object, look, there } = page;
+    await decline(object, await again(page));
+    await look(Date.now());
+    expect(await there()).toBe(true);
+    await expire(object);
+    await look(Date.now());
+    expect(await there()).toBe(false);
+  });
+
+  it.each(["an older request of its publisher", "a recipe", "a recipe that first needs an address"])(
+    "stays while %s waits for an answer",
+    async (what) => {
+      const page = await stopped();
+      const { object, cardId, look, there } = page;
+      if (what === "an older request of its publisher") await again(page);
+      else {
+        const manifest = { key: "notes", move: false, files: await filesOf({ "index.html": "new" }) };
+        const input = { cardId, requestId: crypto.randomUUID(), manifest };
+        if (what !== "a recipe") {
+          // This one may change the page, so the request names the domain and not the page as its target.
+          Object.assign(manifest, { hostnames: ["notes.example.com"] });
+          const domain = { targetKind: "card", targetId: "zone-example_com", asks: "ana" } as const;
+          await inDb(object, (sql) => {
+            putWire(sql, wire("ask-second", { targetId: "team", who: "second" }));
+            putWire(sql, wire("second-domain", { ...domain, who: "second", level: "use" }));
+          });
+        }
+        const { askId } = await op(object, second, "release.deploy", input);
+        const target = await inDb(object, (sql) =>
+          sql.exec("SELECT target FROM asks WHERE id=?", askId!).one(),
+        );
+        expect(target).toEqual({ target: what === "a recipe" ? `card:${cardId}` : "card:zone-example_com" });
+      }
+      // The approval of the page is over, and its newest request is declined.
+      await expire(object);
+      await decline(object, (await next(object, agent, cardId, { "index.html": "three" })).reply.askId);
+      await look(Date.now());
+      expect(await there()).toBe(true);
+      await look(Date.now() + DAY + 60_000);
+      expect(await there()).toBe(false);
+    },
+  );
+
+  it("goes when its approval expires, and Undo brings it back for good", async () => {
+    const { object, cardId, deploy, pass, look, there } = await stopped();
+    // The files are on their way, but never all arrive.
+    expect(await op(object, agent, "release.deploy", deploy)).toMatchObject({ ok: true });
+    await pass(Date.now() + DAY / 2);
+    expect(await there()).toBe(true);
+    for (const minute of [1, 2, 3]) await pass(Date.now() + DAY + minute * 60_000);
+    expect(await there()).toBe(false);
+    const change = await inDb(object, (sql) =>
+      sql.exec("SELECT id, member, summary FROM changes ORDER BY id DESC LIMIT 1").one(),
+    );
+    expect(change).toMatchObject({ member: "agent", summary: `card.delete report ${cardId}` });
+    expect(await op(object, ana, "change.undo", { changeId: `${change["id"] as number}` })).toMatchObject({
+      ok: true,
+    });
+    await look(Date.now() + 3 * DAY);
+    expect(await there()).toBe(true);
+    await decline(object, (await next(object, second, cardId, { "index.html": "two" })).reply.askId);
+    await look(Date.now() + 3 * DAY);
+    expect(await there()).toBe(true);
+  });
+
+  it("stays while an approval, a publisher or somebody's change needs it", async () => {
+    const day = await stopped("24h");
+    await day.look(Date.now() + DAY / 2);
+    expect(await day.there()).toBe(true);
+
+    for (const change of [{ notes: "For the board" }, { name: "Board report" }]) {
+      const changed = await stopped();
+      const { cardId } = changed;
+      expect(await op(changed.object, ana, "card.set_data", { cardId, ...change })).toMatchObject({
+        ok: true,
+      });
+      await changed.look(Date.now() + 2 * DAY);
+      expect(await changed.there()).toBe(true);
+    }
+
+    const moved = await stopped();
+    await inDb(moved.object, (sql) => sql.exec("UPDATE cards SET place_id=NULL WHERE id=?", moved.cardId));
+    await moved.look(Date.now() + 2 * DAY);
+    expect(await moved.there()).toBe(true);
+
+    // Nobody had to approve this one, so its publisher can go on at any time.
+    const own = await seed();
+    await runInDurableObject(stub(own), (instance) => instance.stopReconciler());
+    const { cardId } = (await op(own, ana, "card.create", await draft({ "index.html": "one" }))).data;
+    await decline(own, (await next(own, second, cardId, { "index.html": "two" })).reply.askId);
+    await inDb(own, (sql) => pruneAt(sql, cardId, 0));
+    await runInDurableObject(stub(own), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
+    expect(await inDb(own, (sql) => getCard(sql, cardId) !== null)).toBe(true);
+  });
+
+  it("never takes a Card that nobody published to, or a page that was live", async () => {
+    const empty = await made();
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const live = { object, cardId: (await first(object)).cardId };
+    for (const { object, cardId } of [empty, live]) {
+      await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+      await runInDurableObject(stub(object), (instance) => instance.pruneReleases(Date.now() + 40 * DAY));
+      expect(await inDb(object, (sql) => getCard(sql, cardId) !== null)).toBe(true);
+    }
   });
 });

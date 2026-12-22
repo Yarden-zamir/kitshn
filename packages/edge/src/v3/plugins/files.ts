@@ -127,6 +127,8 @@ export class SitePublications {
 
 export interface FilesConfig {
   readonly publications?: SitePublications;
+  /** A file of this card arrived. */
+  readonly arrived?: (id: CardId) => void;
   readonly library?: (id: CardId) => ReturnType<typeof libraryUpload>;
   /** The write record of an ordinary single-file Site. Missing turns off verified first publication. */
   readonly siteFile?: (id: CardId) => SiteFileWrites;
@@ -277,80 +279,85 @@ export function filesPlugin(config: FilesConfig): Plugin {
             ? BY_CALL
             : lost("Undo in History does not bring the replaced file back."),
         async run(context, input) {
-          if (context.body === null)
-            throw new PluginError("invalid", "A publish needs the file as its body.");
-          if ("replacement" in input) {
-            const body = context.body;
-            const { cardId, replacement } = input;
-            return exclusive(cardId, async () => {
-              const upload = config.library?.(cardId);
-              if (!upload) {
-                const target = destination(cardId, null);
-                const writes = config.siteFile?.(cardId);
-                if (!writes || target.file === undefined || !context.canActivate?.())
+          const written = await upload();
+          config.arrived?.(input.cardId);
+          return written;
+          async function upload() {
+            if (context.body === null)
+              throw new PluginError("invalid", "A publish needs the file as its body.");
+            if ("replacement" in input) {
+              const body = context.body;
+              const { cardId, replacement } = input;
+              return exclusive(cardId, async () => {
+                const upload = config.library?.(cardId);
+                if (!upload) {
+                  const target = destination(cardId, null);
+                  const writes = config.siteFile?.(cardId);
+                  if (!writes || target.file === undefined || !context.canActivate?.())
+                    throw new PluginError(
+                      "refused",
+                      "The file or its access changed. Review the destination again.",
+                    );
+                  return publishFirstFile(
+                    bucket,
+                    writes,
+                    body,
+                    {
+                      ...replacement,
+                      key: target.key,
+                      ...(target.address ? { address: target.address } : {}),
+                      contentType: input.contentType,
+                    },
+                    context.canActivate,
+                  );
+                }
+                if (!context.canActivate?.() || destination(cardId, null).file !== upload.fileName)
                   throw new PluginError(
                     "refused",
                     "The file or its access changed. Review the destination again.",
                   );
-                return publishFirstFile(
+                return replaceLibraryFile(
+                  upload,
                   bucket,
-                  writes,
                   body,
-                  {
-                    ...replacement,
-                    key: target.key,
-                    ...(target.address ? { address: target.address } : {}),
-                    contentType: input.contentType,
-                  },
+                  { ...replacement, contentType: input.contentType },
                   context.canActivate,
                 );
-              }
-              if (!context.canActivate?.() || destination(cardId, null).file !== upload.fileName)
-                throw new PluginError(
-                  "refused",
-                  "The file or its access changed. Review the destination again.",
-                );
-              return replaceLibraryFile(
-                upload,
-                bucket,
-                body,
-                { ...replacement, contentType: input.contentType },
-                context.canActivate,
-              );
+              });
+            }
+            const { key, file, address } = destination(input.cardId, input.path);
+            const library = file === undefined ? null : config.library?.(input.cardId);
+            const options = { httpMetadata: { contentType: input.contentType } };
+            if (!library) {
+              const body = context.body;
+              const writes = file === undefined ? undefined : config.siteFile?.(input.cardId);
+              if (writes)
+                return exclusive(input.cardId, async () => {
+                  await discardStaged(bucket, writes);
+                  writes.bump();
+                  await bucket.put(writes.key(key), body, options);
+                  return address ? { key, address } : { key };
+                });
+              const write = () => bucket.put(key, body, options);
+              if (file === undefined && config.publications)
+                await config.publications.publish(input.cardId, write);
+              else await write();
+              return address ? { key, address } : { key };
+            }
+            if (file !== library.fileName)
+              throw new PluginError("invalid", "The file name differs from the library item.");
+            const body = context.body;
+            return exclusive(input.cardId, async () => {
+              const written = await bucket.put(library.key, body, options);
+              if (
+                !written ||
+                destination(input.cardId, null).key !== key ||
+                !library.activate(written.size, input.contentType)
+              )
+                throw new PluginError("invalid", "The library item changed during upload.");
+              return library.address ? { key: library.key, address: library.address } : { key: library.key };
             });
           }
-          const { key, file, address } = destination(input.cardId, input.path);
-          const library = file === undefined ? null : config.library?.(input.cardId);
-          const options = { httpMetadata: { contentType: input.contentType } };
-          if (!library) {
-            const body = context.body;
-            const writes = file === undefined ? undefined : config.siteFile?.(input.cardId);
-            if (writes)
-              return exclusive(input.cardId, async () => {
-                await discardStaged(bucket, writes);
-                writes.bump();
-                await bucket.put(writes.key(key), body, options);
-                return address ? { key, address } : { key };
-              });
-            const write = () => bucket.put(key, body, options);
-            if (file === undefined && config.publications)
-              await config.publications.publish(input.cardId, write);
-            else await write();
-            return address ? { key, address } : { key };
-          }
-          if (file !== library.fileName)
-            throw new PluginError("invalid", "The file name differs from the library item.");
-          const body = context.body;
-          return exclusive(input.cardId, async () => {
-            const written = await bucket.put(library.key, body, options);
-            if (
-              !written ||
-              destination(input.cardId, null).key !== key ||
-              !library.activate(written.size, input.contentType)
-            )
-              throw new PluginError("invalid", "The library item changed during upload.");
-            return library.address ? { key: library.key, address: library.address } : { key: library.key };
-          });
         },
       }),
       /** `path: null` deletes every object of the card. */

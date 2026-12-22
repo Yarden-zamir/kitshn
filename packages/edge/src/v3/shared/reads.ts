@@ -169,6 +169,8 @@ export const CardView = Schema.Struct({
   ingress: Schema.optionalKey(Schema.Literals(["lan", "tunnel"])),
   /** Anyone gets `view`: a full-level `everyone` Wire on the card or a Room above it. */
   publicView: Schema.Boolean,
+  /** A Site or file card without its first file. `publish`: the caller may publish one. */
+  empty: Schema.optionalKey(Schema.Literals(["publish", "view"])),
   capabilities: Schema.Record(Schema.String, CapabilityView),
   links: Schema.Array(
     Schema.Struct({

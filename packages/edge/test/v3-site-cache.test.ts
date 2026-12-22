@@ -6,6 +6,7 @@ import { putCard, putCfObject, putMember, putMeta, putRoom, putWire } from "../s
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent, SIGNED_OUT_KEY, type ContentRequest } from "../src/v3/kernel/content.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { control, controlKey, replaceControl } from "../src/v3/page-control.ts";
 import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
 import { createSiteCache, serveHost, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -679,4 +680,57 @@ it("bounds in-flight and settled hosts, expires from lookup start and retries fa
   ).rejects.toThrow("RPC failed");
   await host("failed", load);
   expect(load).toHaveBeenCalledTimes(4);
+});
+
+it("says that no file arrived, and tells only a publisher how", async () => {
+  const { hostname, request, headers, change } = await fixture();
+  await change((sql) => sql.exec("UPDATE site_heads SET revision='' WHERE card_id=?", id));
+  const read = async (init?: RequestInit) => {
+    const response = await request("/", init);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    return response.text();
+  };
+  expect(await read()).toBe("No file has arrived yet.");
+  expect(await read({ headers })).toBe("No file has arrived yet.");
+  await change((sql) => sql.exec("UPDATE wires SET level='control' WHERE id='partner'"));
+  expect(await read({ headers })).toBe(
+    `No file has arrived yet.\nPublish one with: kitshn publish <file or folder> --to ${hostname}`,
+  );
+  expect(await read()).toBe("No file has arrived yet.");
+});
+
+it("says it only to who may open the address now, also around a stop of public pages", async () => {
+  const { request, headers, change, advance } = await fixture();
+  const bucket = bindings.BUCKET!;
+  const switchPages = async (stopped: boolean) => {
+    const next = { owners: [], ownersId: "none", signedOutAt: 0, stopped };
+    expect(await replaceControl(bucket, await control(bucket), next)).not.toBeNull();
+    advance(5_000);
+  };
+  const read = async (init?: RequestInit) => {
+    const response = await request("/", init);
+    return [response.status, await response.text()];
+  };
+  const none = [404, "No file has arrived yet."];
+  const denied = [403, expect.stringContaining("This address is private.")];
+  await change((sql) => sql.exec("UPDATE site_heads SET revision='' WHERE card_id=?", id));
+  expect(await read()).toEqual(none);
+  const ends = (at: number | null) =>
+    change((sql) => sql.exec("UPDATE wires SET ends_at=? WHERE id='everyone'", at));
+  await ends(1);
+  expect(await read()).toEqual(denied);
+  await ends(null);
+  expect(await read()).toEqual(none);
+  try {
+    await switchPages(true);
+    for (const init of [{}, { headers }]) expect((await read(init))[0]).toBe(503);
+    // Its viewer still opens the address when it is private.
+    await change((sql) => sql.exec("DELETE FROM wires WHERE id='everyone'"));
+    expect(await read({ headers })).toEqual(none);
+    await switchPages(false);
+    expect(await read()).toEqual(denied);
+  } finally {
+    await bucket.delete(controlKey);
+  }
 });

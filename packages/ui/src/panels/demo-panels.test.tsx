@@ -363,7 +363,7 @@ describe("Library", () => {
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["trek-site", "handbook", "notes.html", "trip.mp4"]);
+    ).toEqual(["trek-site", "field-app", "handbook", "notes.html", "trip.mp4"]);
     const trek = within(list).getByRole("listitem", { name: "trek-site" });
     expect(within(trek).getByText("PUBLIC")).toBeTruthy();
     expect(within(trek).getByRole("link", { name: "https://trek.example.com" })).toBeTruthy();

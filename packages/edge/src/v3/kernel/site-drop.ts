@@ -19,7 +19,7 @@ import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import { OpFailure, type Caller } from "./op.ts";
 import { fingerprint } from "./asks.ts";
 import * as store from "../db/store.ts";
-import { reserveSite } from "./release-store.ts";
+import { pruneAt, reserveSite } from "./release-store.ts";
 
 type Create = OpInput<"card.create">;
 export type Draft = Create & { siteDrop: NonNullable<Create["siteDrop"]> };
@@ -112,8 +112,11 @@ export function bindDrop(
       releasePrincipal(graph, caller.memberId, binding),
     );
     if (card) reserveSite(sql, card);
-    if (card && ask)
+    if (card && ask) {
       sql.exec("UPDATE asks SET spec=json_set(spec,'$.publish.cardId',?) WHERE id=?", card, ask);
+      // Without a file by then, the Card goes (site-prune.ts).
+      pruneAt(sql, card, store.getAsk(sql, ask)?.expiresAt ?? now);
+    }
   };
 }
 

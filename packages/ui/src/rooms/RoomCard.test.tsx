@@ -48,6 +48,19 @@ describe("card tile tooltips", () => {
   });
 });
 
+describe("a card without a file", () => {
+  it("says so on its tile, and loads no address", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    const app = tile(/^field-app/);
+    expect(app.getAttribute("aria-label")).toContain("No file yet");
+    expect(within(app).getByText("NO FILE")).toBeTruthy();
+    expect(app.classList.contains("sev-warning")).toBe(true);
+    expect(app.textContent).not.toContain("field-app.example.com");
+    expect(within(tile(/^trek-site/)).queryByText("NO FILE")).toBeNull();
+  });
+});
+
 describe("card tile drift", () => {
   it("marks a stranded app on the map and in its configured machine’s details", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });

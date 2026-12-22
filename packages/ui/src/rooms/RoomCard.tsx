@@ -1,5 +1,5 @@
 import { usePlacementWarning, placementWarning, Placements } from "./placement.ts";
-import { useSiteFace } from "./site-face.ts";
+import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
@@ -369,7 +369,8 @@ export function TileFace(props: TileFaceProps) {
     </span>,
   );
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const warning = usePlacementWarning(card);
+  const noFile = useNoFile(card);
+  const warning = usePlacementWarning(card) ?? noFile;
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
   const status = tip(
     tips,
@@ -383,6 +384,15 @@ export function TileFace(props: TileFaceProps) {
   const coralAlert = props.alerts !== undefined && alertBadge(props.alerts).tone === "coral";
   // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
   const alertsTag = alertsBadge(props.alerts, tips, w <= 2);
+  const noFileTag =
+    noFile !== null &&
+    tip(
+      tips,
+      noFile,
+      <span className="health-badge warning" role="img" aria-label={noFile}>
+        NO FILE
+      </span>,
+    );
   // The most important first: a tag that does not fit drops out from the end (rooms.css).
   const tags = (
     <>
@@ -391,6 +401,7 @@ export function TileFace(props: TileFaceProps) {
       {(w > 1 || !props.lensMarked) && (
         <>
           {coralAlert && alertsTag}
+          {noFileTag}
           {healthBadge(props.health, tips, w <= 2)}
           {!coralAlert && alertsTag}
         </>
@@ -485,6 +496,7 @@ export function TileFace(props: TileFaceProps) {
         {(look.body === "live" || look.body === "image") && card.icon !== null && icon}
         {name}
         {kindTag}
+        {noFileTag}
         {healthBadge(props.health, tips, false)}
         {alertsBadge(props.alerts, tips, false)}
         {marks}
@@ -624,9 +636,10 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const warning = usePlacementWarning(card);
+  const noFile = useNoFile(card);
+  const warning = usePlacementWarning(card) ?? noFile;
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
-  const severity = severityOf(props);
+  const severity = severityOf(props) ?? (noFile === null ? null : "warning");
   return (
     <>
       <div

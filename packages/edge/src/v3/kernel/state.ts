@@ -44,6 +44,7 @@ import { passiveEnvInputs } from "../plugins/stores.ts";
 import { envStoreIds } from "../shared/store-env.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
+import { emptySites } from "./release-store.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
@@ -54,6 +55,9 @@ import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 export interface V3State {
   /** Available to map viewers without disclosing provider inventory. */
   readonly siteStorageBound?: boolean;
+  /** The Sites without a file. */
+  readonly emptySites: readonly CardId[];
+  /** Those of them that only a release can fill. */
   readonly reservedSites: readonly CardId[];
   readonly placements: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<
@@ -387,12 +391,7 @@ export function readState(
   const storesRevision = digest(
     JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
   );
-  const reserved = new Set(
-    sql
-      .exec<{ card_id: CardId }>("SELECT card_id FROM site_heads WHERE revision=''")
-      .toArray()
-      .map((row) => row.card_id),
-  );
+  const empty = emptySites(sql);
   return {
     rooms,
     cards: shownCards,
@@ -412,7 +411,8 @@ export function readState(
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
-    reservedSites: shownCards.filter((card) => reserved.has(card.id)).map((card) => card.id),
+    emptySites: shownCards.filter((card) => empty.has(card.id)).map((card) => card.id),
+    reservedSites: shownCards.filter((card) => empty.get(card.id) === false).map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards, releases),
     placements: Object.fromEntries(
       [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [
