@@ -137,7 +137,10 @@ export const SubscriptionSpecSchema = Schema.Struct({
     }),
   ),
   onLost: Schema.optionalKey(Schema.Literals(ON_LOST)),
-  /** When every machine of `runOn` is offline: `true` keeps one deduped run for later, else the event is skipped. */
+  /**
+   * When every machine of `runOn` is offline: `true` keeps one deduped run for later, else the event is skipped. An
+   * event about one item (`namesItem`) always waits, unless this is `false`.
+   */
   catchUp: Schema.optionalKey(Schema.Boolean),
   /** A delivery that no machine claimed in this time is dropped. */
   startTimeout: Schema.optionalKey(Duration),

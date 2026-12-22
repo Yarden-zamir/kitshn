@@ -30,6 +30,11 @@ export interface EventDef<P extends Schema.Top> {
    */
   readonly namesKey?: true;
   /**
+   * It is about one item, a file or a row, and nothing else tells the subscriber about that item. A run for it waits
+   * while every machine is offline, unless the subscription says `catchUp: false`.
+   */
+  readonly namesItem?: true;
+  /**
    * It names an upload of the subject card. The file and its name are as private as the uploads, so a subscriber gets
    * the event only while it may read them. A handler on a machine also gets a copy of the file.
    */
@@ -148,6 +153,7 @@ export const BUILT_IN_EVENTS = {
     version: 1,
     description: "A visitor added a row to a collection of the Active Site card.",
     publishedBy: "kernel",
+    namesItem: true,
   }),
   "site.uploaded": defineEvent({
     payload: Schema.Struct({ uploadId: Text, filename: Text, contentType: Text, sizeBytes: Count }),
@@ -156,6 +162,7 @@ export const BUILT_IN_EVENTS = {
     description:
       "An upload to the Active Site card finished. A handler on a machine gets a copy of the file: a command in $KITSHN_FILE, a recipe function in ctx.file.path.",
     publishedBy: "kernel",
+    namesItem: true,
     namesUpload: true,
   }),
   "app.event": defineEvent({
@@ -262,6 +269,9 @@ export const eventOpName = (type: EventType) => `${EVENT_PREFIX}${type}`;
 
 /** Whether an event names an upload, so that a handler on a machine gets its file. */
 export const namesUpload = (type: EventType): boolean => EventRegistry[type].namesUpload === true;
+
+/** Whether an event is about one item, so that each one gets its run also after every machine was offline. */
+export const namesItem = (type: EventType): boolean => EventRegistry[type].namesItem === true;
 
 /** The top-level payload fields of an event, which `match` and a `key` of a subscription may name. */
 export const eventFields = (type: EventType): readonly string[] =>

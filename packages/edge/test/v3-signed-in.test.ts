@@ -201,6 +201,34 @@ describe("a Wire to Anyone who signs in", () => {
     }
   });
 
+  it("can be named by a caller who may request the Wire, and by nobody who only reads", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "bob",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "bob@example.com",
+        body: {},
+      });
+      putWire(sql, wire("w-bob", { targetId: "work", who: "bob", level: "use" }));
+    });
+    const bob = { verifier: "person", externalId: "bob@example.com" };
+    const names = async (who: object) => {
+      const { data } = await op(object, who, "state.read", {});
+      return ((data?.["members"] ?? []) as { id: string }[]).map(({ id }) => id);
+    };
+    expect(await names(agent)).toContain(ANYONE);
+    const read = await names(bob);
+    expect(read).toContain("bob");
+    expect(read).not.toContain(ANYONE);
+
+    // What `kitshn access grant` reads before it sends the request.
+    const call = { op: "wire.set", input: { ...grant, wireId: null, who: ANYONE } };
+    const review = await op(object, agent, "state.access", { _passive: true, call });
+    expect(review.data).toMatchObject({ kind: "approval", approverId: "ana" });
+  });
+
   const deploy = (object: string, level: string, driver: string, room = "Work") =>
     op(object, shop, "deploy.ensure_card", {
       key: "app",
