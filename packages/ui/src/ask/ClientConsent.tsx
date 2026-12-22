@@ -17,6 +17,8 @@ import {
 } from "./client-access.ts";
 import "../styles/controls.css";
 import "./client-consent.css";
+import { useDraftHold, useHold } from "../lib/reload.ts";
+import { whenVisible } from "../lib/visible.ts";
 
 const durationOptions = (Object.keys(durations) as Selection["duration"][]).map((value) => ({
   value,
@@ -57,6 +59,7 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [restored, setRestored] = useState<Selection>();
+  useHold(busy);
 
   async function submit(current: Review, action: Action, resumed = false) {
     setBusy(true);
@@ -102,7 +105,7 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
       review.state === "waiting" || review.paused
         ? 3000
         : Math.min(2_147_483_647, Math.max(3000, review.expiresAt - Date.now()));
-    const timer = setTimeout(async () => {
+    const read = whenVisible(async () => {
       try {
         const next = await reviewAccess(connectionId, signal);
         if (signal.aborted) return;
@@ -111,9 +114,11 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
       } catch (e) {
         if (!signal.aborted) setError(message(e));
       }
-    }, delay);
+    });
+    const timer = setTimeout(read.run, delay);
     return () => {
       clearTimeout(timer);
+      read.cancel();
       controller.abort();
     };
   }, [review, connectionId, busy, error]);
@@ -197,6 +202,7 @@ function Request({
         duration: "1d",
       },
   );
+  useDraftHold(selection);
   const [check, setCheck] = useState<{ selection: Selection; preview?: Preview; error?: string }>();
   const { cardIds, op, duration } = selection;
   const mode = review.modes.find((m) => m.op === op);

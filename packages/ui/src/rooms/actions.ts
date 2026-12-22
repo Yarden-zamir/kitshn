@@ -18,7 +18,7 @@ import {
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
-import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { gateOf, type Gate, type GateOptions } from "./impact.ts";
 
 /** When a run pushes its caller: `ACTION_NOTIFY` of packages/kitshn/src/v3/recipe.ts. */
@@ -235,7 +235,7 @@ export type RunAction = (
 ) => Promise<PluginOpResult>;
 
 export const httpRunAction: RunAction = (cardId, action, params, opts) =>
-  callPluginOp(actionOp(action.name), { cardId, params, detach: true }, null, { ...opts, interactive: true });
+  callPluginOp(actionOp(action.name), { cardId, params, detach: true }, null, opts);
 
 /** What the last scheduled run did: `ScheduleOutcome` of packages/edge/src/v3/kernel/schedules.ts. */
 export type ScheduleOutcome =
@@ -263,7 +263,7 @@ export interface ActionSchedule {
 }
 
 /** `actions.schedules` of a card. */
-export type ActionSchedulesSource = (cardId: CardId) => Promise<readonly ActionSchedule[]>;
+export type ActionSchedulesSource = (cardId: CardId, call?: ReadCall) => Promise<readonly ActionSchedule[]>;
 
 const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
@@ -285,8 +285,8 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
       }
     : null;
 
-export const httpActionSchedules: ActionSchedulesSource = async (cardId) => {
-  const data = pluginData(await callPluginOp("actions.schedules", { cardId }));
+export const httpActionSchedules: ActionSchedulesSource = async (cardId, call = BACKGROUND) => {
+  const data = pluginData(await callPluginOp("actions.schedules", { cardId }, null, call));
   if (!isRecord(data) || !Array.isArray(data.schedules))
     throw new Error("actions.schedules sent an answer that the map cannot read.");
   return data.schedules.flatMap((row) => scheduleOf(row) ?? []);

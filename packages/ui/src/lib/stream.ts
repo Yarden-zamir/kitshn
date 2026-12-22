@@ -6,6 +6,7 @@ import type { PluginOpResult } from "./op.ts";
 import type { PluginOpRefusal } from "./plugin-op.ts";
 import { isRecord } from "./kernel.ts";
 import { openSession, sessionKey, type CloseWhy, type SessionEnd, type SessionHandlers } from "./session.ts";
+import { onVisibility, tabHidden } from "./visible.ts";
 
 /** `note`: a line from kitshn itself, such as a reconnect. */
 export type StreamChannel = "stdout" | "stderr" | "note";
@@ -72,10 +73,46 @@ export function refusalEnd(
       askId: result.askId,
     };
   if (result.error.code === "passkey")
-    return { kind: "passkey", text: `${what} need a passkey. Confirm it to start.` };
+    return { kind: "passkey", text: `${what} need a passkey. ${result.error.message}` };
   const reason = result.error.code === "not-found" ? notFound : result.error.message;
   return { kind: "failed", text: `kitshn refused ${what.toLowerCase()}: ${reason}` };
 }
+
+/** How long a stream keeps running in a hidden tab. */
+export const HIDDEN_STREAM_MS = 5 * 60_000;
+
+/** Ends a stream once its tab was hidden for `HIDDEN_STREAM_MS`. Its lines stay, and the viewer offers a restart. */
+export const endWhenHidden =
+  (source: StreamSource): StreamSource =>
+  (handlers) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      clearTimeout(timer);
+      if (tabHidden()) timer = setTimeout(end, HIDDEN_STREAM_MS);
+    };
+    const unlisten = onVisibility(watch);
+    const unwatch = () => {
+      clearTimeout(timer);
+      unlisten();
+    };
+    const stop = source({
+      ...handlers,
+      onEnd: (why) => {
+        unwatch();
+        handlers.onEnd(why);
+      },
+    });
+    const end = () => {
+      unwatch();
+      stop();
+      handlers.onEnd({ kind: "done", text: "The output stopped because nobody looked at this tab." });
+    };
+    watch();
+    return () => {
+      unwatch();
+      stop();
+    };
+  };
 
 /** The Pass of an op answer (`SessionGrant` of the core), or null when the answer holds none. */
 export function grantOf(data: unknown): SessionGrant | null {
@@ -104,8 +141,8 @@ export const RECONNECT_DELAYS_MS = [1000, 3000, 9000] as const;
 const RETRY: ReadonlySet<CloseWhy> = new Set(["network", "lease"]);
 
 export interface SessionStreamOptions {
-  /** Calls the op that answers the Pass, with the thumbprint as its `key`. */
-  readonly start: (key: string) => Promise<PluginOpResult>;
+  /** Calls the op that answers the Pass, with the thumbprint as its `key`. `reconnect`: a drop started it, no person. */
+  readonly start: (key: string, reconnect: boolean) => Promise<PluginOpResult>;
   /** The name of the stream for people, plural: `Live logs`. */
   readonly what: string;
   readonly notFound?: string;
@@ -127,10 +164,10 @@ export function sessionStream({
     let retry: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     const emit = (channel: StreamChannel) => (text: string) => onLine({ at: now(), channel, text });
-    const connect = async () => {
+    const connect = async (reconnect: boolean) => {
       const lines = { stdout: lineSplitter(emit("stdout")), stderr: lineSplitter(emit("stderr")) };
       try {
-        const result = await start(await transport.thumbprint());
+        const result = await start(await transport.thumbprint(), reconnect);
         if (stopped) return;
         if (!result.ok) return onEnd(refusalEnd(result, what, notFound));
         const grant = grantOf(result.data);
@@ -151,7 +188,7 @@ export function sessionStream({
             if (end.kind === "closed" && RETRY.has(end.why) && delay !== undefined) {
               attempt += 1;
               emit("note")(`${end.text} Reconnecting (try ${attempt} of ${RECONNECT_DELAYS_MS.length}).`);
-              retry = setTimeout(() => void connect(), delay);
+              retry = setTimeout(() => void connect(true), delay);
               return;
             }
             onEnd(end);
@@ -161,7 +198,7 @@ export function sessionStream({
         if (!stopped) onEnd({ kind: "failed", text: `${what} broke: ${message(error)}` });
       }
     };
-    void connect();
+    void connect(false);
     return () => {
       stopped = true;
       if (retry !== null) clearTimeout(retry);

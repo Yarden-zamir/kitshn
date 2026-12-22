@@ -1,0 +1,182 @@
+# Cards and their capabilities
+
+A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a service, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a proxy, a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
+
+## Find a change
+
+- Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
+- Use **Inbox** to review requests. Check who gains or loses access and what cannot be recovered. Wait for confirmation after you answer.
+- Use **Activity** to trace a change to its request, check Job output and find recovery options. Undo cannot reverse an external action.
+- Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
+- Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
+
+## Drop a page on the map
+
+Drag an HTML page, Markdown document or site folder onto a Room. Under **Make it**, focus or hover over a choice to see what it does. **Other formats** lists inputs for other plugins and shows which capabilities the map can verify.
+
+The local preview shows a static view of the front page with inline styles. Scripts and external resources stay off. A large page or a page that needs JavaScript may have no preview. Review the source before publishing.
+
+Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. For a Site, choose a suggested address, enter your own or leave it blank to save the Site without a web link. Kitshn checks the address before creating the Card and again when you deploy.
+
+When a change requires a passkey, Kitshn tries to open confirmation from the action you chose. If the browser blocks the popup, use the confirmation button to continue.
+
+## Share a Card or Room
+
+Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it. Select a dashed Wire to see who inherits access and where it comes from. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
+
+Choose **Invite someone** for a person who can already sign in. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
+
+After Kitshn confirms a direct grant to a person, choose **Copy invitation** or **Share invitation…** if your device supports sharing. Send the message yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
+
+For a group, agent or scoped Wire, choose **＋** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
+
+- A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
+- For a new person, [enroll their email first](cards.md#share-with-someone-who-has-never-signed-in).
+- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
+- **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
+- To make a Card public, choose **＋** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
+
+Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
+
+## Share with someone who has never signed in
+
+Check for an existing Member first. Creating a person also grants everything **All people** (`all:people`) can open. Enrollment needs control of the top Room for `member.set`. If refused, ask an owner to enroll the person.
+
+```sh
+kitshn op member.set '{"memberId":null,"kind":"leaf","name":"Robin","verifier":"person","externalId":"robin@example.com"}'
+```
+
+Use the returned `memberId` in place of `robin-id`. Each change can open its own Ask. Finish enrollment before granting access.
+
+```sh
+until_time=$(node -p 'new Date(Date.now()+86400000).toISOString()')
+kitshn access grant journal robin-id --level view --until "$until_time"
+```
+
+If the CLI prints a confirmation value, review the effects and append the printed `--confirm` argument to the grant with the same expiry. Verify with `kitshn access journal`.
+
+## Continue an interrupted Site drop
+
+Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
+
+- **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
+- **Continue** checks the upload and activates the Site if all files are present. If files are missing, choose the original HTML file, Markdown document or folder, including either `dist/` or its parent for a built Site. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.
+- A Site without a link finishes at activation. **Routing unconfirmed** means the revision switched and Kitshn is checking the address. The map offers the link once the route is confirmed. Use **Check routing** to retry after an interruption. If cleanup is pending, retry cleanup before another deployment.
+- **Cancel deployment** stops a pending drop. The Card and staged files remain. The Card accepts only releases. A new drop creates another Card. After activation, check the active revision before making another change.
+
+This recovery path covers new static Sites on edge storage. Check an existing mutable file or visitor-choice Site before repeating its upload. Resume a repository deployment in its workflow. A machine Site may need its entire bundle again.
+
+## Review a request for a new Wire
+
+Check the recipient, access level, card or Room and expiry before you approve.
+**Approve once** authorizes one change. A permanent Wire stays in effect until someone removes it.
+Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` tells the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
+
+A set can include **Everyone**, even through another set. Look for the **Public** label beside the decision buttons.
+The first example gives one person edit access. The second gives public read access through a set.
+
+| One person | A set that includes Everyone |
+| --- | --- |
+| ![Robin gets use on Journal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/individual-wire.png) | ![The Public warning beside the Crew grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/public-wire.png) |
+
+## The card panel
+
+Click the Kitshn logo to return to the map. Double-click a card name on its tile, in a folder preview, inside an open folder or at the top of its panel to rename it. Double-click a Room or Folder title to rename it too. On a touch screen, use the menu.
+
+Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
+
+The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
+
+## Change a card icon
+
+Open a card and click the icon beside its name, or choose **Change icon…** in its menu. The two previews show how the icon looks at different sizes. **Save icon** changes the shared map for everyone who can see the card. The website and its browser tab keep their own favicon.
+
+- **Automatic → Best available** follows the site favicon, then existing map artwork, then the card symbol. Settings can hide automatic favicons in this browser.
+- **From capabilities** lists each supplied icon under its provider’s name. In the demo, open **trek-site** to see the website favicon, Camera 📷 and Journal 📔 together. Choose Journal to follow its icon. If Journal disappears, the map uses the card default until Journal returns or you choose another source.
+- **Website favicon** follows the first web address on the card, even if automatic favicons are off. Kitshn checks the workload first, then connected plugins. **Refresh** checks that address again. Deployment artwork appears separately. **Built-in symbol** uses the Kitshn default.
+- **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KiB. This works on cards without a site too.
+
+You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
+
+### Set an icon from the CLI
+
+With `control`, use `card.set_data` to follow a capability that supplies an icon, set a custom symbol or reset the choice with `null`. The CLI and MCP use the same [operations](https://github.com/Yarden-zamir/kitshn/blob/main/docs/reference/operations.md). For a PNG, JPEG or WebP up to 100 KiB, call `card.stage_icon` with `cardId`, `contentType` and `base64`. Pass the returned `icon` to `card.set_data` on the same card. Reuse that reference if the second operation needs approval.
+
+```sh
+kitshn op card.set_data '{"cardId":"<cardId>","icon":"cap:external:journal"}'
+kitshn op card.set_data '{"cardId":"<cardId>","icon":"symbol:cloud:blue"}'
+kitshn op card.set_data '{"cardId":"<cardId>","icon":null}'
+```
+
+## Add or remove a capability
+
+Open **+ Add capability**. Unavailable choices explain what the card needs. Choosing a setup opens its editor or a confirmation.
+
+| Group | What you can do |
+| --- | --- |
+| Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
+| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
+| Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
+| Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
+| Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card. |
+
+When a card has no place, deploy to a machine with a recipe to start a machine workload. See [how a deploy picks a machine](places.md#which-machine-a-deploy-picks-sets-and-runson).
+
+- A section has **Remove** when `card.remove_capability` may remove that capability and no other capability of the card needs it. The panel asks first before it removes a capability that Undo cannot restore, such as a workload, and before it removes a preview policy that keeps the keys of the card out of previews.
+- Changes need `control` on the card. A Wire can require an approval or a passkey.
+- A vault’s `values_meta` controls preview access per card and per key. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
+- A workload keeps its driver: to turn a site into a Compose app, remove the workload, then add the new one.
+
+### Edit capabilities from the CLI
+
+Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+
+```sh
+kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
+kitshn op card.remove_capability '{"cardId":"<cardId>","capability":"values_meta"}'
+```
+
+## Secrets and values
+
+Every card has a **Secrets & values** section. On a vault (a card with `values_meta`) it is open. On any other card it stays closed until you click **Secrets & values**, so opening a card never lists its keys. Open, it lists the keys that you may read (`secrets.list`): a secret by name only, a plain value with its value. Each key is one or the other, and the add form has a **Secret** switch for a new key. Setting and reading keys needs `control` on the card; a Wire with `ops: ["secrets.read.<KEY>"]` gives one key only. From a terminal, use `kitshn vault` (see [Keep secrets off your disk](local-cli.md#keep-secrets-off-your-disk-kitshn-vault)).
+
+### Key details, expiry and tests
+
+**Details** on a key edits what kitshn keeps about it in `values_meta.keys.<KEY>`: a description, the day it expires (UTC), how many days before that it warns (14 by default), a rotate page (https only), and the names of two Actions of the same card: one that tests the key and one that makes a new one.
+
+- A key that expires soon shows `Expires in 5d` in amber, and `Expired` in coral. Its test shows `Test failed · 2h ago` in coral, with the error in its tooltip, or `OK · 3h ago`. A key with nothing to say shows nothing.
+- **Test now** and **Rotate now** run the test and rotate Actions; **Rotate →** opens the rotate page.
+- **One-click test** writes a hidden `http` Action titled `Key test` that calls Cloudflare (`/user/tokens/verify`), GitHub (`/user`), your own URL with a Bearer header, or your own URL with one header of your choice, every 8 hours, and names it as the test of the key. Its name is `test_key_` and 6 random characters, so it never shows the key name to people who see the Actions of the card; saving the test again updates the same Action. A custom header sends the key as `{secret:KEY}` or `{value:KEY}`, never the key itself.
+- To name an Action as the test or rotate Action of a key, you need that Action on the card and the right to run it.
+- When you save a new value of a key that has a test, kitshn runs the test at once.
+- A Compose deploy writes all the Actions of its card from the recipe and removes the others, one-click tests too. On a Compose card, keep the test Actions in `kitshn.recipe.ts`.
+- The tile of the card shows a coral badge when a key expired or a test fails, an amber one when a key expires soon, and nothing when all is well.
+- kitshn publishes `value.expiring` when a key enters its warning time and again at 24 hours, and `value.expired` when it expires, once each. It pushes the people who may list the keys of the card or read that key, unless they muted Jobs; the push names the card, never the key. A new `expiresAt` later than the old one starts over, so the next expiry warns again.
+
+Only people who may list the keys, or read that key, see its details. If you read only some keys, saving details changes only those, and the details of the other keys stay. From a terminal:
+
+```sh
+kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
+```
+
+Keep the other fields as in [Edit capabilities from the CLI](cards.md#edit-capabilities-from-the-cli).
+
+### Keys of an app card in its deploy
+
+A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own card at each deploy. With `secrets: ["vault"]`, it gets the keys of the vault cards first, then those of its own card. Set the keys on the card, and the next deploy takes them. A `KITSHN_<KEY>` GitHub secret or variable, a `stores` card and the `env` of the recipe win a key over them. A pull request preview gets only the keys that allow previews, or their preview values. A change to one of these keys marks the app "Out of date" until its next deploy.
+
+## Places on the map
+
+- `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
+- **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
+- Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
+- If a service launch loses its confirmation, Kitshn keeps the configured place reserved. Retry the deployment there or remove the service there before changing place.
+- For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
+- If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
+- Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.
+- A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
+- A workload can use [LAN ingress](places.md#a-single-lan-workload-on-a-shared-machine) while other Cards on the same machine keep their tunnel routes.
+- A machine card has an ingress control: `Tunnel` (the default, through Cloudflare) or `LAN` (`place.set_ingress`).
+- A card on a `LAN` machine that `everyone` can view shows a `LAN · Everyone` badge with its `lanPort` in its panel, and a `LAN` pill on its tile: that port is open to the network of the machine. Lockdown closes it.
+
+[Where a card runs](places.md) explains places, sites on a machine and the LAN.

@@ -196,3 +196,39 @@
   flex: 1;
   min-width: 0;
 }
+
+/* "This tab has to reload" (primitives/ReloadPrompt.tsx). It floats where the toasts do, so the page never shifts under a
+   finger, and the toasts rise above it. */
+.reload-prompt {
+  position: fixed;
+  z-index: 94;
+  bottom: var(--toast-bottom, 16px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(34rem, calc(100vw - 24px));
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.reload-prompt:has(> span) {
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.reload-prompt > span {
+  flex: 1 1 18rem;
+}
+body:has(.reload-prompt) :is(.toasts, .ask-toasts) {
+  margin-bottom: 46px;
+}
+body:has(.reload-prompt > span) :is(.toasts, .ask-toasts) {
+  margin-bottom: 104px;
+}

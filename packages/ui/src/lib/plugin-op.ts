@@ -2,7 +2,15 @@
 // `/ask` bundle does not take code it never calls.
 import { ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
 import type { ExecOpName, ExecOpOutput, ExecOpRequest } from "@kitshn/core/client";
-import { jsonBody, postOp, type CallOpOptions, type PluginOpName, type PluginOpResult } from "./op.ts";
+import {
+  isPasskeyRefusal,
+  jsonBody,
+  OpTransportError,
+  postOp,
+  type CallOpOptions,
+  type PluginOpName,
+  type PluginOpResult,
+} from "./op.ts";
 
 /** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
 const INPUT_HEADER = "x-kitshn-input";
@@ -17,16 +25,38 @@ const headerJson = (input: unknown) =>
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
+/** Who starts a read: the page itself, or a person on Unlock, which already knows that the read needs the passkey. */
+export type ReadCall = Pick<CallOpOptions, "interactive" | "passkey" | "silent">;
+export const BACKGROUND: ReadCall = { interactive: false };
+export const UNLOCK: ReadCall = { interactive: true, passkey: true };
+
+/** Hears each passkey that a person confirmed for an op, so the other locked reads of the page load too. */
+const unlocks = new Set<() => void>();
+export function onUnlock(listener: () => void): () => void {
+  unlocks.add(listener);
+  return () => void unlocks.delete(listener);
+}
+
 /**
- * Calls a plugin op. `bytes` sends a raw body, with the input in `INPUT_HEADER` (a `body: "bytes"` op). The body goes
+ * The one way that the map calls a plugin op. A person starts it, unless `interactive` is false. When the Worker asks for
+ * a passkey, the refused op did not run, so the call goes once more through `/op/passkey/<op>` (K-1723): a person gets the
+ * passkey prompt, and a background read only uses a passkey login that still holds. `passkey` skips the first call, when
+ * the map already knows. A call that ends without the passkey answers a `passkey` refusal.
+ *
+ * `bytes` sends a raw body, with the input in `INPUT_HEADER` (a `body: "bytes"` op). The body goes
  * as `application/octet-stream`, never the type of the Blob: the kernel takes no other type from a browser (C1), and
  * the input names the file's own type.
  */
-export function callPluginOp(
+export async function callPluginOp(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "silent" | "signal" | "checkSession"> = {},
+  {
+    passkey = false,
+    interactive = true,
+    silent = false,
+    ...rest
+  }: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "silent" | "signal" | "checkSession"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
     bytes === null
@@ -35,7 +65,20 @@ export function callPluginOp(
           headers: { "content-type": "application/octet-stream", [INPUT_HEADER]: headerJson(input) },
           body: bytes,
         };
-  return postOp(name, init, opts);
+  if (!passkey) {
+    const first = await postOp(name, init, { ...rest, interactive, silent });
+    if (!isPasskeyRefusal(first)) return first;
+  }
+  const prompts = interactive && !silent;
+  try {
+    const result = await postOp(name, init, { ...rest, interactive, passkey: true, silent: !prompts });
+    if (prompts && result.ok) for (const listener of unlocks) listener();
+    return result;
+  } catch (error) {
+    if (!(error instanceof OpTransportError) || error.status !== 401) throw error;
+    const message = prompts ? error.message : "Confirm it to continue.";
+    return { ok: false, error: { code: "passkey", message } };
+  }
 }
 
 /** The answer of a plugin op that did not run: its refusal, or the Ask that it waits on. */
@@ -52,13 +95,21 @@ export type ExecOpResult<K extends ExecOpName> =
 export async function callExecOp<K extends ExecOpName>(
   name: K,
   input: ExecOpRequest<K>,
-  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive"> = {},
+  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "silent"> = {},
 ): Promise<ExecOpResult<K>> {
   return (await callPluginOp(name, input, null, opts)) as ExecOpResult<K>;
 }
 
 /** A plugin op that did not run: its refusal, or the Ask that it waits on. */
-export class PluginOpRefused extends Error {}
+export class PluginOpRefused extends Error {
+  /** It needs a passkey: a view shows `Locked` with its button. */
+  readonly locked: boolean;
+  constructor(message: string, locked = false) {
+    super(message);
+    this.locked = locked;
+  }
+}
+export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
 
 /** Older Workers can return an Ask for files.publish. Approval cannot replay the file body. */
 class UploadAsk extends PluginOpRefused {
@@ -106,5 +157,5 @@ export const resultNotice = (result: PluginOpResult): string | null =>
 /** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
-  throw new PluginOpRefused(refusalText(result));
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result));
 }

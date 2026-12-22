@@ -4,6 +4,7 @@ import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { AskApp } from "./ask/AskApp.tsx";
 import { httpSource, type AskSource } from "./ask/source.ts";
+import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
 import "./ask/ask.css";
@@ -25,6 +26,7 @@ const start = async () => {
     createRoot(root).render(
       <StrictMode>
         <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
+          <ReloadPrompt />
           {id ? <ClientConsent connectionId={id} /> : <p className="ask-note">Invalid app access link.</p>}
         </Suspense>
       </StrictMode>,
@@ -35,6 +37,7 @@ const start = async () => {
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
   createRoot(root).render(
     <StrictMode>
+      <ReloadPrompt />
       {askId === null ? (
         <p className="ask-note">This link has no ask.</p>
       ) : new URLSearchParams(location.search).get("request") === "1" ? (

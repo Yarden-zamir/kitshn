@@ -14,7 +14,7 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import type { CallOpOptions } from "../lib/op.ts";
-import { callExecOp, type ExecOpResult } from "../lib/plugin-op.ts";
+import { BACKGROUND, callExecOp, type ExecOpResult, type ReadCall } from "../lib/plugin-op.ts";
 import {
   httpSessions,
   lineSplitter,
@@ -26,10 +26,10 @@ import {
 } from "../lib/stream.ts";
 import { ALLOW, cardOpGate, type Gate, type GateOptions } from "./impact.ts";
 
-type Options = Pick<CallOpOptions, "passkey" | "intent">;
+type Options = Pick<CallOpOptions, "passkey" | "intent" | "interactive">;
 
 export interface JobsSource {
-  readonly list: (cardId: CardId) => Promise<ExecOpResult<"jobs.list">>;
+  readonly list: (cardId: CardId, call?: ReadCall) => Promise<ExecOpResult<"jobs.list">>;
   readonly output: (
     cardId: CardId,
     jobId: JobId,
@@ -47,16 +47,10 @@ export interface JobsSource {
 }
 
 export const httpJobs: JobsSource = {
-  list: (cardId) => callExecOp("jobs.list", { cardId }),
-  output: (cardId, jobId, from, opts) =>
-    callExecOp(
-      "jobs.output",
-      { cardId, jobId, from },
-      { ...opts, interactive: from.out === 0 && from.err === 0 },
-    ),
-  attach: (cardId, jobId, key, opts) =>
-    callExecOp("jobs.attach", { cardId, jobId, key }, { ...opts, interactive: true }),
-  stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, { ...opts, interactive: true }),
+  list: (cardId, call = BACKGROUND) => callExecOp("jobs.list", { cardId }, call),
+  output: (cardId, jobId, from, opts) => callExecOp("jobs.output", { cardId, jobId, from }, opts),
+  attach: (cardId, jobId, key, opts) => callExecOp("jobs.attach", { cardId, jobId, key }, opts),
+  stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, opts),
   sessions: httpSessions,
 };
 
@@ -125,7 +119,8 @@ export const attachStream = (
 ): StreamSource =>
   sessionStream({
     what: "The output",
-    start: (key) => source.attach(cardId, jobId, key, opts),
+    start: (key, reconnect) =>
+      source.attach(cardId, jobId, key, reconnect ? { ...opts, interactive: false } : opts),
     transport: source.sessions,
   });
 
@@ -143,9 +138,10 @@ export function spoolStream(
       const out = lineSplitter((text) => onLine({ at: now(), channel: "stdout", text }));
       const err = lineSplitter((text) => onLine({ at: now(), channel: "stderr", text }));
       let from = { out: 0, err: 0 };
+      let call = opts;
       try {
         for (;;) {
-          const page = await source.output(cardId, job.jobId, from, opts);
+          const page = await source.output(cardId, job.jobId, from, call);
           if (stopped) return;
           if (!page.ok) return onEnd(refusalEnd(page, "The output"));
           if (from.out === 0 && from.err === 0) onLive();
@@ -153,6 +149,8 @@ export function spoolStream(
           err.push(page.data.err);
           const moved = page.data.next.out !== from.out || page.data.next.err !== from.err;
           from = page.data.next;
+          // The page reads on by itself.
+          call = { ...opts, interactive: false };
           if (page.data.done || !moved) break;
         }
         out.flush();

@@ -3,6 +3,7 @@
 // `active` config; the card body then changes on the map, and the panel reads the config from it again.
 import type { Card, Graph, MemberId } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
+import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -26,6 +27,7 @@ import { ActiveSiteAutomation } from "./ActiveSiteAutomation.tsx";
 import { ActiveSiteData, ActiveSiteDeliveries } from "./ActiveSiteData.tsx";
 import { MemberPicker, NumberField, type Save } from "./ActiveSiteParts.tsx";
 import "./active-site.css";
+import { useDraftHold } from "../lib/reload.ts";
 
 export interface ActiveSitePanelProps {
   readonly initialSection?: Section | undefined;
@@ -333,20 +335,21 @@ function Uploads({
   const enabled = uploads?.enabled === true;
   const [maxFile, setMaxFile] = useState(mbOf(uploads?.maxBytes));
   const [maxTotal, setMaxTotal] = useState(mbOf(uploads?.maxTotalBytes));
+  useDraftHold([maxFile, maxTotal], [mbOf(uploads?.maxBytes), mbOf(uploads?.maxTotalBytes)]);
   useEffect(() => {
     setMaxFile(mbOf(uploads?.maxBytes));
     setMaxTotal(mbOf(uploads?.maxTotalBytes));
   }, [uploads?.maxBytes, uploads?.maxTotalBytes]);
   const [stats, setStats] = useState<UploadStats | { readonly problem: string } | null>(null);
   const passive = gates.view.kind === "allow";
-  const load = () =>
-    sites.uploadStats(card.id).then(
+  const load = (call?: ReadCall) =>
+    sites.uploadStats(card.id, call).then(
       (value) => setStats(value),
       (error: unknown) => setStats({ problem: error instanceof Error ? error.message : String(error) }),
     );
   // Only a read that runs with no Ask or passkey starts on its own; else the viewer presses Count.
   useEffect(() => {
-    if (enabled && passive) void load();
+    if (enabled && passive) void load(BACKGROUND);
   }, [enabled, passive]);
 
   const parse = (text: string) => (text.trim() === "" ? undefined : Math.round(Number(text) * MB));

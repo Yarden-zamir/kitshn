@@ -1,11 +1,14 @@
 // Packs a release bundle that the bootstrap script uploads (K-1203): worker.js, assets/, assets.json with the hash,
-// size and content type of each asset, and version.
+// size and content type of each asset, and the Worker and daemon versions.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
+import { DAEMON_STAMP } from "../src/v3/daemon-version.ts";
+
 const TYPES: Record<string, string> = {
+  ".md": "text/markdown; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -40,7 +43,7 @@ export function packRelease({ worker, assets, out, tarball }: Release): void {
   mkdirSync(join(out, "assets"), { recursive: true });
   cpSync(worker, join(out, "worker.js"));
   const manifest: Record<string, { hash: string; size: number; type: string }> = {};
-  for (const { path, name } of assets) {
+  for (const { path, name } of [...assets].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     if (`/${name}` in manifest) throw new Error(`Two assets have the name ${name}.`);
     const bytes = readFileSync(path);
     const extension = extname(name);
@@ -57,10 +60,23 @@ export function packRelease({ worker, assets, out, tarball }: Release): void {
   }
   writeFileSync(join(out, "assets.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const version = (process.env["KITSHN_SHA"] ?? process.env["GITHUB_SHA"])?.slice(0, 12) ?? "local";
+  archive(out, tarball, version, version);
+}
+
+export function stampRelease(out: string, tarball: string, version: string, daemon: string) {
+  if (!/^[0-9a-f]{12}$/.test(daemon)) throw new Error("Invalid daemon version");
+  const path = join(out, "worker.js");
+  const source = readFileSync(path, "utf8");
+  if (source.split(DAEMON_STAMP).length !== 2)
+    throw new Error("Expected exactly one daemon stamp in worker.js");
+  writeFileSync(path, source.replace(DAEMON_STAMP, daemon));
+  archive(out, tarball, version, daemon);
+}
+
+function archive(out: string, tarball: string, version: string, daemon: string) {
   writeFileSync(join(out, "version"), `${version}\n`);
+  writeFileSync(join(out, "daemon-version"), `${daemon}\n`);
   execFileSync("tar", ["-czf", tarball, "-C", out, "."]);
   const size = (statSync(tarball).size / 1024).toFixed(0);
-  console.log(
-    `${relative(process.cwd(), tarball)}: ${assets.length} assets, ${size} KiB, version ${version}`,
-  );
+  console.log(`${relative(process.cwd(), tarball)}: ${size} KiB, version ${version}`);
 }

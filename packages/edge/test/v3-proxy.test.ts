@@ -162,6 +162,20 @@ describe("a proxy card", () => {
       grantedBy: leaves.erin,
     });
     expect(stored?.links).toEqual([{ relation: "uses", toCardId: vault, config: {} }]);
+    const repeat = await op(
+      "proxy.configure",
+      {
+        cardId,
+        proxy: {
+          ...proxy,
+          auth: { header: "x-api-key", key: "ANTHROPIC_API_KEY" },
+          baseUrl: "https://api.anthropic.com",
+        },
+        vaultId: vault,
+      },
+      emails.erin,
+    );
+    expect(repeat.data).toEqual({ changeId: "0" });
     // A Member with control on the card cannot use change.undo to restore an earlier proxy config.
     const malloryEmail = "mallory-undo@example.com";
     const mallory = await person(malloryEmail);

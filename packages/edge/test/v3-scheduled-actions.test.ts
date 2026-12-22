@@ -25,7 +25,7 @@ import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 const v3Env = env as unknown as V3Env;
 const DEV_ENV = devEnv(v3Env);
 const HOST = "kit.example.com";
-const MINUTE = 60_000;
+const HOUR = 3_600_000;
 
 /** Every push that the Worker sent: the endpoint of the device. */
 let pushed: string[] = [];
@@ -224,7 +224,9 @@ async function secretStore(name: string) {
   return storeId;
 }
 
-const backup = { title: "Back up", level: "control", run: ["backup.sh"], schedule: "* * * * *" } as const;
+/** Hourly, half an hour from now: the real alarm never fires it during a test, and each simulated hour runs it once. */
+const hourly = `${(new Date().getUTCMinutes() + 30) % 60} * * * *`;
+const backup = { title: "Back up", level: "control", run: ["backup.sh"], schedule: hourly } as const;
 
 const scheduleRow = async (cardId: string) => {
   const schedules = (await op("actions.schedules", { cardId })).data?.["schedules"];
@@ -255,6 +257,9 @@ describe("actions.configure", () => {
     const forged = { ...backup, grantedBy: "someone-else" };
     for (const cardId of [box.app, box.id])
       expect((await op("actions.configure", { cardId, actions: { backup: forged } })).ok).toBe(true);
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup: forged } })).data).toEqual({
+      changeId: "0",
+    });
     const compose = { title: "Restart", level: "use", run: ["restart"], service: "web" } as const;
     expect((await op("actions.configure", { cardId: "act-shop", actions: { compose } })).ok).toBe(true);
     const owner = await ownerId();
@@ -354,7 +359,7 @@ describe("scheduled Actions", () => {
       expect((await op("action.run", { ...input, ...options })).error?.message).toContain(
         "Update the machine daemon",
       );
-    await runSchedules(Date.now() + 3 * MINUTE);
+    await runSchedules(Date.now() + 3 * HOUR);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:update-daemon" });
     expect(jobStarts(box.messages)).toHaveLength(0);
     expect((await op("actions.configure", { cardId: box.id, actions: { backup } })).ok).toBe(true);
@@ -422,7 +427,7 @@ describe("scheduled Actions", () => {
         );
       });
       if (mode === "manual") expect((await manual()).ok).toBe(true);
-      else await runSchedules(Date.now() + 3 * MINUTE);
+      else await runSchedules(Date.now() + 3 * HOUR);
       expect(jobStarts(box.messages)).toHaveLength(1);
     },
   );
@@ -437,7 +442,7 @@ describe("scheduled Actions", () => {
     const first = await run();
     expect(first.ok).toBe(true);
     expect((await run()).error?.message).toContain("already running");
-    await runSchedules(Date.now() + 3 * MINUTE);
+    await runSchedules(Date.now() + 3 * HOUR);
     expect(await scheduleRow(cardId)).toMatchObject({ lastOutcome: "skipped:running" });
     expect(jobStarts(box.messages)).toMatchObject([{ spec: { supervised: true, cwd: null } }]);
     box.socket!.send(
@@ -450,7 +455,7 @@ describe("scheduled Actions", () => {
     await vi.waitFor(async () =>
       expect((await inDb((sql) => getJob(sql, String(first.data?.["jobId"]))))?.state).not.toBe("running"),
     );
-    await runSchedules(Date.now() + 6 * MINUTE);
+    await runSchedules(Date.now() + 6 * HOUR);
     expect(jobStarts(box.messages)).toHaveLength(2);
     expect((await run()).error?.message).toContain("already running");
   });
@@ -461,10 +466,10 @@ describe("scheduled Actions", () => {
     const actions = { backup: { ...backup, cwd: "/srv", secrets: [vault] } };
     expect((await op("actions.configure", { cardId: box.app, actions })).ok).toBe(true);
     const planned = await scheduleRow(box.app);
-    expect(planned).toMatchObject({ actionName: "backup", schedule: "* * * * *", lastOutcome: null });
+    expect(planned).toMatchObject({ actionName: "backup", schedule: hourly, lastOutcome: null });
     expect(Number(planned?.["nextRunAt"])).toBeGreaterThan(now);
 
-    const at = now + 3 * MINUTE;
+    const at = now + 3 * HOUR;
     await runSchedules(at);
     expect(jobStarts(box.messages)).toMatchObject([
       {
@@ -492,7 +497,7 @@ describe("scheduled Actions", () => {
         summary: "scheduled: Back up",
       },
     ]);
-    // Not due again until the next minute.
+    // Not due again until the next hour.
     await runSchedules(at + 1);
     expect(jobStarts(box.messages)).toHaveLength(1);
 
@@ -523,17 +528,17 @@ describe("scheduled Actions", () => {
       expect(row).toMatchObject({ lastOutcome: outcome });
       expect(Number(row?.["nextRunAt"])).toBeGreaterThan(at);
     };
-    let at = Date.now() + 2 * MINUTE;
+    let at = Date.now() + 2 * HOUR;
 
     await inDb((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
     await skipped(at, "skipped:paused");
     await inDb((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
 
     expect((await op("wire.delete", { wireId: storeWire })).ok).toBe(true);
-    await skipped((at += 2 * MINUTE), "skipped:unauthorized");
+    await skipped((at += 2 * HOUR), "skipped:unauthorized");
     await wire(vault, partner, "control", ["secrets.read.*"]);
     expect((await op("wire.delete", { wireId: cardWire })).ok).toBe(true);
-    await skipped((at += 2 * MINUTE), "skipped:unauthorized");
+    await skipped((at += 2 * HOUR), "skipped:unauthorized");
     await wire(box.app, partner, "control");
 
     box.socket?.close(1000);
@@ -544,7 +549,7 @@ describe("scheduled Actions", () => {
       if (listed.machines.find((each) => each.placeId === box.id)?.connected !== true) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    await skipped((at += 2 * MINUTE), "skipped:offline");
+    await skipped((at += 2 * HOUR), "skipped:offline");
     expect(jobStarts(box.messages)).toEqual([]);
   });
 
@@ -578,7 +583,7 @@ describe("scheduled Actions", () => {
         (await op("actions.configure", { cardId: box.app, actions: { backup: { ...backup, notify } } })).ok,
       ).toBe(true);
       pushed = [];
-      await runSchedules((at += 2 * MINUTE));
+      await runSchedules((at += 2 * HOUR));
       const jobId = String((await scheduleRow(box.app))?.["lastJobId"]);
       box.socket?.send(
         JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code, signal: null } }),
@@ -711,7 +716,7 @@ describe("scheduled Actions", () => {
     expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
     let at = Date.now();
     const runWith = async (code: number) => {
-      await runSchedules((at += 2 * MINUTE));
+      await runSchedules((at += 2 * HOUR));
       const jobId = String((await scheduleRow(box.app))?.["lastJobId"]);
       box.socket?.send(
         JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code, signal: null } }),
@@ -814,15 +819,15 @@ describe("scheduled Actions", () => {
       );
     });
     const now = Date.now();
-    await runSchedules(now + 2 * MINUTE);
+    await runSchedules(now + 2 * HOUR);
     expect(await scheduleRow("pr-preview-card")).toBeUndefined();
     expect(jobStarts(box.messages)).toEqual([]);
 
     // Overlap guard: while a scheduled Job is still running, the next tick skips instead of piling up Jobs.
     expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
-    await runSchedules(now + 4 * MINUTE);
+    await runSchedules(now + 4 * HOUR);
     expect(jobStarts(box.messages)).toHaveLength(1);
-    await runSchedules(now + 6 * MINUTE);
+    await runSchedules(now + 6 * HOUR);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
     expect(jobStarts(box.messages)).toHaveLength(1);
     box.socket?.close(1000);
@@ -861,7 +866,7 @@ describe("overlapping runs of one Action", () => {
             },
           },
         },
-        now + 2 * MINUTE,
+        now + 2 * HOUR,
       );
       return jobId;
     });
@@ -872,7 +877,7 @@ describe("overlapping runs of one Action", () => {
       state: "queued",
       execution: { state: "unconfirmed", owner: box.id, origin: "schedule" },
     });
-    await runSchedules(now + 4 * MINUTE);
+    await runSchedules(now + 4 * HOUR);
     expect(jobStarts(box.messages)).toHaveLength(0);
     box.socket!.send(
       JSON.stringify({
@@ -893,10 +898,10 @@ describe("overlapping runs of one Action", () => {
     const box = await machine("overlap-forbid", true, hold.ack);
     expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
     const now = Date.now();
-    const first = runSchedules(now + 2 * MINUTE);
+    const first = runSchedules(now + 2 * HOUR);
     await until(() => count(box.messages, "job-start") === 1);
     // The first run still waits on the daemon when the next tick comes.
-    await runSchedules(now + 4 * MINUTE);
+    await runSchedules(now + 4 * HOUR);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
     hold.release();
     await first;
@@ -913,9 +918,9 @@ describe("overlapping runs of one Action", () => {
     const sync = { ...backup, concurrency: "replace" } as const;
     expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
     const now = Date.now();
-    await runSchedules(now + 2 * MINUTE);
+    await runSchedules(now + 2 * HOUR);
     const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
-    const replacing = runSchedules(now + 4 * MINUTE);
+    const replacing = runSchedules(now + 4 * HOUR);
     await until(() => count(box.messages, "job-stop") === 1);
     const listed = await op("jobs.get", { cardId: box.app, jobId: firstJob });
     expect(listed.data).toMatchObject({
@@ -923,7 +928,7 @@ describe("overlapping runs of one Action", () => {
       execution: { state: "stopping", origin: "schedule", attempt: 1 },
     });
     // The replace waits on the stop of the first Job when the next tick comes.
-    await runSchedules(now + 6 * MINUTE);
+    await runSchedules(now + 6 * HOUR);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
     hold.release();
     await replacing;
@@ -941,14 +946,14 @@ describe("overlapping runs of one Action", () => {
     const sync = { ...backup, concurrency: "replace" } as const;
     expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
     const now = Date.now();
-    await runSchedules(now + 2 * MINUTE);
+    await runSchedules(now + 2 * HOUR);
     const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
     // First replace hits a failing stop: it skips and clears `stopped` so the Action is not wedged.
-    await runSchedules(now + 4 * MINUTE);
+    await runSchedules(now + 4 * HOUR);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running", lastJobId: firstJob });
     expect(await inDb((sql) => getJob(sql, firstJob)?.progress)).not.toMatchObject({ stopped: true });
     // Next tick retries the stop, succeeds, and starts the replacement Job.
-    await runSchedules(now + 6 * MINUTE);
+    await runSchedules(now + 6 * HOUR);
     expect([count(box.messages, "job-start"), count(box.messages, "job-stop")]).toEqual([2, 2]);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "started" });
     expect((await scheduleRow(box.app))?.["lastJobId"]).not.toBe(firstJob);
@@ -961,9 +966,9 @@ describe("overlapping runs of one Action", () => {
     const sync = { ...backup, concurrency: "replace" } as const;
     expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
     const now = Date.now();
-    await runSchedules(now + 2 * MINUTE);
+    await runSchedules(now + 2 * HOUR);
     const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
-    const replacing = runSchedules(now + 4 * MINUTE);
+    const replacing = runSchedules(now + 4 * HOUR);
     await until(() => count(box.messages, "job-stop") === 1);
     // The old Job exits before the stop ack returns, and a newer tick starts Job 2.
     box.socket?.send(
@@ -974,7 +979,7 @@ describe("overlapping runs of one Action", () => {
       }),
     );
     await until(async () => (await inDb((sql) => getJob(sql, firstJob)?.state)) === "canceled");
-    await runSchedules(now + 6 * MINUTE);
+    await runSchedules(now + 6 * HOUR);
     const secondJob = String((await scheduleRow(box.app))?.["lastJobId"]);
     expect(secondJob).not.toBe(firstJob);
     // Releasing the stale stop ack must not start a third overlapping Job.

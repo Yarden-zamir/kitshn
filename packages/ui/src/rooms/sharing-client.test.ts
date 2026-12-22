@@ -1,7 +1,11 @@
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { M, onCard, wire, world } from "../../../core/src/testkit.ts";
 import { Identity } from "../ask/identity.ts";
+import type { IdentityState } from "../ask/use-identity.ts";
+import { reloadView } from "../lib/reload.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
+import { useMapSharing } from "./MapSharing.tsx";
 import { SharingClient, RecoveryUnavailable } from "./sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
@@ -190,3 +194,20 @@ it.each(["changed effects", "new revision", "wrong request", "lost status", "den
     );
   },
 );
+
+it("holds the page while only this tab knows the matching code", async () => {
+  const { identity, send, load } = setup();
+  const [request] = (await load()).requests;
+  load.mockResolvedValue({ ...(await load()), requests: [{ ...request!, state: "pending" }] });
+  const connection = { state: identity, pending: [] as string[] } as unknown as IdentityState;
+  const hook = renderHook(() => useMapSharing(connection, map, vi.fn(), vi.fn()));
+  const client = hook.result.current!.client!;
+  const editor = client.editor(await client.snapshot(map, signal), signal);
+  send.mockResolvedValue({ state: "pending", parent: "parent", code: "abcd1234" });
+  await act(() => editor.commit(review));
+  expect(hook.result.current!.receipts[0]).toMatchObject({ state: "waiting", code: "abcd1234" });
+  expect(reloadView().held).toBe(true);
+  send.mockResolvedValue({ state: "committed" });
+  await act(() => client.status(proposal.requestId));
+  expect(reloadView().held).toBe(false);
+});

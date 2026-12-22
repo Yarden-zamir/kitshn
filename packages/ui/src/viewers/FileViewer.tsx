@@ -5,6 +5,7 @@ import { UploadMessage } from "../rooms/UploadMessage.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
+import { useHold } from "../lib/reload.ts";
 
 /** Text files up to this size preview inline. */
 export const TEXT_PREVIEW_BYTES = 256 * 1024;
@@ -47,6 +48,7 @@ export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
   const [preview, setPreview] = useState<Preview>({ kind: "none" });
   const [upload, setUpload] = useState<Upload>({ status: "idle" });
   const [over, setOver] = useState(false);
+  useHold(file !== null && upload.status !== "done");
   const input = useRef<HTMLInputElement>(null);
   const latest = useRef<File | null>(null);
 

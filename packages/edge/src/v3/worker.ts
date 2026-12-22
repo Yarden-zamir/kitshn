@@ -95,6 +95,11 @@ import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH, probeSession } from "@kitshn/core";
 
+import { isRelease } from "../../../daemon/src/v3/protocol.ts";
+import { DAEMON_STAMP } from "./daemon-version.ts";
+
+const daemonVersion = (env: V3Env) => (isRelease(DAEMON_STAMP) ? DAEMON_STAMP : env.KITSHN_VERSION);
+
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
   readonly KITSHN: DurableObjectNamespace<ProductionKitshnV3>;
@@ -107,7 +112,7 @@ export interface V3Env {
   readonly KITSHN_ZONE: string;
   /** K-1111, K-817: further Cloudflare zones as JSON `{"example.org":"zone-id"}`. */
   readonly KITSHN_ZONES?: string;
-  /** K-617: the release of this Worker. A daemon of another protocol updates to it (K-627). */
+  /** K-617: the release of this Worker. */
   readonly KITSHN_VERSION: string;
   readonly ACCESS_TEAM_DOMAIN: string;
   readonly ACCESS_ADMIN_AUD: string;
@@ -563,7 +568,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override createConnect(): ConnectConfig {
     return {
       hosts: adminHosts(this.env),
-      release: this.env.KITSHN_VERSION,
+      release: daemonVersion(this.env),
+      workerVersion: this.env.KITSHN_VERSION,
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
       zone: this.env.KITSHN_ZONE,
@@ -1435,6 +1441,22 @@ export default {
     const stub = env.KITSHN.getByName("kitshn");
     if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
       return serveHost(request, env, stub, ctx);
+    // K-618: public release text. Never forward cookies, query parameters or an asset SPA fallback.
+    if (url.pathname.startsWith("/join/skill/")) {
+      const file = /^\/join\/skill\/(SKILL|[a-z][a-z0-9-]*)\.md$/.exec(url.pathname)?.[1];
+      if (!file || request.method !== "GET") return new Response(null, { status: 404 });
+      const asset = await env.ASSETS?.fetch(new Request(new URL("/skill/" + file + ".md", url.origin)));
+      if (asset?.status !== 200 || !asset.headers.get("content-type")?.startsWith("text/markdown"))
+        return new Response(null, { status: 404 });
+      return new Response(asset.body, {
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+          "x-kitshn-version": env.KITSHN_VERSION,
+        },
+      });
+    }
     // K-625: the Windows join script, below the public Access path `/join`, so the bootstrap needs no new application.
     if (url.pathname === "/join/windows.ps1" && request.method === "GET")
       return serveAssets(new Request(new URL("/join.ps1", url.origin)), env.ASSETS);
@@ -1443,7 +1465,8 @@ export default {
       (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
       request.method === "GET"
     ) {
-      return new Response(`${env.KITSHN_VERSION}\n`, {
+      const version = url.pathname === "/join/version" ? daemonVersion(env) : env.KITSHN_VERSION;
+      return new Response(`${version}\n`, {
         headers: {
           "content-type": "text/plain",
           "cache-control": "no-store",

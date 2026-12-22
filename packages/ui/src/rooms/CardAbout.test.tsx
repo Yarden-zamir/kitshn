@@ -2,6 +2,7 @@ import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { reloadView } from "../lib/reload.ts";
 import { CardAbout } from "./CardAbout.tsx";
 import { demoGraph } from "./demo.ts";
 
@@ -35,6 +36,32 @@ describe("the name and notes of a card", () => {
       name: "Handbook",
       notes: `${card.notes}Team docs`,
     });
+  });
+
+  it("follows a change of somebody else until the person types, and holds the page only for a draft", async () => {
+    const card = graph.cards.get("docs" as CardId)!;
+    const about = (notes: string) => (
+      <CardAbout
+        card={{ ...card, notes }}
+        graph={graph}
+        viewer={"you" as MemberId}
+        now={NOW}
+        gateOptions={{ complete: true, pauseMode: "off" }}
+        store={{ run: vi.fn() as never }}
+      />
+    );
+    const view = render(about("Old"));
+    view.rerender(about("Theirs"));
+    const field = screen.getByLabelText("Notes") as HTMLTextAreaElement;
+    expect(field.value).toBe("Theirs");
+    expect(reloadView().held).toBe(false);
+    await userEvent.type(field, "!");
+    view.rerender(about("Theirs again"));
+    expect(field.value).toBe("Theirs!");
+    expect(reloadView().held).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(field.value).toBe("Theirs again");
+    expect(reloadView().held).toBe(false);
   });
 
   it("shows only the notes to a viewer who may not change the card", () => {

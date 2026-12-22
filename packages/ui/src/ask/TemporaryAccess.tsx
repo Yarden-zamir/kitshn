@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { RequestText, useRequestClock } from "./RequestPrompt.tsx";
+import { useHold } from "../lib/reload.ts";
 
 type Entry = { id: string; label: string; expiresAt: number };
 type List = {
@@ -58,6 +59,7 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
   const [notice, message] = useState("");
   const [pending, setPending] = useState(false);
   const [code, setCode] = useState("");
+  useHold(review !== undefined || code !== "");
   const generation = useRef(0);
   const committing = useRef(false);
   const key = scope + ".pending";

@@ -760,6 +760,8 @@ describe("moving a card to a site (release.deploy)", () => {
     const first = await publish(object, ana, input);
     await routed(object, "web");
     expect((await op(object, ana, "release.activate", first)).body.data?.["state"]).toBe("confirmed");
+    // The alarm confirms a routed release, and a confirmed release is no longer an interrupted one.
+    await runInDurableObject(stub(object), (kitshn) => kitshn.stopReconciler());
     const local = { cardId: "web", manifest: input.manifest };
     const a = await op(object, ana, "release.deploy", local);
     const ref = { cardId: "web", revision: a.body.data?.["revision"] };

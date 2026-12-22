@@ -21,8 +21,7 @@ import {
   type EnvSchema,
 } from "@kitshn/edge/store-env";
 import { isRecord, readJson } from "../lib/kernel.ts";
-import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { canRunPassive } from "../lib/passive.ts";
 
 /**
@@ -78,7 +77,7 @@ export interface EnvCheckInput {
 }
 
 export interface StoresSource {
-  readonly list: (cardId: CardId) => Promise<StoreList>;
+  readonly list: (cardId: CardId, call?: ReadCall) => Promise<StoreList>;
   readonly read: (cardId: CardId, key: string) => Promise<string>;
   /** `preview: true` sets the preview override value of an existing key; `secret` seals it. */
   readonly set: (
@@ -91,7 +90,7 @@ export interface StoresSource {
   /** `preview: true` deletes only the preview override value. */
   readonly delete: (cardId: CardId, key: string, preview: boolean, secret: boolean) => Promise<void>;
   /** `stores.check`: every env key of an app card in production and in previews. */
-  readonly check: (input: EnvCheckInput, signal?: AbortSignal) => Promise<AppEnvCheck>;
+  readonly check: (input: EnvCheckInput, signal?: AbortSignal, call?: ReadCall) => Promise<AppEnvCheck>;
   readonly checkMany: (cardIds: readonly CardId[], signal?: AbortSignal) => Promise<readonly AppEnvCheck[]>;
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
   readonly setBindings: (cardId: CardId, bindings: EnvBindings) => Promise<void>;
@@ -101,6 +100,7 @@ export interface StoresSource {
   readonly consumers: (
     storeId: CardId,
     candidate?: { readonly key: string; readonly value: string | null },
+    call?: ReadCall,
   ) => Promise<StoreConsumers>;
 }
 
@@ -168,33 +168,25 @@ async function checkBatch(cardIds: readonly CardId[], signal?: AbortSignal) {
 }
 
 export const httpStores: StoresSource = {
-  list: async (cardId) =>
-    decodeStoreList(
-      pluginData(await callPluginOpWithPasskey("secrets.list", { cardId }, null, { interactive: false })),
-    ),
+  list: async (cardId, call = BACKGROUND) =>
+    decodeStoreList(pluginData(await callPluginOp("secrets.list", { cardId }, null, call))),
   async read(cardId, key) {
     // One key of either kind: `secrets.inject` reads it under the read op of that key.
-    const data = pluginData(await callPluginOpWithPasskey("secrets.inject", { cardId, keys: [key] }));
+    const data = pluginData(await callPluginOp("secrets.inject", { cardId, keys: [key] }));
     const value = isRecord(data) && isRecord(data.values) ? data.values[key] : undefined;
     if (typeof value !== "string") throw new Error("secrets.inject: the answer has no value");
     return value;
   },
   async set(cardId, key, value, preview, secret) {
-    pluginData(
-      await callPluginOpWithPasskey(secret ? "secrets.set" : "values.set", { cardId, key, value, preview }),
-    );
+    pluginData(await callPluginOp(secret ? "secrets.set" : "values.set", { cardId, key, value, preview }));
   },
   async delete(cardId, key, preview, secret) {
-    pluginData(
-      await callPluginOpWithPasskey(secret ? "secrets.delete" : "values.delete", { cardId, key, preview }),
-    );
+    pluginData(await callPluginOp(secret ? "secrets.delete" : "values.delete", { cardId, key, preview }));
   },
-  // Passive background check on map load/hover: never prompt for a passkey.
-  check: async (input, signal) =>
+  // The map checks on load and hover: that never prompts, not even for the plain login.
+  check: async (input, signal, call = { ...BACKGROUND, silent: true }) =>
     decodeEnvCheck(
-      pluginData(
-        await callPluginOp("stores.check", input, null, { silent: true, ...(signal ? { signal } : {}) }),
-      ),
+      pluginData(await callPluginOp("stores.check", input, null, { ...call, ...(signal ? { signal } : {}) })),
     ),
   async checkMany(cardIds, signal) {
     const requests = [];
@@ -205,24 +197,24 @@ export const httpStores: StoresSource = {
     return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
   },
   async setBindings(cardId, bindings) {
-    pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
+    pluginData(await callPluginOp("stores.set_bindings", { cardId, bindings }));
   },
   async configureActions(cardId, actions, mode) {
     pluginData(
-      await callPluginOpWithPasskey(
+      await callPluginOp(
         "actions.configure",
         mode === "append" ? { cardId, append: actions } : { cardId, actions },
       ),
     );
   },
-  consumers: async (cardId, candidate) =>
+  consumers: async (cardId, candidate, call = BACKGROUND) =>
     decodeConsumers(
       pluginData(
-        await callPluginOpWithPasskey(
+        await callPluginOp(
           "stores.consumers",
           candidate === undefined ? { cardId } : { cardId, candidate },
           null,
-          { interactive: false },
+          call,
         ),
       ),
     ),

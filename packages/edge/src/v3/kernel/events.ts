@@ -17,6 +17,8 @@ export type LiveEvent =
   /** A `ui_layout` scope changed. It never changes access. */
   | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "recipe.changed" }
+  /** Another release of the Worker runs, so the tab compares its UI with `/ui.json` (`tellTabs`). */
+  | { readonly type: "release.changed" }
   | { readonly type: "ask.created"; readonly askId: AskId }
   | { readonly type: "ask.used"; readonly askId: AskId }
   | { readonly type: "ask.answered"; readonly askId: AskId; readonly state: "approved" | "denied" }

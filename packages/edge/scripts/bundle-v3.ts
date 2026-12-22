@@ -34,6 +34,9 @@ packRelease({
   worker,
   assets: [
     ...filesIn(join(root, "../ui/dist")),
+    ...filesIn(join(root, "../kitshn/skill"))
+      .filter(({ name }) => name.endsWith(".md"))
+      .map(({ path, name }) => ({ path, name: "skill/" + name })),
     // The machine join scripts (K-602), the bootstrap (K-1201) and the offline page of live sites (K-1108).
     ...["join", "join.ps1", "install", "offline.html"].map((name) => ({ path: join(publicDir, name), name })),
   ],

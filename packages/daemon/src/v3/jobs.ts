@@ -38,9 +38,9 @@ import { type Argv, errorText } from "./run.ts";
 export type JobEvent = Extract<DaemonV3Message, { type: "job-report" }>["event"];
 
 /** A new shim answers this fast, or its Job fails to start. */
-const SHIM_START_MS = 15_000;
+export const SHIM_START_MS = 15_000;
 /** A shim that gave no answer gets this long to show its exit and the end of its stderr. */
-const SHIM_EXIT_WAIT_MS = 500;
+export const SHIM_EXIT_WAIT_MS = 500;
 /** The longest stdin frame on the shim socket, well below the longest frame that the shim reads. */
 const STDIN_FRAME_BYTES = 64 * 1024;
 /** The end of the stderr of a shim that did not start, for its error. */

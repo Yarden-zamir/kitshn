@@ -62,6 +62,7 @@ import {
   type ReachWire,
   type WhoKind,
 } from "../rooms/who-model.ts";
+import { useDraftHold, useHold } from "../lib/reload.ts";
 
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
@@ -628,6 +629,7 @@ function RenameForm(props: {
 }) {
   const { member } = props;
   const [name, setName] = useState(member.name);
+  useDraftHold(name);
   const trimmed = name.trim();
   const ready = trimmed !== "" && trimmed.length <= 80 && trimmed !== member.name;
   const save = () => {
@@ -739,6 +741,7 @@ function GrantComposer(props: {
   const [ops, setOps] = useState<readonly string[]>([]);
   const [asks, setAsks] = useState<MemberId | null>(null);
   const [needsPasskey, setNeedsPasskey] = useState(false);
+  useDraftHold([target, level, expiry, ops, asks, needsPasskey]);
   const passkeyOk = passkeyHelps(graph, member.id);
   const approvers = [...graph.members.values()]
     .filter((each) => each.id !== EVERYONE_MEMBER_ID && canAssignMember(each))
@@ -1007,6 +1010,7 @@ function GroupEditor(props: {
   const removed = children.filter((id) => !draft.includes(id));
   // The same members in another order is no change.
   const dirty = added.length > 0 || removed.length > 0;
+  useHold(dirty);
   const impact = dirty ? groupEditImpact(graph, snapshot, group, draft, now) : null;
   const parents = memberGroupsOf(graph, group.id);
   const needle = search.trim().toLowerCase();

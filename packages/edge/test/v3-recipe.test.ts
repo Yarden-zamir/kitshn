@@ -55,15 +55,22 @@ interface Answer {
   askId?: string;
   error?: { code: string; message: string };
 }
-async function op(object: string, who: Identity, name: string, input: unknown, requestId?: string) {
+async function op(
+  object: string,
+  who: Identity,
+  name: string,
+  input: unknown,
+  requestId?: string,
+  passkeyApp = false,
+) {
   const response = await worker.fetch(
-    new Request(`https://kit.example.com/op/${name}`, {
+    new Request(`https://kit.example.com/op/${passkeyApp ? "passkey/" : ""}${name}`, {
       method: "POST",
       body: JSON.stringify(input),
       headers: {
         [TEST_OBJECT_HEADER]: object,
         ...(requestId && { [REQUEST_HEADER]: requestId }),
-        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp }),
       },
     }),
     testEnv,
@@ -723,6 +730,30 @@ describe("stored compiled recipes (K-803)", () => {
       expect(await inDb(object, (sql) => recipeByRepoId(sql, "777")?.current.cards)).toEqual({ app: "web" });
     },
   );
+
+  it("asks an owner whose Wire needs a passkey for it, instead of hiding the recipe or refusing the keys", async () => {
+    const object = await seed();
+    await data(object, shop, "deploy.recipe_save", snapshot("one"));
+    await data(object, ana, "secrets.set", {
+      cardId: "web-secrets",
+      key: "TOKEN",
+      value: "x",
+      preview: false,
+    });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
+    );
+    for (const [name, input] of [
+      ["deploy.recipe_read", { cardId: "web" }],
+      ["secrets.list", { cardId: "web-secrets" }],
+    ] as const) {
+      const plain = await op(object, ana, name, input);
+      expect([name, plain.status, plain.body.error?.code]).toEqual([name, 403, "passkey"]);
+      expect((await op(object, ana, name, input, undefined, true)).body.ok).toBe(true);
+      // Someone whom a passkey does not help learns no more than before.
+      expect(["not-found", "refused"]).toContain((await op(object, eve, name, input)).body.error?.code);
+    }
+  });
 
   it("skips unchanged indexes and rolls back a failed card replacement", async () => {
     const object = await seed();

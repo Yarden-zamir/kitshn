@@ -8,6 +8,8 @@ import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { DURATIONS, statusAt, targetName, type AskAnswer, type AskState, type AskView } from "./model.ts";
 import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
 import type { AskSource } from "./source.ts";
+import { useHold } from "../lib/reload.ts";
+import { onTabVisible, tabHidden } from "../lib/visible.ts";
 
 export const UNDO_MS = 5_000;
 
@@ -46,12 +48,22 @@ const failure = (result: OpResult<"ask.answer">) =>
       ? "This answer needs another approval, which kitshn never does."
       : result.error.message;
 
-/** The current time, stepped every `stepMs` as a low-priority transition so background ticks never block input. */
+/**
+ * The current time, stepped every `stepMs` as a low-priority transition so background ticks never block input. The
+ * clock of a hidden tab stands still.
+ */
 export function useNow(stepMs: number) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = setInterval(() => startTransition(() => setNow(Date.now())), stepMs);
-    return () => clearInterval(timer);
+    const step = () => startTransition(() => setNow(Date.now()));
+    const timer = setInterval(() => {
+      if (!tabHidden()) step();
+    }, stepMs);
+    const stopVisible = onTabVisible(step);
+    return () => {
+      clearInterval(timer);
+      stopVisible();
+    };
   }, [stepMs]);
   return now;
 }
@@ -74,8 +86,12 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
   const [undoToast, setUndoToast] = useState<UndoToast>(null);
   const [busy, startBusy] = useTransition();
   const asks = queue.asks;
+  const pendingIds = useRef<readonly AskId[]>([]);
+  pendingIds.current = asks.flatMap((ask) => (ask.state.status === "pending" ? [ask.id] : []));
   const [sending, setSending] = useState<readonly AskId[]>([]);
   const undo = useRef<UndoWindow | null>(null);
+  // An answer that is not sent, or that waits for its reply or a passkey.
+  useHold(undoToast !== null || busy || sending.length > 0 || (notice !== null && "retry" in notice));
   const now = useNow(1000);
   const loginPrompt = useLoginPrompt();
 
@@ -101,13 +117,17 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
     () =>
       embedded !== undefined
         ? undefined
-        : source.subscribe((ask) => {
-            dispatch({ type: "live", ask });
-            if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
-              undo.current.decide("undo");
-              setNotice({ text: "Someone else answered this ask first." });
-            }
-          }, askId),
+        : source.subscribe(
+            (ask) => {
+              dispatch({ type: "live", ask });
+              if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
+                undo.current.decide("undo");
+                setNotice({ text: "Someone else answered this ask first." });
+              }
+            },
+            askId,
+            () => pendingIds.current,
+          ),
     [source, askId, embedded !== undefined],
   );
 

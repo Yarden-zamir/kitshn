@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  rmdirSync,
   realpathSync,
   symlinkSync,
   unlinkSync,
@@ -13,9 +14,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { describe, expect, it } from "vitest";
-import { skillVersion } from "kitshn/skill";
-import { checkSkill, installGlobalSkill, installRepoSkill, refreshGlobalSkill } from "./skill.ts";
+import { describe, expect, it, vi } from "vitest";
+import { fetchSkill, skillVersion } from "kitshn/skill";
+import {
+  checkSkill,
+  globalSkillPaths,
+  installGlobalSkill,
+  installRepoSkill,
+  refreshGlobalSkill,
+  skillUpdates,
+} from "./skill.ts";
 
 const SKILL = "---\nname: kitshn\ndescription: Deploy with kitshn.\n---\n\n# kitshn\n";
 const A = "aaaaaaaaaaaa";
@@ -78,7 +86,7 @@ describe("kitshn skill (K-618)", () => {
     installGlobalSkill(home, B, SKILL, "win32");
     expect(lstatSync(link).ino).toBe(before);
     expect(readlinkSync(link)).toBe(target);
-    expect(checkSkill(home, tmpdir(), B).ok).toBe(true);
+    expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(true);
     // kitshn's own junction that does not resolve, with a trailing separator, becomes a junction that resolves.
     unlinkSync(link);
     symlinkSync(`/elsewhere/.local/share/kitshn/skills/kitshn${sep}`, link);
@@ -105,7 +113,7 @@ describe("kitshn skill (K-618)", () => {
         name === "folder" ? "folder" : "links to",
       );
       expect(existsSync(join(home, ".local", "share", "kitshn")), name).toBe(false);
-      expect(checkSkill(home, tmpdir(), A).ok, name).toBe(false);
+      expect(checkSkill(home, tmpdir(), A, SKILL).ok, name).toBe(false);
     }
     expect(readlinkSync(join(homes.broken, ".claude", "skills", "kitshn"))).toBe("../../mine-gone");
 
@@ -115,28 +123,28 @@ describe("kitshn skill (K-618)", () => {
     const link = join(home, ".claude", "skills", "kitshn");
     unlinkSync(link);
     symlinkSync("../../mine-gone", link);
-    expect(refreshGlobalSkill(home, B)).toContain("links to ../../mine-gone");
-    expect(refreshGlobalSkill(home, B)).toBeNull();
+    expect(refreshGlobalSkill(home, B, SKILL)).toContain("links to ../../mine-gone");
+    expect(refreshGlobalSkill(home, B, SKILL)).toBeNull();
     expect(readlinkSync(link)).toBe("../../mine-gone");
   });
 
-  it("repairs a missing second link on startup, but never creates an unrequested global install", () => {
+  it("repairs a missing second link on reconnect, but never creates an unrequested global install", () => {
     const home = stowedHome();
     const link = join(home, ".agents", "skills", "kitshn");
-    expect(refreshGlobalSkill(home, A)).toBeNull();
+    expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
     expect(existsSync(link)).toBe(false);
     installGlobalSkill(home, A, SKILL);
     unlinkSync(link);
-    const missing = checkSkill(home, tmpdir(), A);
+    const missing = checkSkill(home, tmpdir(), A, SKILL);
     expect(missing.ok).toBe(false);
     expect(missing.lines.join("\n")).toContain(link);
-    expect(refreshGlobalSkill(home, A)).toContain("edge-" + A);
-    expect(refreshGlobalSkill(home, A)).toBeNull();
-    expect(checkSkill(home, tmpdir(), A).ok).toBe(true);
+    expect(refreshGlobalSkill(home, A, SKILL)).toContain("edge-" + A);
+    expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
+    expect(checkSkill(home, tmpdir(), A, SKILL).ok).toBe(true);
     unlinkSync(link);
     symlinkSync("../../mine", link);
-    expect(refreshGlobalSkill(home, B)).toContain("links to ../../mine");
-    expect(refreshGlobalSkill(home, B)).toBeNull();
+    expect(refreshGlobalSkill(home, B, SKILL)).toContain("links to ../../mine");
+    expect(refreshGlobalSkill(home, B, SKILL)).toBeNull();
     expect(readlinkSync(link)).toBe("../../mine");
     expect(skillVersion(readFileSync(join(home, ".claude/skills/kitshn/SKILL.md"), "utf8"))).toBe(A);
   });
@@ -183,21 +191,21 @@ describe("kitshn skill (K-618)", () => {
     expect(readFileSync(join(mirror, "SKILL.md"), "utf8")).toBe(copy);
     expect(copy).toContain(`<!-- kitshn edge-${A}. Update it with: kitshn skill install --repo -->`);
 
-    expect(checkSkill(home, dir, A)).toMatchObject({ ok: false });
+    expect(checkSkill(home, dir, A, SKILL)).toMatchObject({ ok: false });
     installGlobalSkill(home, A, SKILL);
-    expect(checkSkill(home, dir, A).ok).toBe(true);
+    expect(checkSkill(home, dir, A, SKILL).ok).toBe(true);
     unlinkSync(mirror);
-    expect(checkSkill(home, dir, A).ok).toBe(false);
+    expect(checkSkill(home, dir, A, SKILL).ok).toBe(false);
     installRepoSkill(dir, A, SKILL);
-    expect(checkSkill(home, dir, A).ok).toBe(true);
-    const old = checkSkill(home, dir, B);
+    expect(checkSkill(home, dir, A, SKILL).ok).toBe(true);
+    const old = checkSkill(home, dir, B, SKILL);
     expect(old.ok).toBe(false);
     expect(old.lines.join("\n")).toContain("Update it with: kitshn skill install --repo");
 
     // The daemon start writes an old global copy again, and leaves a current one alone.
-    expect(refreshGlobalSkill(home, A)).toBeNull();
-    expect(refreshGlobalSkill(home, B)).not.toBeNull();
-    expect(checkSkill(home, tmpdir(), B).ok).toBe(true);
+    expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
+    expect(refreshGlobalSkill(home, B, SKILL)).not.toBeNull();
+    expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(true);
 
     const linked = repo();
     mkdirSync(join(linked, "skill"));
@@ -206,4 +214,184 @@ describe("kitshn skill (K-618)", () => {
     writeFileSync(join(linked, "skill", "SKILL.md"), SKILL);
     expect(() => installRepoSkill(linked, A, SKILL)).toThrow("is a link");
   });
+});
+
+it("refreshes on accepted links, ignores stale replies and leaves an offline copy intact", async () => {
+  const home = stowedHome();
+  const file = join(home, ".agents/skills/kitshn/SKILL.md");
+  const logs: string[] = [];
+  let loads = 0;
+  const stale = Promise.withResolvers<{ version: string; text: string }>();
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    (line) => logs.push(line),
+    async () => {
+      loads++;
+      if (loads === 1) throw new Error("offline");
+      if (loads === 2) return stale.promise;
+      return { version: B, text: SKILL + "new\n" };
+    },
+  );
+  await updates.accepted();
+  expect(loads).toBe(0);
+  installGlobalSkill(home, A, SKILL);
+  await updates.accepted();
+  expect(logs[0]).toContain("offline");
+  expect(skillVersion(readFileSync(file, "utf8"))).toBe(A);
+  const old = updates.accepted();
+  updates.dropped();
+  await updates.accepted();
+  stale.resolve({ version: A, text: SKILL });
+  await old;
+  expect(readFileSync(file, "utf8")).toContain("new\n");
+  expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(false);
+  const inode = lstatSync(file).ino;
+  await updates.accepted();
+  expect(lstatSync(file).ino).toBe(inode);
+  updates.dropped();
+});
+
+it("picks up a later installation on a surviving connection and retries a missed update", async () => {
+  const home = stowedHome();
+  const file = join(home, ".agents/skills/kitshn/SKILL.md");
+  let attempts = 0;
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    () => {},
+    async () => {
+      if (++attempts === 1) throw new Error("offline");
+      return { version: B, text: SKILL };
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    await updates.accepted();
+    expect(attempts).toBe(0);
+    installGlobalSkill(home, A, SKILL);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(attempts).toBe(1);
+    expect(skillVersion(readFileSync(file, "utf8"))).toBe(A);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(skillVersion(readFileSync(file, "utf8"))).toBe(B);
+    updates.dropped();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(attempts).toBe(2);
+  } finally {
+    updates.dropped();
+    vi.useRealTimers();
+  }
+});
+
+it("protects hand-written global files while allowing a linked folder with a managed copy", () => {
+  const home = stowedHome();
+  const { dir, links } = globalSkillPaths(home);
+  mkdirSync(join(dir, ".."), { recursive: true });
+  const folder = mkdtempSync(join(tmpdir(), "kitshn-folder-"));
+  symlinkSync(folder, dir);
+  const file = join(dir, "SKILL.md");
+  writeFileSync(file, SKILL);
+  expect(() => installGlobalSkill(home, A, SKILL)).toThrow(file);
+  expect(refreshGlobalSkill(home, A, SKILL)).toContain(file);
+  expect(readFileSync(file, "utf8")).toBe(SKILL);
+  expect(links.some((link) => existsSync(link))).toBe(false);
+  unlinkSync(file);
+  installGlobalSkill(home, A, SKILL);
+  expect(refreshGlobalSkill(home, B, SKILL)).toContain("edge-" + B);
+  expect(skillVersion(readFileSync(file, "utf8"))).toBe(B);
+});
+
+it("keeps a group-writable umask out of new skills", () => {
+  const home = stowedHome();
+  const mask = process.umask(0o002);
+  try {
+    installGlobalSkill(home, A, SKILL);
+  } finally {
+    process.umask(mask);
+  }
+  const { dir } = globalSkillPaths(home);
+  expect(lstatSync(dir).mode & 0o777).toBe(0o755);
+  expect(lstatSync(join(dir, "SKILL.md")).mode & 0o777).toBe(0o644);
+});
+
+it("retries a failed atomic rename in the same process", () => {
+  const home = stowedHome();
+  installGlobalSkill(home, A, SKILL);
+  const { dir, links } = globalSkillPaths(home);
+  const log = join(dir, "refused");
+  const link = links[0]!;
+  unlinkSync(link);
+  symlinkSync("../../mine", link);
+  mkdirSync(log);
+  expect(() => refreshGlobalSkill(home, B, SKILL)).toThrow();
+  expect(existsSync(log + ".tmp-" + process.pid)).toBe(false);
+  rmdirSync(log);
+  expect(refreshGlobalSkill(home, B, SKILL)).toContain("links to ../../mine");
+  unlinkSync(link);
+  expect(refreshGlobalSkill(home, B, SKILL)).toContain("edge-" + B);
+});
+
+it("waits for reconnect after an unsupported response and logs once until recovery", async () => {
+  const home = stowedHome();
+  installGlobalSkill(home, A, SKILL);
+  const logs: string[] = [];
+  let attempts = 0;
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    (line) => logs.push(line),
+    (server) =>
+      fetchSkill(server, undefined, async () => {
+        attempts++;
+        if (attempts === 1) return new Response(null, { status: 404 });
+        if (attempts === 2)
+          return new Response("<html>", { headers: { "content-type": "text/html", "x-kitshn-version": A } });
+        if (attempts === 3) return new Response(SKILL, { headers: { "content-type": "text/markdown" } });
+        return new Response(SKILL, { headers: { "content-type": "text/markdown", "x-kitshn-version": B } });
+      }),
+  );
+  vi.useFakeTimers();
+  try {
+    for (let n = 1; n <= 3; n++) {
+      await updates.accepted();
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(attempts).toBe(n);
+      expect(logs).toHaveLength(1);
+    }
+    await updates.accepted();
+    expect(logs[1]).toContain("edge-" + B);
+  } finally {
+    updates.dropped();
+    vi.useRealTimers();
+  }
+});
+
+it("backs off network failures to an hour and resets after recovery", async () => {
+  const home = stowedHome();
+  installGlobalSkill(home, A, SKILL);
+  let attempts = 0;
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    () => {},
+    async () => {
+      if (++attempts !== 7) throw new Error("offline");
+      return { version: B, text: SKILL };
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    await updates.accepted();
+    let expected = 1;
+    for (const minutes of [5, 10, 20, 40, 60, 60, 60, 5]) {
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+      expect(attempts).toBe(expected);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(++expected);
+    }
+  } finally {
+    updates.dropped();
+    vi.useRealTimers();
+  }
 });

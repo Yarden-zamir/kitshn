@@ -33,7 +33,7 @@ import {
 import type { CardId, MeshProxyTarget } from "@kitshn/core/client";
 import type { BridgeInfo } from "./mesh.ts";
 import type { Caller } from "./protocol.ts";
-import { C, fakeRunner, owner, tempFolder, type Call } from "./testkit.ts";
+import { C, fakeRunner, owner, tempFolder, until, type Call } from "./testkit.ts";
 
 const at = (cardId: string, input: unknown, caller: Caller = owner) => ({ cardId: C(cardId), caller, input });
 const digest = (char: string) => `sha256:${char.repeat(64)}`;
@@ -141,13 +141,6 @@ function docker(
 const upOf = (calls: readonly Call[]) => calls.filter((call) => call.argv.includes("up"));
 const commandsOf = (calls: readonly Call[]) => calls.map((call) => call.argv.join(" "));
 
-async function waitListening(path: string) {
-  for (let i = 0; i < 50; i++) {
-    if (existsSync(path)) return;
-    await new Promise((done) => setTimeout(done, 10));
-  }
-}
-
 describe("compose releases", () => {
   it("keeps a release of a recreate deploy with no value on disk, and reports it", async () => {
     const data = tempFolder();
@@ -219,7 +212,7 @@ describe("compose releases", () => {
     const host = new PluginHost([composePlugin({ data, runner })]);
     const sockets = appSocketFolder(data, C("shop"));
     await host.call("compose.deploy", at("shop", deployInput));
-    await waitListening(join(sockets, "default.sock"));
+    await until(() => existsSync(join(sockets, "default.sock")), "the socket of the app");
     const input = {
       ...deployInput,
       strategy: "blue-green",
