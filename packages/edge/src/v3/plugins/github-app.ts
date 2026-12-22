@@ -35,8 +35,19 @@ export class GitHubError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** GitHub's own words, without the address of the call. */
+    readonly said: string | null = null,
   ) {
     super(message);
+  }
+}
+
+function messageOf(text: string): string | null {
+  try {
+    const answer: unknown = JSON.parse(text);
+    return isRecord(answer) && typeof answer["message"] === "string" ? answer["message"] : null;
+  } catch {
+    return null;
   }
 }
 
@@ -61,6 +72,7 @@ async function call(token: string, method: string, path: string, body?: object):
     throw new GitHubError(
       response.status,
       `GitHub answered ${response.status} for ${method} ${path}: ${text}`,
+      messageOf(text),
     );
   }
   return response.status === 204 ? null : await response.json();
@@ -94,6 +106,46 @@ export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: st
   const { token, name } = await repoIdToken(app, repoId, ACTIONS);
   await call(token, "POST", `/repos/${name}/actions/runs/${runId}/rerun`);
   return name;
+}
+
+/** One workflow run that an approval starts again. */
+export interface WorkflowRun {
+  /** Its newest attempt, and whether that ended. */
+  readonly read: () => Promise<{
+    readonly attempt: number;
+    readonly ended: boolean;
+    readonly succeeded: boolean;
+  }>;
+  /** Starts the next attempt. false: GitHub refuses because the run still goes on. */
+  readonly start: () => Promise<boolean>;
+}
+
+/** The run of the repo with this id. Both calls use one token of Actions: write. */
+export function workflowRun(app: GitHubApp, repoId: string, runId: string): WorkflowRun {
+  let access: ReturnType<typeof repoIdToken> | undefined;
+  const send = async (method: string, path = "") => {
+    if (!/^[0-9]+$/.test(runId)) throw new Error(`${runId} is not a workflow run id.`);
+    access ??= repoIdToken(app, repoId, ACTIONS);
+    const { token, name } = await access;
+    return await call(token, method, `/repos/${name}/actions/runs/${runId}${path}`);
+  };
+  return {
+    async read() {
+      const { run_attempt: attempt, status, conclusion } = record(await send("GET"));
+      if (typeof attempt !== "number") throw new Error("GitHub sent a workflow run without an attempt.");
+      return { attempt, ended: status === "completed", succeeded: conclusion === "success" };
+    },
+    async start() {
+      try {
+        await send("POST", "/rerun");
+        return true;
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 403 && /already running/i.test(error.said ?? ""))
+          return false;
+        throw error;
+      }
+    },
+  };
 }
 
 /**

@@ -74,11 +74,19 @@ import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
+import { runView } from "./run-restarts.ts";
+import {
+  fittingPlaces,
+  knownRepo,
+  runOnText,
+  type PlaceCandidate,
+  type PlaceRuntimeInfo,
+} from "./placement.ts";
 import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
+import { isPerson } from "./person-gate.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -114,8 +122,11 @@ const TransitionSchema = Schema.Struct({
   hostnames: Schema.Array(Schema.String),
 });
 
-/** Where an Ask that places a new card looks for machines: the `runsOn` of the deploy, if any. */
-export const PlaceCriteriaSchema = Schema.Struct({ runsOn: Schema.optionalKey(RunOnTargetSchema) });
+/** Where an Ask that places a new card looks for machines (`fittingPlaces`): the `runsOn` of the deploy, if any. */
+export const PlaceCriteriaSchema = Schema.Struct({
+  runsOn: Schema.optionalKey(RunOnTargetSchema),
+  lan: Schema.optionalKey(Schema.Boolean),
+});
 export type PlaceCriteria = typeof PlaceCriteriaSchema.Type;
 
 const ClientWire = Schema.Struct({
@@ -249,7 +260,48 @@ const AskSpec = Schema.Struct({
   ),
   /** Optional GitHub Actions workflow run to automatically rerun when the Ask is approved. */
   repoRun: Schema.optionalKey(
-    Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
+    Schema.Struct({
+      repo: Schema.String,
+      repoId: Schema.String,
+      runId: Schema.String,
+      attempt: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+  /** How kitshn starts `repoRun` again after the approval (run-restarts.ts). Missing: there is no GitHub App. */
+  restart: Schema.optionalKey(
+    Schema.Struct({
+      /** When kitshn gives up. */
+      until: Schema.Number,
+      /** The next try. Missing: kitshn is done with it. */
+      due: Schema.optionalKey(Schema.Number),
+      /** The attempt that kitshn started or tries to start, so it is no start by hand (first-deploy.ts). */
+      attempt: Schema.optionalKey(Schema.Number),
+      started: Schema.optionalKey(Schema.Boolean),
+      /** The run still went on at the last try. */
+      runs: Schema.optionalKey(Schema.Boolean),
+      /** The run ended well on the access that this approval gives, so nothing waits for a new attempt. */
+      succeeded: Schema.optionalKey(Schema.Boolean),
+      /** Why the last try failed. */
+      why: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** The new app of a repository that this first deploy is for (`RepoApp.key`): it has one open request at a time. */
+  app: Schema.optionalKey(Schema.String),
+  /** A newer request for `app` took the place of this one. */
+  replaced: Schema.optionalKey(Schema.Boolean),
+  /** The app came to exist while this request was open. */
+  exists: Schema.optionalKey(Schema.Boolean),
+  /** No Wire of the repository allows or asks for all of this first deploy (`deploys/new-app`). */
+  newApp: Schema.optionalKey(
+    Schema.Struct({
+      /** No Wire names an approver, so a person who controls the whole map answers. */
+      owner: Schema.Boolean,
+      asked: Schema.String,
+      /** What the repository reads instead of `text`, which names the Room. */
+      text: Schema.String,
+      /** What the page said about the repository when the owner answered (`knownRepo`). Until then it is live. */
+      known: Schema.optionalKey(Schema.String),
+    }),
   ),
   /**
    * K-1780: the call that an approval starts at once, a detached Job with no stdin and no raw variable, so the caller
@@ -362,12 +414,18 @@ export function repoRunOf(
     readonly memberId: MemberId;
     readonly oidcRepoId?: string | null;
     readonly oidcRunId?: string | null;
+    readonly oidcRunAttempt?: string | null;
   },
 ): AskSpec["repoRun"] {
   const repo = callerRepo(graph, caller.memberId);
-  return repo !== null && caller.oidcRepoId && caller.oidcRunId
-    ? { repo, repoId: caller.oidcRepoId, runId: caller.oidcRunId }
-    : undefined;
+  if (repo === null || !caller.oidcRepoId || !caller.oidcRunId) return undefined;
+  const attempt = Number(caller.oidcRunAttempt);
+  return {
+    repo,
+    repoId: caller.oidcRepoId,
+    runId: caller.oidcRunId,
+    ...(Number.isSafeInteger(attempt) && attempt > 0 ? { attempt } : {}),
+  };
 }
 
 export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec) as store.Json;
@@ -414,8 +472,20 @@ export const ranOnApproval = (
     )
     .toArray().length > 0;
 
+/** Keeps what the page said about the repository, in the same transaction as the answer. */
+export function keepRepoLine(sql: SqlStorage, graph: Graph, ask: store.Ask): void {
+  const known = repoLine(graph, decodeSpec(ask.spec));
+  if (known !== null)
+    sql.exec("UPDATE asks SET spec=json_set(spec,'$.newApp.known',?) WHERE id=?", known.text, ask.id);
+}
+
+/** The call came, so its run needs no other start. */
 export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
-  sql.exec("UPDATE asks SET spec = json_set(spec, '$.usedAt', ?) WHERE id = ?", now, id);
+  sql.exec(
+    "UPDATE asks SET spec = json_set(json_remove(spec, '$.restart.due'), '$.usedAt', ?) WHERE id = ?",
+    now,
+    id,
+  );
 }
 
 /** Records who answered and with which window, in the same transaction as the answer. */
@@ -472,6 +542,8 @@ export const answerNeedsPasskey = (
 export interface AskViewOptions {
   readonly viewer?: MemberId;
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
+  /** The newest request for the same app, when this one was replaced and the viewer may read that one. */
+  readonly newer?: string | null;
 }
 
 export interface AskPlaceChoice {
@@ -511,7 +583,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     // Approval page then says which sets to add a machine to, and the answer names the problem.
     let matches: readonly PlaceCandidate[];
     try {
-      matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+      matches = fittingPlaces(graph, spec.placeCriteria, statusOf);
     } catch (error) {
       if (!(error instanceof PluginError)) throw error;
       matches = [];
@@ -569,7 +641,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     }
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
-  return {
+  const view = {
     ...decision,
     review:
       viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
@@ -615,6 +687,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     labels: spec.labels ?? null,
     requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
+    /** Only a machine that finished its join is among `choices`. */
+    lan: spec.placeCriteria?.lan === true,
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
     deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
@@ -633,8 +707,46 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     state: askState(ask, now),
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
+    /** A newer request for the same app took the place of this one. `newer`: its id, for who may read it. */
+    replaced: spec.replaced === true,
+    newer: options?.newer ?? null,
+    /** The app came to exist while this request was open, so nothing is left to decide. */
+    exists: spec.exists === true,
+    /** What happens with the workflow run that waits for this approval. The run itself learns nothing about it. */
+    run: viewer === undefined || viewer === ask.caller ? null : runView(ask, spec, now),
   };
+  const own = ownRequest(ask, spec, viewer);
+  // A repository that asks learns nothing about the map from its own request.
+  return own === null
+    ? view
+    : {
+        ...view,
+        text: own.text,
+        approver: own.approver,
+        approverName: own.approver,
+        requirements: [],
+        pending: [],
+        cardId: null,
+        cardName: null,
+        roomId: null,
+        roomName: null,
+        choices: null,
+        chosenPlaceId: null,
+        deploy: null,
+        answeredBy: spec.answer === null ? null : own.approver,
+        answeredByName: spec.answer === null ? null : own.approver,
+      };
 }
+
+/** What stands for the names in the request of a new app when its own repository reads it, or null for anyone else. */
+export const ownRequest = (
+  ask: Pick<store.Ask, "caller">,
+  spec: Pick<AskSpec, "newApp">,
+  viewer: string | undefined,
+) =>
+  spec.newApp && viewer === ask.caller
+    ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
+    : null;
 
 /**
  * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
@@ -806,7 +918,7 @@ export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: 
   if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
   if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
-  if (approvers.has(viewer)) return true;
+  if (approvers.has(viewer)) return isPerson(graph, viewer) || !decodeSpec(ask.spec).newApp?.owner;
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
   const { requirements } = decodeSpec(ask.spec);
   const request = { caller: viewer, passkey: canUsePasskey(leaf.verifier), requirements };
@@ -1111,6 +1223,7 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
   if (!spec.deploy || spec.deploy.transition) return base;
   const graph = reviewGraph(ordinary);
   const wires = [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now));
+  const known = repoLine(ordinary, spec);
   const combined = combinedOf(
     graph,
     wires.map((wire) => wire.id),
@@ -1122,6 +1235,7 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
     wires,
     [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
     ...(combined.length ? [combined] : []),
+    ...(known === null ? [] : [known.text]),
   ]);
 }
 
@@ -1314,7 +1428,8 @@ export function proposedEffects(
   }
   if (droppedWires(graph, spec).some((wire) => isOAuth(graph.members.get(wire.who))))
     lines.push(line.final("Undo cannot give a connected app its access back."));
-  if (spec.requirements.length > 1 && !moves.has(spec.op))
+  // What a new app needs is what its approver holds. The repository gets none of it.
+  if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
     for (const need of spec.requirements)
       add(`${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`);
   return { ...(headline === undefined ? {} : { headline }), lines, gained };
@@ -1408,6 +1523,23 @@ export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutp
   };
 }
 
+/** The line about the repository, right after what the request creates. */
+export function repoLine(graph: Graph, { newApp, repoRun }: Pick<AskSpec, "newApp" | "repoRun">) {
+  if (!newApp?.owner || !repoRun) return null;
+  return newApp.known === undefined ? knownRepo(graph, repoRun) : line.change(newApp.known);
+}
+
+/** A stored line would go on to say that the repository has no app here after its first one came. */
+function withKnownRepo(graph: Graph, spec: AskSpec) {
+  const known = repoLine(graph, spec);
+  if (known === null || !spec.effects || !spec.kinds) return spec;
+  return {
+    ...spec,
+    effects: spec.effects.toSpliced(1, 0, known.text),
+    kinds: spec.kinds.toSpliced(1, 0, known.kind),
+  };
+}
+
 export function decisionDetails(
   graph: Graph,
   ask: store.Ask,
@@ -1419,7 +1551,11 @@ export function decisionDetails(
   const privileged =
     viewer !== undefined &&
     (viewer !== ask.caller || (requestedGrant(spec) !== undefined && answersAsk(graph, ask, viewer, now))) &&
-    spec.requirements.every((need) => {
+    // The request of a new app names the other apps of its repository.
+    [
+      ...spec.requirements,
+      ...(spec.newApp?.owner ? [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const, op: null }] : []),
+    ].every((need) => {
       try {
         return (
           evaluateRule(graph, { caller: viewer, passkey: true, requirements: [need] }, now).verdict === "run"
@@ -1429,9 +1565,9 @@ export function decisionDetails(
         throw error;
       }
     });
-  const decision = decisionOf(spec);
+  const decision = decisionOf(withKnownRepo(graph, spec));
   return {
-    effects: privileged ? (spec.effects ?? []) : [],
+    effects: privileged ? decision.lines.map(({ text }) => text) : [],
     /** Who may not see the effects still learns that nothing brings them back. */
     decision: privileged ? decision : { ...decision, headline: null, lines: [], access: null },
     grants: mine || privileged ? grantStatus(graph, spec, now) : null,

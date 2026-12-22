@@ -6,6 +6,7 @@ import {
   NotInstalled,
   deleteWorkflowRunLogs,
   resolveRepo,
+  workflowRun,
   type CheckRunRequest,
 } from "./github-app.ts";
 import { createRegistry } from "./registry.ts";
@@ -720,6 +721,56 @@ describe("resolveRepo", () => {
       method: "DELETE",
       path: "/repos/Ann/Site/actions/runs/123/logs",
       auth: "Bearer ghs_actions",
+    });
+  });
+
+  describe("workflowRun", () => {
+    const at = "/repos/Ann/Site/actions/runs/123";
+    const access = {
+      "GET /app/installations": [200, [{ id: 5 }]],
+      "POST /app/installations/5/access_tokens": [201, { token: "ghs_actions" }],
+      "GET /installation/repositories": [200, { repositories: [{ id: 42, full_name: "Ann/Site" }] }],
+    } as const;
+
+    it("reads a run and starts it again with one Actions: write token", async () => {
+      const seen = github({
+        ...access,
+        [`GET ${at}`]: [200, { run_attempt: 2, status: "completed", conclusion: "failure" }],
+        [`POST ${at}/rerun`]: [201, {}],
+      });
+      const run = workflowRun(await app(), "42", "123");
+      expect(await run.read()).toEqual({ attempt: 2, ended: true, succeeded: false });
+      expect(await run.start()).toBe(true);
+      expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        ...Object.keys(access),
+        `GET ${at}`,
+        `POST ${at}/rerun`,
+      ]);
+      expect(seen[1]?.body).toEqual({ repository_ids: [42], permissions: { actions: "write" } });
+      expect(seen.at(-1)?.auth).toBe("Bearer ghs_actions");
+    });
+
+    it("tells a run that still goes on from another refusal", async () => {
+      const answers: Record<string, readonly [number, unknown]> = {
+        ...access,
+        [`GET ${at}`]: [200, { run_attempt: 1, status: "in_progress", conclusion: null }],
+        [`POST ${at}/rerun`]: [403, { message: "This workflow is already running" }],
+      };
+      github(answers);
+      const run = workflowRun(await app(), "42", "123");
+      expect(await run.read()).toEqual({ attempt: 1, ended: false, succeeded: false });
+      expect(await run.start()).toBe(false);
+      answers[`POST ${at}/rerun`] = [403, { message: "Resource not accessible by integration" }];
+      await expect(run.start()).rejects.toMatchObject({
+        status: 403,
+        said: "Resource not accessible by integration",
+      });
+    });
+
+    it("sends nothing for a run id that is no number", async () => {
+      const seen = github({});
+      await expect(workflowRun(await app(), "42", "1/../2").start()).rejects.toThrow("not a workflow run id");
+      expect(seen).toEqual([]);
     });
   });
 

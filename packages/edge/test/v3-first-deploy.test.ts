@@ -338,8 +338,9 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
 
     it("goes by the time of the answer, not of the request", async () => {
       const object = await seed();
-      const older = await asked(object, release("a"));
-      const newer = await asked(object, release("b"));
+      // Only a recipe that names its card keeps two requests open.
+      const older = await asked(object, { ...release("a"), cardId: CARD });
+      const newer = await asked(object, { ...release("b"), cardId: CARD });
       await approve(object, newer, { duration: "once" });
       await scheduler.wait(5);
       await approve(object, older, { duration: "once", wires: [] });
@@ -374,10 +375,16 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
       ok: false,
       error: { code: "refused" },
     });
-    expect(await deploy(object)).toMatchObject({ ok: false, error: { code: "refused" } });
+    // No Wire names an approver now, so the owner gets it, and still reads what the earlier approval changed.
+    const toOwner = await asked(object);
+    expect((await askView(object, toOwner)).effects.slice(1, 3)).toEqual([
+      expect.stringContaining("has no app here yet"),
+      expect.stringContaining("An earlier approval left out everyone"),
+    ]);
     await inDb(object, (sql) =>
       putWire(sql, wire("w-shop", { targetId: "deployments", who: SHOP, asks: "approvers" })),
     );
+    expect(await respond(object, toOwner, { wires: [] })).toMatchObject({ ok: false });
     const third = await asked(object);
     await approve(object, third, { duration: "once", wires: [] });
     expect(await deploy(object)).toMatchObject({ ok: true, data: { created: true } });

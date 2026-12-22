@@ -94,6 +94,19 @@ describe("toAskView", () => {
 
   it("names the answerer and the chosen window of an answered Ask", () => {
     expect(view(askBody({ state: "expired" })).state).toEqual({ status: "expired" });
+    expect(view({ ...askBody({ state: "expired" }), replaced: true, newer: "ask-2" }).state).toEqual({
+      status: "replaced",
+      newer: "ask-2",
+    });
+    const run = { state: "byHand", why: null, url: "https://github.com/a/b/actions/runs/1" } as const;
+    expect(view({ ...askBody({ state: "expired" }), exists: true, run }).state).toEqual({
+      status: "exists",
+      run,
+    });
+    expect(view({ ...askBody({ state: "approved", answeredBy: "ana" }), run }).state).toMatchObject({ run });
+    expect(
+      view({ ...askBody({ state: "approved", answeredBy: "ana" }), run: null }).state,
+    ).not.toHaveProperty("run");
     expect(view(askBody({ state: "denied", answeredBy: "ana", answeredByName: "Ana" })).state).toEqual({
       status: "denied",
       by: "Ana",

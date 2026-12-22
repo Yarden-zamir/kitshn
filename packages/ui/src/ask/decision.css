@@ -209,6 +209,10 @@
   margin: 0;
   font-size: 0.85rem;
 }
+/* The stamp is tilted, so its lower corner reaches below its box. */
+.decision-outcome .stamp + .decision-note {
+  margin-top: 14px;
+}
 
 .decision-bar {
   display: grid;
