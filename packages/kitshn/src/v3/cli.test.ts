@@ -70,7 +70,9 @@ it("shows usage by caller to owners", async () => {
     { daily: true, label: "Durable Object duration", used: null, limit: 13000, percent: null, unit: "GB-s" },
     { daily: false, label: "R2 storage" },
   ];
-  expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes, quotas } }))).toBe(EXIT.ok);
+  const operationUsage = { since: "2026-12-20", lastUsed: { "state.read": { map: "2026-12-21" } } };
+  const json = { day: "2026-12-21", causes, quotas, operationUsage };
+  expect(await cli(["usage"], () => ({ json }))).toBe(EXIT.ok);
   expect(server.calls.map((call) => call.path)).toEqual(["/api/usage"]);
   expect(out).toEqual([
     "Free plan · 2026-12-21 UTC",
@@ -79,6 +81,12 @@ it("shows usage by caller to owners", async () => {
     "Top causes counted by kitshn",
     "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
   ]);
+});
+it("passes operation history through in usage JSON", async () => {
+  const operationUsage = { since: "2026-12-20", lastUsed: { "state.read": { map: "2026-12-21" } } };
+  const json = { day: "2026-12-21", causes: [], quotas: [], operationUsage };
+  expect(await cli(["usage", "--json"], () => ({ json }))).toBe(EXIT.ok);
+  expect(JSON.parse(out[0]!)).toEqual(json);
 });
 it("keeps a usage refusal private", async () => {
   expect(await cli(["usage"], () => refuse("private detail"))).toBe(EXIT.failed);

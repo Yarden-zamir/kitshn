@@ -1,4 +1,5 @@
 // Turns combined approvals and trusted devices on or off (`identity.status`, `identity.set`), for an owner in Settings.
+import { COMBINED_LIMIT } from "@kitshn/core/client";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { identityEnabled } from "../lib/identity-enabled.ts";
 import { whenVisible } from "../lib/visible.ts";
@@ -141,6 +142,7 @@ export function IdentitySwitch({
               This takes about two minutes. Afterwards you can turn it off again, but this kitshn can no
               longer go back to a release from before it.
             </p>
+            <p>{COMBINED_LIMIT}</p>
             <div className="ops-row">
               <Button size="sm" variant="primary" onClick={() => void set(true, offline)}>
                 {offline.length > 0 ? "Turn on without the offline machines" : "Yes, turn on"}

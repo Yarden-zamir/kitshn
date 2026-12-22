@@ -1,0 +1,126 @@
+// The words for a Wire's requirements and operations. The sharing editor and the kernel's review both use them, so a
+// person reads the same sentence in both.
+import type { Member, MemberId, Wire } from "./model.ts";
+import {
+  ACCESS_WINDOW_MS,
+  BROWSER_VERIFICATION_METHOD,
+  normalizeWireRequirements,
+  ordinaryConditions,
+  supportsVerification,
+  type VerificationMethod,
+  type WireConditions,
+} from "./wire-requirements.ts";
+
+export function duplicateNames(members: Iterable<Member>) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of members) {
+    const key = name.trim().toLowerCase();
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return duplicates;
+}
+
+type Members = { readonly members: ReadonlyMap<MemberId, Member> };
+// A single review can name the same people on many descendant Cards.
+const collisions = new WeakMap<Members, ReadonlySet<string>>();
+/** The name of a member, with its id when two members share the name. An unknown member keeps its id. */
+export function distinctName(graph: Members, id: string) {
+  const member = graph.members.get(id as MemberId);
+  if (!member) return id;
+  let duplicates = collisions.get(graph);
+  if (!duplicates) {
+    duplicates = duplicateNames(graph.members.values());
+    collisions.set(graph, duplicates);
+  }
+  return duplicates.has(member.name.trim().toLowerCase()) && member.name !== id
+    ? member.name + " · " + id
+    : member.name;
+}
+
+export function ageLabel(ms: number) {
+  if (ms === 0) return "Every time";
+  for (const [unit, size] of [
+    ["hour", 3600000],
+    ["minute", 60000],
+    ["second", 1000],
+  ] as const)
+    if (ms % size === 0) return ms / size + " " + unit + (ms === size ? "" : "s");
+  return ms + " ms";
+}
+
+export function methodLabel(id: string) {
+  switch (id) {
+    case "access-passkey":
+      return "Cloudflare · valid passkey session (10 min)";
+    case "trusted-device":
+      return "Trusted device";
+    case BROWSER_VERIFICATION_METHOD:
+      return "Browser passkey";
+    default:
+      return id;
+  }
+}
+
+export function methodLimit(method: VerificationMethod | undefined, age: number) {
+  if (!method) return "Unavailable";
+  if (!Number.isSafeInteger(age) || age < 0) return "Choose a valid duration";
+  if (supportsVerification({ kind: "verification", methods: [method.id], maxAgeMs: age }, method, age))
+    return null;
+  if (method.id === "access-passkey")
+    return age < ACCESS_WINDOW_MS ? "Requires at least 10 minutes" : "Session bounds unconfirmed";
+  return "Cannot verify a single action";
+}
+
+/** With `methods`, a verification method that is not among them reads as unavailable. */
+export function describeRequirements(
+  wire: WireConditions,
+  defaultAgeMs: number,
+  name: (id: MemberId) => string,
+  methods?: readonly VerificationMethod[],
+) {
+  return (
+    normalizeWireRequirements(wire)
+      .map((row) => {
+        switch (row.kind) {
+          case "approval":
+            return "Approval by " + name(row.memberId);
+          case "verification": {
+            const age = row.maxAgeMs ?? defaultAgeMs;
+            const unavailable = (id: string) =>
+              methods &&
+              methodLimit(
+                methods.find((m) => m.id === id),
+                age,
+              );
+            return (
+              "Verify caller · " +
+              (row.maxAgeMs === null ? "Installation default · " : "") +
+              ageLabel(age) +
+              " · " +
+              row.methods
+                .map((id) => methodLabel(id) + (unavailable(id) ? " (unavailable)" : ""))
+                .join(" or ")
+            );
+          }
+          case "signed-check":
+            return [
+              row.predicate,
+              row.subject,
+              // Quoted, because a value can hold any text.
+              ...Object.entries(row.parameters).map(([key, value]) => key + " " + JSON.stringify(value)),
+              row.issuers.join(" or "),
+            ].join(" · ");
+        }
+      })
+      .join(" + ") || "No extra requirements"
+  );
+}
+
+/** What a Wire's scope covers. It never says "all" when the requirements limit the Wire: `wireLimit` says to what. */
+export const describeOperations = (wire: WireConditions & Pick<Wire, "ops">, defaultAgeMs: number) =>
+  wire.ops?.join(", ") ||
+  (ordinaryConditions(wire, defaultAgeMs) === null
+    ? "Operations limited by its requirements"
+    : "All operations at this level");

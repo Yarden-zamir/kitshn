@@ -1,8 +1,8 @@
 // What a page does when somebody taps a notification. `public/sw.js` asks each open page in turn, because only the page
-// knows whether it holds unfinished work (reload.ts) and whether it can show the target without a load.
+// knows whether it holds unfinished work (reload.ts) and whether it can show the target without a load. Then it tells one
+// page to show it. A tab that slept can hear the question long after another window took the tap, so the question alone
+// changes nothing.
 
-/** `ANSWER_MS` of `public/sw.js`: after it, the service worker shows this page and opens no other window. */
-export const ANSWER_MS = 300;
 /** A page that wakes later than this was not the one that the person tapped for. */
 export const FORGET_MS = 30_000;
 
@@ -14,19 +14,17 @@ export interface InPlace {
 }
 
 /**
- * Hears the taps. `open` gets the address and whether this window is the only place for it, and answers whether the
- * service worker shows this page. False: it opens the address in another window.
+ * Hears the taps. `free` says whether the page can show the address and lose nothing. `show` shows it, or offers it when
+ * the page is busy: no other window does.
  */
-export function watchOpens(open: (href: string, only: boolean) => boolean): () => void {
+export function watchOpens(free: (href: string) => boolean, show: (href: string) => void): () => void {
   const worker = navigator.serviceWorker;
   if (!worker) return () => {};
   const listener = ({ data, ports }: MessageEvent) => {
-    if (data?.type !== "kitshn:open" || typeof data.href !== "string" || typeof data.at !== "number") return;
+    if (typeof data?.href !== "string" || typeof data.at !== "number") return;
     if (!URL.canParse(data.href) || new URL(data.href).origin !== window.location.origin) return;
-    const age = Date.now() - data.at;
-    if (age > FORGET_MS) return;
-    // Half of the time: an answer that is still under way when the service worker gives up must not say "elsewhere".
-    ports[0]?.postMessage(open(data.href, age > ANSWER_MS / 2 || installed()));
+    if (data.type === "kitshn:open") ports[0]?.postMessage(installed() || free(data.href));
+    else if (data.type === "kitshn:show" && Date.now() - data.at <= FORGET_MS) show(data.href);
   };
   worker.addEventListener("message", listener);
   worker.startMessages();

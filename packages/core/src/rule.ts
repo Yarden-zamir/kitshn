@@ -29,7 +29,7 @@ import { coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
-export { covers } from "./rule-scope.ts";
+export { covers, coversScope } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
