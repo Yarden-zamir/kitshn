@@ -2,7 +2,6 @@
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KERNEL_SETS,
-  KITSHN_ROOM_ID,
   type CardHealth,
   type CardIssue,
   type SiteReleaseState,
@@ -29,7 +28,6 @@ import {
   type MemberId,
   type PauseMode,
   type PlaceLive,
-  type Requirement,
   type Room,
   type Target,
   type Wire,

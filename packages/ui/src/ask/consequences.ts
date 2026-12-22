@@ -65,6 +65,29 @@ export function merged(musts: readonly Must[]): Must[] {
   return [...byTitle.values()];
 }
 
+/** The inputs of the call that the decision depends on. They show whatever the title says. */
+export const inputsOf = (decision: AskDecision): Must => ({
+  title: "What it asks for",
+  icon: "sliders",
+  tone: "plain",
+  lines: linesOf(decision, "decides"),
+});
+
+/** The text of an operation without a sentence of its own: only the access that it needs (`requirementsText`). */
+const isBare = (op: string, text: string) =>
+  text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1));
+/** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
+export const exactly = (op: string, text: string, decision: AskDecision): Must => {
+  const command = op.startsWith("exec.");
+  return {
+    title: command ? "The command" : "Exactly this",
+    icon: "command",
+    tone: command ? "warning" : "plain",
+    lines: isBare(op, text) && inputsOf(decision).lines.length > 0 ? [] : [text],
+    mono: true,
+  };
+};
+
 /** The other effects, less the one that the sentence says. */
 export const changesOf = (decision: AskDecision): readonly string[] =>
   linesOf(decision, "change").filter((text) => text !== decision.headline);
@@ -76,10 +99,12 @@ function named(ask: AskView): string {
   let text = ask.command;
   for (const each of [ask.card, ask.room])
     if (each && each.name !== each.id)
-      text = text.replace(
-        new RegExp(`(?<![\\w-])${each.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g"),
-        () => each.name,
-      );
+      text = text
+        .replaceAll(`"${each.name}" (${each.id})`, each.name)
+        .replace(
+          new RegExp(`(?<![\\w-])${each.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g"),
+          () => each.name,
+        );
   return text;
 }
 
@@ -98,17 +123,12 @@ export function sentenceOf(ask: AskView): { readonly text: string; readonly whol
 
 /** The blocks that the approver must have on screen before Approve works. */
 export function mustsOf(ask: AskView): Must[] {
-  const command = ask.op.startsWith("exec.");
+  const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
   return [
     ...warningsOf(ask.decision),
     isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
-    {
-      title: command ? "The command" : "Exactly this",
-      icon: "command",
-      tone: command ? "warning" : "plain",
-      lines: ask.deploy || sentenceOf(ask).whole ? [] : [ask.command],
-      mono: true,
-    },
+    { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },
+    inputsOf(ask.decision),
   ];
 }
 
@@ -134,12 +154,16 @@ const day = (at: number) =>
     minute: "2-digit",
   });
 
-/** How long the access lasts that this approval gives, or null when it gives none. Never how long the approval counts. */
-export function accessText(access: Access | null): string | null {
+/**
+ * How long the access lasts that this approval gives, or null when it gives none. Never how long the approval counts.
+ * The invite of a device gives a login. What the device may do comes from its group and can end before that.
+ */
+export function accessText(access: Access | null, op?: string): string | null {
+  const what = op === "device.invite" ? "Login" : "Access";
   if (access === null) return "Access time not stated";
   if (access === "none") return null;
-  if (access === "forever") return "Access forever";
-  return "until" in access ? `Access until ${day(access.until)}` : `Access for ${span(access.ms)}`;
+  if (access === "forever") return `${what} forever`;
+  return "until" in access ? `${what} until ${day(access.until)}` : `${what} for ${span(access.ms)}`;
 }
 
 /**

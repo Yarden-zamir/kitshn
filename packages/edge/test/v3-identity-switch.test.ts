@@ -1217,10 +1217,16 @@ scenario(
       "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
     const machines =
       "These machines may stay offline and keep their current rules until they reconnect: place-gone.";
-    expect(on.ask.effects).toEqual([oneWay, COMBINED_LIMIT, machines]);
+    const says = (what: string) => `Turns ${what} combined approvals and trusted devices.`;
+    expect(on.ask.effects).toEqual([oneWay, COMBINED_LIMIT, machines, says("on")]);
     expect(on.ask.decision).toEqual({
       headline: "Turn on combined approvals and trusted devices",
-      lines: [line.final(oneWay), line.change(COMBINED_LIMIT), line.change(machines)],
+      lines: [
+        line.final(oneWay),
+        line.change(COMBINED_LIMIT),
+        line.change(machines),
+        line.decides(says("on")),
+      ],
       undo: { lost: oneWay },
       access: "none",
     });
@@ -1230,7 +1236,7 @@ scenario(
     const paused = "Shares that need combined approvals give no access until this is on again.";
     expect(off.ask.decision).toEqual({
       headline: "Turn off combined approvals and trusted devices",
-      lines: [line.change(paused)],
+      lines: [line.change(paused), line.decides(says("off"))],
       undo: "call",
       access: "none",
     });
@@ -1251,6 +1257,7 @@ scenario(
         line.change(COMBINED_LIMIT),
         line.change("1 share that needs combined approvals gives access again."),
         line.change(machines),
+        line.decides(says("on")),
       ],
       undo: "call",
       access: { until: endsAt },

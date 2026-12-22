@@ -3,11 +3,8 @@ import {
   BY_CALL,
   READS,
   TARGET,
-  always,
-  decides,
   leftOut,
   line,
-  timeText,
   utcTime,
   type AskLine,
   type CardId,
@@ -89,7 +86,7 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
       headline: ({ to }) => `Take the data of an app back to ${utcTime(timeOf(to))}`,
       shows: {
         cardId: TARGET,
-        to: always(decides("Goes back to", (to: string) => timeText(timeOf(to)))),
+        to: leftOut("Lines of its own say the time and what leaves the app."),
       },
       after: BY_CALL,
       oneTimeReview({ cardId, to }) {

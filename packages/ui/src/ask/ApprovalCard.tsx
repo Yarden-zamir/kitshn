@@ -369,7 +369,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const { decision } = ask;
   const share = shareParts(ask);
   const level = ask.share?.level ?? ask.level;
-  const access = share?.access ?? accessText(decision.access);
+  const access = share?.access ?? accessText(decision.access, ask.op);
 
   const screen = (parts: DecisionParts) => (
     <Decision

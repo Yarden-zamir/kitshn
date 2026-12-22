@@ -598,11 +598,11 @@ function linkShows(fallback: PreviewTrustMode = "same-repo") {
         : said`Workflows of this repository can deploy the app: ${repo.trim()}`,
     ),
     previewTrust: decides(
-      "Previews without a question",
+      "Previews deploy without a question for",
       setting("previewTrust", (mode) =>
         (mode ?? fallback) === "strict"
-          ? said`only of the owner of the repository and the accounts below`
-          : said`of everyone who can push to the repository`,
+          ? said`only the owner of the repository and the accounts below`
+          : said`everyone who can push to the repository`,
       ),
     ),
     trustedActors: decides(

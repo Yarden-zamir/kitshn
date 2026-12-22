@@ -413,7 +413,13 @@ export const machineOps = {
       seconds: Schema.optionalKey(Schema.Int),
     }),
     "Open a port for a visitor.",
-    { ip: decides("Opens the port for the IP address") },
+    {
+      ip: decides.line((ip: string, input: unknown, names) => {
+        const { port, protocol } = names.config(targetOf(input), "workload") ?? {};
+        const known = typeof port === "number" && typeof protocol === "string";
+        return said`Opens the port${known ? said` ${port} (${protocol.toUpperCase()})` : said``} for the IP address: ${ip}`;
+      }),
+    },
     { undo: "call", access: { ms: DOOR_SECONDS * 1000 } },
   ),
   "ports.remove": call("control", empty, Schema.Null, "Remove a port and its doors.", {}, BY_CALL, true),

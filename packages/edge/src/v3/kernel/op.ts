@@ -1051,11 +1051,12 @@ async function run(
       }
     }
   }
-  const {
-    shows = {},
-    ask,
-  }: { readonly shows?: AnyShows | undefined; readonly ask?: AskTemplate | undefined } = kernelOps[call.op];
-  const inputs = inputsOf(sql, graph, now, { shows, ask }, call.input);
+  const { shows, ask }: { readonly shows?: AnyShows | undefined; readonly ask?: AskTemplate | undefined } =
+    kernelOps[call.op];
+  // `bindDrop` lets a page name nothing but its Room, address and files, and its request says these in its own lines.
+  const inputs: Inputs = draft?.siteDrop
+    ? () => []
+    : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input);
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -1895,7 +1896,9 @@ async function runPlugin(
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
-  const { shows = {}, input = call.input } = call.op.passesOn ?? { shows: call.op.shows as AnyShows };
+  const { shows, input = call.input } = call.op.passesOn ?? {
+    shows: (call.op.shows as AnyShows | undefined) ?? {},
+  };
   const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
@@ -2808,9 +2811,13 @@ function saysTheSame(approval: store.Ask, inputs: Inputs): boolean {
   const { effects = [], kinds = [], headline } = decodeSpec(approval.spec);
   const said = effects.filter((_, at) => isInputLine(kinds[at]));
   if (said.length === 0) return true;
-  const now = inputs(approval.approver as MemberId, headline !== undefined);
-  const again = new Set(now.flatMap(({ text, kind }) => (isInputLine(kind) ? [text] : [])));
-  return again.size === said.length && said.every((text) => again.has(text));
+  const now = new Set(
+    inputs(approval.approver as MemberId, headline !== undefined)
+      .filter(({ kind }) => isInputLine(kind))
+      .map(({ text }) => text),
+  );
+  // `createAsk` leaves out an input that another line says already.
+  return said.every((text) => now.has(text)) && [...now].every((text) => effects.includes(text));
 }
 
 /** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */

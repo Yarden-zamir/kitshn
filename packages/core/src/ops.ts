@@ -553,7 +553,7 @@ export const kernelOps = {
           .flatMap((key) => capabilityLines(key, capabilities[key]!)),
       ),
       notes: details("Notes"),
-      siteDrop: leftOut("The request of a page has a screen of its own."),
+      siteDrop: leftOut("The request of a page has lines of its own, for all that its call names."),
     },
     after: { undo: "history", access: "graph" },
   }),
