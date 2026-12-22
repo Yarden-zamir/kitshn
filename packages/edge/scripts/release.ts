@@ -8,6 +8,7 @@ import { extname, join, relative } from "node:path";
 import { DAEMON_STAMP } from "../src/v3/daemon-version.ts";
 
 const TYPES: Record<string, string> = {
+  ".md": "text/markdown; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",

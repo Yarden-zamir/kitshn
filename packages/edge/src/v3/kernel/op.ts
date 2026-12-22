@@ -760,11 +760,14 @@ async function run(
       const data = writeMetadata(sql, writer, call, (summary) => {
         if (writer.patch.some((row) => row.table !== "cards" && row.table !== "rooms"))
           throw new Error("Unexpected metadata patch");
+        if (!writer.patch.length) return NO_CHANGE;
         return recordChange(sql, writer, caller.memberId, summary, at, null, null);
       });
       return {
         result: { ok: true, data },
-        events: [{ event: { type: "graph.changed", changeId: data.changeId }, to: "all" }],
+        events: unchanged(data)
+          ? []
+          : [{ event: { type: "graph.changed", changeId: data.changeId }, to: "all" }],
       };
     });
     if (outcome) return outcome;
@@ -1709,7 +1712,13 @@ async function runPlugin(
   const output = await withJob(storage, graph, caller, call, now, plugins, () =>
     plugins.registry.run(call, context),
   );
-  return pluginResult(call, output);
+  const outcome = pluginResult(call, output);
+  if (used && outcome.result.ok && unchanged(outcome.result.data))
+    return {
+      ...outcome,
+      events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],
+    };
+  return outcome;
 }
 
 function pluginResult(call: PreparedCall, output: unknown): OpOutcome {
@@ -3334,7 +3343,7 @@ function writeMetadata(
   }
 }
 // The Changed contract requires a string. SQLite change ids start at one, and Undo rejects zero.
-const NO_CHANGE = "0" as ChangeId;
+export const NO_CHANGE = "0" as ChangeId;
 export const unchanged = (data: unknown) => isRecord(data) && data["changeId"] === NO_CHANGE;
 
 function execute(

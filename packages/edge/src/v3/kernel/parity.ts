@@ -51,14 +51,11 @@ export interface MachineStatus {
 
 export interface ParityContext {
   readonly checkSiteFiles?: import("./workload-placement.ts").CheckSiteFiles;
-  readonly signedOut: () => void;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
   readonly machineStatus: (placeId: CardId) => MachineStatus;
-  /** The Cloudflare client of the reconciler; null when the reconciler is off. */
-  readonly cloudflare: CfApiClient | null;
   /** The rules of each capability, with those of plugins, as `change.undo` reads them. */
   readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
 }
@@ -123,8 +120,6 @@ export async function parityRoute(request: Request, path: string, context: Parit
   if (path === "/api/push/subscribe" && method === "POST") return subscribe(request, context);
   if (path.startsWith(PUSH_DELETE_PREFIX) && method === "DELETE")
     return unsubscribe(decodeURIComponent(path.slice(PUSH_DELETE_PREFIX.length)), context);
-  if (path === "/api/sessions/sign-out-all" && method === "POST")
-    return ownerOnly("session.sign_out_all", () => signOutAll(context));
   if (path === "/api/machines" && method === "GET") return ownerOnly("machine.read", () => machines(context));
   if (path === "/api/library" && method === "GET") return library(context);
   return error(404, "not-found", `No route ${method} ${path}.`);
@@ -1016,19 +1011,24 @@ const AppliedId = Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1))
  * reconciler in the alarm. Known limits: no History entry and no stored retry list: the answer names the applications
  * that are left, and a second call revokes all again. Revisit when the History panel and the Access warnings need them.
  */
-async function signOutAll(context: ParityContext): Promise<Response> {
+export async function signOutAll(
+  sql: SqlStorage,
+  now: number,
+  /** The Cloudflare client of the reconciler; null when the reconciler is off. */
+  client: CfApiClient | null,
+  signedOut: () => void,
+): Promise<Response> {
   // Whole seconds, as Access writes `iat`, so a login in the same second as the sign-out stays (as in v2).
-  store.putMeta(context.sql, SIGNED_OUT_KEY, String(Math.floor(context.now / 1000) * 1000));
-  context.signedOut();
-  const client = context.cloudflare;
+  store.putMeta(sql, SIGNED_OUT_KEY, String(Math.floor(now / 1000) * 1000));
+  signedOut();
   if (client === null) return ok({ revoked: [], left: [] });
   // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler
   // has not replaced yet. One Access app counts once.
   const rows = [
     ...store
-      .cfObjectsOfKind(context.sql, "access_app")
+      .cfObjectsOfKind(sql, "access_app")
       .filter((row) => row.key !== PUBLIC_OP_KEY && row.key !== MCP_OAUTH_KEY),
-    ...store.cfObjectsOfKind(context.sql, ACCESS_KIND).filter((row) => row.key.startsWith("app:")),
+    ...store.cfObjectsOfKind(sql, ACCESS_KIND).filter((row) => row.key.startsWith("app:")),
   ];
   const apps = [
     ...new Map(

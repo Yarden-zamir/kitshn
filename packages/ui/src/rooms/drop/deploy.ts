@@ -16,8 +16,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import { isPublished } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
 import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
-import { pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../../lib/op-passkey.ts";
+import { callPluginOp, pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
 import { tarGzip, type TarEntry } from "./tar.ts";
@@ -587,7 +586,7 @@ export async function deployBundle(
   progress?: (text: string) => void,
 ): Promise<void> {
   const { thumbprint } = await sessionKey();
-  const answer = await callPluginOpWithPasskey("deploy.start", { cardId, key: thumbprint, ...start }, null);
+  const answer = await callPluginOp("deploy.start", { cardId, key: thumbprint, ...start }, null);
   if (!answer.ok)
     throw new PluginOpRefused("error" in answer ? answer.error.message : "deploy.start was refused.");
   const grant = grantOf(answer.data);
@@ -631,7 +630,7 @@ export const httpDropOps = (
 ): DropOps => ({
   ...(viewer ? { viewer } : {}),
   kernel,
-  plugin: (name, input, bytes) => callPluginOpWithPasskey(name, input, bytes ?? null),
+  plugin: (name, input, bytes) => callPluginOp(name, input, bytes ?? null),
   deployBundle: (cardId, start, bundle) => deployBundle(cardId, start, bundle, progress),
   ...(progress === undefined ? {} : { progress }),
 });

@@ -110,8 +110,13 @@ export interface LogsTransport {
 export type PasskeyOption = Pick<CallOpOptions, "passkey" | "intent">;
 
 export const httpTransport: LogsTransport = {
+  // A panel opens its logs by itself. Only the passkey button and the Why of an Ask come from a person.
   call: (name, input, opts) =>
-    callPluginOp(name, input, null, { ...opts, interactive: true, checkSession: true }),
+    callPluginOp(name, input, null, {
+      ...opts,
+      interactive: opts?.passkey === true || opts?.intent !== undefined,
+      checkSession: true,
+    }),
   sessions: httpSessions,
   socket: (url) => new WebSocket(url, "trace-v1"),
 };
@@ -146,15 +151,15 @@ function composeLogs(
     const { signal } = controller;
     /** The refusal of `compose.logs_live` on this run; the fallback reads it. */
     let refused: Exclude<PluginOpResult, { readonly ok: true }> | null = null;
-    let reconnect = false;
+    let silent = false;
     const live = sessionStream({
       what: "Live logs",
       notFound: APP_NOT_FOUND,
       transport: transport.sessions,
-      start: async (key) => {
+      start: async (key, reconnect) => {
         signal.throwIfAborted();
-        const result = await transport.call(liveOp, { cardId, key }, { ...opts, signal, silent: reconnect });
-        if (result.ok) reconnect = true;
+        silent = reconnect;
+        const result = await transport.call(liveOp, { cardId, key }, { ...opts, signal, silent });
         refused = result.ok ? null : result;
         return result;
       },
@@ -164,7 +169,7 @@ function composeLogs(
         const recent = await transport.call(
           fallbackOp,
           { cardId, tail: COMPOSE_TAIL },
-          { ...opts, signal, silent: reconnect },
+          { ...opts, signal, silent },
         );
         if (signal.aborted) return;
         if (!recent.ok) return handlers.onEnd({ kind: "failed", text });

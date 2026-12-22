@@ -1,10 +1,10 @@
-// The installed skill is one file. Keep task instructions and examples in docs/user.
+// Only SKILL.md is installed. Keep task instructions and examples in docs/user.
 // Run from any folder with Node 24+. --check compares without changing the checkout.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { versionedSkill } from "../packages/kitshn/src/skill.ts";
 
-const output = new URL("../packages/kitshn/skill/SKILL.md", import.meta.url);
 const header = `---
 name: kitshn
 description: Deploy, diagnose and verify kitshn v3 apps, kitshn.recipe.ts, machines, Active Sites, Actions, events, proxies, secrets, Wires, Jobs and CLI or MCP operations. Use for refusals, pending Asks (exit 3) and uncertain results.
@@ -14,96 +14,76 @@ license: MIT
 
 # kitshn`;
 
-// Take the text under each named heading up to the next heading. An empty list includes the whole guide.
-const guides: Record<string, string[]> = {
-  "agent-guide": [],
-  "deploy-app": [],
-  "app-identity": [],
-  infrastructure: [],
-  "local-cli": [
-    "Before you start",
-    "Find a card or Action",
-    "Review card access",
-    "Call ops and handle approvals",
-    "On a joined machine",
-    "Keep secrets off your disk: `kitshn vault`",
-    "Protect GitHub Actions logs",
-    "Read, write and remove one key",
-    "Share a dev server for a while: `kitshn share <port>`",
-    "Publish a file or folder: `kitshn publish`",
-    "When a page needs an approval",
-    "When something goes wrong",
-    "Keep services and Actions running on this machine: `kitshn apply`",
-    "Run a command and check its Job",
-    "Log in to a machine: `kitshn ssh`",
-  ],
-  machines: [
-    "Before you join",
-    "Join and verify",
-    "Network requirements",
-    "Choose what to allow",
-    "Connect an external app",
-    "If setup stops",
-    "Retire a machine",
-  ],
-  cards: ["Set an icon from the CLI", "Edit capabilities from the CLI", "Keys of an app card in its deploy"],
-  places: ["Deploy a Site to an existing card", "Which machine a deploy picks: sets and `runsOn`"],
-  "active-sites": [
-    "The recipe",
-    "React, Vite and TypeScript",
-    "TanStack Query",
-    "Save a draft without racing a delete",
-    "2. Personal checklist with an agent hook",
-    "Try it locally",
-  ],
-  actions: ["Define Actions in a recipe", "HTTP Actions", "Who can define Actions"],
-  events: ["What runs", "In a recipe", "Offline", "From the CLI or an agent"],
-  proxies: ["Configure a proxy from the CLI", "Give access", "Call it from a Compose container"],
-  accounts: [
-    "Configure account slots",
-    "Grant slot access",
-    "Checking an attested caller (`check`)",
-    "Reporting card issues (`card-issue`)",
-  ],
-};
-
-function guide(name: string, selected: string[]) {
-  const file = `docs/user/${name}.md`;
-  const url = `https://github.com/Yarden-zamir/kitshn/blob/main/${file}`;
-  const [title, ...lines] = readFileSync(new URL(`../${file}`, import.meta.url), "utf8").split(/\r?\n/);
-  if (!title.startsWith("# ")) throw new Error(`${file} needs a title`);
-  const sections = new Map<string, string[]>();
-  let body: string[] = [];
-  sections.set("", body);
-  let fenced = false;
-  for (const line of lines) {
-    if (line.startsWith("```")) fenced = !fenced;
-    if (!fenced && (line.startsWith("## ") || line.startsWith("### "))) {
-      const heading = line.slice(line.indexOf(" ") + 1);
-      if (sections.has(heading)) throw new Error(`${file} repeats ${heading}`);
-      body = [];
-      sections.set(heading, body);
-    } else {
-      // Resolve links against the full guide, including anchors outside the excerpt.
-      body.push(fenced ? line : line.replaceAll(/\]\(([^)]+)\)/g, (_, link) => `](${new URL(link, url)})`));
-    }
-  }
-  if (fenced) throw new Error(`${file} has an unclosed code block`);
-  const result = [`## [${title.slice(2)}](${url})`];
-  for (const heading of selected.length ? selected : sections.keys()) {
-    const text = sections.get(heading)?.join("\n").trim();
-    if (!text) throw new Error(`${file} needs a section with content under "${heading}"`);
-    if (heading) result.push(`### ${heading.replace(/^\d+\. /, "")}`);
-    result.push(text);
-  }
-  return result.join("\n\n");
+const source = join(import.meta.dirname, "../docs/user");
+const output = join(import.meta.dirname, "../packages/kitshn/skill");
+const guides = new Map<string, string>();
+const splits = new Map<string, string>();
+for (const file of readdirSync(source).filter((name) => name.endsWith(".md"))) {
+  let text = readFileSync(join(source, file), "utf8");
+  assert.ok(text.startsWith("# "), file);
+  // Keep complete examples together. The original source links still point into the unsplit guides.
+  const split = (heading: string, name: string, end?: string) => {
+    const start = text.indexOf(heading);
+    const stop = end ? text.indexOf(end) : text.length;
+    assert.ok(start > 0 && stop > start, heading);
+    splits.set(file, name).set(name, file);
+    guides.set(name, text.slice(start + 1, stop).trimEnd() + "\n");
+    text = text.slice(0, start) + "See [" + heading.slice(3) + "](" + name + ").\n\n" + text.slice(stop);
+  };
+  if (file === "local-cli.md") split("## Run a command and check its Job", "remote.md");
+  if (file === "active-sites.md")
+    split("## Five kinds of Active Site", "site-examples.md", "## Breaking changes");
+  if (file === "agent-guide.md") guides.set("SKILL.md", header + "\n\n" + text.replace(/^# /, "## "));
+  else guides.set(file, text.trimEnd() + "\n");
 }
 
-const skill =
-  [header, ...Object.entries(guides).map(([name, sections]) => guide(name, sections))].join("\n\n") + "\n";
 const args = process.argv.slice(2);
-if (!args.length) writeFileSync(output, skill);
-else if (args.length === 1 && args[0] === "--check") {
+const check = args.length === 1 && args[0] === "--check";
+if (args.length && !check) throw new Error("Usage: node scripts/generate-app-skill.ts [--check]");
+for (const [file, body] of guides) {
+  const text = body.replaceAll(/\]\(([^)]+)\)/g, (_, href: string) => {
+    if (/^(https?:|\.\.\/|images\/)/.test(href))
+      return `](${new URL(href, "https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/")})`;
+    const [page, anchor] = href.split("#");
+    let target = page === "agent-guide.md" ? "SKILL.md" : page || file;
+    if (anchor) {
+      const hasAnchor = (name: string) =>
+        guides
+          .get(name)
+          ?.split("\n")
+          .some(
+            (line) =>
+              line.startsWith("#") &&
+              line
+                .replace(/^#+ /, "")
+                .toLowerCase()
+                .replace(/[^\w -]/g, "")
+                .replaceAll(" ", "-") === anchor,
+          );
+      if (!hasAnchor(target)) {
+        const sibling = splits.get(target);
+        assert.ok(sibling && hasAnchor(sibling), `${file}: ${href}`);
+        target = sibling;
+      }
+    }
+    assert.ok(guides.has(target), `${file}: ${href}`);
+    return `](${target}${anchor ? "#" + anchor : ""})`;
+  });
+  const limit = file === "SKILL.md" ? 10_000 : 40_000;
+  const installed = file === "SKILL.md" ? versionedSkill(text, "a".repeat(64), "repo") : text;
+  assert.ok(Buffer.byteLength(installed) <= limit, `${file} exceeds ${limit} bytes`);
+  for (const [, guide] of text.matchAll(/`kitshn skill show ([a-z-]+)`/g))
+    assert.ok(guides.has(guide + ".md"), `Unknown guide: ${guide}`);
+  const path = join(output, file);
+  if (!check) writeFileSync(path, text);
+  else
+    assert.ok(
+      readFileSync(path, "utf8") === text,
+      `${file} is stale. Run node scripts/generate-app-skill.ts.`,
+    );
+}
+assert.deepEqual(readdirSync(output).sort(), [...guides.keys()].sort(), "Remove stale generated guides");
+if (check) {
   const source = join(import.meta.dirname, "../.claude/skills");
   const mirror = join(import.meta.dirname, "../.agents/skills");
   const names = readdirSync(source).sort();
@@ -115,8 +95,4 @@ else if (args.length === 1 && args[0] === "--check") {
     assert.equal(readlinkSync(link), name === "kitshn" ? app : `../../.claude/skills/${name}`, link);
     assert.ok(statSync(join(link, "SKILL.md")).isFile(), `Missing SKILL.md in ${link}`);
   }
-  if (readFileSync(output, "utf8") !== skill) {
-    console.error("The installed app skill is stale. Run node scripts/generate-app-skill.ts.");
-    process.exitCode = 1;
-  }
-} else throw new Error("Usage: node scripts/generate-app-skill.ts [--check]");
+}

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { type CardId, type ReleaseProgress, RECEIPT_TTL } from "@kitshn/core/client";
-import { OpTransportError, callOp } from "../lib/op.ts";
+import { callOp, isPasskeyRefusal } from "../lib/op.ts";
 import { messageOf, useLoad } from "../panels/load.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -14,12 +14,12 @@ import {
   selectedPages,
   type Missing,
 } from "./drop/static-site.ts";
-import type { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { BACKGROUND, type callPluginOp } from "../lib/plugin-op.ts";
 import type { DropOps } from "./drop/types.ts";
 import "./site-recovery.css";
 
 type Props = Pick<DropOps, "kernel"> & {
-  plugin: typeof callPluginOpWithPasskey;
+  plugin: typeof callPluginOp;
   viewer: string;
   cardId: CardId | null;
   liveTick: number;
@@ -63,22 +63,14 @@ export function SiteRecovery(props: Props) {
   const { state, reload } = useLoad(
     async () => {
       const query = cardId ? { cardId } : {};
-      let rows: ReleaseProgress[] | undefined;
-      if (unlocked.current) {
-        try {
-          rows = dataOf<ReleaseProgress[]>(
-            await props.plugin("release.inspect", query, null, {
-              passkey: true,
-              interactive: false,
-              silent: true,
-            }),
-          );
-        } catch (e) {
-          if (!(e instanceof OpTransportError) || e.status !== 401) throw e;
-          unlocked.current = false;
-        }
+      const read = (passkey: boolean) =>
+        props.plugin("release.inspect", query, null, { ...BACKGROUND, passkey });
+      let reply = await read(unlocked.current);
+      if (unlocked.current && isPasskeyRefusal(reply)) {
+        unlocked.current = false;
+        reply = await read(false);
       }
-      rows ??= await inspect(props, query);
+      const rows = dataOf<ReleaseProgress[]>(reply);
       return { rows, unknown: cardId ? [] : await localReferences(viewer, rows, checked.current) };
     },
     viewer + "/" + cardId,

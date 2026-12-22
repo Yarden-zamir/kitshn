@@ -31,12 +31,29 @@ After Kitshn confirms a direct grant to a person, choose **Copy invitation** or 
 For a group, agent or scoped Wire, choose **＋** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
-- For a new person, an owner must complete enrollment. If you cannot enroll them, copy the request and send it privately to an owner.
+- For a new person, [enroll their email first](#share-with-someone-who-has-never-signed-in).
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
 - To make a Card public, choose **＋** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
+
+## Share with someone who has never signed in
+
+Check for an existing Member first. Creating a person also grants everything **All people** (`all:people`) can open. Enrollment needs control of the top Room for `member.set`. If refused, ask an owner to enroll the person.
+
+```sh
+kitshn op member.set '{"memberId":null,"kind":"leaf","name":"Robin","verifier":"person","externalId":"robin@example.com"}'
+```
+
+Use the returned `memberId` in place of `robin-id`. Each change can open its own Ask. Finish enrollment before granting access.
+
+```sh
+until_time=$(node -p 'new Date(Date.now()+86400000).toISOString()')
+kitshn access grant journal robin-id --level view --until "$until_time"
+```
+
+If the CLI prints a confirmation value, review the effects and append the printed `--confirm` argument to the grant with the same expiry. Verify with `kitshn access journal`.
 
 ## Continue an interrupted Site drop
 
@@ -53,7 +70,7 @@ This recovery path covers new static Sites on edge storage. Check an existing mu
 
 Check the recipient, access level, card or Room and expiry before you approve.
 **Approve once** authorizes one change. A permanent Wire stays in effect until someone removes it.
-The requester must repeat the same call after approval.
+Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` tells the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
 
 A set can include **Everyone**, even through another set. Look for the **Public** label beside the decision buttons.
 The first example gives one person edit access. The second gives public read access through a set.

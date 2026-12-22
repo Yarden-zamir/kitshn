@@ -26,7 +26,7 @@ import { type AssetSession, uploadAssets } from "../assets.ts";
 import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "@kitshn/core/media";
-import { skillText } from "../skill.ts";
+import { showSkill, skillText } from "../skill.ts";
 
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
@@ -2003,8 +2003,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const rest = positionals.slice(1);
     if (command === "ready" && rest.length === 0) return listReadiness(io, values.json);
     if (command === "skill") {
-      if (sub !== "show" || own.length !== 2 || tail.length) return usage("Use kitshn skill show.");
-      await io.write(new TextEncoder().encode(skillText()));
+      const text = await showSkill(rest[1], io.env["KITSHN_SERVER"], skillText, io.err, io.fetch);
+      await io.write(new TextEncoder().encode(text));
       return EXIT.ok;
     }
     const dir = resolve(io.cwd, values.dir ?? ".");

@@ -54,7 +54,7 @@
     "dist/*.js",
     "dist/*.mjs",
     "dist/*.d.ts",
-    "skill/SKILL.md"
+    "skill/*.md"
   ],
   "bin": {
     "kitshn": "./dist/kitshn.mjs",

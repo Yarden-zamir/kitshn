@@ -12,8 +12,7 @@ import {
 } from "@kitshn/core/client";
 import { lazy, Suspense, useState } from "react";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData, PluginOpRefused } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { callPluginOp, pluginData, PluginOpRefused } from "../lib/plugin-op.ts";
 import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -51,12 +50,12 @@ export interface LoginTransport {
 
 export const httpAccounts: AccountsSource = {
   login: (cardId, slotId, key) =>
-    callPluginOpWithPasskey(ACCOUNTS_LOGIN_OP, { cardId, slotId, key }, null, {
+    callPluginOp(ACCOUNTS_LOGIN_OP, { cardId, slotId, key }, null, {
       passkey: true,
       interactive: true,
     }),
   async logout(cardId, slotId) {
-    pluginData(await callPluginOpWithPasskey(ACCOUNTS_LOGOUT_OP, { cardId, slotId }));
+    pluginData(await callPluginOp(ACCOUNTS_LOGOUT_OP, { cardId, slotId }));
   },
 };
 

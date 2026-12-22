@@ -337,7 +337,7 @@ function AppDeployments(props: ReleaseDetailProps) {
     apps,
   } = props;
   const jobs = useLoad(
-    async () => pluginData(await props.jobs.list(card.id)) as ExecOpOutput<"jobs.list">,
+    async (call) => pluginData(await props.jobs.list(card.id, call)) as ExecOpOutput<"jobs.list">,
     JSON.stringify([card.id, props.refresh]),
     props.jobsTick,
   );
@@ -356,7 +356,13 @@ function AppDeployments(props: ReleaseDetailProps) {
         gateOptions={gateOptions}
         source={apps}
       />
-      <Loaded state={jobs.state} what="the deploys" onRetry={jobs.reload}>
+      <Loaded
+        state={jobs.state}
+        what="the deploys"
+        onRetry={jobs.reload}
+        onUnlock={jobs.unlock}
+        why={jobs.why}
+      >
         {(data) =>
           data.jobs.length === 0 ? (
             <p className="muted">kitshn has no deploy Job of this app on record.</p>

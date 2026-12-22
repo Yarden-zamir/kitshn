@@ -1845,13 +1845,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : "repoId" in input
                 ? recipeByRepoId(sql, input.repoId)
                 : recipeByRepo(sql, input.repo);
+          const visible = (passkey?: boolean) =>
+            stored && recipeFor(graph, context.caller.memberId, stored, context.now, passkey);
+          const recipe = visible(context.caller.passkey);
+          if (recipe !== null) return recipe;
+          if (visible(true) !== null) throw new PluginError("passkey", "Confirm with your passkey.");
           // A recipe that the caller may not read answers as one that does not exist.
-          const visible =
-            stored === null
-              ? null
-              : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
-          if (visible === null) throw new PluginError("not-found", "No stored recipe.");
-          return visible;
+          throw new PluginError("not-found", "No stored recipe.");
         },
       }),
       recipe_list: callOp({
