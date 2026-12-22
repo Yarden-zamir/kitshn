@@ -66,10 +66,8 @@ class Cloudflare(BaseHTTPRequestHandler):
                 assert base64.b64encode(asset) in body
             if path == "/workers/scripts/kitshn":
                 assert b"complete-jwt" in body and b"export default {}" in body
-            if path == "/workers/scripts/kitshn/secrets" and self.command == "PUT":
-                if json.loads(body)["name"] == "CLOUDFLARE_API_TOKEN":
-                    assert json.loads(body)["text"] == token
-                    writes.append("stored token")
+                secret = {"type": "secret_text", "name": "CLOUDFLARE_API_TOKEN", "text": token}
+                assert json.dumps(secret, separators=(",", ":")).encode() in body
             if path in ("/access/apps", "/access/policies", "/access/custom_pages") and self.command == "POST":
                 result = dict(json.loads(body), id=str(len(writes)), aud="aud", uid="page")
             reply = {"success": True, "result": result}
@@ -108,7 +106,8 @@ def run(root, answer, expected, domain="Example.com"):
     assert (proc.wait() == 0) == (answer == "y"), output
     assert not list(root.glob("kitshn-*")), "temporary files left behind"
     if answer == "y":
-        assert {"/workers/assets/upload", "/workers/scripts/kitshn", "stored token"} <= set(writes)
+        assert {"/workers/assets/upload", "/workers/scripts/kitshn"} <= set(writes)
+        assert "/workers/scripts/kitshn/secrets" not in writes
     else:
         assert not writes
 

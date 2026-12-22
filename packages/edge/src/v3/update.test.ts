@@ -217,9 +217,9 @@ code=$?
 case "$out" in
 "${SILENT} "*) exit 0 ;;
 "${HANGS} "*)
-  # It takes all the time that it has. The others of its group start in the meantime.
+  # It takes all the time that it has, and 0 is no limit. The others of its group start in the meantime.
   /bin/sleep 1
-  echo $((start + limit)) >"$CLOCK.$$"
+  echo $((start + (limit > 0 ? limit : 1000))) >"$CLOCK.$$"
   mv "$CLOCK.$$" "$CLOCK"
   out="000 \${out#* }" code=28 ;;
 esac
@@ -456,10 +456,11 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
   it("ends half a minute after its minute, also when 140 pages hang, and so does the check after the way back", async () => {
     const pages = Array.from({ length: 140 }, (_, index) => `page${index}.example.com`);
     const cloud = cloudflare({
-      old: () => ({ pages }),
-      fresh: () => ({ pages }),
+      // The visits start late, so without a limit they would go on for more than a minute.
+      fresh: (after) => (after < 54 ? null : { pages }),
       page: (_host, _version, after) => (after < 0 ? 200 : HANGS),
     });
+    cloud.old = () => (cloud.backAt !== null && cloud.now() < cloud.backAt + 54 ? null : { pages });
     const { status, err } = await update(cloud);
     expect(err).toContain("140 of 140 public pages no longer answer");
     expect(lastLine(err)).toContain(
