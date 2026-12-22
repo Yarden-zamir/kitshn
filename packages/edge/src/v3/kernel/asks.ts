@@ -203,6 +203,14 @@ const AskSpec = Schema.Struct({
     }),
   ),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** `room.create`: the Wire on the new Room that the approver reads about (`creatorWire`). The Room gets exactly it. */
+  creatorWire: Schema.optionalKey(
+    Schema.Struct({
+      needsPasskey: Schema.Boolean,
+      endsAt: Schema.NullOr(Schema.Number),
+      asks: Schema.NullOr(Schema.String),
+    }),
+  ),
   job: Schema.optionalKey(Schema.String),
   jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
