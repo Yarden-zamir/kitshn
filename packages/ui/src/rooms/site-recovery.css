@@ -6,10 +6,7 @@
   font-size: 0.86rem;
   overflow-wrap: anywhere;
 }
-.view-list > .site-recovery {
-  margin: 14px;
-}
-.view-list:has(.site-recovery) > .view-empty.muted {
+.view-page:has(.site-recovery) > .view-empty.muted {
   display: none;
 }
 .recovery-item {

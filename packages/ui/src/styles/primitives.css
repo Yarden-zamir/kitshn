@@ -88,7 +88,7 @@
     color 120ms,
     box-shadow 140ms var(--spring);
 }
-.seg button:hover:not(:disabled) {
+.seg button:hover:not(:disabled, [aria-pressed="true"]) {
   color: var(--ink);
   background: color-mix(in srgb, var(--surface) 75%, transparent);
 }

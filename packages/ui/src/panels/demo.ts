@@ -314,7 +314,10 @@ export function demoPanelsSource({
     const runs = await cardJobs();
     const jobItems = [
       ...jobs.map(historyJob),
-      ...runs.map((view): HistoryJob => ({ ...view, progress: null })),
+      ...runs.map((view): HistoryJob => ({
+        ...view,
+        progress: view.kind === "action" ? { action: "migrate" } : null,
+      })),
     ].map((job): HistoryItem => ({
       kind: "job",
       key: `job:${job.jobId}`,
