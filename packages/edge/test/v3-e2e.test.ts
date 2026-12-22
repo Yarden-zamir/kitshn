@@ -77,6 +77,7 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
 import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import { received, watchBackground } from "./background.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
 
@@ -3794,10 +3795,14 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       { cardId: "vps-2", machineId: "vps-2", address: "kitshn-s-vps-2.example.com", capabilities: ["place"] },
     ]);
     // A graph change that leaves them alone sends no second access or reach push.
+    const backgroundDone = await watchBackground(v3Env.KITSHN.getByName("kitshn"));
     const seen = daemon.messages.length;
     expect((await op("owner", "card.set_data", { cardId: "minecraft", notes: "x" })).status).toBe(200);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(daemon.messages.slice(seen).filter((message) => message.type !== "grants")).toEqual([]);
+    await backgroundDone();
+    await received(daemon.socket);
+    expect(
+      daemon.messages.slice(seen).filter(({ type }) => type !== "grants" && type !== "request-answer"),
+    ).toEqual([]);
     daemon.socket.close();
   });
 
@@ -3890,7 +3895,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       rev: "1",
       scope: "machine",
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await received(one.socket);
     expect(states(one)).toHaveLength(2);
     one.socket.close();
     two.socket.close();
@@ -4098,7 +4103,12 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         plugin: "t3",
         exposures: [sock, tunnel("t3-app", "app.example.com")],
       });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await received(daemon.socket);
+      const due = await runInDurableObject(
+        v3Env.KITSHN.getByName("kitshn"),
+        (instance) => (instance as unknown as { reconcileAgain: boolean }).reconcileAgain,
+      );
+      expect(due).toBe(false);
       expect(fake.calls.length).toBe(puts);
       // A card that goes away loses its exposure at once.
       await inDurable((sql) => sql.exec("DELETE FROM cards WHERE id = 't3-app'"));
@@ -6198,7 +6208,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       daemon.socket.close();
       daemon = await execDaemon();
       daemon.send(status("boot-1"));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await received(daemon.socket);
       expect((await jobRow(forward.jobId))?.state).toBe("running");
       // A new process: its dial Session is gone, and the job-shim of the detached Job reports for itself.
       daemon.send(status("boot-2"));
@@ -6276,9 +6286,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         reason: "revoked",
       });
       // Once: the next graph change closes nothing again.
+      const backgroundDone = await watchBackground(v3Env.KITSHN.getByName("kitshn"));
       const after = daemon.messages.length;
       expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases" })).status).toBe(200);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await backgroundDone();
+      await received(daemon.socket);
       expect(daemon.messages.slice(after).filter((message) => message.type === "sessions-close")).toEqual([]);
     } finally {
       await inObject((sql) => {

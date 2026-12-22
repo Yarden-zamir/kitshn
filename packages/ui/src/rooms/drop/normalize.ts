@@ -1,18 +1,9 @@
 // Turns a browser `DataTransfer` into a `DroppedPayload`: the files of a dropped folder (walked through
 // `webkitGetAsEntry`), loose files, a URL list, or plain text such as an `.env` snippet.
 
+import { SKIPPED_NAMES } from "@kitshn/core/publish";
 import { takeDataTransfer, type TakenDrop } from "./take.ts";
 import type { DroppedFile, DroppedPayload } from "./types.ts";
-
-/** Folders and files that a drop never takes: VCS data, dependencies, caches and OS litter. */
-export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
-  ".git",
-  "node_modules",
-  ".venv",
-  "__pycache__",
-  ".DS_Store",
-  "Thumbs.db",
-]);
 
 const DEFAULT_HEAD = 8192;
 

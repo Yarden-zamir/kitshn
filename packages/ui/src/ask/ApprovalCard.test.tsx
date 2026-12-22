@@ -1,5 +1,5 @@
 import { KITSHN_ROOM_ID } from "@kitshn/core/client";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
@@ -99,6 +99,48 @@ describe("ApprovalCard", () => {
     expect(screen.getByRole("button", { name: /^Approve · 1h/ })).toBeTruthy();
     press("Forever");
     expect(screen.getByRole("button", { name: /^Approve · ∞/ })).toBeTruthy();
+  });
+
+  it("offers a page this version or new versions for a day, and no Wire", () => {
+    const page = makeAsk({ op: "card.create", card: null, newVersions: true, requested: "once" });
+    const onAnswer = renderCard(page);
+    const strip = screen.getByRole("region", { name: "Approval" });
+    expect([...strip.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Only this version",
+      "New versions for a day",
+    ]);
+    expect(preview()).toBe("Approves this version only. The next one asks again.");
+    press("New versions for a day");
+    expect(preview()).toContain("can publish new versions of this page for 24 hours");
+    fireEvent.click(screen.getByRole("button", { name: /^Approve/ }));
+    expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "approve", duration: "24h" }));
+  });
+
+  it("lets the approver end a day of new versions", () => {
+    const choice = { duration: "24h", targetScope: "card", opScope: "op" } as const;
+    const grants = (fields: { revoked: boolean; endsAt: number }) => ({
+      kind: "grants" as const,
+      grants: { wireIds: [], active: [], changed: [], details: [], remaining: [], ...fields },
+    });
+    const shown = (revoked: boolean, endsAt: number) => {
+      const state = {
+        status: "approved",
+        by: "you",
+        byYou: true,
+        choice,
+        wire: grants({ revoked, endsAt }),
+      } as const;
+      renderCard(makeAsk({ newVersions: true, state }));
+      const text = screen.getByRole("status").textContent;
+      const revoke = screen.queryByRole("button", { name: "Revoke now" }) !== null;
+      cleanup();
+      return { text, revoke };
+    };
+    const live = shown(false, NOW + 3_600_000);
+    expect(live.text).toContain("New versions allowed · ends in 1:00:00");
+    expect(live.revoke).toBe(true);
+    expect(shown(true, NOW + 3_600_000)).toEqual({ text: "✓ APPROVEDNew versions ask again", revoke: false });
+    expect(shown(false, NOW - 1).revoke).toBe(false);
   });
 
   it("switches the scope between this card and the whole Room, this op and the full level", () => {

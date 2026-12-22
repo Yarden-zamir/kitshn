@@ -1,6 +1,8 @@
 // Keep only the static recipe. Never serialize arbitrary capability inputs, responses or file bodies.
 import {
+  callerLeaves,
   canonicalJson,
+  EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
   type Card,
   effectiveAudience,
@@ -43,8 +45,9 @@ export function releasePrincipal(graph: Graph, member: MemberId, binding: string
 
 export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, room: RoomId, now: number) {
   const leaf = graph.members.get(member);
-  if (leaf?.kind !== "leaf" || leaf.verifier !== "person" || !graph.rooms.has(room))
-    throw new OpFailure("refused", "Sign in to drop a Site into an available Room.");
+  if (leaf?.kind !== "leaf" || !callerLeaves(graph, member).size || member === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "Sign in to publish a page.");
+  if (!graph.rooms.has(room)) throw new OpFailure("refused", "Choose an available Room for the page.");
   const audience = {
     identity: leaf.externalId,
     grants: effectiveAudience(graph, roomTarget(room), now).grants,
@@ -109,6 +112,8 @@ export function bindDrop(
       releasePrincipal(graph, caller.memberId, binding),
     );
     if (card) reserveSite(sql, card);
+    if (card && ask)
+      sql.exec("UPDATE asks SET spec=json_set(spec,'$.publish.cardId',?) WHERE id=?", card, ask);
   };
 }
 

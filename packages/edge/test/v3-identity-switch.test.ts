@@ -1,4 +1,11 @@
-import { KITSHN_ROOM_ID, LEASE_MS, PRIVATE_ROOM_ID, type MemberId } from "@kitshn/core";
+import {
+  KITSHN_ROOM_ID,
+  LEASE_MS,
+  PRIVATE_ROOM_ID,
+  dropManifest,
+  type MemberId,
+  type SiteDrop,
+} from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
@@ -860,6 +867,64 @@ scenario(
     // Retrying makes a new Ask instead of running on the old approval.
     expect(approve(await start("unused")).askId).not.toBe(unused.askId);
   },
+);
+
+it.each([
+  // The day approval holds after the login of the approver is old. A one-time approval does not.
+  ["24h", true],
+  ["once", false],
+] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
+  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
+    const f = await fixture(state);
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
+    // The share of the approver needs a recent passkey login.
+    f.share(combined([], { id: "sam", who: "sam", level: "control" }, true));
+    const as = { person: "bot", passkey: false };
+    const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
+    const page = async (name: string) => {
+      const requestId = crypto.randomUUID();
+      const siteDrop: SiteDrop = { requestId, source: "folder", hostname: null, files };
+      const create = () =>
+        f.op(
+          "card.create",
+          {
+            name,
+            roomId: "garden",
+            placeId: null,
+            capabilities: { workload: { driver: "site", hostname: null, name } },
+            siteDrop,
+          },
+          as,
+        );
+      const answer = { ...approve(await create()), duration };
+      expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+      const { cardId } = ((await create()) as unknown as { data: { cardId: string } }).data;
+      return { cardId, requestId, manifest: dropManifest(siteDrop) };
+    };
+    const start = (input: object) => f.op("release.deploy", input, as);
+    const states = async (requestId: string) =>
+      (
+        (await f.op("release.inspect", { requestId }, as)) as unknown as { data: { state: string }[] }
+      ).data.map(({ state }) => state);
+    const staged = await page("staged");
+    expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    const waiting = await page("waiting");
+    f.advance(11 * MINUTE);
+    // A release that already runs on its approval goes on.
+    expect(await states(staged.requestId)).toEqual(["staging"]);
+    expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    const later = { ...staged, requestId: crypto.randomUUID() };
+    for (const input of [waiting, later])
+      expect(await start(input)).toMatchObject(
+        holds ? { ok: true, data: { state: "staging" } } : { ok: false, askId: expect.any(String) },
+      );
+    if (!holds) return;
+    // The approver still has to hold the share.
+    f.share(combined([], { id: "sam", who: "sam", level: "view" }, true));
+    expect(await start({ ...staged, requestId: crypto.randomUUID() })).not.toMatchObject({ ok: true });
+  }),
 );
 
 const direct = (targetId: string) =>

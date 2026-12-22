@@ -8,6 +8,7 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import { received } from "./background.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
@@ -323,7 +324,7 @@ describe("/connect/drops", () => {
     };
     const old = await daemon("4.1.0");
     await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("a"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await received(old.socket);
     expect(old.messages.map((message) => message.type)).not.toContain("drops.ready");
     old.socket.close(1000);
 

@@ -64,10 +64,12 @@ function renderApp({ demo = true, source }: { readonly demo?: boolean; readonly 
 }
 
 /** The Worker of the plugin ops: every `/op/<plugin op>` runs. */
-function workerOps() {
+/** The answer of `release.deploy` for a page that is live already. */
+const CONFIRMED = { state: "confirmed", revision: "revision" };
+function workerOps(data: unknown = {}) {
   return vi
     .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => Response.json({ ok: true, data: {} }, { status: 200 }));
+    .mockImplementation(async () => Response.json({ ok: true, data }, { status: 200 }));
 }
 
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
@@ -172,6 +174,8 @@ describe("drops from outside the page", () => {
           data: {
             state: requestUrl(url).includes("release.deploy") ? "staging" : "confirmed",
             revision: "revision",
+            count: 1,
+            files: [{ path: "index.html" }],
           },
         }),
       );
@@ -232,6 +236,7 @@ describe("drops from outside the page", () => {
       expect(call).toHaveBeenCalledTimes(1);
       expect(fetch.mock.calls.map(([url]) => requestUrl(url))).toEqual([
         "/op/release.deploy",
+        "/op/release.missing",
         "/op/release.upload",
         "/op/release.activate",
       ]);
@@ -415,19 +420,13 @@ describe("drops from outside the page", () => {
       await userEvent.click(await screen.findByRole("button", { name: "Deploy Site" }));
     const link = await screen.findByRole("link", { name: /Open the Ask/ });
     expect(link.getAttribute("href")).toBe("/ask/upload%201");
-    if (name === "index.html") {
-      expect(link.parentElement?.textContent).toContain("Continue in Activity");
-      expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
-      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("release.deploy"), expect.anything());
-      return;
-    }
-    expect(link.parentElement?.textContent).toContain("Approval cannot upload this file");
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith("card.delete", expect.anything());
+    expect(link.parentElement?.textContent).toContain("Continue in Activity");
+    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("release.deploy"), expect.anything());
   });
 
   it("runs a drop with one choice and nothing to settle at once, and selects its card", async () => {
-    const fetch = workerOps();
+    const fetch = workerOps(CONFIRMED);
     const { call } = renderApp({ demo: false });
     const games = await room("Games");
     const { dt, clear } = transfer({ files: [new File(["png"], "photo.png", { type: "image/png" })] });
@@ -437,14 +436,15 @@ describe("drops from outside the page", () => {
     // The browser empties the DataTransfer once the drop handler returns; the drop has its files already.
     clear();
     expect(framed()).toEqual([]);
-    expect(await screen.findByText("Made File: 1 card on the map.")).toBeTruthy();
+    expect(await screen.findByText("Release confirmed.")).toBeTruthy();
     expect(call).toHaveBeenCalledWith("card.create", {
       name: "photo.png",
       roomId: "games",
       placeId: null,
-      capabilities: { workload: { driver: "site", hostname: null, file: "photo.png" } },
+      capabilities: { workload: { driver: "site", hostname: null, name: "photo.png" } },
+      siteDrop: expect.objectContaining({ files: [expect.objectContaining({ path: "photo.png" })] }),
     });
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("files.publish"), expect.anything());
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("release.deploy"), expect.anything());
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
     // Queried again on each try: the tile of the optimistic card gives way to the one with the id of the Worker.
     await waitFor(async () =>
@@ -457,7 +457,7 @@ describe("drops from outside the page", () => {
   });
 
   it("opens the drop dialog for a drop with several choices, and deploys the picked one into the dropped Room", async () => {
-    workerOps();
+    workerOps(CONFIRMED);
     const { call } = renderApp({ demo: false });
     const games = await room("Games");
     const { dt } = transfer({ files: [new File(["<h1>hi</h1>"], "index.html", { type: "text/html" })] });
@@ -476,12 +476,12 @@ describe("drops from outside the page", () => {
     expect(within(dialog).queryByLabelText("Address (optional)")).toBeNull();
     expect(within(dialog).queryByText(/without a web link/)).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Deploy File" }));
-    expect(await screen.findByText("Made File: 1 card on the map.")).toBeTruthy();
+    expect(await screen.findByText("Release confirmed.")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
     expect(call).toHaveBeenCalledWith(
       "card.create",
       expect.objectContaining({
-        capabilities: { workload: { driver: "site", hostname: null, file: "index.html" } },
+        capabilities: { workload: { driver: "site", hostname: null, name: "index.html" } },
         roomId: "games",
       }),
     );

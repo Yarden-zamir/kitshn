@@ -533,6 +533,7 @@ export const httpPanelsSource: PanelsSource = {
           key: str,
           state: str,
           error: orNull(str),
+          attempts: num,
           retryAt: orNull(num),
         },
       ),

@@ -207,7 +207,8 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     typeof data["expiresAt"] === "number" &&
     data["expiresAt"] > now &&
     record(data["answer"]) &&
-    data["answer"]["duration"] === "once" &&
+    // A day approval of a page covers its waiting version as well.
+    (data["answer"]["duration"] === "once" || data["answer"]["duration"] === "24h") &&
     record(data["nextAction"]) &&
     data["nextAction"]["kind"] === "retryExact"
     ? "retryExact"

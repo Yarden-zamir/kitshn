@@ -6,10 +6,12 @@ import {
   type AskId,
   type CardId,
   type ReleaseProgress,
+  type Requirement,
 } from "@kitshn/core";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { reusable } from "./op.ts";
+import { askableVerdict, reusable } from "./op.ts";
+import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
 import { routeEvidence, activeSiteRevision, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
@@ -80,6 +82,10 @@ export function inspectReleases(
           repoId: string | null;
           placeId: CardId;
           approvalId: AskId | null;
+          consentId?: AskId;
+          addresses?: string[];
+          requirements: Requirement[];
+          askable?: Requirement[];
           cancelled?: boolean;
           roomId: string;
         })
@@ -136,12 +142,27 @@ export function inspectReleases(
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
     else if (drop && draft && !dropMatches(sql, graph, drop, draft, askKey, card)) state = "changed";
     else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
+    else if (
+      cardId &&
+      plan?.consentId &&
+      !row?.current &&
+      !pageConsent(
+        sql,
+        graph,
+        { memberId: member, passkey: caller.passkey ?? false },
+        { ...plan, consentId: plan.consentId, cardId, requestId },
+        Date.now(),
+      )
+    )
+      state = "changed";
     if (draft?.siteDrop.hostname && cardId && state !== "superseded") {
       const hostnames = [draft.siteDrop.hostname];
-      const requirements = config.zoneRequirements?.({ cardId, hostnames }, "release.deploy") ?? [];
-      const zone = evaluateRule(
+      const zones = config.zoneRequirements?.({ cardId, hostnames }, "release.deploy") ?? [];
+      const zone = askableVerdict(
         graph,
-        { caller: member, passkey: caller.passkey ?? false, requirements },
+        { caller: member, passkey: caller.passkey ?? false },
+        [{ ...cardTarget(cardId), level: "control", op: "release.deploy" }, ...zones],
+        zones,
         Date.now(),
       );
       if (zone.verdict === "refuse" && !(zone.reason === "missing" && zone.passkeyHelps)) state = "changed";

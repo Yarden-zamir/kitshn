@@ -11,11 +11,10 @@ export function identityEnabled() {
 
 /**
  * Whether the server has identity on, from the `Kitshn-Identity` header of a map or inbox answer or from
- * `identity.status`. A page
- * whose marker disagrees loaded before an owner changed that, and only a new page matches. Without HTTPS no page ever
- * gets the marker.
+ * `identity.status`. A page whose marker disagrees loaded before an owner changed that, and only a new page matches.
+ * Without HTTPS no page ever gets the marker.
  */
 export function noteServerIdentity(server: string | null) {
-  if (typeof document === "undefined" || location.protocol !== "https:") return;
+  if (server === null || typeof document === "undefined" || location.protocol !== "https:") return;
   if (server === (identityEnabled() ? "off" : "on")) rulesChanged();
 }

@@ -222,6 +222,7 @@ export const CfObjectView = Schema.Struct({
   key: Schema.String,
   state: Schema.Literals(["applied", "pending", "deleting", "error"]),
   error: Schema.NullOr(Schema.String),
+  attempts: Schema.Number,
   retryAt: Schema.NullOr(Schema.Number),
 });
 const ChangeView = Schema.Struct({

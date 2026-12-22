@@ -243,6 +243,7 @@ export const demoRouteProblem = (now: number) =>
     key: "docs:docs.example.com",
     state: "error",
     error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+    attempts: 3,
     retryAt: now + 10 * 60_000,
   }) as const;
 

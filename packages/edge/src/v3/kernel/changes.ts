@@ -3,15 +3,10 @@
 import { moveProblem } from "./workload-placement.ts";
 import {
   canonicalJson,
-  cardTarget,
   dropsWorkloadLan,
   childrenOf,
-  roomTarget,
-  targetKey,
-  type CardId,
   type Graph,
   type MemberId,
-  type RoomId,
   EVERYONE_MEMBER_ID,
   getLeaf,
   isJsonObject,

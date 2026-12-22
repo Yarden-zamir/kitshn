@@ -2034,7 +2034,7 @@ function CardPanel({
   const app = appKindOf(card) !== null;
   const machine = isMachineCard(card);
   const driver = workloadDriver(card);
-  // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
+  // A site of many files has the Active Site tab; a site in single-file mode (an older file card) has none.
   const site = driver === "site" && siteFile(card) === null;
   const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
   const endpoint = hasCapability(card, "proxy");

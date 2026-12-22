@@ -224,11 +224,13 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (ports.length > 2 || ports.some((p) => !validPort(Number(p))))
       return "forward takes <port>[:<local>] with ports from 1 to 65535.";
   }
-  if (name === "share" && (!has("card") || operands[0]!.startsWith("localhost:"))) {
+  if (name === "share") {
     const port = operands[0]!.replace(/^localhost:/, "");
-    if ((has("card") || /^[0-9]+$/.test(port)) && !validPort(Number(port)))
-      return "Share a port from 1 to 65535.";
+    if (port === operands[0] && !/^[0-9]+$/.test(port)) return SHARE_FILE;
+    if (!validPort(Number(port))) return "Share a port from 1 to 65535.";
   }
+  if (name === "publish" && has("to") && ["new", "name", "room", "public"].some(has))
+    return "--to names a page that exists. Omit --new, --name, --room and --public.";
   if (typeof v.ttl === "string") {
     try {
       if (name === "clip") ttlSecondsOf(v.ttl);
@@ -282,14 +284,11 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return "clip --clear takes no --ttl or --once.";
   if (has("card") && (has("from") || has("to")))
     return "Name the machine once with --card or a machine flag.";
-  if (name === "share" && !has("card") && !/^(?:localhost:)?[0-9]+$/.test(operands[0]!))
-    return "share needs --card for a file.";
-  if (name === "share" && has("card") && operands[0]!.startsWith("localhost:") && !has("hostname"))
-    return "A localhost card needs --hostname.";
-  if (name === "share" && has("card") && has("wait-for-approval") && operands[0]!.startsWith("localhost:"))
-    return "--wait-for-approval requires a file or a temporary port share.";
-  if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
-    return SHARE_CARD_FLAGS;
+  if (name === "share" && has("card")) {
+    if (!has("hostname")) return "A localhost card needs --hostname.";
+    if (["ttl", "room", "public", "machine", "wait-for-approval"].some(has))
+      return "Only a temporary share takes --ttl, --room, --public, --machine and --wait-for-approval. Omit --card.";
+  }
   if (name === "ssh-agent") {
     if (has("ask-timeout") && !(Number.isFinite(Number(v["ask-timeout"])) && Number(v["ask-timeout"]) > 0))
       return "--ask-timeout takes positive seconds.";
@@ -325,5 +324,4 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   return null;
 }
 
-export const SHARE_CARD_FLAGS =
-  "Only temporary port shares accept --ttl, --public, --room and --machine. With --card, upload first. If public access was requested, review a separate everyone view grant with kitshn access grant <card-id> everyone --level view --until <expiry> --preview.";
+export const SHARE_FILE = "share takes a port. Publish a file or a folder with kitshn publish <path>.";
