@@ -1868,7 +1868,9 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           after,
-          ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
+          ...(call.op.oneTimeReview
+            ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
+            : {}),
           ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
           ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
