@@ -18,7 +18,6 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { AppOpsSource } from "./app-ops.ts";
 import { CardDeployments, DriftBanner } from "./CardDeployments.tsx";
-import { Placements } from "./placement.ts";
 import { demoGraph } from "./demo.ts";
 import { configDriftOf, deployStateOf, deploymentRows } from "./deployments.ts";
 
