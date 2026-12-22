@@ -361,6 +361,20 @@ scenario("a review says what a share allows when only combined approvals can che
   ]);
 });
 
+scenario("a review names the approvers and never says all operations on a limited share", async (f) => {
+  // A new member has a UUID, so an id alone says nothing to a person.
+  const body = { name: "Alice" };
+  putMember(f.sql, { kind: "leaf", id: "jo", verifier: "person", externalId: "jo@example.com", body });
+  const line = async (requirements: unknown[]) =>
+    ((await f.grant(requirements)).body as { effects: string[] }).effects.find((e) => e.startsWith("Grant "));
+  expect(await line([approval])).toMatch(
+    / for sam · All operations at this level · permanent · Approval by owner$/,
+  );
+  expect(await line([second, approval])).toMatch(
+    / for sam · Operations limited by its requirements · permanent · Approval by Alice \+ Approval by owner$/,
+  );
+});
+
 scenario("a review of the default says when it limits the shares that follow it", async (f) => {
   const browser = await f.login("owner", true);
   // Any enrolled browser passkey lets the owner plan this change. Nothing signs with it here.

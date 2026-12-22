@@ -5,10 +5,13 @@ import {
   canonicalJson,
   checkK105,
   COMBINED_LIMIT,
+  describeOperations,
+  describeRequirements,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isSelfReportedSet,
+  distinctName,
   normalizeWireRequirements,
   ordinaryConditions,
   supportsVerification,
@@ -233,6 +236,9 @@ export function prepare(
     affected.add(w.id);
   };
   let trust = snapshot.trust;
+  // A member that the viewer cannot see keeps its id.
+  const seen = { members: new Map(map.visible.members.map((m) => [m.id, m])) };
+  const name = (id: MemberId) => distinctName(seen, id);
   if (p.trust) {
     requireValid(owner);
     const { revision: _, ...prior } = snapshot.trust;
@@ -281,7 +287,7 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      say("Remove " + describe(old));
+      say("Remove " + describe(old, trust.defaultAgeMs, name));
     }
     if (wire) {
       requireValid(wire.endsAt === null || wire.endsAt > now);
@@ -301,7 +307,7 @@ export function prepare(
         !input.wires.some(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other)),
       );
       add(wire);
-      say("Grant " + describe(wire));
+      say("Grant " + describe(wire, trust.defaultAgeMs, name));
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
     }
@@ -363,13 +369,11 @@ export function prepare(
   };
   return { operation, after };
 }
-function describe(w: PolicyWire) {
+function describe(w: PolicyWire, defaultAgeMs: number, name: (id: MemberId) => string) {
   return [
-    `${w.level} on ${targetKey(w)} for ${w.who}`,
-    w.ops?.join(", ") ?? "all operations",
+    `${w.level} on ${targetKey(w)} for ${name(w.who)}`,
+    describeOperations(w, defaultAgeMs),
     w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
-    normalizeWireRequirements(w)
-      .map((row) => canonicalJson(row))
-      .join(" + ") || "no extra requirements",
+    describeRequirements(w, defaultAgeMs, name),
   ].join(" · ");
 }

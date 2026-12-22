@@ -696,9 +696,15 @@ it("says what a share allows before anyone saves requirements that only combined
   // The share of bob gives no control, which each of those changes needs.
   expect(limit()).toMatch(/allows no changes\. kitshn refuses other operations, such as a deploy/);
   await click("CTRL");
-  expect(limit()).toMatch(/allows only these changes: renaming a Room, /);
+  // This share is on a Card, so it can never rename a Room.
+  expect(limit()).toMatch(/allows only these changes: setting a Card's tags, /);
+  expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
+  await click("Review access");
+  expect(screen.getByText(/Operations limited by its requirements · .*Approval by alice/)).toBeTruthy();
+  await click("Edit draft");
   await click("Remove requirement 2");
   expect(limit()).toBeUndefined();
+  expect(screen.getByText(/All control operations/)).toBeTruthy();
 });
 it("disables edits for explicit Wires on a reader-only server", async () => {
   const identity = identityFixture();

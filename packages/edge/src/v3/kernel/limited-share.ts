@@ -43,7 +43,7 @@ export function limitedShare(
       return "You hold a share here, but it gives no access while combined approvals are off.";
     if (need.op !== null && supportsOperation(need.op))
       return "You hold a share here, but this call cannot ask for its approvals. Reload the page, or run kitshn login and try again.";
-    return heldWireLimit(held);
+    return heldWireLimit({ ...held, targetKind: held.source.on.targetKind });
   }
   return null;
 }

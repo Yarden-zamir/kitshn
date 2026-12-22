@@ -283,6 +283,18 @@ inside("the limit follows the requirements, the level and the operations of the 
   expect(await refusal(TWO, { endsAt: now - 1 })).not.toContain(HOLDS);
 });
 
+inside("a share of a Card names exactly the changes that it can ask for", async (storage) => {
+  const { share } = setup(storage);
+  share(TWO, { targetKind: "card", targetId: "c1" });
+  const asked: string[] = [];
+  for (const op of identityMapOperations)
+    if (reason(await call(storage, op, inputs[op] ?? { cardId: "c1" })).includes(ASKS)) asked.push(op);
+  expect(asked).toEqual(["card.set_tags", "card.set_data", "card.stage_icon"]);
+  expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
+    "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, and uploading a Card's icon. Nobody",
+  );
+});
+
 inside("while combined approvals are off, a limited share says that it gives no access", async (storage) => {
   const { share } = setup(storage, false);
   share(TWO);
