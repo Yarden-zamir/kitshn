@@ -67,15 +67,15 @@ async function trade(object: string, code: unknown) {
   const { x: publicKey } = await newMachineKey();
   const { status, body } = await send(object, null, "/join/exchange", { code, publicKey });
   const secrets = status === 200 ? await openJoin(String(code), body as never) : null;
-  return { status, error: String(body.error), publicKey, secrets };
+  return { status, error: typeof body.error === "string" ? body.error : "", publicKey, secrets };
 }
 
-const machineOf = (object: string, placeId = "mac") =>
-  inDb(
-    object,
-    (sql) =>
-      (getCard(sql, placeId)?.capabilities.place?.config as { machine: Record<string, unknown> }).machine,
-  );
+const machineOf = (object: string) =>
+  inDb(object, (sql) => {
+    const machine = getCard(sql, "mac")?.capabilities.place?.config["machine"];
+    if (machine === undefined) throw new Error("the card mac has no machine");
+    return machine as Record<string, unknown>;
+  });
 const acts = (object: string, clientId: string) =>
   inDb(object, (sql) => placeOfClient(loadGraph(sql), clientId)?.placeId ?? null);
 const queue = (object: string) =>
