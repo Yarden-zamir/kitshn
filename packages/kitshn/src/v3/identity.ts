@@ -3,7 +3,14 @@ import { REQUEST_ID } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
 import { fail } from "../cli-error.ts";
-import { askLink, checkPlan, personalHeaders, type Credentials, type Fetch } from "./client.ts";
+import {
+  askLink,
+  checkPlan,
+  DailyLimitError,
+  personalHeaders,
+  type Credentials,
+  type Fetch,
+} from "./client.ts";
 import { isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
@@ -174,10 +181,18 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       try {
         const data = await sharing("commit", review);
         return { ...receipt(data), code: data.code };
-      } catch {
+      } catch (error) {
         // A missing or malformed reply permits only a receipt read, never another write.
-        if ((await status(requestId)).state === "committed") return { state: "committed" } as const;
-        return fail("Sharing outcome unconfirmed. Check the receipt and current access before acting again.");
+        let limit = error instanceof DailyLimitError ? error.message + " " : "";
+        const result = await status(requestId).catch((cause: unknown) => {
+          if (cause instanceof DailyLimitError) limit = cause.message + " ";
+          return null;
+        });
+        if (result?.state === "committed") return { state: "committed" } as const;
+        return fail(
+          limit +
+            `Sharing outcome unconfirmed. Run kitshn requests sharing-status ${requestId} and check current access before acting again.`,
+        );
       }
     }
     let result = await commit();
@@ -238,7 +253,12 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (needed["requirements"].length)
       return fail("Verify and answer this request in your browser at " + requestLink(origin, id));
     await current();
-    const result = await post(fetcher, origin, session.headers, "respond", { response });
+    const result = await post(fetcher, origin, session.headers, "respond", { response }).catch(
+      (error: unknown) => {
+        const limit = error instanceof DailyLimitError ? error.message + " " : "";
+        return fail(limit + `Answer unconfirmed. Run kitshn requests read ${id} before acting again.`);
+      },
+    );
     if (result?.["accepted"] !== true)
       return fail("Answer unconfirmed. Read the request before acting again.");
     io.out(json ? '{"accepted":true}' : "Answer accepted.");

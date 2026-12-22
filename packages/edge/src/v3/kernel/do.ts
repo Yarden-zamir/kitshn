@@ -5542,7 +5542,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 deliveries not swept", eventError);
       }
       try {
-        await this.usageTickNow(now);
+        await this.usageTickNow(Date.now());
       } catch (tickError) {
         console.error("v3 usage tick failed", tickError);
       }

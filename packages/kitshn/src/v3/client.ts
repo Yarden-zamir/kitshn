@@ -53,7 +53,7 @@ export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 export class HttpAnswerError extends CliError {}
 export class TransientHttpError extends HttpAnswerError {}
 
-class DailyLimitError extends HttpAnswerError {}
+export class DailyLimitError extends HttpAnswerError {}
 
 /** A daemon-forwarded answer retains status and body but only the content-type header. */
 export function checkPlan(response: Response, body?: unknown) {

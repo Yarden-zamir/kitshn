@@ -188,7 +188,7 @@ export class UsageMeter {
   // the new day and never carry yesterday's unflushed estimates into it.
   private roll(now: number) {
     const day = Math.floor(now / 86_400_000);
-    if (day === this.day) return;
+    if (day <= this.day) return;
     this.day = day;
     this.clear();
   }

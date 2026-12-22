@@ -910,6 +910,41 @@ describe("connectLoop retry delays", () => {
     }
   });
 
+  it("aborts a refused-upgrade probe on shutdown and always finishes after a failing callback", async () => {
+    const { deps, connection, closed } = await setup();
+    connection().close();
+    await closed;
+    const stop = new AbortController();
+    const refused = vi.fn(() => {
+      throw Error("callback failed");
+    });
+    try {
+      vi.stubGlobal(
+        "WebSocket",
+        class extends EventTarget {
+          constructor() {
+            super();
+            queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 })));
+          }
+        },
+      );
+      vi.stubGlobal("fetch", async () => new Response(null, { status: 403 }));
+      expect(await connect({ ...deps, refused })).toBe(1006);
+      expect(refused).toHaveBeenCalledTimes(1);
+      let aborted = false;
+      vi.stubGlobal("fetch", async (_: URL, init: RequestInit) => {
+        stop.abort();
+        aborted = init.signal?.aborted === true;
+        return new Response(null, { status: 403 });
+      });
+      await connectLoop({ ...deps, refused }, stop.signal, () => {});
+      expect(aborted).toBe(true);
+      expect(refused).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("retries when the WebSocket constructor fails synchronously", async () => {
     const { deps, connection, closed } = await setup();
     connection().close();

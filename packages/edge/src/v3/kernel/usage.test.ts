@@ -93,6 +93,8 @@ describe("UsageMeter", () => {
       expect(summary.causes).toHaveLength(5);
       expect(summary.causes[0]?.id).toBe("machine:drops");
       expect(summary.causes[1]).toMatchObject({ id: "alarm:alarm.start", rowsRead: 500, hits: 0 });
+      // A late alarm can still hold a timestamp from before midnight.
+      expect(meter.peek(DAY0 - 1).total).toEqual([5, 505, 11, 0]);
       expect(meter.take().total).toEqual([5, 505, 11, 0]);
     } finally {
       clock.mockRestore();

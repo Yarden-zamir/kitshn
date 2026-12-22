@@ -2088,18 +2088,30 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           redirect: "error",
           credentials: "omit",
         });
-        checkPlan(response);
+        const body: unknown = await response.json().catch(() => null);
+        checkPlan(response, body);
         if (response.status === 403) return fail("Reading usage requires control of the top Room.");
         if (!response.ok) return fail(`Cannot read usage (HTTP ${response.status}).`);
-        const report = (await response.json()) as UsageSummary;
-        if (!Array.isArray(report.causes)) return fail("This server does not report usage by caller.");
+        const report = body as UsageSummary;
+        if (!Array.isArray(report?.quotas) || !Array.isArray(report.causes))
+          return fail("This server does not report usage by caller.");
         if (values.json) io.out(JSON.stringify(report));
         else {
-          io.out(`Free plan · ${report.day} UTC · top causes counted by kitshn`);
+          const count = (n: number) => n.toLocaleString("en-US");
+          io.out(`Free plan · ${safeText(report.day)} UTC`);
+          for (const quota of report.quotas) {
+            if (!quota.daily) continue;
+            const used = quota.used === null ? "not measured" : count(quota.used);
+            const share = quota.percent === null ? "" : ` (${quota.percent}%)`;
+            io.out(
+              `${safeText(quota.label)} · ${used} / ${count(quota.limit)}${quota.unit === "GB-s" ? " GB-s" : ""}${share}`,
+            );
+          }
+          io.out("Top causes counted by kitshn");
           if (!report.causes.length) io.out("Nothing counted yet today.");
           for (const row of report.causes) {
             io.out(
-              `${safeText(causeLabel(row.id))} · ${row.rowsRead.toLocaleString("en-US")} rows read · ${row.rowsWritten.toLocaleString("en-US")} written · ${row.hits.toLocaleString("en-US")} requests`,
+              `${safeText(causeLabel(row.id))} · ${count(row.rowsRead)} rows read · ${count(row.rowsWritten)} written · ${count(row.hits)} requests`,
             );
           }
         }

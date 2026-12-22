@@ -34,7 +34,7 @@ it.each([["usage"], ["op", "state.read"], ["tool", "list"]])(
     const resetAt = "2027-01-01T00:00:00.000Z";
     const code = await cli(args, () => ({
       status: 503,
-      headers: args[0] === "usage" ? { "x-kitshn-plan-reset": resetAt } : {},
+      headers: {},
       json: { ok: false, error: { code: "daily-limit", message: "raw upstream error", resetAt } },
     }));
     expect(code).toBe(EXIT.failed);
@@ -52,12 +52,31 @@ it.each([["usage"], ["op", "state.read"], ["tool", "list"]])(
   },
 );
 
+it("keeps a write unconfirmed with its receipt when the daily reset blocks both replies", async () => {
+  const code = await cli(["op", "pause.set", '{"paused":true}'], () => ({
+    status: 503,
+    json: { ok: false, error: { code: "daily-limit", resetAt: "2027-01-01T00:00:00.000Z" } },
+  }));
+  expect(code).toBe(EXIT.failed);
+  expect(server.calls.map((c) => c.path)).toEqual(["/op/pause.set", "/op/command.status"]);
+  expect(err[0]).toMatch(/daily free-plan limit.*No reply.*command.status/);
+  expect(err[0]).toContain(server.calls[0]!.headers[REQUEST_HEADER.toLowerCase()]);
+});
+
 it("shows usage by caller to owners", async () => {
   const causes = [{ id: "browser:stores.check", hits: 62000, rowsRead: 2100000, rowsWritten: 0 }];
-  expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes } }))).toBe(EXIT.ok);
+  const quotas = [
+    { daily: true, label: "SQL rows read", used: 2100000, limit: 5000000, percent: 42 },
+    { daily: true, label: "Durable Object duration", used: null, limit: 13000, percent: null, unit: "GB-s" },
+    { daily: false, label: "R2 storage" },
+  ];
+  expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes, quotas } }))).toBe(EXIT.ok);
   expect(server.calls.map((call) => call.path)).toEqual(["/api/usage"]);
   expect(out).toEqual([
-    "Free plan · 2026-12-21 UTC · top causes counted by kitshn",
+    "Free plan · 2026-12-21 UTC",
+    "SQL rows read · 2,100,000 / 5,000,000 (42%)",
+    "Durable Object duration · not measured / 13,000 GB-s",
+    "Top causes counted by kitshn",
     "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
   ]);
 });

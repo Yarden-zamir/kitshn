@@ -231,6 +231,25 @@ it("does not loop when another request arrives on retry", async () => {
   expect(await f.run(op)).toBe(1);
   expect(f.calls).toHaveLength(3);
 });
+it("keeps the request ID and unknown outcome when the daily limit blocks a receipt or answer", async () => {
+  const limited = () =>
+    Response.json({}, { status: 503, headers: { "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" } });
+  const f = fixture(limited, limited, inbox, () => Response.json({ requirements: [] }), limited);
+  const client = identityClient(origin, f.io.login!, f.io.fetch!, f.io);
+  await expect(client.commitSharing("wire.set", "req", {})).rejects.toThrow(
+    /daily free-plan limit.*Sharing outcome unconfirmed.*sharing-status req/,
+  );
+  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(f.err[0]).toMatch(/daily free-plan limit.*Answer unconfirmed.*requests read req/);
+  expect(f.calls.map((c) => c.path.split("/").at(-1))).toEqual([
+    "commit",
+    "status",
+    "inbox",
+    "requirements",
+    "respond",
+  ]);
+});
+
 it("shows reviewed effects without disclosing nonces, extra fields or credentials", async () => {
   const f = fixture(
     () => Response.json({ person, requests: [{ ...view, extra: "private" }], devices: ["private"] }),

@@ -947,7 +947,11 @@ export async function redeemOverLink(
 }
 
 /** Opens `/connect` with the machine's Access service token, and resolves when it closes. */
-export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) => void): Promise<number> {
+export function connect(
+  deps: ConnectionDeps,
+  onOpen?: (connection: Connection) => void,
+  signal?: AbortSignal,
+): Promise<number> {
   const url = new URL("/connect", deps.identity.server);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(url, {
@@ -971,11 +975,14 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
       if (!probe) return resolve(code);
       // Finish the existing diagnostic before scheduling a retry. A late refusal must never
       // clear the policy of a newer, accepted connection.
-      void refusedUpgrade(deps.identity).then((result) => {
-        if (typeof result === "number") deps.refused?.(result);
-        else if (result) deps.limited?.(result.resetAt);
-        resolve(code);
-      });
+      void refusedUpgrade(deps.identity, fetch, signal)
+        .then((result) => {
+          if (signal?.aborted) return;
+          if (typeof result === "number") deps.refused?.(result);
+          else if (result) deps.limited?.(result.resetAt);
+        })
+        .catch(() => deps.log("Could not handle the connection refusal."))
+        .finally(() => resolve(code));
     };
     /** A half-open socket never finishes a close handshake, so the daemon drops it and does not wait. */
     const drop = (reason: string) => {
@@ -1037,6 +1044,7 @@ const REFUSALS: ReadonlySet<number> = new Set([401, 403, 404]);
 export async function refusedUpgrade(
   identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<number | { resetAt: number } | null> {
   try {
     const response = await fetcher(new URL("/connect", identity.server), {
@@ -1045,7 +1053,7 @@ export async function refusedUpgrade(
         "CF-Access-Client-Secret": identity.clientSecret,
       },
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.any([AbortSignal.timeout(800), ...(signal ? [signal] : [])]),
     });
     await response.body?.cancel();
     const resetAt = planReset(response);
@@ -1117,7 +1125,7 @@ export async function connectLoop(
   while (!signal.aborted) {
     let code: number;
     try {
-      code = await connect(loopDeps, onConnection);
+      code = await connect(loopDeps, onConnection, signal);
     } catch {
       // A constructor failure has no WebSocket close event. Never log request headers.
       deps.log("Could not open the kitshn WebSocket.");
