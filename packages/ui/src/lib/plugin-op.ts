@@ -133,10 +133,13 @@ export interface UploadNotice {
   readonly askId: string;
 }
 
+/** The Ask that a failed upload or page waits on, with its text. */
 export function uploadNotice(error: unknown): UploadNotice | null {
   if (!(error instanceof Error)) return null;
-  const ask = error instanceof UploadAsk ? error : error.cause;
-  return ask instanceof UploadAsk ? { message: error.message, askId: ask.askId } : null;
+  for (const each of [error, error.cause])
+    if (each instanceof Error && "askId" in each && typeof each.askId === "string")
+      return { message: error.message, askId: each.askId };
+  return null;
 }
 
 const refusalText = (result: PluginOpRefusal) =>

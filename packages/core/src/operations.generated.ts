@@ -770,6 +770,7 @@ export type AdapterOperations = {
             readonly key: string;
             readonly state: "applied" | "pending" | "deleting" | "error";
             readonly error: string | null;
+            readonly attempts: number;
             readonly retryAt: number | null;
           }>;
           readonly machine: {
@@ -915,6 +916,7 @@ export type AdapterOperations = {
               readonly key: string;
               readonly state: "applied" | "pending" | "deleting" | "error";
               readonly error: string | null;
+              readonly attempts: number;
               readonly retryAt: number | null;
             }>;
           };

@@ -8,6 +8,8 @@ import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } fro
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
+import { endDayApprovals, loginOfMember, pageAddresses, pageAsk, pageText, reservedAddress } from "./page.ts";
+import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -706,8 +708,13 @@ async function run(
     binding = organizeBinding(before, organizeEffects(before, call.input, now));
   }
   const planned = binding?.plan ?? null;
-  const text =
-    planned === null
+  // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
+  // between the rule and the write. A join code is made here because hashing it awaits too.
+  const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
+  const address = draft?.siteDrop?.hostname ? [draft.siteDrop.hostname] : [];
+  const text = draft
+    ? pageText(draft.name, pageAddresses(address), false)
+    : planned === null
       ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
           ...kernelAskContext(call.op, call.input),
           ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
@@ -715,9 +722,6 @@ async function run(
             : {}),
         })
       : organizeText(planned);
-  // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
-  // between the rule and the write. A join code is made here because hashing it awaits too.
-  const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
@@ -857,27 +861,26 @@ async function run(
     });
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
-  // The empty Card inherits Room access. Creation and publication can have different approvers.
-  if (draft && call.op === "card.create") {
-    const host = draft.siteDrop?.hostname;
-    const publish: Requirement[] = [
-      { ...roomTarget(draft.roomId), level: "control", op: "release.deploy" },
-      ...zoneRequirements(graph, claimed, { cardId: null, hostnames: host ? [host] : [] }, "release.deploy"),
-    ];
-    for (const requirements of [kernelRequirements(graph, call), publish]) {
-      const verdict = evaluateRule(
-        graph,
-        { caller: caller.memberId, passkey: caller.passkey, requirements },
-        now,
-      );
-      if (verdict.verdict !== "refuse") continue;
+  // One approval covers the page and its first files, so it needs what both ops need.
+  const askable = draft
+    ? zoneRequirements(graph, claimed, { cardId: null, hostnames: address }, "release.deploy")
+    : [];
+  const publishing: Requirement[] = draft
+    ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
+    : [];
+  if (draft?.siteDrop && call.op === "card.create") {
+    const requirements = [...kernelRequirements(graph, call), ...publishing];
+    const verdict = operationVerdict(graph, caller, { op: call.op, requirements, askable }, now);
+    if (verdict.verdict === "refuse") {
       if (verdict.reason === "missing" && verdict.passkeyHelps)
         throw new OpFailure("passkey", "Confirm with your passkey.");
       throw new OpFailure("refused", "Check your Room and publishing domain access.");
     }
-    if (host) {
+    const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
+    for (const host of address) {
       plugins.validateCardHostname?.(host, true, false);
-      if (claimed.has(host)) throw new OpFailure("refused", "This Site address is already in use.");
+      if (claimed.has(host) || reservedAddress(sql, host, own, now))
+        throw new OpFailure("refused", ADDRESS_IN_USE);
     }
   }
   const save = draft && audienceHash ? bindDrop(sql, graph, caller, draft, hash, audienceHash, now) : null;
@@ -886,6 +889,7 @@ async function run(
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
       : [
           ...kernelRequirements(graph, call),
+          ...publishing,
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
@@ -929,14 +933,32 @@ async function run(
                   },
                 }
               : {}),
-            ...(call.op === "card.create"
+            ...(save && draft?.siteDrop
               ? {
-                  ...(save ? { oneUse: true, onAsk: (id: string) => save(null, id) } : {}),
-                  effects: Object.keys(call.input.capabilities).map(
-                    (key) => "Add capability " + showValue(key),
+                  oneUse: true,
+                  askable,
+                  onAsk: (id: string) => save(null, id),
+                  ...pageAsk(
+                    graph,
+                    caller.memberId,
+                    {
+                      name: draft.name,
+                      cardId: null,
+                      requestId: draft.siteDrop.requestId,
+                      roomId: draft.roomId,
+                      addresses: pageAddresses(address),
+                      files: draft.siteDrop.files,
+                    },
+                    now,
                   ),
                 }
-              : {}),
+              : call.op === "card.create"
+                ? {
+                    effects: Object.keys(call.input.capabilities).map(
+                      (key) => "Add capability " + showValue(key),
+                    ),
+                  }
+                : {}),
             ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
               ? { wire: call.input.wireId }
               : {}),
@@ -971,8 +993,7 @@ async function run(
   for (const host of claim?.hostnames ?? [])
     plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
-  if (taken !== null)
-    throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);
+  if (taken !== null) throw new OpFailure("refused", `Hostname ${taken.host} is already in use.`);
   const used = gated.approval;
   if (call.op === "card.stage_icon") {
     if (image === null) throw new Error("Missing validated icon.");
@@ -1198,11 +1219,16 @@ const UNBOUND_UPLOAD =
 export function operationVerdict(
   graph: Graph,
   caller: Pick<Caller, "memberId" | "passkey">,
-  call: { op: string; requirements: readonly Requirement[]; verifiedFile?: string },
+  call: {
+    op: string;
+    requirements: readonly Requirement[];
+    askable?: readonly Requirement[];
+    verifiedFile?: string;
+  },
   now: number,
 ) {
   const rule = (passkey: boolean) =>
-    evaluateRule(graph, { caller: caller.memberId, passkey, requirements: call.requirements }, now);
+    askableVerdict(graph, { caller: caller.memberId, passkey }, call.requirements, call.askable ?? [], now);
   const verdict = rule(caller.passkey);
   // A one-time approval cannot bind arbitrary bytes, even after a step-up.
   if (
@@ -1230,6 +1256,9 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
+    /** As in `gateDeployEnsure`: what the caller may lack and still ask for. */
+    askable?: readonly Requirement[];
+    publish?: AskSpec["publish"];
     verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
@@ -1903,6 +1932,7 @@ export function createAsk(
     run?: ApprovedRun;
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
+    publish?: AskSpec["publish"];
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -1930,6 +1960,7 @@ export function createAsk(
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
     ...(ask.askable ? { askable: ask.askable } : {}),
+    ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire
       ? {
@@ -2106,6 +2137,11 @@ export async function gateDeployEnsure(
      * keeps the approval for the next try.
      */
     onAsk?: (id: string) => void;
+    /** The release of a page: what the Ask binds and shows (page.ts). */
+    readonly page?: {
+      readonly publish: NonNullable<AskSpec["publish"]>;
+      readonly effects: readonly string[];
+    };
     readonly deferUse?: boolean;
     readonly now: number;
   },
@@ -2160,6 +2196,7 @@ export async function gateDeployEnsure(
       pending: verdict.pending,
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
+      ...options.page,
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
       ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
       ...(options.deploy === undefined ? {} : { deploy: options.deploy }),
@@ -2186,7 +2223,7 @@ export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): 
  * the approvers of the other pending requirements. A caller that runs the rest outright has no approver to ask, so it
  * stays refused, as for a missing Room.
  */
-function askableVerdict(
+export function askableVerdict(
   graph: Graph,
   { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
@@ -2264,10 +2301,10 @@ export function reusable(
     !graph.members.has(answer.by as MemberId)
   )
     return false;
-  if (answer.duration !== "once" && !spec.deploy) return false;
+  if (answer.duration !== "once" && !spec.deploy && answer.until === undefined) return false;
   if (answer.review !== reviewKey(graph, ask, spec, now, answer)) return false;
   if (
-    answer.duration === "once" &&
+    (answer.duration === "once" || answer.until !== undefined) &&
     (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||
       !requesterStillAsks(graph, ask, spec, now))
   )
@@ -2356,6 +2393,15 @@ function revokeApproval(
     throw new OpFailure("refused", "Only the original approver can withdraw these grants.");
   const status = grantStatus(graph, spec, now);
   if (!status) throw invalid("This approval has no grants.");
+  if (answer.until !== undefined) {
+    // The published versions stay. The next one asks again.
+    sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
+    const grants = grantStatus(graph, { ...spec, revoked: true }, now);
+    return {
+      result: { ok: true, data: { grants } },
+      events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
+    };
+  }
   const owned = status.wireIds.filter((id) => graph.wires.has(id) && !status.changed.includes(id));
   if (owned.length === 0 && spec.revoked)
     return { result: { ok: true, data: { grants: status } }, events: [] };
@@ -2435,7 +2481,14 @@ async function answer(
 
   const spec = decodeSpec(ask.spec);
   if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
-  if (spec.oneUse && input.duration !== "once") throw invalid("This request needs a one-time approval.");
+  // New versions of a page for a day: a consent on this Ask, never a Wire.
+  const until = spec.publish && input.duration === "24h" ? now + DURATIONS["24h"] : undefined;
+  if (spec.oneUse && input.duration !== "once" && until === undefined)
+    throw invalid(
+      spec.publish
+        ? "Approve this version once, or new versions of the page for 24h."
+        : "This request needs a one-time approval.",
+    );
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
@@ -2546,7 +2599,8 @@ async function answer(
     ...(roomRequirement === null ? [] : [roomRequirement]),
     ...(memberRequirement === null ? [] : [memberRequirement]),
   ];
-  const window = input.duration === "once" ? null : DURATIONS[input.duration];
+  const once = input.duration === "once" || until !== undefined;
+  const window = input.duration === "once" || once ? null : DURATIONS[input.duration];
   const endsAt = window === null ? null : now + window;
   const pendingNeedsPasskey = spec.pending.some((entry) => entry.needsPasskey);
   const pendingWithChoice = [
@@ -2560,21 +2614,20 @@ async function answer(
       ? [{ requirement: roomRequirement, needsPasskey: pendingNeedsPasskey }]
       : []),
   ];
-  const grants =
-    input.duration === "once"
-      ? []
-      : pendingWithChoice.map((entry) => ({
-          // A grant on the chosen machine or on a zone card stays on that card: its Room is not the Room of the app.
-          shape: grantShape(
-            graph,
-            spec,
-            entry,
-            entry.requirement === chosenRequirement || isZoneRequirement(entry.requirement)
-              ? { ...input, targetScope: "card" }
-              : input,
-            endsAt,
-          ),
-        }));
+  const grants = once
+    ? []
+    : pendingWithChoice.map((entry) => ({
+        // A grant on the chosen machine or on a zone card stays on that card: its Room is not the Room of the app.
+        shape: grantShape(
+          graph,
+          spec,
+          entry,
+          entry.requirement === chosenRequirement || isZoneRequirement(entry.requirement)
+            ? { ...input, targetScope: "card" }
+            : input,
+          endsAt,
+        ),
+      }));
   const check = (passkey: boolean): Run | Refuse =>
     answerVerdict(
       graph,
@@ -2654,9 +2707,11 @@ async function answer(
         });
     const answer = {
       by: caller.memberId,
+      ...(spec.publish ? { login: loginOfMember(graph, caller.memberId) ?? caller.memberId } : {}),
       passkey: caller.passkey,
       requirements: allRequirements,
       duration: input.duration,
+      ...(until === undefined ? {} : { until }),
       targetScope: input.targetScope,
       opScope: input.opScope,
       grants: origins,
@@ -2676,7 +2731,8 @@ async function answer(
         null,
         spec.client ? "Withdraw this connection from its approval or access page." : null,
       );
-    const status = origins.length ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
+    const status =
+      origins.length || until !== undefined ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
     return { recorded: answer, data };
@@ -2868,7 +2924,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           kind: "verify",
           reason: "consumed",
         });
-      if (spec.answer?.duration !== "once")
+      if (spec.answer?.duration !== "once" && spec.answer?.until === undefined)
         return step("Check the current grants before retrying the call.", {
           kind: "verify",
           reason: "grants",
@@ -3600,6 +3656,7 @@ function execute(
       const { paused, lockdown = false } = call.input;
       if (lockdown && !paused) throw invalid("Lockdown is a pause: send paused: true with it.");
       store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
+      if (lockdown) endDayApprovals(sql);
       return { paused };
     }
     case "change.undo":

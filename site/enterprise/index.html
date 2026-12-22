@@ -371,8 +371,9 @@
           <div class="agents">
             <figure class="term hs-term agent-term">
               <div class="term-bar"><i></i><i></i><i></i><span>your coding agent on build-01</span></div>
-              <pre><code><b>$</b> kitshn share q3-report.html --card q3-report --hostname q3.acme.com</code></pre>
-              <p><b>✓</b> https://q3.acme.com, open to whoever holds a Wire on the card</p>
+              <pre><code><b>$</b> kitshn publish ./q3-report --room Finance</code></pre>
+              <p><b>✓</b> https://q3-report.acme.com</p>
+              <p><b>✓</b> New page "q3-report" in Finance. 6 people can open it.</p>
               <pre><code><b>$</b> kitshn logs billing-api --tail 50</code></pre>
               <p><b>✓</b> The last 50 lines, read on the machine that runs the app</p>
               <pre><code><b>$</b> kitshn deploy</code></pre>

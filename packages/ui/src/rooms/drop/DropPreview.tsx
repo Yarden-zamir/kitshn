@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { markdownPage } from "./text.ts";
+import { markdownPage } from "@kitshn/core/publish";
 import type { DropCandidate } from "./types.ts";
 
 type Preview = NonNullable<DropCandidate["preview"]>;
