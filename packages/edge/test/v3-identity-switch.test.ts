@@ -672,11 +672,11 @@ scenario("the recipient is no approver among several, and an ended Wire holds no
     putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
   for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
-  const shrink = () =>
-    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["alice"] });
+  const shrink = (...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
   f.share(combined(["sam", "crew"], { who: "alice", endsAt: Date.now() + 60 * MINUTE }));
   // Alice cannot approve her own request.
-  expect(await shrink()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  expect(await shrink("alice")).toMatchObject({ ok: false, error: { code: "invalid" } });
   const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
     data: { changeId: string };
   };
@@ -694,10 +694,12 @@ scenario("a recipient always leaves a group, also the last one", async (f) => {
     putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
   for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
+  putMember(f.sql, { kind: "set", id: "leads", body: { name: "Leads" } });
+  addMemberEdge(f.sql, "leads", "sam");
   putMember(f.sql, { kind: "set", id: "agents", body: { name: "Agents" } });
   addMemberEdge(f.sql, "agents", "bot");
   f.share(
-    combined(["sam", "alice"], { who: "crew" }),
+    combined(["leads", "alice"], { who: "crew" }),
     combined(["sam", "owner"], { id: "two", who: "agents" }),
   );
   const crew = (...memberIds: string[]) =>
@@ -706,8 +708,18 @@ scenario("a recipient always leaves a group, also the last one", async (f) => {
   expect(await crew("alice")).toMatchObject({ ok: true });
   expect(await crew()).toMatchObject({ ok: true });
   expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject({ ok: true });
-  // The approvers stay protected while nobody receives the share.
+  // The approvers stay protected while nobody receives the share, or only one of them does.
   expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: false });
+  expect(await crew("alice")).toMatchObject({ ok: true });
+  const leads = (...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId: "leads", name: "Leads", memberIds });
+  expect(await leads()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  expect(f.shares()).toHaveLength(2);
+  // Undo brings the Room back as it was, also while only an approver receives the share.
+  const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(await f.op("change.undo", { changeId: deleted.data.changeId })).toMatchObject({ ok: true });
   expect(f.shares()).toHaveLength(2);
 });
 

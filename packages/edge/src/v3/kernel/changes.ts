@@ -496,8 +496,10 @@ export function answerable(
 }
 
 /**
- * The Wires that nobody could approve any more after a change of Members, so they could never run. Both sides ask for
- * the recipients that remain, so removing a recipient alone never loses an approval. `restored`: what an Undo wrote back. Its combined Wires count even if the Members changed before the Undo.
+ * The Wires that lost an approval in a change of Members, so they could never run: different people can no longer give
+ * each one, or no recipient that remains can still get them all. Removing a recipient alone loses none. `restored`: what
+ * an Undo wrote back. Its combined Wires count even if the Members changed before the Undo, but only need approvers: a
+ * share that gives nothing yet is better than a Room that stays deleted.
  */
 export function lostApprovals(
   sql: SqlStorage,
@@ -516,8 +518,9 @@ export function lostApprovals(
       if (endsAt !== null && endsAt <= now) return false;
       const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
       const known = recipients.filter((leaf) => before.members.has(leaf));
+      if (!answerable(after, [], approvers)) return back.has(id) || answerable(before, [], approvers);
       return (
-        (back.has(id) || answerable(before, known, approvers)) && !answerable(after, recipients, approvers)
+        !back.has(id) && answerable(before, known, approvers) && !answerable(after, recipients, approvers)
       );
     })
     .map(({ id }) => id);
