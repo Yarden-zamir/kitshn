@@ -47,6 +47,8 @@ export type VerifiedIdentity = Identity & {
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   readonly oidcRunId?: string | null;
+  /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
+  readonly oidcRunAttempt?: string | null;
   /** Verified GitHub actor login from OIDC, when present. */
   readonly oidcActor?: string | null;
   /** Verified numeric GitHub actor ID from OIDC, when present. */
@@ -156,6 +158,8 @@ export interface PluginCaller {
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   readonly oidcRunId?: string | null;
+  /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
+  readonly oidcRunAttempt?: string | null;
   /** The delivery of an `op` handler that makes this call, for an event that the op publishes (K-2106). */
   readonly cause?: { readonly deliveryId: string; readonly depth: number };
 }

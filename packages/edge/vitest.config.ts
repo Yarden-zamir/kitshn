@@ -13,6 +13,8 @@ const kernelTests = [
   "test/v3-recipe.test.ts",
   "test/v3-deploys.test.ts",
   "test/v3-first-deploy.test.ts",
+  "test/v3-new-app.test.ts",
+  "test/v3-run-restarts.test.ts",
   "test/v3-http-actions.test.ts",
   "test/v3-key-expiry.test.ts",
   "test/v3-driver-move.test.ts",

@@ -25,6 +25,7 @@ import {
   countdown,
   effectiveChoice,
   initialChoice,
+  runText,
   statusAt,
   targetName,
   wirePreview,
@@ -246,6 +247,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
       Next ({next.count})
     </Button>
   );
+  const newer = state.status === "replaced" ? state.newer : null;
+  const run = state.status === "approved" || state.status === "exists" ? state.run : undefined;
+  // The other states need nothing from the owner.
+  const openRun = run && ["retries", "failed", "byHand"].includes(run.state);
   const outcome = sent
     ? {
         key: "sent",
@@ -271,26 +276,54 @@ export function ApprovalCard(props: ApprovalCardProps) {
         ? null
         : {
             key: status,
-            content:
-              state.status === "approved"
-                ? stamp("approved", "✓ APPROVED", [
-                    by,
-                    clientGrant && state.wire.kind !== "grants"
-                      ? "App access approved"
-                      : wireText(ask, state.choice.duration, state.wire, now),
-                    state.choice.duration !== "once" && !ended && wirePreview(ask, state.choice),
-                    state.job,
-                    grants?.changed.length ? `${grants.changed.length} edited separately` : undefined,
-                  ])
-                : status === "denied"
-                  ? stamp("denied", "✕ DENIED", [by])
-                  : status === "canceled"
-                    ? stamp("expired", "CANCELED", ["The caller canceled this request."])
-                    : status === "gone"
-                      ? stamp("expired", "CLOSED", ["Someone else decided it, or the caller canceled it."])
-                      : stamp("expired", "EXPIRED", ["The call waited too long. The caller can ask again."]),
-            actions: (revocable || nextButton) && (
+            content: (
               <>
+                {state.status === "approved"
+                  ? stamp("approved", "✓ APPROVED", [
+                      by,
+                      clientGrant && state.wire.kind !== "grants"
+                        ? "App access approved"
+                        : wireText(ask, state.choice.duration, state.wire, now),
+                      state.choice.duration !== "once" && !ended && wirePreview(ask, state.choice),
+                      state.job,
+                      grants?.changed.length ? `${grants.changed.length} edited separately` : undefined,
+                    ])
+                  : status === "denied"
+                    ? stamp("denied", "✕ DENIED", [by])
+                    : status === "canceled"
+                      ? stamp("expired", "CANCELED", ["The caller canceled this request."])
+                      : status === "gone"
+                        ? stamp("expired", "CLOSED", [
+                            "Someone else decided it, the caller canceled it, or a newer request took its place.",
+                          ])
+                        : status === "replaced"
+                          ? stamp("expired", "REPLACED", ["A newer request for this app took its place."])
+                          : status === "exists"
+                            ? stamp("expired", "NOT NEEDED", ["This app exists already."])
+                            : stamp("expired", "EXPIRED", [
+                                "The call waited too long. The caller can ask again.",
+                              ])}
+                {run && (
+                  <p className="decision-note">
+                    {status === "exists"
+                      ? "This request came with another build. Start its run on GitHub again to deploy that one."
+                      : runText(run)}
+                  </p>
+                )}
+              </>
+            ),
+            actions: (revocable || newer || openRun || nextButton) && (
+              <>
+                {openRun && (
+                  <a className="btn" href={run.url} target="_blank" rel="noreferrer">
+                    Open the run on GitHub
+                  </a>
+                )}
+                {newer && (
+                  <a className="btn primary" href={`/ask/${encodeURIComponent(newer)}`}>
+                    Open the newer request
+                  </a>
+                )}
                 {revocable && (
                   <Button variant="danger" disabled={busy} onClick={props.onRevoke}>
                     {busy ? "Revoking…" : "Revoke now"}
@@ -315,7 +348,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               and to <Tag>{ask.placeRunsOn}</Tag>
             </>
           )}
-          . It shows here at once.
+          .{ask.lan && " A LAN app needs one that finished its join."} It shows here at once.
         </p>
       ) : (
         <PlacePicker

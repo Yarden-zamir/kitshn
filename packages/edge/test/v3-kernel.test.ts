@@ -8525,8 +8525,11 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
 
   it("creates a LAN workload on a joined shared machine with an external hostname, and refuses the edge", async () => {
     const object = await seedDeploy();
-    // Not joined yet: no card.
-    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body.error?.code).toBe("refused");
+    // Not joined yet: no machine fits, so no card.
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("A LAN app needs a machine that finished its join."),
+    });
     expect(await workloadOf(object, "nas")).toBeNull();
     await joinMachines(object);
     // A LAN app may name a host with DNS and TLS outside the managed zones.

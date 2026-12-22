@@ -915,6 +915,22 @@ it("restores the earliest token and object retries after a deploy loses the alar
     expect(armed()).toBe(object);
   }));
 
+it("wakes for the restart of an approved run, also after a deploy loses the alarm", () =>
+  alarmTest(async ({ wake, sql, armed, advance }) => {
+    await wake();
+    const due = Date.now() + 5 * 60_000;
+    sql.exec(
+      `INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+         VALUES('approved','everyone','op','target',?,'hash','everyone','approved',?,?)`,
+      JSON.stringify({ restart: { until: due + 60_000, due } }),
+      Date.now(),
+      due + 60_000,
+    );
+    advance(0);
+    await wake();
+    expect(armed()).toBe(due);
+  }));
+
 it("repairs a failed offline notification alarm on the next wake", () =>
   alarmTest(async ({ wake, armed, set, drain }) => {
     const app = await wake();
@@ -1799,6 +1815,11 @@ it("uses partial indexes for service recovery, placements, active History and As
       cf_retry: "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
       asks_release:
         "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
+      asks_app:
+        "SELECT * FROM asks WHERE json_extract(spec,'$.app')='1:app' ORDER BY created_at DESC LIMIT 1",
+      asks_run: "SELECT id FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1'",
+      asks_restart_due:
+        "SELECT id FROM asks WHERE json_extract(spec,'$.restart.due') IS NOT NULL ORDER BY json_extract(spec,'$.restart.due') LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
       jobs_placement:
         "SELECT id FROM jobs WHERE " +

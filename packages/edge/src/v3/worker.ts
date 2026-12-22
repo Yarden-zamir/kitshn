@@ -91,7 +91,7 @@ import {
   parseTrustedActorsEnv,
   type GithubVerifyConfig,
 } from "./plugins/github.ts";
-import { dispatchWorkflow, rerunWorkflowRun } from "./plugins/github-app.ts";
+import { dispatchWorkflow, workflowRun, type WorkflowRun } from "./plugins/github-app.ts";
 import {
   GITHUB_WEBHOOK_PATH,
   MAX_WEBHOOK_BYTES,
@@ -598,10 +598,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
-  protected override rerunWorkflow(repoId: string, runId: string): Promise<void> | null {
+  protected override workflowRun(repoId: string, runId: string): WorkflowRun | null {
     const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
-    if (!id || !key) return null;
-    return rerunWorkflowRun({ id, key }, repoId, runId).then(() => undefined);
+    return id && key ? workflowRun({ id, key }, repoId, runId) : null;
   }
 
   protected override dispatchWorkflow(

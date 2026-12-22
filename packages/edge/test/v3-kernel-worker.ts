@@ -18,6 +18,7 @@ import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
 import type { DeployPluginConfig } from "../src/v3/kernel/deploy.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
+import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { sqlCards, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
@@ -42,6 +43,7 @@ const TestIdentity = Schema.fromJsonString(
     oidcHeadRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcRunAttempt: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcActor: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcActorId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcEvent: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -353,9 +355,39 @@ export class TestKitshnV3 extends KitshnV3 {
     return this.jobDone(job);
   }
 
-  protected override rerunWorkflow(repoId: string, runId: string): Promise<void> {
-    this.reruns.push(`${repoId} ${runId}`);
-    return Promise.resolve();
+  /** The workflow runs on GitHub: every run ended at attempt 1, unless a test says something else. */
+  readonly github = {
+    /** Missing: there is no GitHub App. */
+    app: true,
+    attempts: new Map<string, number>(),
+    running: new Set<string>(),
+    /** What GitHub answers to the next starts, in place of taking them. `lost`: it takes one, and the answer is lost. */
+    failures: [] as (Error | "running" | "lost")[],
+    readFailures: [] as Error[],
+    reads: 0,
+  };
+
+  protected override workflowRun(repoId: string, runId: string): WorkflowRun | null {
+    const { github, reruns } = this;
+    if (!github.app) return null;
+    const attempt = () => github.attempts.get(runId) ?? 1;
+    return {
+      read: () => {
+        github.reads++;
+        const failure = github.readFailures.shift();
+        if (failure) return Promise.reject(failure);
+        const ended = !github.running.has(runId);
+        return Promise.resolve({ attempt: attempt(), ended, succeeded: false });
+      },
+      start: () => {
+        const failure = github.failures.shift();
+        if (failure instanceof Error) return Promise.reject(failure);
+        if (failure === "running") return Promise.resolve(false);
+        reruns.push(`${repoId} ${runId}`);
+        github.attempts.set(runId, attempt() + 1);
+        return failure === "lost" ? Promise.reject(new Error("socket closed")) : Promise.resolve(true);
+      },
+    };
   }
 
   protected override siteFetch(): Fetcher {

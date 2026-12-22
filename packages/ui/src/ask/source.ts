@@ -21,6 +21,7 @@ import {
   type Grants,
   type Choice,
   type AskView,
+  type WaitingRun,
 } from "./model.ts";
 import { loginExpired, loginWorks } from "../lib/reload.ts";
 import { tabHidden, whenVisible } from "../lib/visible.ts";
@@ -73,6 +74,11 @@ type Review = KernelAsk & {
   readonly byYou?: boolean;
   readonly scopes?: Pick<Choice, "targetScope" | "opScope">;
   readonly grants?: Grants;
+  readonly replaced?: boolean;
+  readonly newer?: AskId | null;
+  readonly exists?: boolean;
+  readonly run?: WaitingRun | null;
+  readonly lan?: boolean;
   readonly job?: string;
   readonly pendingGrants?: AskView["pendingGrants"];
 };
@@ -83,8 +89,10 @@ function stateOf(
   const by = ask.answeredByName ?? SOMEONE;
   switch (ask.state) {
     case "pending":
-    case "expired":
       return { status: ask.state };
+    case "expired":
+      if (ask.exists === true) return { status: "exists", ...(ask.run && { run: ask.run }) };
+      return ask.replaced === true ? { status: "replaced", newer: ask.newer ?? null } : { status: ask.state };
     case "denied":
       return ask.answeredBy === null
         ? { status: "canceled" }
@@ -95,6 +103,7 @@ function stateOf(
         by,
         byYou: ask.byYou === true,
         ...(ask.job && { job: ask.job }),
+        ...(ask.run && { run: ask.run }),
         choice: { ...defaultChoice(view), ...ask.scopes, duration: ask.chosenDuration ?? view.requested },
         wire: ask.grants
           ? { kind: "grants", grants: ask.grants }
@@ -157,6 +166,7 @@ export function toAskView(ask: Review): AskView {
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
     placeRunsOn: ask.placeRunsOn,
+    ...(ask.lan === true && { lan: true }),
     choices,
     chosenPlaceId,
     deploy: ask.deploy,

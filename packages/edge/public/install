@@ -1336,7 +1336,7 @@ say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
 say "First login: register a passkey or a security key in the App Launcher, https://$TEAM (K-1206)."
 say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
 if [ -z "$DEPLOY_OWNER_IDS" ]; then
-  say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner, then grant the repo access on your map."
+  say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner. Each new app of its repos then asks you once."
 fi
 if [ -z "$ZONE" ]; then
   say "To publish on a custom domain, open Settings → Infrastructure and add an active Cloudflare domain. Your map address stays the same."
