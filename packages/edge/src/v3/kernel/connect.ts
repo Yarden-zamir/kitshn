@@ -728,6 +728,18 @@ export class ConnectBridge {
     return { online: false, version: null, os: null };
   }
 
+  /** How many machines are connected now, and how many are or were at some time after `since`. */
+  machinesSince(since: number): { readonly connected: number; readonly reached: number } {
+    const places = new Set<string>();
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+      const placeId = attachmentOf(socket)?.placeId;
+      if (placeId && this.status(placeId).online) places.add(placeId);
+    }
+    const connected = places.size;
+    for (const [placeId, { at }] of Object.entries(this.readReports())) if (at >= since) places.add(placeId);
+    return { connected, reached: places.size };
+  }
+
   /** The live status snapshot of a connected v3 daemon, matching `place.status` for `/api/state`. */
   live(placeId: CardId): PlaceLive | null {
     const found = this.socketOf(placeId);

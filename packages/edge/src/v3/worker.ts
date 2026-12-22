@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { dailyLimit, limitResponse } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
@@ -108,6 +109,7 @@ import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH, probeSession } from "@ki
 
 import { isRelease } from "../../../daemon/src/v3/protocol.ts";
 import { DAEMON_STAMP } from "./daemon-version.ts";
+import { READS_DATA } from "./db/schema.ts";
 
 const daemonVersion = (env: V3Env) => (isRelease(DAEMON_STAMP) ? DAEMON_STAMP : env.KITSHN_VERSION);
 
@@ -125,6 +127,10 @@ export interface V3Env {
   readonly KITSHN_ZONES?: string;
   /** K-617: the release of this Worker. */
   readonly KITSHN_VERSION: string;
+  /** The version of the Worker that runs, as Cloudflare names it. */
+  readonly CF_VERSION_METADATA?: WorkerVersionMetadata;
+  /** The key of `/deploy/check`, which `public/install` makes once. Without it the check does not exist. */
+  readonly KITSHN_CHECK_KEY?: string;
   readonly ACCESS_TEAM_DOMAIN: string;
   readonly ACCESS_ADMIN_AUD: string;
   /** K-604: the Access application of `/connect` (machine service tokens). */
@@ -561,6 +567,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override deployment(): Deployment {
     return {
       version: this.env.KITSHN_VERSION,
+      ...(this.env.CF_VERSION_METADATA && { id: this.env.CF_VERSION_METADATA.id }),
       host: this.env.KITSHN_HOST,
       zone: this.env.KITSHN_ZONE || null,
     };
@@ -1590,6 +1597,64 @@ export async function relaySession(
   });
 }
 
+/** Below the public Access path `/deploy`, so the bootstrap needs no new application. */
+export const CHECK_PATH = "/deploy/check";
+/** The word `key` in the name keeps the value out of Workers Logs. */
+export const CHECK_HEADER = "x-kitshn-check-key";
+
+function holdsCheckKey(request: Request, key: string | undefined): boolean {
+  const given = Buffer.from(request.headers.get(CHECK_HEADER) ?? "");
+  const wanted = Buffer.from(key ?? "");
+  return wanted.length >= 32 && given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
+/** Whether the page of the map and each script and style that it names are there. A lost file reads as the page. */
+async function findsFiles(assets: Fetcher | undefined): Promise<boolean> {
+  if (assets === undefined) return false;
+  const page = await assets.fetch("https://assets.local/");
+  if (page.status !== 200 || !isHtml(page)) return false;
+  const names = [...(await page.text()).matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css))"/g)];
+  const found = await Promise.all(
+    names.map(async ([, name]) => {
+      const file = await assets.fetch(new URL(name!, "https://assets.local"));
+      await file.body?.cancel();
+      return file.status === 200 && !isHtml(file);
+    }),
+  );
+  return found.length > 0 && found.every(Boolean);
+}
+
+/**
+ * `GET /deploy/check`: what `public/install` compares before and after an update. The Worker answers also when the
+ * kernel cannot, and the reason goes to the logs of the Worker only.
+ */
+async function updateCheck(env: V3Env, stub: DurableObjectStub<ProductionKitshnV3>): Promise<Response> {
+  const failed = (part: string) => (error: unknown) => {
+    console.error(`v3 update check: ${part}`, error);
+    return null;
+  };
+  const [kernel, files, stop] = await Promise.all([
+    stub.updateCheck().catch(failed("kernel")),
+    findsFiles(env.ASSETS).catch(failed("files")),
+    control(env.BUCKET).catch(failed("stop")),
+  ]);
+  return Response.json(
+    {
+      worker: env.CF_VERSION_METADATA?.id ?? null,
+      reads: READS_DATA,
+      files: files ?? false,
+      map: kernel !== null,
+      kernel: kernel?.version ?? null,
+      alarm: kernel?.alarm ?? false,
+      connected: kernel?.connected ?? 0,
+      reached: kernel?.reached ?? 0,
+      // Nobody expects an answer from a page while all pages are stopped.
+      pages: stop?.value.stopped ? [] : (kernel?.pages ?? []),
+    },
+    { headers: { "cache-control": "no-store" } },
+  );
+}
+
 /** `POST /join/hooks/actions/<cardId>/<action>` with `Authorization: Bearer <token>` (`actions.webhook_token`). */
 export const ACTION_WEBHOOK_PREFIX = "/join/hooks/actions/";
 
@@ -1697,6 +1762,9 @@ export default {
 const routes = {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // Before the host test, because an update may change the admin host. A call without the key goes on as any other.
+    if (url.pathname === CHECK_PATH && holdsCheckKey(request, env.KITSHN_CHECK_KEY))
+      return updateCheck(env, env.KITSHN.getByName("kitshn"));
     if (url.hostname === env.KITSHN_HOST && url.pathname === "/stop") {
       if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
       return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD));
