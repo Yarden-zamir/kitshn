@@ -3246,6 +3246,10 @@ describe("ordinary file first publication", () => {
           expect.stringContaining(replacement.sha256),
         ]),
       );
+      expect(read?.decision).toMatchObject({
+        lines: expect.arrayContaining([{ text: "Everyone can view this file.", kind: "public" }]),
+        undo: "call",
+      });
       expect((await approve(object, answer.askId)).body.ok).toBe(true);
     };
     await ask();
@@ -8024,6 +8028,15 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(ask).toBeDefined();
     const review = JSON.stringify(await askOf(object, "ana", ask));
     for (const text of ["demo.example.org", "4242", "reconnection"]) expect(review).toContain(text);
+    expect(await askOf(object, "ana", ask)).toMatchObject({
+      decision: {
+        lines: expect.arrayContaining([
+          { text: "Anyone can connect while the app is public.", kind: "public" },
+          { text: expect.stringContaining("can outlast revocation"), kind: "final" },
+        ]),
+        access: "forever",
+      },
+    });
     expect((await op(object, "ana", "ask.answer", { ...approve(ask), duration: "forever" })).body.ok).toBe(
       false,
     );
@@ -8353,6 +8366,15 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob" })),
     );
     expect((await op(object, "bob", "deploy.ensure_card", optIn)).body.ok).toBe(false);
+    // With a way to ask, the approver reads that no Undo closes it.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-box", { targetKind: "card", targetId: "m-a", who: "bob", asks: "ana" })),
+    );
+    const asked = await op(object, "bob", "deploy.ensure_card", optIn);
+    expect((await askOf(object, "ana", asked.body.askId)).decision).toMatchObject({
+      undo: { lost: expect.stringContaining("Undo cannot remove LAN ingress") },
+      access: "none",
+    });
     // A pull request run never changes it.
     const preview = { ...people.agent, preview: true, oidcPr: 3 };
     expect((await op(object, preview, "deploy.ensure_card", optIn)).body.error?.code).toBe("refused");

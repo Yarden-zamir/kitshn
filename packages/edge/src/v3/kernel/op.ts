@@ -59,7 +59,6 @@ import {
   covers,
   decodeOpInput,
   effectiveAudience,
-  receivesWire,
   evaluateRule,
   evaluateWireSet,
   getCard,

@@ -42,7 +42,7 @@ const specOf = (
   answer: null,
   ...more,
 });
-const need = (target: ReturnType<typeof onCard> | ReturnType<typeof onRoom>, op: string): Requirement => ({
+const need = (target: ReturnType<typeof onCard>, op: string): Requirement => ({
   ...target,
   level: "control",
   op,
@@ -222,6 +222,7 @@ describe("what each operation leaves behind", () => {
     ["device.invite", {}, { ms: 365 * DAY }],
     ["machine.join", {}, "forever"],
     ["member.set", {}, "graph"],
+    ["card.create", {}, "graph"],
     ["actions.webhook_token", {}, "forever"],
     ["routes.configure", { routes: [{}] }, "forever"],
     ["routes.configure", { routes: [] }, "none"],

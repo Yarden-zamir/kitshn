@@ -5,7 +5,7 @@ import { resetReload } from "./lib/reload.ts";
 
 /** happy-dom lays nothing out, so everything is on screen unless a test says what is not. */
 export const screenOf = {
-  shows: (_: Element) => true,
+  shows: (_target: Element) => true,
   /** Reports again, as after a scroll. */
   scroll: () => observers.forEach((report) => report()),
 };

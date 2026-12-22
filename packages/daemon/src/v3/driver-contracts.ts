@@ -9,7 +9,6 @@ import {
   lost,
   type After,
   type Aftermath,
-  type Undo,
 } from "@kitshn/core";
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
 import { SSH_IDENTITIES_OP, SSH_SIGN_OP } from "kitshn/ssh-agent";

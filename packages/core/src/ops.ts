@@ -432,7 +432,7 @@ export const kernelOps = {
       secret: ["capabilities"],
       text: "create the card {name} with {capabilities} in the Room {roomId} on the machine {placeId}",
     },
-    after: BY_HISTORY,
+    after: { undo: "history", access: "graph" },
   }),
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),

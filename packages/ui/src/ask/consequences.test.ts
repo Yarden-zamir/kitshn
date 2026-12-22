@@ -119,9 +119,21 @@ describe("what cannot be undone", () => {
   it("looks dangerous when the Worker states nothing", () => {
     // An old kernel sends its effects without a decision.
     const old = {
-      ...{ id: "ask", caller: "agent", callerName: "agent", callerVerifier: "token", approver: "you" },
-      ...{ approverName: "you", op: "card.move", text: "move it", requirements: [{ level: "control" }] },
-      ...{ pending: [], cardId: null, roomId: null, state: "pending", choices: null, deploy: null },
+      id: "ask",
+      caller: "agent",
+      callerName: "agent",
+      callerVerifier: "token",
+      approver: "you",
+      approverName: "you",
+      op: "card.move",
+      text: "move it",
+      requirements: [{ level: "control" }],
+      pending: [],
+      cardId: null,
+      roomId: null,
+      state: "pending",
+      choices: null,
+      deploy: null,
       effects: ["everyone gains view on Home"],
     };
     const ask = toAskView(old as unknown as Parameters<typeof toAskView>[0]);

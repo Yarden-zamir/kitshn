@@ -28,6 +28,8 @@ describe("toAskView", () => {
       room: { id: "home-lab", name: "Home lab" },
       op: "compose.deploy",
       level: "use",
+      // This kernel states nothing, so the screen must not look harmless.
+      decision: { headline: null, lines: [], undo: null, access: null },
       command: 'compose.deploy {"cardId":"riffle"}',
       intent: "Ship the feed fix.",
       requested: "1h",
