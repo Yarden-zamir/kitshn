@@ -1037,8 +1037,7 @@ async function measure(state: DurableObjectState, n: number) {
   expect(db.exec("SELECT count(*) AS n FROM public_pages WHERE state='live'").one().n).toBe(12);
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
-  // Keep the simulated refreshes and uploads on the same UTC day.
-  let now = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
+  let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
   let armed: number | null = null;
@@ -1579,8 +1578,12 @@ it("only accepts audiences for this host, including adopted Access apps with a p
   }));
 
 it("keeps an aged five-machine installation under the daily SQLite budget", async () => {
-  const run = (n: number) =>
-    runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
+  const run = (n: number) => {
+    // The object writes its first deadlines when it starts, so its clock must run before that. It starts at noon, which
+    // keeps the simulated refreshes and uploads on one UTC day.
+    vi.spyOn(Date, "now").mockReturnValue(Math.floor(Date.now() / DAY) * DAY + DAY / 2);
+    return runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
+  };
   const baseline = await run(5000);
   const costs = await run(10000);
   console.log("SQL costs", JSON.stringify({ baseline, costs }));
