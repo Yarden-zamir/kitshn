@@ -1,25 +1,24 @@
 ---
 name: kitshn-pr-flow
-description: Check, publish and integrate an authorized kitshn v3 change.
+description: Implement a kitshn v3 change in a worktree, publish it as a pull request and bring it to approval. Use as the implementer of a kitshn change.
 ---
 
-# Deliver kitshn
+# Deliver a kitshn change
 
-Follow [the workflow](../../../docs/v3/WORKFLOW.md). Implementation includes publication unless the user restricts it. Merging requires separate authorization. A request to merge includes pushing any unpublished commits and opening or updating the PR first.
+[The workflow](../../../docs/v3/WORKFLOW.md) holds the rules for [implementation](../../../docs/v3/WORKFLOW.md#implement), [review](../../../docs/v3/WORKFLOW.md#review) and [breaking changes](../../../docs/v3/WORKFLOW.md#breaking-changes). The coordinator approves and merges.
 
-1. Follow [Publish while you work](../../../docs/v3/WORKFLOW.md#publish-while-you-work) from the first edit. Use conventional commits without tool credits.
-2. Push the first useful commit from the task worktree and open or update the draft immediately. Start its description with 🤖. Explain the outcome, remaining work and evidence. Include `### Decisions` with reasons for material choices.
-3. Push and refresh the PR as implementation proceeds. For visual changes use the UI skill and `gh-pr-images` to show the current desktop and mobile states in both themes. Verify the images and links in the published body. Preserve other authors' edits.
-4. Correct affected documentation. Run the full check on the integration candidate. For UI work run `pnpm --filter @kitshn/ui build` too. Record outcomes against the tested revision.
-5. Review the immutable candidate. Resolve findings and verify the integrated tree. If inputs change, repeat affected checks.
-6. Only the coordinator or an explicitly authorized owner marks ready and queues. Before marking ready and again before queueing, verify that the remote branch and PR head both match the reviewed local commit. If they differ, reconcile the changes and repeat the affected checks and review. Verify the actual queue or merge state afterward. A failed query gives no confirmation. The coordinator watches pending checks with T3.
-7. After merge, check the deployed revision and the affected path. Report unverified boundaries.
-
-Compare suspected unrelated failures with the base. Keep live consumer drift separate from required local contracts. If a queue entry conflicts with an earlier entry, inspect the combined tree before changing the candidate.
+1. Push the first useful commit and open the draft. Use conventional commits without tool credits. Start the description with 🤖 and link the design issue.
+2. Describe the result for a user first. Add `### Decisions` with reasons for choices that someone could question. If you found a better way than the design, say what you changed and why.
+3. Run single test files and the type check of the package you touch. `pnpm --filter <package> run test <file>` selects the right runner. CI runs everything else on each push.
+4. For the UI, use the `kitshn-ui` skill and `gh-pr-images`. Look at every screenshot yourself before you publish it. Run `pnpm --filter @kitshn/ui build` too, because it checks the bundle.
+5. Update the docs, examples and generated files that the change makes wrong.
+6. When it is done, check that the remote head is your local commit, wait for CI and report: pull request, head, what works, what is not verified. Leave it as a draft.
+7. Answer each review finding with a fix and a test, or with a reason. Compare a failure that looks unrelated with `main`, and report it instead of rerunning it.
 
 ## Build constraints
 
 - **`workerd lockstep`:** `wrangler`, `@cloudflare/vitest-plugin` and `miniflare` each pin a `workerd`. The `workerd lockstep` step of `edge.yml` fails when `pnpm-lock.yaml` holds two `workerd` versions. Update the Cloudflare packages together, as the `cloudflare` group of `.github/dependabot.yml` does.
 - **Young versions:** `pnpm install` refuses a version that is younger than `minimumReleaseAge` (1440 minutes, `pnpm-workspace.yaml`). Dependabot waits 2 days (`cooldown`) to stay clear of it. When you bump a package by hand, pick a version that is older than 1 day.
+- **Old kernel, new Worker:** after a deploy an active Durable Object may keep its old code for up to 5 minutes, or until it hibernates ([code updates](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/)). In that time the new Worker talks to the old kernel. Keep a changed call between them readable for both, and never let the Worker assume that a migration already ran.
 - **DO WebSocket `serializeAttachment` 16 KiB limit (`workerd`):** V8 stores non-Latin1 strings as 2 bytes per UTF-16 code unit, so bound attachment payloads conservatively (`JSON.stringify(...).length * 2`) and fall back cleanly instead of throwing before lifecycle hooks (`booted`, `updateV3`).
 - **Compiled daemon binary (`/$bunfs/`):** `packages/daemon` bundles `packages/kitshn` into standalone Bun executables whose `import.meta.url` points into `/$bunfs/`. Never read sibling `.ts` or asset files via relative `readFileSync` without build-time defines (`packages/kitshn/scripts/recipe-defines.ts`), and verify with `node packages/daemon/scripts/build.ts --host`.

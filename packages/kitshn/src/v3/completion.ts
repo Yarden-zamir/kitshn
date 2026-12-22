@@ -358,6 +358,8 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   }
   if (command === null) return { ...NONE, candidates: commandCandidates(scope), ...parsed() };
   const index = positionals.length;
+  if ((command === "ls" || command === "show") && kind === "machine")
+    return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "machine" } : null };
   if ((command === "ls" || command === "show") && (kind === "room" || kind === "member" || kind === "action"))
     return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "target", type: kind } : null };
   if ((command === "do" || command === "draft") && index >= 2) {

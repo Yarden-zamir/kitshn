@@ -3,7 +3,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { releaseAsset } from "../packages/daemon/src/service.ts";
+import { createHash } from "node:crypto";
+import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
+import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
+import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
 setDefaultTimeout(30_000);
@@ -257,15 +260,99 @@ const deliveryEnv = {
   PR: "",
 };
 const worker = "kitshn-edge.tar.gz";
+const inputs = { worker: "a".repeat(64), cli: "b".repeat(64), daemon: "c".repeat(64) };
+const manifest = { ...inputs, revision: sha, daemonRevision: sha };
 
-function bundle(dir: string, contents: string, revision = sha) {
+test("only shipped bytes and build settings change the fingerprint", () => {
+  sandbox("exit 1", (dir) => {
+    const build = (root: string, names: string[]) => {
+      mkdirSync(root);
+      for (const name of names) writeFileSync(join(root, name), name);
+    };
+    const first = join(dir, "first"),
+      second = join(dir, "second");
+    build(first, ["js", "style"]);
+    build(second, ["style", "js"]);
+    const settings = join(dir, "flags");
+    writeFileSync(settings, "aot");
+    const before = fingerprint(first, [settings]);
+    writeFileSync(join(dir, "test.ts"), "changed");
+    expect(fingerprint(second, [settings])).toBe(before);
+    writeFileSync(settings, "jit");
+    expect(fingerprint(second, [settings])).not.toBe(before);
+    writeFileSync(join(second, "js"), "new");
+    expect(fingerprint(first)).not.toBe(fingerprint(second));
+  });
+});
+
+test("stamp the daemon only after hashing and reject missing or ambiguous markers", () => {
+  sandbox("exit 1", (dir) => {
+    const out = join(dir, "bundle");
+    mkdirSync(out);
+    const worker = join(out, "worker.js");
+    const tarball = join(dir, "release.tar.gz");
+    const version = other.slice(0, 12);
+    for (const text of ["", DAEMON_STAMP.repeat(2)]) {
+      writeFileSync(worker, text);
+      expect(() => stampRelease(out, tarball, version, version)).toThrow("exactly one daemon stamp");
+    }
+    const source = join(dir, "source.js");
+    writeFileSync(source, JSON.stringify(DAEMON_STAMP));
+    const hashes = [sha, other].map((revision) => {
+      packRelease({ worker: source, assets: [], out, tarball });
+      expect(readFileSync(worker, "utf8")).toBe(JSON.stringify(DAEMON_STAMP));
+      const hash = fingerprint(out);
+      stampRelease(out, tarball, version, revision.slice(0, 12));
+      expect(readFileSync(worker, "utf8")).toBe(JSON.stringify(revision.slice(0, 12)));
+      return hash;
+    });
+    expect(hashes[0]).toBe(hashes[1]);
+  });
+});
+
+test("first or forced release, test-only, UI, CLI and native changes select the right daemon", () => {
+  expect(select(inputs, other)).toMatchObject({
+    release: true,
+    rebuild: true,
+    manifest: { daemonRevision: other },
+  });
+  expect(select(inputs, other, manifest)).toMatchObject({ release: false, rebuild: false });
+  for (const part of ["worker", "cli"]) {
+    const changed = { ...inputs, [part]: "d".repeat(64) };
+    const next = select(changed, other, manifest);
+    expect(next).toMatchObject({
+      release: true,
+      rebuild: false,
+      manifest: { revision: other, daemonRevision: sha },
+    });
+    expect(select(changed, sha, next.manifest).release).toBe(false);
+  }
+  expect(select({ ...inputs, daemon: "e".repeat(64) }, other, manifest)).toMatchObject({
+    release: true,
+    rebuild: true,
+    manifest: { daemonRevision: other },
+  });
+  const json = JSON.stringify(manifest);
+  const sums = createHash("sha256").update(json).digest("hex") + "  release.json\n";
+  expect(verifiedRelease(json, sums, sha)).toEqual(manifest);
+  expect(() => verifiedRelease(json, sums, other)).toThrow();
+  expect(() => verifiedRelease(json, "", sha)).toThrow();
+  expect(() => verifiedRelease("{}", sums, sha)).toThrow();
+});
+
+function bundle(dir: string, contents: string, revision = sha, daemonRevision = revision) {
   mkdirSync(dir);
   writeFileSync(join(dir, "version"), revision.slice(0, 12));
+  writeFileSync(join(dir, "daemon-version"), daemonRevision.slice(0, 12));
+  writeFileSync(join(dir, "release.json"), JSON.stringify({ ...manifest, revision, daemonRevision }));
   writeFileSync(join(dir, "worker.js"), contents);
   writeFileSync(join(dir, "kitshn.mjs"), contents);
   const pack = shell(
     dir,
-    ["-c", `tar -czf ${worker} ./version ./worker.js && sha256sum kitshn* > SHA256SUMS`],
+    [
+      "-c",
+      `tar -czf ${worker} ./version ./daemon-version ./worker.js && sha256sum kitshn* release.json > SHA256SUMS`,
+    ],
     {},
   );
   expect(pack.status, pack.output).toBe(0);
@@ -285,10 +372,33 @@ test("the combined revision gets the same offline checks and only publication ca
     for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
       expect(name).not.toBe("publish");
       expect(step.with?.["persist-credentials"]).toBe(false);
-      if (name === "check") expect(step.with?.ref).toContain("github.sha");
+      if (name === "source") expect(step.with?.ref).toContain("github.sha");
+      else if (job.needs?.includes("source")) expect(step.with?.ref).toBe("${{ needs.source.outputs.sha }}");
       else expect(step.with?.ref).toBe("${{ needs.check.outputs.sha }}");
     }
   }
+});
+
+test("the required check rejects any failed, cancelled or skipped part", () => {
+  const gate = edge.jobs.check!;
+  expect(gate.if).toBe("always()");
+  expect(gate.needs).toEqual(["source", "static", "tests", "workers", "browser", "packaging", "plan"]);
+  const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
+  const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
+  expect(run()).toBe(0);
+  for (const job of Object.values(results)) {
+    for (const result of ["failure", "skipped", "cancelled", ""]) {
+      job.result = result;
+      expect(run()).not.toBe(0);
+    }
+    job.result = "success";
+  }
+  expect(
+    edge.jobs.browser!.steps.flatMap((step) => (step.run?.startsWith("pnpm --filter") ? [step.run] : [])),
+  ).toEqual([
+    "pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium",
+    "pnpm --filter @kitshn/ui overflow",
+  ]);
 });
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
@@ -297,7 +407,17 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
   expect(dependencies(".")["bun-types"]).toBe(version);
   expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
-  for (const job of ["check", "daemon", "windows-actions", "build-release"]) {
+  for (const job of [
+    "static",
+    "tests",
+    "workers",
+    "browser",
+    "packaging",
+    "plan",
+    "daemon",
+    "windows-actions",
+    "build-release",
+  ]) {
     const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
     expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
   }
@@ -305,7 +425,7 @@ test("checks and releases use the Bun version that supplies the test and daemon 
 
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
   for (const [job, daemon, cwd] of [
-    ["check", 'sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"', "."],
+    ["packaging", 'sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"', "."],
     // The release checks the linux-x64 daemon that it publishes, not a rebuild.
     ["build-release", 'gzip -dc "$out/kitshn-linux-x64.gz" > packages/daemon/dist/v3/kitshn-linux-x64', "."],
   ] as const) {
@@ -330,11 +450,12 @@ test("check exercises the packed CLI, native daemon and offline examples before 
     expect(build).toBeLessThan(pack);
     expect(pack).toBeLessThan(verify);
     expect(index(daemon, cwd)).toBeLessThan(verify);
-    if (job === "check") {
-      expect(index("pnpm --filter @kitshn/ui exec playwright install --with-deps chromium")).toBeLessThan(
-        index("pnpm --filter @kitshn/ui overflow"),
-      );
-      expect(index("pnpm run check")).toBeLessThan(build);
+    if (job === "packaging") {
+      const browser = index("pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts");
+      expect(index("pnpm --filter @kitshn/ui build")).toBeLessThan(browser);
+      expect(
+        index("pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium"),
+      ).toBeLessThan(browser);
       expect(index("pnpm exec tsc -p scripts/app-recipes")).toBeGreaterThan(pack);
       index("node --test examples/active-sites/*/*.test.mjs");
       expect(index("for recipe in examples/active-sites/*/kitshn.recipe.ts; do")).toBeGreaterThan(build);
@@ -343,13 +464,6 @@ test("check exercises the packed CLI, native daemon and offline examples before 
   }
 });
 
-// K-601: the file names that join, join.ps1 and the daemon update download, derived from the update's own mapping.
-const daemonFiles = [
-  ...(["linux", "darwin"] as const).flatMap((os) =>
-    (["x64", "arm64"] as const).map((cpu) => releaseAsset(os, cpu)),
-  ),
-  releaseAsset("win32", "x64"),
-].map((name) => name + ".gz");
 const platformOf = (file: string) => file.replace(/^kitshn-/, "").replace(/(\.exe)?\.gz$/, "");
 const buildCommand = 'sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"';
 const releaseCondition =
@@ -380,6 +494,7 @@ test("each daemon builds natively on its own platform, and Windows falls back to
   ] as const) {
     const job = edge.jobs[name]!;
     expect(job.if!.replace(/\s+/g, " ")).toContain(releaseCondition.replace(/\s+/g, " "));
+    expect(job.if).toContain("needs.plan.outputs.rebuild == 'true'");
     const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"))!;
     expect(String(upload.with?.name)).toStartWith(prefix);
     expect(String(upload.with?.name)).toEndWith("-${{ github.run_attempt }}");
@@ -387,11 +502,13 @@ test("each daemon builds natively on its own platform, and Windows falls back to
   }
   // The fallback runs whenever the builder left no artifact: unset, offline, refused or failed.
   expect(edge.jobs["windows-actions"]!.if).toContain("needs.windows-kitshn.outputs.daemon == ''");
-  expect(edge.jobs["windows-actions"]!.if).toStartWith("!cancelled() && needs.check.result == 'success'");
+  expect(edge.jobs["windows-actions"]!.if).toStartWith("!cancelled() && needs.plan.result == 'success'");
   expect(edge.jobs["windows-kitshn"]!.outputs?.daemon).toBe("${{ steps.upload.outputs.artifact-id }}");
   expect(edge.jobs["windows-actions"]!.outputs?.daemon).toBe("${{ steps.upload.outputs.artifact-id }}");
   const release = edge.jobs["build-release"]!;
-  expect(release.needs).toEqual(["check", "daemon", "windows-kitshn", "windows-actions"]);
+  expect(release.needs).toEqual(["source", "plan", "daemon", "windows-kitshn", "windows-actions"]);
+  expect(release.if).toContain("needs.plan.outputs.release == 'true'");
+  expect(release.if).toContain("needs.plan.outputs.rebuild == 'false'");
   expect(release.if).toContain("needs.daemon.result == 'success'");
   expect(release.if).toContain(
     "(needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.outputs.daemon != '')",
@@ -518,6 +635,7 @@ test("the release collects exactly one verified daemon per platform with the oth
       rmSync(join(dir, "packages"), { recursive: true, force: true });
       mkdirSync(join(temp, "worker"), { recursive: true });
       bundle(join(temp, "edge"), "worker");
+      make(join(temp, "worker/release.json"), JSON.stringify(manifest));
       shell(
         dir,
         ["-c", `cp "${join(temp, "edge", worker)}" "${join(temp, "worker/kitshn-v3-edge.tar.gz")}"`],
@@ -553,6 +671,7 @@ test("the release collects exactly one verified daemon per platform with the oth
     ).toEqual(
       [
         "SHA256SUMS",
+        "release.json",
         worker,
         "kitshn.mjs",
         "kitshn.tgz",
@@ -616,6 +735,123 @@ test("the release collects exactly one verified daemon per platform with the oth
       expect(run(attempt).status, fault).not.toBe(0);
     }
   });
+});
+
+test("a verified UI-only release reuses all five original downloads and rejects corruption", () => {
+  const build = edge.jobs["build-release"]!;
+  const reuse = build.steps.find((step) => step.name === "Reuse the original daemon downloads")!;
+  const collect = build.steps.find((step) => step.name === "Collect the release files")!;
+  expect(reuse.if).toBe("needs.plan.outputs.rebuild == 'false'");
+  sandbox(
+    `case "$*" in
+    "release download edge"*" -O -") cat "$FIXTURE/original/$5" ;;
+    "api "*"git/ref/tags/edge"*) echo "$OLD" ;;
+    "api "*"releases/tags/edge"*) cat "$FIXTURE/assets" ;;
+    "release download edge-${sha.slice(0, 12)} "*) cp -r "$FIXTURE/original" ../reused ;;
+    *) exit 1 ;;
+  esac`,
+    (dir) => {
+      const temp = join(dir, "temp");
+      const dist = join(dir, "packages/edge/dist");
+      const original = join(dir, "original");
+      const env = {
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        FIXTURE: dir,
+        OLD: sha,
+        KITSHN_SHA: other,
+        GITHUB_REPOSITORY: "fixtures/example",
+        GITHUB_OUTPUT: join(dir, "output"),
+        GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        RUNNER_TEMP: temp,
+        REBUILD: "false",
+      };
+      writeFileSync(join(dir, "git"), '#!/bin/sh\necho "$KITSHN_SHA"\n', { mode: 0o755 });
+      writeFileSync(
+        join(dir, "curl"),
+        '#!/bin/sh\ntest "$4" = "https://fixture.invalid/deploy/version" || exit 1\necho "$LIVE"\n',
+        { mode: 0o755 },
+      );
+      mkdirSync(join(dist, "release-v3"), { recursive: true });
+      mkdirSync(join(temp, "worker"), { recursive: true });
+      for (const file of [
+        "kitshn/dist/kitshn.mjs",
+        "kitshn/dist/kitshn.tgz",
+        "edge/public/install",
+        "edge/public/install.ps1",
+      ]) {
+        const path = join(dir, "packages", file);
+        mkdirSync(join(path, ".."), { recursive: true });
+        writeFileSync(path, file);
+      }
+      bundle(original, "old");
+      const files = [...daemonFiles, "kitshn.tgz", "kitshn-install.sh", "kitshn-install.ps1"];
+      const prepare = shell(
+        original,
+        [
+          "-c",
+          'for f in "$@"; do echo "$f" | gzip > "$f"; done; sha256sum kitshn* release.json > SHA256SUMS',
+          "prepare",
+          ...files,
+        ],
+        {},
+      );
+      expect(prepare.status, prepare.output).toBe(0);
+      const assets = Object.fromEntries(
+        readFileSync(join(original, "SHA256SUMS"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const [hash, name] = line.split("  ");
+            return [name, "sha256:" + hash];
+          }),
+      );
+      const plan = (worker = inputs.worker, compare = "true", live?: string) => {
+        writeFileSync(join(dist, "release-v3/worker.js"), JSON.stringify(DAEMON_STAMP));
+        writeFileSync(join(dist, "inputs.json"), JSON.stringify({ ...inputs, worker }));
+        writeFileSync(env.GITHUB_OUTPUT, "");
+        const result = shell(dir, ["-c", 'node "$1" plan', "plan", join(root, "scripts/release.ts")], {
+          ...env,
+          COMPARE: compare,
+          KITSHN_SERVER: live === undefined ? "" : "https://fixture.invalid",
+          LIVE: live ?? "",
+        });
+        expect(result.status, result.output).toBe(0);
+        return readFileSync(env.GITHUB_OUTPUT, "utf8");
+      };
+      // Missing asset metadata or a forced build never reuses a release.
+      writeFileSync(join(dir, "assets"), "{}");
+      expect(plan()).toContain("rebuild=true");
+      writeFileSync(join(dir, "assets"), JSON.stringify(assets));
+      expect(plan(inputs.worker, "false")).toContain("rebuild=true");
+      expect(plan()).toContain("release=false");
+      expect(plan(inputs.worker, "true", sha.slice(0, 12))).toContain("release=false");
+      expect(plan(inputs.worker, "true", "invalid")).toContain("release=false");
+      expect(plan(inputs.worker, "true", "111111111111")).toContain("release=true\nrebuild=false");
+      expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain("Deploy again.");
+      expect(plan("d".repeat(64))).toContain("release=true\nrebuild=false");
+      const summary = readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+      expect(summary).toContain("Worker and assets — changed");
+      expect(summary).toContain("CLI package — unchanged");
+      expect(summary).toContain("Daemon — unchanged, keep edge-" + sha.slice(0, 12));
+      const stage = shell(
+        dir,
+        ["-c", "cp packages/edge/dist/{release.json,kitshn-v3-edge.tar.gz} temp/worker/"],
+        env,
+      );
+      expect(stage.status, stage.output).toBe(0);
+      const run = () => shell(dir, ["-c", reuse.run!], env);
+      const verified = run();
+      expect(verified.status, verified.output).toBe(0);
+      const assembled = shell(dir, ["-c", collect.run!], env);
+      expect(assembled.status, assembled.output).toBe(0);
+      for (const file of daemonFiles)
+        expect(readFileSync(join(temp, "release", file))).toEqual(readFileSync(join(original, file)));
+      rmSync(join(temp, "reused"), { recursive: true });
+      writeFileSync(join(original, daemonFiles[0]!), "tampered");
+      expect(run().status).not.toBe(0);
+    },
+  );
 });
 
 test("publication rejects other refs, a different revision and corrupt artifacts", () => {
@@ -691,7 +927,17 @@ function install(dir: string, env: Record<string, string> = {}) {
     test -z "$FAIL_INSTALL"
   `,
   );
-  writeFileSync(join(dir, "curl"), "#!/bin/bash\ntar -xOf installed ./version\n", { mode: 0o755 });
+  writeFileSync(
+    join(dir, "curl"),
+    `#!/bin/bash
+case "$2" in
+  */join/version) tar -xOf installed ./daemon-version ;;
+  */deploy/version) tar -xOf installed ./version ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
   writeFileSync(join(dir, "sleep"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   return shell(dir, ["-c", deployStep.run!], {
     ...deliveryEnv,
@@ -711,7 +957,7 @@ const immutableTransport = `echo "$*" >> "$WORK/calls"
     "release download edge-"*)
       [[ "$4" == --dir ]]
       mkdir "$5"
-      cp "$WORK/original"/kitshn* "$WORK/original/SHA256SUMS" "$5/" ;;
+      cp "$WORK/original"/kitshn* "$WORK/original/release.json" "$WORK/original/SHA256SUMS" "$5/" ;;
     "release upload edge "*|"release create edge "*)
       shift 3
       while [[ "$1" != --* ]]; do cp "$1" "$WORK/rolling/"; shift; done ;;
@@ -732,7 +978,7 @@ test("the rolling release and deployment use the verified immutable files even a
   for (const rolling of ["yes", "no"]) {
     sandbox(immutableTransport, (dir) => {
       bundle(join(dir, "release"), "rebuild");
-      bundle(join(dir, "original"), "original");
+      bundle(join(dir, "original"), "original", sha, other);
       mkdirSync(join(dir, "rolling"));
       const result = shell(dir, ["-c", publishStep.run!], {
         ...deliveryEnv,
@@ -742,7 +988,7 @@ test("the rolling release and deployment use the verified immutable files even a
       });
       expect(result.status, result.output).toBe(0);
       expect(result.calls).toContain("release download edge-" + sha.slice(0, 12));
-      for (const name of [worker, "kitshn.mjs", "SHA256SUMS"])
+      for (const name of [worker, "kitshn.mjs", "release.json", "SHA256SUMS"])
         expect(readFileSync(join(dir, "rolling", name))).toEqual(readFileSync(join(dir, "original", name)));
       const deployed = install(dir, { TAG_SHA: sha });
       expect(deployed.status, deployed.output).toBe(0);

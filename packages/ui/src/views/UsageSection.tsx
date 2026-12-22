@@ -45,12 +45,13 @@ export function UsageSection(props: {
   const { usage, graph, nav } = props;
   const [open, setOpen] = useState(false);
   const topsId = useId();
+  const headId = useId();
   const note = analyticsNote(usage);
   const measured = usage.analytics.status === "ok";
   return (
-    <div className="usage-card" aria-label="Cloudflare free plan">
+    <section className="usage-card" aria-labelledby={headId}>
       <div className="usage-head">
-        <h3>Cloudflare free plan</h3>
+        <h3 id={headId}>Cloudflare free plan</h3>
         <Tag tone={measured ? "green" : "stone"}>
           {measured ? "Cloudflare analytics" : "kitshn count only"}
         </Tag>
@@ -88,7 +89,7 @@ export function UsageSection(props: {
           <TopList title="Operations" rows={usage.ops} graph={null} nav={nav} anomalies={usage.anomalies} />
         </div>
       )}
-    </div>
+    </section>
   );
 }
 

@@ -30,7 +30,7 @@ import {
 } from "./testkit.ts";
 
 const STATE = {
-  places: [{ placeId: "place-1", name: "box" }],
+  places: [{ placeId: "place-1", name: "box", os: "darwin arm64" }],
   cards: [{ id: "place-1", look: "place", placeId: null, capabilities: { place: { config: {} } } }],
   myAsks: [],
   asksToAnswer: [],
@@ -162,6 +162,15 @@ const execRuns = () => (server?.calls ?? []).filter((call) => call.path === "/op
 const scratchLeft = () => readdirSync(remoteTmp).filter((name) => name.startsWith("kitshn-sync-"));
 
 describe("kitshn run --sync", () => {
+  it("streams a timed shell line in the synced folder", async () => {
+    writeFileSync(join(dir, "in.txt"), "hello");
+    const machine = processMachine();
+    const argv = ["run", "box", "--sync", "--timeout", "60", "--sh", "cat in.txt; printf ' world'"];
+    expect(await cli(argv, answers(machine), machine)).toBe(EXIT.ok);
+    expect(Buffer.concat(stdout).toString()).toBe("hello world");
+    expect(scratchLeft()).toEqual([]);
+  });
+
   it("sends the files that git shows, runs the command in --cwd, copies --out back and deletes the scratch folder", async () => {
     git(dir, "init", "-q");
     writeFileSync(join(dir, ".gitignore"), "ignored.txt\ndist/\n");

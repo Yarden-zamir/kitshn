@@ -1,41 +1,79 @@
 # Deliver a change to kitshn v3
 
-## Ownership
+One coordinator designs, reviews and merges. Implementers build. The best product matters more than this process. If a rule here makes the result worse, do the better thing and say so in the pull request.
 
-Assign one writer per domain and checkout. Queue changes that touch the same files. Parallelize disjoint work and read-only investigations. Keep the checklist on the PR and scratch notes outside the repository. Transfer ownership explicitly before another writer edits, commits, merges or removes the checkout.
+## Who does what
 
-Use [kitshn-coordinate](../../.claude/skills/kitshn-coordinate/SKILL.md) for handback and review. Use [kitshn-pr-flow](../../.claude/skills/kitshn-pr-flow/SKILL.md) for publication and merge.
+| Step | Who |
+| --- | --- |
+| Design, orchestrate, review, approve, merge, operate live systems | Coordinator, on Opus 5.6 |
+| Raise points on a design | Neon low and Astra low, side by side |
+| Implement | Opus 5.6 or Astra 6.3 |
+| Quick review | Coordinator |
+| Full review | Coordinator, and Neon high side by side |
+| Fix a flaky test | Opus 5.6, in its own pull request |
 
-## Publish while you work
+A model the user names wins over this table. Take the exact model id from `orchestrator_capabilities`, never from memory.
 
-A request to implement a change authorizes publishing the task branch and opening or updating its PR. Respect an explicit user restriction. Read-only research, planning and review do not start a branch or PR. Publishing includes the normal repository checks and automatic site previews for changes that touch the site. Publication alone grants no authority to merge, deploy directly or operate live infrastructure. A request to merge includes publication. Push any missing task commits and open or update the PR first. Before marking ready or queueing, verify that the remote branch and PR head match the reviewed local commit.
+## Design
 
-1. Before editing, verify the repository, remote, base and ownership. Use a dedicated worktree with a named task branch. Reuse the existing task worktree and PR when continuing. Never implement in a shared checkout, on the default branch or on a detached HEAD.
-2. Inspect the staged diff for secrets, private data and unrelated files. Commit and push the first useful change immediately with an upstream. Open a draft against the intended base or update the existing PR. Do this before long checks or further implementation.
-3. Push each coherent increment, including fixes after review, and before long checks, a pause, handoff or context change. Verify the remote head matches the local commit. Each writer publishes their branch. The coordinator can consolidate dependent work in one PR by linking the pushed branches there.
-4. Refresh the PR at each milestone. Keep scope, decisions, remaining work, test results and risks accurate for the current head. Add labeled screenshots as soon as a UI state exists, replace stale images and verify they render on GitHub. Include actual output for CLI changes. Use synthetic data and keep captures outside the source tree.
-5. If publication fails, check remote state before retrying. Recover through an authorized path. If blocked, report the local revision, last verified remote revision and exact failure immediately. Resume publication before accumulating further local work. A local commit alone is never a completed handoff.
+Design a change in what kitshn does, shows or costs. A fix with one obvious shape needs no design.
 
-## Models
+A design is an issue of about one page with the label `design`: what was measured or seen, the outcome a user notices, the decisions, what stays out, and how to tell that it is done. Both reviewers get it with a brief for a few high-level points and no nits. The coordinator decides on each point and puts the result into the issue. Issues are public, so they name no machine, host, address or person.
 
-Use these defaults unless the user specifies another model.
+## Implement
 
-- Astra orchestrates and designs, with research subagents when useful. Neon reviews complex designs.
-- Astra implements, using Opus for easier work.
-- Neon reviews code. For critical changes, the coordinator can request additional reviews from Fable and Opus.
-- On a recurring schedule, Opus, Neon and Astra review direction, recent pull requests, logs and issues in parallel at medium effort or below. These reviews are read-only and report to the orchestrator.
+Give each domain one writer and each writer a worktree with a named branch. Changes to the same files wait for each other. A request to implement includes pushing the branch and keeping its pull request current.
 
-The coordinator owns the schedule, checks, publication and merge.
+1. Start from the current `main`. Never work in a shared checkout, on the default branch or on a detached HEAD.
+2. Push the first useful commit and open a draft that links the issue. Push each coherent step, and always before a pause or handback. Read the staged diff for secrets, private data and unrelated files first.
+3. Run the tests and type checks of the code you touch. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
+4. Keep the description true for the current head: what changes for a user, decisions with reasons, evidence, risks. A visual change shows current screenshots on desktop and phone, light and dark. Use synthetic data.
+5. If a push or a pull request fails, read the remote state before you try again. Report a block at once with the exact error.
 
-## Evidence
+Test policy with the pure graph oracle, Worker routes in workerd with signed tokens, machines in Bun and the UI in Playwright. For a change of state, cover refusal, cancellation, a late message, a retry and a restart in each reachable state.
 
-1. During implementation, run the affected tests and type checks. For a defect, reproduce the failure first. Compare a suspected unrelated failure against the base.
-2. At handback, report the exact tree, checks, results, unverified environments and remaining risks. A later edit invalidates evidence for changed inputs.
-3. At integration, run `pnpm run check` with Bun on PATH. Build changed artifacts. Check the actual combined tree before release.
-4. Verify publication, deployment and behavior separately. Match the installed version to the tested artifact. Test the affected user journey and recovery path.
+## Review
 
-Use the pure graph oracle for policy, workerd with signed tokens for Worker routes, Bun for machine behavior and Playwright for browser interactions. Test interrupted operations on local copies first. For state changes, cover refusal, cancellation, stale messages, retries and restart in each reachable state.
+The coordinator chooses the depth.
+
+- **Full** for who can act, secrets, public exposure, data that cannot be restored, the reconciler and its alarms, and joining, installing or updating. Also for a diff that one reader cannot hold in mind.
+- **Quick** for the rest. It still covers the whole diff and the evidence.
+
+Reviewers get a fixed revision and try to break its most important promise. The coordinator merges all findings into one list. The implementer answers each with a fix and a test, or with a reason. This repeats until the coordinator approves. Ask Neon again only when a fix changed the risky part.
+
+## Merge
+
+The coordinator approves and merges what passed review and CI, without asking again. The user decides who may do what, spending, deletion of data that somebody owns, and whatever they asked to see first.
+
+- Merge the exact head that was reviewed.
+- Every merge that touches `packages/` ships a release that reconnects every tab and machine. Land ready pull requests close together, so they share one. If they touch the same files, test the combination on a draft branch first and never merge that draft.
+- Afterwards compare `/deploy/version` with `main`, use the change the way its user would, and remove the worktree.
+
+## Breaking changes
+
+A change is breaking when somebody who updates must do something, or when something they use stops working. Prefer a clean break to a compatibility layer, and make it easy to follow:
+
+- `!` in the title, such as `feat(cli)!: …`, and the label `breaking`.
+- The description starts with `## When you update`: who is affected, the exact steps in order, how to check the result, and what happens to those who do nothing.
+
+[All breaking changes](https://github.com/Yarden-zamir/kitshn/pulls?q=is%3Apr+is%3Amerged+label%3Abreaking+sort%3Aupdated-desc) is the list to read before an update.
+
+## Flaky tests
+
+A test that fails without a cause in the change is a defect in the test or in the product. Compare with `main`, then give it to an Opus 5.6 agent the same day. Do not rerun until it is green.
+
+## Watch
+
+When the coordinator starts work and before each wave of agents, they look at these and act on what they see:
+
+- Free plan usage and its trend, in the Usage panel of the map.
+- Runs on `main`, the live version, and Health.
+- Pull requests and drafts without progress for a day.
+- Limits of the agent plans, load and free disk space of the machine that runs the agents. `scripts/prune-worktrees.sh --dry-run` lists worktrees that can go.
+
+Once a week Opus, Neon and Astra review direction, merged changes, logs and open issues at medium effort or lower. They change nothing and report to the coordinator.
 
 ## Live systems
 
-Only the coordinator performs authorized live tests or migrations. Keep real machine names, hosts, addresses and credentials out of public artifacts. Use kitshn for remote access. Before a destructive change, identify what it owns, what survives and how to restore it.
+Only the coordinator runs live tests or migrations, with authority from the user. Test an interrupted operation on a local copy first. Before a destructive change, name what it owns, what survives and how to restore it. Reach machines through kitshn. Keep real machine names, hosts, addresses and credentials out of public text.

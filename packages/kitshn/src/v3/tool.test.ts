@@ -167,6 +167,7 @@ describe("kitshn tool call", () => {
       ),
     );
     expect(code).toBe(EXIT.asked);
+    expect(err[0]?.split("\n")[0]).toContain("kitshn asks wait a1");
     expect(err.join("\n")).toContain("Save the Ask link");
     expect(err.join("\n")).toContain("Approve it here: https://kitshn.example.com/ask/a1");
   });

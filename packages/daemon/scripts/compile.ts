@@ -24,11 +24,16 @@ export function compileDaemon(
   target: Bun.Build.CompileTarget | null,
   outfile: string,
   define: Record<string, string>,
-  options: { readonly env?: NodeJS.ProcessEnv; readonly stdio?: "inherit" | "pipe" } = {},
+  options: {
+    readonly bundleOnly?: boolean;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly stdio?: "inherit" | "pipe";
+  } = {},
 ): void {
   // The skill alone approaches Linux's per-argument limit and exceeds the Windows command line limit.
   const job: CompileJob = {
     entry: "src/v3/main.ts",
+    bundleOnly: options.bundleOnly ?? false,
     outfile,
     define,
     target: target === nativeTarget() ? null : target,

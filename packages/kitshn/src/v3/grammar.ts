@@ -1,5 +1,6 @@
 // Validate before identity selection. Only the words on our side of -- belong to Kitshn.
 import { parseAccess, type AccessFlags } from "./access.ts";
+import { WAIT_MAX_TIMEOUT_MS } from "@kitshn/core";
 import { ACTION_NAME, INTENT_ARG } from "@kitshn/core/client";
 import {
   INTENT_CONFLICT,
@@ -190,8 +191,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return "--cursor takes a nonnegative whole number.";
   if (name === "show" && operands.length === 2 && has("kind"))
     return "Omit --kind when naming a card and Action.";
-  if (has("timeout") && name !== "asks" && (!has("json") || has("detach")))
-    return "--timeout goes with --json, and not with --detach.";
+  if (has("timeout") && has("detach")) return "Omit --detach to use --timeout.";
   if (
     has("timeout") &&
     !(
@@ -202,6 +202,11 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     )
   )
     return "--timeout takes seconds.";
+  if (has("timeout") && name !== "asks") {
+    const ms = Math.round(Number(v.timeout) * 1000);
+    const max = has("json") ? WAIT_MAX_TIMEOUT_MS : 2_147_483_647;
+    if (ms < 1 || ms > max) return `--timeout takes 0.001 to ${max / 1000} seconds.`;
+  }
   if (has("wait-for-approval")) {
     const ms = Math.round(Number(v["wait-for-approval"]) * 1000);
     if (!(ms > 0 && ms <= 86400000)) return "--wait-for-approval takes positive seconds up to 86400.";
@@ -258,9 +263,11 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   if (has("plugin") && has("dir")) return "--dir looks up the plugin. Omit it when using --plugin.";
   if (name === "run" || label === "vault run") {
-    if (operands.length === 1 && !tail.length) return `${label} needs a command after --.`;
-    if (has("sync") && (has("json") || has("detach") || has("timeout")))
-      return "run --sync streams the command in a Session. Omit --json, --detach and --timeout.";
+    if (has("sh") && (operands.length !== 1 || at >= 0))
+      return "Use kitshn run <machine> --sh '<line>' alone or pass a command after --.";
+    if (!has("sh") && operands.length === 1 && !tail.length) return `${label} needs a command after --.`;
+    if (has("sync") && (has("json") || has("detach")))
+      return "run --sync streams the command in a Session. Omit --json and --detach.";
     if (has("sync") && has("no-stdin")) return "run --sync uses stdin to send the folder. Omit --no-stdin.";
     if (has("no-stdin") && (has("json") || has("detach")))
       return "run --json and --detach already disable stdin. Omit --no-stdin.";

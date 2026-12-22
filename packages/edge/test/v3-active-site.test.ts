@@ -3197,14 +3197,17 @@ describe("Active Site crons", () => {
       bodies.push(await request.json());
       return up ? new Response("ok") : new Response("down", { status: 503 });
     });
+    // The alarms run on the real clock. Half an hour ahead, no minute that starts during the test fires a cron by itself.
+    const minute = (new Date().getUTCMinutes() + 30) % 60;
+    const hourly = `${minute} * * * *`;
     const { cardId } = await board("cron", {
       hooks: {
         tick: toApp("app-cron"),
         queued: toApp("app-cron", { delivery: "queue" }),
       },
       crons: {
-        every: { schedule: "* * * * *", hook: "tick", payload: { n: 1 } },
-        nightly: { schedule: "0 3 * * *", hook: "queued" },
+        every: { schedule: hourly, hook: "tick", payload: { n: 1 } },
+        nightly: { schedule: `${minute} 3 * * *`, hook: "queued" },
       },
     } as never);
     const site = v3Env.SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>;
@@ -3225,7 +3228,7 @@ describe("Active Site crons", () => {
     expect(listed.map((cron) => cron.name)).toEqual(["every", "nightly"]);
     const every = listed[0]!;
     expect(every.nextRunAt).toBeGreaterThan(Date.now());
-    expect(every.nextRunAt).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(every.nextRunAt).toBeLessThanOrEqual(Date.now() + 30 * 60_000);
     expect(every.nextRunAt % 60_000).toBe(0);
     expect(await alarm()).toBe(every.nextRunAt);
 
@@ -3269,7 +3272,7 @@ describe("Active Site crons", () => {
     await due("every", Date.now() + 5_000);
     expect(
       await runInDurableObject(site, async (instance: SiteDO) => {
-        await instance.syncCrons(cardId, [{ name: "every", schedule: "* * * * *" }]);
+        await instance.syncCrons(cardId, [{ name: "every", schedule: hourly }]);
         return (await instance.crons()).map((cron) => cron.name);
       }),
     ).toEqual(["every"]);

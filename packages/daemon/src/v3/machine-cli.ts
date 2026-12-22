@@ -7,7 +7,7 @@
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
-import { shellLine, wantsColor } from "kitshn/help";
+import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
 import { processInput } from "kitshn/process-io";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -176,9 +176,10 @@ export function signInMessage(
   rerun: readonly string[] | null,
   server: string | null = null,
 ): string {
+  if (state === "ended") return expiredLoginMessage(target);
   const login = server === null ? ["login"] : ["login", "--server", server];
   return [
-    state === "ended" ? `your kitshn login to ${target} ended.` : `not signed in to ${target}.`,
+    `not signed in to ${target}.`,
     "",
     "Sign in as yourself:",
     `  kitshn ${shellLine(login)}`,
