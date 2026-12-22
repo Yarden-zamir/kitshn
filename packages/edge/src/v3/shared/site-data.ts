@@ -500,6 +500,11 @@ export class SiteData {
     this.#policy = policy;
   }
 
+  /** The settings of an app stay as they are when its data goes back, so the policy of the old data gives way. */
+  adoptShapes(siteId: string, after: Record<string, RowShape>, observed: number) {
+    this.#savePolicy({ siteId, after, before: {}, startedAt: observed, deadline: 0 });
+  }
+
   get pendingShapes() {
     return this.#policy?.deadline ? this.#policy : null;
   }

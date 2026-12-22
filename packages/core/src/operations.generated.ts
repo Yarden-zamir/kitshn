@@ -2001,6 +2001,10 @@ export type AdapterOperations = {
       }>;
     };
   };
+  readonly "site.go_back": {
+    readonly input: { readonly cardId: string; readonly to: string };
+    readonly output: { readonly change: number };
+  };
   readonly "site.import": {
     readonly input: {
       readonly cardId: string;
@@ -2175,6 +2179,31 @@ export type AdapterOperations = {
       readonly rows: globalThis.ReadonlyArray<{ readonly [x: string]: string | number | boolean | null }>;
       readonly truncated: boolean;
     };
+  };
+  readonly "site.time": {
+    readonly input: { readonly cardId: string };
+    readonly output: {
+      readonly unable: string | null;
+      readonly earliest: number;
+      readonly last: {
+        readonly change: number;
+        readonly kind: "back" | "undo";
+        readonly state: "closing" | "restoring" | "checking" | "reopening" | "open" | "undone" | "failed";
+        readonly to: number;
+        readonly by: string;
+        readonly startedAt: number;
+        readonly endedAt: number | null;
+        readonly undo: { readonly at: number; readonly until: number } | null;
+        readonly problem: string | null;
+        readonly shapeProblem: string | null;
+        readonly left: number;
+        readonly missing: { readonly names: globalThis.ReadonlyArray<string>; readonly count: number } | null;
+      } | null;
+    };
+  };
+  readonly "site.undo_go_back": {
+    readonly input: { readonly cardId: string; readonly change: number };
+    readonly output: { readonly change: number };
   };
   readonly "site.uploads_stats": {
     readonly input: { readonly cardId: string };

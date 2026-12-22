@@ -153,6 +153,8 @@ const AskSpec = Schema.Struct({
   oneUse: Schema.optionalKey(Schema.Boolean),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
   personPasskey: Schema.optionalKey(Schema.Boolean),
+  /** The caller holds the level itself and asks only because a person decides (`personPasskey: "asks"`). */
+  personAsks: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
   /** When the login behind `callerPasskey` was made. */

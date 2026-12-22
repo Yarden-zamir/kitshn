@@ -139,7 +139,7 @@ export class UsageMeter {
     weight = 1,
   ): T {
     const caller =
-      op.startsWith("alarm") || op === "site.cron"
+      op.startsWith("alarm") || op === "site.cron" || op === "site.wake"
         ? "alarm"
         : ["ws.message", "backup.authorize", "drops", "join"].includes(op)
           ? "machine"

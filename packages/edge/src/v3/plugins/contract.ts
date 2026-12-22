@@ -241,8 +241,9 @@ interface OpBase<I extends Schema.Top> {
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
+   * `asks`: an agent whose Wires cover the call outright asks a person, instead of a refusal.
    */
-  personPasskey?(input: I["Type"]): boolean;
+  personPasskey?(input: I["Type"]): boolean | "asks";
   /**
    * Top-level input fields that an approval does not bind (K-1714), because each call sends its own: the Session key
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.

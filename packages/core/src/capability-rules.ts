@@ -74,7 +74,15 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   // The ops that rewrite or move its data; the runtime ops (`site.kv_set`, ...) stay open to op buttons.
   data: rules({
     requires: ["workload"],
-    ops: ["release.activate", "site.configure", "site.import", "site.export", "site.sql"],
+    ops: [
+      "release.activate",
+      "site.configure",
+      "site.import",
+      "site.export",
+      "site.sql",
+      "site.go_back",
+      "site.undo_go_back",
+    ],
     externalSync: true,
   }),
   hooks: rules({ ops: [], externalSync: false }),
