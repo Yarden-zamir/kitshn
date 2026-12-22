@@ -51,6 +51,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "machine_ssh",
   "machine_unguarded",
   "app_health",
+  "app_drift",
   "key_expired",
   "key_expiring",
   "wire_expiring",

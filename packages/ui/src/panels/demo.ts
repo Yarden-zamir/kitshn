@@ -239,9 +239,14 @@ export const demoRouteProblem = (now: number) =>
     kind: "worker-route",
     key: "docs:docs.example.com",
     state: "error",
-    error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+    error: "Cloudflare: docs.example.com already belongs to the Worker docs-old (81062).",
     attempts: 3,
-    retryAt: now + 10 * 60_000,
+    retryAt: now + 40 * 60_000,
+    cardId: "docs",
+    effect: "stale",
+    since: now - 3 * 60 * 60_000,
+    quietUntil: null,
+    holder: "docs-old",
   }) as const;
 
 export function demoPanelsSource({
@@ -349,6 +354,128 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
+  /** Its own reader, as `/api/plugins` and `/api/diagnostics` are two reads of the Worker. */
+  const readPlugins = async (): Promise<PluginsList> => {
+    await wait();
+    const machines = cards()
+      .filter(isMachineCard)
+      .map((card): PluginsList["machines"][number] => {
+        const connected = cardFace(card).status === "online";
+        return {
+          placeId: card.id,
+          name: cardFace(card).title,
+          connected,
+          protocol: connected ? "v3" : "offline",
+          version: connected ? "3.0.0" : "2.9.4",
+          os: connected ? "linux x64" : null,
+          plugins: connected ? daemonPlugins(card.id === "studio") : [],
+        };
+      });
+    return {
+      edgePlugins: [
+        {
+          name: "kernel",
+          scope: "edge",
+          enabled: true,
+          looks: ["place"],
+          ops: [
+            ...ops("card", "control", ["create", "move", "delete", "set_data"]),
+            ...ops("wire", "control", ["set", "end"]),
+            ...ops("ask", null, ["answer"]),
+          ],
+        },
+        {
+          name: "cf-access",
+          scope: "edge",
+          enabled: true,
+          looks: ["site", "port"],
+          ops: ops("cf-access", "control", ["sync"]),
+        },
+        {
+          name: "stores",
+          scope: "edge",
+          enabled: true,
+          looks: ["secrets", "values"],
+          ops: [...ops("stores", "use", ["get", "list"]), ...ops("stores", "control", ["set", "delete"])],
+        },
+        {
+          name: "files",
+          scope: "edge",
+          enabled: true,
+          looks: ["file", "site"],
+          ops: [...ops("files", "view", ["list"]), ...ops("files", "control", ["publish", "delete"])],
+        },
+        {
+          name: "plugins",
+          scope: "edge",
+          enabled: true,
+          looks: [],
+          ops: ops("plugins", "view", ["list"]),
+        },
+        // The ops of packages/edge/src/v3/plugins/proxy.ts and site.ts. A null level: the rule of the call decides.
+        {
+          name: "proxy",
+          scope: "edge",
+          enabled: true,
+          looks: ["proxy"],
+          ops: [...ops("proxy", "control", ["configure"]), ...ops("proxy", "use", ["call"])],
+        },
+        {
+          name: "site",
+          scope: "edge",
+          enabled: true,
+          looks: ["site"],
+          ops: [
+            ...ops("site", "control", ["configure"]),
+            ...ops("site", null, [
+              "deliveries",
+              "replay",
+              "rows_list",
+              "rows_mutate",
+              "sql",
+              "uploads_stats",
+              "export",
+              "import",
+              "kv_get",
+              "kv_set",
+              "kv_patch",
+              "kv_delete",
+            ]),
+          ],
+        },
+        {
+          name: "github",
+          scope: "edge",
+          enabled: false,
+          reason: "DEPLOY_OWNER_IDS is not set.",
+          looks: [],
+          ops: [],
+        },
+        {
+          name: "cf-app",
+          scope: "edge",
+          enabled: false,
+          reason: "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set.",
+          looks: [],
+          ops: [],
+        },
+      ],
+      machines,
+      runtime: {
+        version: "3.0.0-demo",
+        host: "kitshn.example.com",
+        zone: "example.com",
+        reconcileEnabled: true,
+        daemonUpgradeEnabled: false,
+        storesConfigured: true,
+        backupConfigured: true,
+        githubAppConfigured: false,
+        cloudflareApiConfigured: false,
+        connectedMachines: machines.filter((machine) => machine.connected).length,
+        totalMachines: machines.length,
+      },
+    };
+  };
   const source: PanelsSource = {
     async usage() {
       await wait();
@@ -356,7 +483,7 @@ export function demoPanelsSource({
     },
     async diagnostics() {
       return {
-        plugins: await source.plugins(),
+        plugins: await readPlugins(),
         problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
       };
     },
@@ -444,127 +571,7 @@ export function demoPanelsSource({
       const code = `kjr_demo${String(rekeys).padStart(4, "0")}`;
       return { code, expiresAt: Date.now() + HOUR, command: `kitshn rekey ${code}` };
     },
-    async plugins() {
-      await wait();
-      const machines = cards()
-        .filter(isMachineCard)
-        .map((card): PluginsList["machines"][number] => {
-          const connected = cardFace(card).status === "online";
-          return {
-            placeId: card.id,
-            name: cardFace(card).title,
-            connected,
-            protocol: connected ? "v3" : "offline",
-            version: connected ? "3.0.0" : null,
-            os: connected ? "linux x64" : null,
-            plugins: connected ? daemonPlugins(card.id === "studio") : [],
-          };
-        });
-      return {
-        edgePlugins: [
-          {
-            name: "kernel",
-            scope: "edge",
-            enabled: true,
-            looks: ["place"],
-            ops: [
-              ...ops("card", "control", ["create", "move", "delete", "set_data"]),
-              ...ops("wire", "control", ["set", "end"]),
-              ...ops("ask", null, ["answer"]),
-            ],
-          },
-          {
-            name: "cf-access",
-            scope: "edge",
-            enabled: true,
-            looks: ["site", "port"],
-            ops: ops("cf-access", "control", ["sync"]),
-          },
-          {
-            name: "stores",
-            scope: "edge",
-            enabled: true,
-            looks: ["secrets", "values"],
-            ops: [...ops("stores", "use", ["get", "list"]), ...ops("stores", "control", ["set", "delete"])],
-          },
-          {
-            name: "files",
-            scope: "edge",
-            enabled: true,
-            looks: ["file", "site"],
-            ops: [...ops("files", "view", ["list"]), ...ops("files", "control", ["publish", "delete"])],
-          },
-          {
-            name: "plugins",
-            scope: "edge",
-            enabled: true,
-            looks: [],
-            ops: ops("plugins", "view", ["list"]),
-          },
-          // The ops of packages/edge/src/v3/plugins/proxy.ts and site.ts. A null level: the rule of the call decides.
-          {
-            name: "proxy",
-            scope: "edge",
-            enabled: true,
-            looks: ["proxy"],
-            ops: [...ops("proxy", "control", ["configure"]), ...ops("proxy", "use", ["call"])],
-          },
-          {
-            name: "site",
-            scope: "edge",
-            enabled: true,
-            looks: ["site"],
-            ops: [
-              ...ops("site", "control", ["configure"]),
-              ...ops("site", null, [
-                "deliveries",
-                "replay",
-                "rows_list",
-                "rows_mutate",
-                "sql",
-                "uploads_stats",
-                "export",
-                "import",
-                "kv_get",
-                "kv_set",
-                "kv_patch",
-                "kv_delete",
-              ]),
-            ],
-          },
-          {
-            name: "github",
-            scope: "edge",
-            enabled: false,
-            reason: "DEPLOY_OWNER_IDS is not set.",
-            looks: [],
-            ops: [],
-          },
-          {
-            name: "cf-app",
-            scope: "edge",
-            enabled: false,
-            reason: "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set.",
-            looks: [],
-            ops: [],
-          },
-        ],
-        machines,
-        runtime: {
-          version: "3.0.0-demo",
-          host: "kitshn.example.com",
-          zone: "example.com",
-          reconcileEnabled: true,
-          daemonUpgradeEnabled: false,
-          storesConfigured: true,
-          backupConfigured: true,
-          githubAppConfigured: false,
-          cloudflareApiConfigured: false,
-          connectedMachines: machines.filter((machine) => machine.connected).length,
-          totalMachines: machines.length,
-        },
-      };
-    },
+    plugins: readPlugins,
     async library() {
       await wait();
       return cards()

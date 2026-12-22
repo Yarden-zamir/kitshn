@@ -1,0 +1,361 @@
+// What counts as "Fix now" (issue #693): the effect on people decides, a notice ends with its cause, and money is no
+// outage. The view shows each issue in words, with one button or the name of who can fix it.
+import { opNames } from "@kitshn/core";
+import { buildGraph, type CardId, type JobId, type MemberId } from "@kitshn/core/client";
+import type { HistoryItem } from "@kitshn/core/history";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { demoUsage } from "../panels/demo-usage.ts";
+import type { HealthDiagnostics } from "../panels/source.ts";
+import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import { healthIssues, type HealthInput, type Issue } from "./health.ts";
+import { HealthView } from "./HealthView.tsx";
+import { useHealth } from "./useHealth.ts";
+
+const NOW = Date.UTC(2026, 11, 21, 9);
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const C = (id: string) => id as CardId;
+type Problem = HealthDiagnostics["problems"][number];
+
+const input = (over: Partial<HealthInput> = {}, online = true): HealthInput => ({
+  graph: buildGraph(demoGraph(NOW)),
+  now: NOW,
+  pauseMode: "off",
+  cardHealth: {},
+  cardAlerts: {},
+  connections: online ? { pi: { agent: "connected", generation: null, lastSeen: NOW, tunnel: null } } : {},
+  liveMachines: {},
+  diagnostics: null,
+  failures: [],
+  waitingRuns: [],
+  ...over,
+});
+
+const diagnostics = (problems: readonly Problem[], over: Partial<HealthDiagnostics["plugins"]> = {}) => ({
+  problems: [...problems],
+  plugins: {
+    edgePlugins: [],
+    machines: [],
+    runtime: {
+      version: "3.0.0",
+      host: null,
+      zone: null,
+      reconcileEnabled: true,
+      daemonUpgradeEnabled: true,
+      storesConfigured: true,
+      backupConfigured: true,
+      githubAppConfigured: true,
+      cloudflareApiConfigured: true,
+      connectedMachines: 1,
+      totalMachines: 1,
+    },
+    ...over,
+  },
+});
+
+const problem = (over: Partial<Problem> = {}): Problem => ({
+  kind: "worker-route",
+  key: "docs:docs.example.com",
+  state: "error",
+  error: "Hostname 'docs.example.com' already has externally managed DNS records (81062).",
+  attempts: 3,
+  retryAt: NOW + HOUR,
+  cardId: "docs",
+  effect: "stale",
+  since: NOW - 3 * HOUR,
+  quietUntil: null,
+  holder: "docs-old",
+  ...over,
+});
+
+const only = (kind: string, issues: readonly Issue[]) => issues.filter((issue) => issue.kind === kind);
+
+describe("what counts as Fix now", () => {
+  it("replays the address notice of 21 December: quiet, then Can wait, then gone", () => {
+    const at = (problems: readonly Problem[]) =>
+      only("cloudflare_problem", healthIssues(input({ diagnostics: diagnostics(problems) })));
+    // kitshn may still take the address over by itself.
+    expect(at([problem({ quietUntil: NOW + MINUTE })])).toEqual([]);
+    const [waiting] = at([problem({ quietUntil: NOW - MINUTE })]);
+    expect(waiting).toMatchObject({
+      when: "later",
+      name: "docs",
+      since: NOW - 3 * HOUR,
+      text: "Works. kitshn does not manage its address yet, because the Worker docs-old holds it. kitshn tries again in 1 hour.",
+    });
+    // kitshn holds the address: the row of the object is applied, so the read names no problem.
+    expect(at([])).toEqual([]);
+  });
+
+  it("replays the storage notice of 21 December: a cost that can wait, also above the free 10 GB", () => {
+    const stored = (bytes: number) => {
+      const usage = demoUsage(NOW);
+      const quotas = usage.quotas.map((quota) =>
+        quota.key === "r2Bytes"
+          ? {
+              ...quota,
+              used: bytes,
+              percent: bytes / 1e8,
+              tier: bytes >= 1e10 ? (100 as const) : (90 as const),
+            }
+          : { ...quota, tier: 0 as const },
+      );
+      return only("usage_quota", healthIssues(input({ usage: { ...usage, quotas } })));
+    };
+    const [near] = stored(9_790_000_000);
+    expect(near).toMatchObject({
+      when: "later",
+      name: "Storage",
+      text: "9.79 GB of the free 10 GB used. More costs $0.015 per GB a month. Mostly sites.",
+      fix: { kind: "card", cardId: "trek-site", label: "Open trek-site" },
+    });
+    expect(near!.facts.slice(0, 2)).toEqual([
+      ["Sites", "5.90 GB"],
+      ["Backups", "3.10 GB"],
+    ]);
+    const [above] = stored(14_000_000_000);
+    expect(above).toMatchObject({ when: "later" });
+    expect(above!.text).toContain("costs $0.06 a month");
+  });
+
+  it.each([
+    ["exposed", "now"],
+    ["down", "now"],
+    ["stale", "later"],
+    ["unknown", "later"],
+  ] as const)("puts a Cloudflare problem that is %s under %s", (effect, when) => {
+    const [found] = only(
+      "cloudflare_problem",
+      healthIssues(input({ diagnostics: diagnostics([problem({ effect, holder: null })]) })),
+    );
+    expect(found?.when).toBe(when);
+    if (effect === "unknown") expect(found?.text).toContain("Not checked");
+  });
+
+  it("makes one row per card, with its worst effect and every object in the details", () => {
+    const found = only(
+      "cloudflare_problem",
+      healthIssues(
+        input({
+          diagnostics: diagnostics([
+            problem(),
+            problem({
+              kind: "dns",
+              key: "docs.example.com",
+              effect: "down",
+              holder: null,
+              since: NOW - HOUR,
+            }),
+          ]),
+        }),
+      ),
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ when: "now", text: expect.stringContaining("does not answer") });
+    expect(found[0]!.facts.map(([label]) => label)).toEqual([
+      "worker-route docs:docs.example.com",
+      "dns docs.example.com",
+    ]);
+  });
+
+  it("says not checked for a row of an older Worker, and never an alarm", () => {
+    const { cardId: _c, effect: _e, since: _s, quietUntil: _q, holder: _h, ...old } = problem();
+    const [found] = only("cloudflare_problem", healthIssues(input({ diagnostics: diagnostics([old]) })));
+    expect(found).toMatchObject({ when: "later", since: null });
+    expect(found?.text).toContain("Not checked");
+  });
+
+  it("sorts a machine by what runs on it, and waits while it may still reconnect", () => {
+    const offline = (id: string, lastSeen: number, over: Partial<HealthInput> = {}) =>
+      only(
+        "machine_offline",
+        healthIssues(
+          input({
+            connections: {
+              pi: { agent: "connected", generation: null, lastSeen: NOW, tunnel: null },
+              [id]: { agent: "disconnected", generation: null, lastSeen, tunnel: null },
+            },
+            ...over,
+          }),
+        ),
+      );
+    expect(offline("pi", NOW - MINUTE)).toEqual([]);
+    expect(offline("pi", NOW - HOUR)[0]).toMatchObject({ when: "now", text: "Offline, so photos is down." });
+    // A machine that runs nothing: asleep, with the version that it ran.
+    const graph = buildGraph({
+      ...demoGraph(NOW),
+      cards: demoGraph(NOW).cards.map((card) => (card.placeId === "pi" ? { ...card, placeId: null } : card)),
+    });
+    const machine = {
+      placeId: "pi",
+      name: "pi",
+      connected: false,
+      protocol: "offline" as const,
+      version: "2.9.4",
+      plugins: [],
+    };
+    const [asleep] = offline("pi", NOW - HOUR, {
+      graph,
+      diagnostics: diagnostics([], { machines: [machine] }),
+    });
+    expect(asleep).toMatchObject({
+      when: "later",
+      text: "Asleep with an old version. It updates itself when it wakes.",
+      facts: [["Version", "2.9.4"]],
+      fix: { kind: "reset-key" },
+    });
+  });
+
+  it("offers Restart for an app that is down and Redeploy for old values, and folds the apps of a machine that is away", () => {
+    const issues = healthIssues(
+      input({
+        cardHealth: {
+          riffle: { state: "crash-loop", since: NOW - HOUR, service: "web", restarts: 4, exitCode: 1 },
+        },
+      }),
+    ).filter((issue) => issue.cardId === "riffle");
+    expect(issues).toMatchObject([
+      { when: "now", text: "Keeps crashing.", fix: { kind: "restart" } },
+      { when: "later", kind: "app_drift", fix: { kind: "redeploy" } },
+    ]);
+    const away = healthIssues(
+      input(
+        { cardHealth: { photos: { state: "stopped", since: NOW, service: null, restarts: 0, exitCode: 0 } } },
+        false,
+      ),
+    );
+    expect(away.filter((issue) => issue.when === "now").map((issue) => issue.name)).toEqual(["pi"]);
+  });
+
+  it("puts a spent daily limit and a lockdown under now, and a plain pause under later", () => {
+    const usage = demoUsage(NOW);
+    const spent = usage.quotas.map((quota) =>
+      quota.key === "doRequests" ? { ...quota, used: 100_000, percent: 100, tier: 100 as const } : quota,
+    );
+    const found = healthIssues(input({ usage: { ...usage, quotas: spent }, pauseMode: "lockdown" }));
+    expect(found.filter((issue) => issue.when === "now").map((issue) => [issue.name, issue.text])).toEqual([
+      [
+        "Durable Object requests",
+        "Today's free limit is used up, so requests fail. It starts again in 15 hours.",
+      ],
+      ["kitshn", "In lockdown: public sites are closed and nothing can change."],
+    ]);
+    expect(only("pause_active", healthIssues(input({ pauseMode: "pause" })))[0]?.when).toBe("later");
+  });
+
+  it("flags a public Wire above view now, and one failing Action once", () => {
+    const base = demoGraph(NOW);
+    const graph = buildGraph({
+      ...base,
+      wires: base.wires.map((wire) => (wire.who === "everyone" ? { ...wire, level: "use" as const } : wire)),
+    });
+    expect(only("wire_public", healthIssues(input({ graph })))[0]).toMatchObject({
+      when: "now",
+      text: "Anyone on the internet can use it.",
+    });
+    const failed = (jobId: string, at: number) =>
+      ({
+        kind: "job",
+        key: jobId,
+        at,
+        cardId: "riffle",
+        job: { jobId: jobId as JobId, kind: "action", state: "failed", summary: "exit 1", exitCode: 1 },
+      }) as unknown as HistoryItem;
+    const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
+    expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
+  });
+});
+
+describe("HealthView", () => {
+  async function open(viewer?: string) {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const loaded = await source.load();
+    const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin: false };
+    const graph = buildGraph(snapshot.graph);
+    const nav = { onOpenCard: vi.fn() };
+    const calls = {
+      onOpenActivity: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onResume: vi.fn(),
+      onOpenRoom: vi.fn(),
+    };
+    const Page = () => {
+      const now = Date.now();
+      const health = useHealth({
+        panels: source.panels,
+        graph,
+        snapshot,
+        now,
+        open: true,
+        liveTick: 0,
+        systemTick: 0,
+      });
+      return (
+        <HealthView
+          {...calls}
+          health={health}
+          panels={source.panels}
+          source={source}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+          nav={nav}
+        />
+      );
+    };
+    const view = render(<Page />);
+    await waitFor(() => expect(screen.queryByText("Checking…")).toBeNull());
+    const more = screen.queryByRole("button", { name: /^Show \d+ more$/ });
+    if (more) await userEvent.click(more);
+    return { ...view, source, nav, calls };
+  }
+  const row = (text: RegExp) => screen.getByText(text).closest("li")!;
+
+  it("shows no operation, release or variable name before somebody opens the details", async () => {
+    const { container } = await open();
+    const text = container.textContent ?? "";
+    expect(screen.getAllByRole("listitem").length).toBeGreaterThan(20);
+    for (const name of [...opNames, "compose.deploy", "exec.run", "stores.check", "state.read"])
+      expect(text).not.toContain(name);
+    expect(text).not.toMatch(/\d{14,}-[0-9a-f]{6}|KITSHN_|GITHUB_|_TOKEN|_KEY\b|81062|worker-route/);
+    await userEvent.click(within(row(/the Worker docs-old holds it/)).getByRole("button", { name: /^docs/ }));
+    expect(screen.getByText("worker-route docs:docs.example.com")).toBeTruthy();
+  });
+
+  it("gives every row one button for the owner", async () => {
+    await open();
+    for (const region of [/^Fix now/, /^Can wait/])
+      for (const item of within(screen.getByRole("region", { name: region })).getAllByRole("listitem"))
+        expect(item.querySelectorAll(".row-action :is(button, a)"), item.textContent ?? "").toHaveLength(1);
+  });
+
+  it("names who can fix it for somebody who cannot", async () => {
+    await open("sam");
+    expect(within(row(/Ran out of memory/)).getByText(/^Ask /)).toBeTruthy();
+    expect(within(row(/Ran out of memory/)).queryByRole("button", { name: /Restart/ })).toBeNull();
+  });
+
+  it("restarts with one click, and says what kitshn answered", async () => {
+    const { source } = await open();
+    const restart = vi.spyOn(source.apps, "restart");
+    await userEvent.click(within(row(/fails its health check/)).getByRole("button", { name: "Restart" }));
+    expect(restart).toHaveBeenCalledExactlyOnceWith(C("riffle"), expect.anything());
+    expect(await screen.findByText("Restarted riffle.")).toBeTruthy();
+  });
+
+  it("reviews what a new key displaces before it resets one", async () => {
+    const { source } = await open();
+    const reset = vi.spyOn(source.panels, "resetKey");
+    await userEvent.click(within(row(/Offline, so photos/)).getByRole("button", { name: "Reset key…" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("The key that pi holds now stops working.")).toBeTruthy();
+    expect(dialog.getByText("photos")).toBeTruthy();
+    expect(reset).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Reset key" }));
+    expect(await screen.findByLabelText("Rekey command of pi")).toBeTruthy();
+    await act(async () => {});
+  });
+});
