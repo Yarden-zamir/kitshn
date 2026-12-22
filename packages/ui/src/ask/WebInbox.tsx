@@ -9,7 +9,7 @@ import { identityLogin } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
-import { RequestText, validThrough } from "./RequestPrompt.tsx";
+import { RequestText, requestWords, validThrough } from "./RequestPrompt.tsx";
 import { Identity, check, passkeyLogin, type Device } from "./identity.ts";
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
@@ -206,7 +206,7 @@ function Connected({
         show({
           action: response.action,
           signal: active,
-          operation: request.op + " on " + request.target,
+          operation: `${requestWords(request)} ${request.target}`,
           resolve,
           reject: () => attempt.abort(),
           access: !methods || methods.includes("access-passkey"),

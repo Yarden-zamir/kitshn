@@ -25,7 +25,7 @@ const members = (who: HTMLElement) => within(who).getByRole("listbox", { name: "
 /** The device kind of the New Member wizard, from the header of the Who panel. */
 const newDevice = async (who: HTMLElement) => {
   await userEvent.click(within(who).getByRole("button", { name: "+ Add member" }));
-  const form = await screen.findByRole("dialog", { name: "New Member" });
+  const form = await screen.findByRole("dialog", { name: "Add someone" });
   await userEvent.click(within(form).getByRole("button", { name: /^Device/ }));
   return form;
 };

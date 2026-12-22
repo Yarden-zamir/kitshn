@@ -138,7 +138,10 @@ const SECRETS: FlagSpec = {
   completes: "stores",
 };
 const DETACH: FlagSpec = { name: "detach", about: "start it as a Job and return its id" };
-const NOTIFY: FlagSpec = { name: "notify", about: "notify you when it ends" };
+const NOTIFY: FlagSpec = {
+  name: "notify",
+  about: "push to you, or to the person who joined your machine, when it ends",
+};
 const CONFIG: FlagSpec = {
   name: "config",
   value: "machine.json",
@@ -783,7 +786,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     args: ["card"],
     flags: [
       { ...JSON_FLAG, only: [""] },
-      { name: "follow", only: ["logs"], about: "with logs: follow new output" },
+      {
+        name: "follow",
+        only: ["logs"],
+        about: "with logs: wait for the end, then exit with the code of the command",
+      },
       { name: "stdin", only: ["attach"], about: "with attach: send stdin" },
     ],
     examples: ["kitshn jobs my-box", "kitshn jobs logs my-box j-123 --follow"],
@@ -1071,7 +1078,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: 0,
     usage: ["asks [--json]", "asks wait <askId|link> [--timeout <s>] [--json]"],
     subcommands: [
-      { name: "wait", arity: 1, about: "wait: exit 0 approved, 1 denied, 3 still waiting", args: ["ask"] },
+      {
+        name: "wait",
+        arity: 1,
+        about: "wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting",
+        args: ["ask"],
+      },
     ],
     flags: [
       JSON_FLAG,

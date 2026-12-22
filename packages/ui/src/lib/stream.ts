@@ -69,7 +69,7 @@ export function refusalEnd(
   if ("askId" in result)
     return {
       kind: "asked",
-      text: `${what} wait for an approval. Start again once someone approves the Ask.`,
+      text: `${what} wait for an approval. Start again once someone approves the request.`,
       askId: result.askId,
     };
   if (result.error.code === "passkey")

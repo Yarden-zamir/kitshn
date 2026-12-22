@@ -12,6 +12,7 @@ import type {
   RoomId,
   SubscriptionView,
 } from "@kitshn/core/client";
+import { storageText } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { message } from "../lib/stream.ts";
@@ -153,4 +154,11 @@ export function attemptsText(delivery: DeliveryView): string | null {
   if (delivery.snoozes > 0)
     parts.push(`${delivery.snoozes} ${delivery.snoozes === 1 ? "snooze" : "snoozes"}`);
   return parts.join(" · ");
+}
+
+/** The file of an upload event, with its size, or null for every other event. */
+export function uploadOf(delivery: DeliveryView): { readonly name: string; readonly size: string } | null {
+  if (delivery.event.type !== "site.uploaded") return null;
+  const { filename, sizeBytes } = delivery.event.data as { filename: string; sizeBytes: number };
+  return { name: filename, size: storageText(sizeBytes) };
 }

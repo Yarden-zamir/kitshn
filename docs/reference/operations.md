@@ -201,23 +201,24 @@ External integrations declare their own operations at registration.
 
 ## Events
 
-| Type                | Publisher | Level   | Description                                                                                                                           |
-| ------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| place.login         | place     | control | A person logged in to the desktop of a machine (once per boot).                                                                       |
-| place.wake          | place     | control | A machine woke from sleep.                                                                                                            |
-| place.boot          | place     | control | A machine started its daemon after a boot.                                                                                            |
-| job.ended           | kernel    | view    | A Job of the card ended: succeeded, failed, canceled or lost.                                                                         |
-| service.crashed     | place     | view    | The process of a service card ended on its own.                                                                                       |
-| github.pushed       | kernel    | view    | Commits were pushed to a branch of the repo card (from the GitHub App webhook).                                                       |
-| github.pr_synced    | kernel    | view    | A pull request of the repo card was opened, updated or reopened (from the GitHub App webhook).                                        |
-| github.tagged       | kernel    | view    | A tag was pushed to the repo card (from the GitHub App webhook).                                                                      |
-| site.submitted      | kernel    | use     | A visitor added a row to a collection of the Active Site card.                                                                        |
-| app.event           | place     | view    | The app of the card sent a named signal on its own mesh socket ($KITSHN_MESH_SOCKET, POST /_kitshn/event).                            |
-| action.failed       | kernel    | control | An Action of the card that runs on a schedule or a trigger started failing: at once on 401 or 403, else after 2 failed runs in a row. |
-| action.recovered    | kernel    | control | An Action of the card that was failing passed again.                                                                                  |
-| value.expiring      | kernel    | control | A key of the card with an expiresAt in values_meta entered its warning time (warnBeforeDays, 14 by default), or has 24 hours left.    |
-| value.expired       | kernel    | control | A key of the card reached the expiresAt of its values_meta.                                                                           |
-| accounts.logged_out | place     | control | A managed account slot on the card lost its login and needs sign-in.                                                                  |
-| accounts.stale      | place     | control | A managed account slot on the card passed its stale threshold without a successful refresh.                                           |
-| accounts.expiring   | place     | control | A managed account slot's refresh session is approaching expiry.                                                                       |
-| accounts.ready      | place     | control | A managed account slot on the card signed in or recovered.                                                                            |
+| Type                | Publisher | Level   | Description                                                                                                                                                |
+| ------------------- | --------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| place.login         | place     | control | A person logged in to the desktop of a machine (once per boot).                                                                                            |
+| place.wake          | place     | control | A machine woke from sleep.                                                                                                                                 |
+| place.boot          | place     | control | A machine started its daemon after a boot.                                                                                                                 |
+| job.ended           | kernel    | view    | A Job of the card ended: succeeded, failed, canceled or lost.                                                                                              |
+| service.crashed     | place     | view    | The process of a service card ended on its own.                                                                                                            |
+| github.pushed       | kernel    | view    | Commits were pushed to a branch of the repo card (from the GitHub App webhook).                                                                            |
+| github.pr_synced    | kernel    | view    | A pull request of the repo card was opened, updated or reopened (from the GitHub App webhook).                                                             |
+| github.tagged       | kernel    | view    | A tag was pushed to the repo card (from the GitHub App webhook).                                                                                           |
+| site.submitted      | kernel    | use     | A visitor added a row to a collection of the Active Site card.                                                                                             |
+| site.uploaded       | kernel    | use     | An upload to the Active Site card finished. A handler on a machine gets a copy of the file: a command in $KITSHN_FILE, a recipe function in ctx.file.path. |
+| app.event           | place     | view    | The app of the card sent a named signal on its own mesh socket ($KITSHN_MESH_SOCKET, POST /_kitshn/event).                                                 |
+| action.failed       | kernel    | control | An Action of the card that runs on a schedule or a trigger started failing: at once on 401 or 403, else after 2 failed runs in a row.                      |
+| action.recovered    | kernel    | control | An Action of the card that was failing passed again.                                                                                                       |
+| value.expiring      | kernel    | control | A key of the card with an expiresAt in values_meta entered its warning time (warnBeforeDays, 14 by default), or has 24 hours left.                         |
+| value.expired       | kernel    | control | A key of the card reached the expiresAt of its values_meta.                                                                                                |
+| accounts.logged_out | place     | control | A managed account slot on the card lost its login and needs sign-in.                                                                                       |
+| accounts.stale      | place     | control | A managed account slot on the card passed its stale threshold without a successful refresh.                                                                |
+| accounts.expiring   | place     | control | A managed account slot's refresh session is approaching expiry.                                                                                            |
+| accounts.ready      | place     | control | A managed account slot on the card signed in or recovered.                                                                                                 |

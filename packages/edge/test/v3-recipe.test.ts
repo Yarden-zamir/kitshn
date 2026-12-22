@@ -452,6 +452,23 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
     });
   });
 
+  it("gives an app the key on its own card only when the recipe names that card", async () => {
+    const object = await seed();
+    await data(object, ana, "secrets.set", {
+      cardId: "web",
+      key: "STRIPE_KEY",
+      value: "stripe-secret-value",
+      preview: false,
+    });
+    const env = (STRIPE_KEY: object) =>
+      data(object, shop, "stores.env", { cardId: "web", env: { STRIPE_KEY } });
+    expect(await env({ kind: "secret", from: "web" })).toMatchObject({
+      values: { STRIPE_KEY: "stripe-secret-value" },
+      secretKeys: ["STRIPE_KEY"],
+    });
+    expect(await env({ kind: "secret" })).toMatchObject({ values: {}, missing: ["STRIPE_KEY"] });
+  });
+
   it("lists the consumers of a store and the keys that apps want, and checks a value edit against each consumer", async () => {
     const object = await seed();
     await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });

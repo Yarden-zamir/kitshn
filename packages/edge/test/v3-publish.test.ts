@@ -895,10 +895,10 @@ describe("what R2 keeps of a Site", () => {
     await prune(object);
     expect(await stored(cardId)).toHaveLength(4);
     const rerun = () => op(object, ana, "release.deploy", run);
-    expect((await rerun()).error?.message).toBe(RELEASE_CHANGED);
+    expect((await rerun()).error?.message).toContain("Start a new workflow run");
     await inDb(object, (sql) => pruneAt(sql, cardId, 0));
     await prune(object, Date.now() + 30 * DAY);
-    expect((await rerun()).error?.message).toBe(RELEASE_CHANGED);
+    expect((await rerun()).error?.message).toContain("Start a new workflow run");
     await inDb(object, (sql) => pruneAt(sql, cardId, 0));
     await prune(object, Date.now() + 32 * DAY);
     expect(await rows(object, cardId)).toHaveLength(2);

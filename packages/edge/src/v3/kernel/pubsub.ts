@@ -20,6 +20,7 @@ import {
   evaluateRule,
   isEventType,
   machinePlace,
+  namesUpload,
   roomTarget,
   secretReadOp,
   valueReadOp,
@@ -30,9 +31,11 @@ import {
   type DeliveryView,
   type EventEnvelope,
   type EventOpInput,
+  type EventPayload,
   type EventType,
   type Graph,
   type Handler,
+  type Level,
   type MemberId,
   type OfflineTrigger,
   type Outcome,
@@ -48,6 +51,7 @@ import {
   type DeliveryTarget,
   subscriptionShapeProblems,
 } from "@kitshn/core/subscription-rules";
+import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
@@ -187,18 +191,109 @@ export function edgeOpOf(
   return { op: target.handler.op, input: target.handler.input };
 }
 
-/** What the subscriber lacks for one delivery: a fallback row runs in kitshn, so it needs only the event. */
-const deliveryProblem = (
+/** What the subscriber lacks for one delivery and the data of its event: a fallback row runs in kitshn, so it needs only the event. */
+export const deliveryProblem = (
   graph: Graph,
   sub: Subscription,
   row: DeliveryRow,
   now: number,
   place: CardId,
 ): string | null =>
-  keyNameProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
+  privateProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
   (row.target !== "machine"
     ? eventProblem(graph, sub.owner, sub.spec, now)
     : subscriberProblem(graph, sub.owner, sub.spec, now, place));
+
+/** What the subscriber lacks for the data of this one event: the name of a key, or an upload. Null when nothing. */
+const privateProblem = (graph: Graph, owner: MemberId, event: EventEnvelope, now: number): string | null =>
+  keyNameProblem(graph, owner, event, now) ??
+  (namesUpload(event.type) ? uploadProblem(graph, owner, event.subject, now) : null);
+
+/** The level that reads the uploads of a page now, and so its `site.uploaded`. Without uploads only `control` is left. */
+const uploadLevel = (graph: Graph, cardId: CardId): Level => {
+  const uploads = activeConfigOf(graph.cards.get(cardId))?.uploads;
+  return uploads?.enabled === true && uploadRulesOf(uploads).read !== "control" ? "use" : "control";
+};
+
+const uploadNeed = (graph: Graph, cardId: CardId): Requirement => ({
+  ...cardTarget(cardId),
+  level: uploadLevel(graph, cardId),
+  op: eventOpName("site.uploaded"),
+});
+
+/**
+ * Why a subscriber gets no upload of this page, or null. The page itself decides, also for a subscription on its Room:
+ * a Room says nothing about who reads the uploads of one page.
+ */
+function uploadProblem(graph: Graph, owner: MemberId, cardId: CardId, now: number): string | null {
+  const card = graph.cards.get(cardId);
+  if (card !== undefined && machinePlace(card) !== null)
+    return "The page runs on a machine. Only a page that kitshn hosts itself sends site.uploaded.";
+  if (activeConfigOf(card)?.uploads?.enabled !== true)
+    return "The page takes no uploads. Turn on uploads in its site config first.";
+  const need = uploadNeed(graph, cardId);
+  const lacks = ruleProblem(graph, owner, [need], now);
+  return lacks !== null && need.level === "control"
+    ? `Only control reads the uploads of this page. ${lacks}`
+    : lacks;
+}
+
+/** A subscription on a page that can never send the event is refused at once. A Room can get such a page later. */
+export const uploadSubscriptionProblem = (
+  graph: Graph,
+  member: MemberId,
+  spec: SubscriptionSpec,
+  now: number,
+): string | null =>
+  namesUpload(spec.on) && typeof spec.where.subject === "string"
+    ? uploadProblem(graph, member, spec.where.subject as CardId, now)
+    : null;
+
+/** Whether `member` may see this event in a list: it can hold the name of a key or of a visitor's file. */
+export const showsEvent = (
+  graph: Graph,
+  member: MemberId,
+  event: EventEnvelope,
+  now: number,
+  passkey: boolean,
+): boolean =>
+  // Only a newer version knows whether an unknown event names something private.
+  isEventType(event.type) &&
+  keyNameProblem(graph, member, event, now, passkey) === null &&
+  (!namesUpload(event.type) ||
+    evaluateRule(
+      graph,
+      { caller: member, passkey, requirements: [uploadNeed(graph, event.subject as CardId)] },
+      now,
+    ).verdict === "run");
+
+/** Why a run with a file ended as `dropped`. */
+export const UPLOAD_DELETED = "The upload was deleted before the handler started.";
+
+/**
+ * Why a due run waits although a machine of `runOn` is online, or null. A list says it. Nothing stores it, because an
+ * update of the machine ends it.
+ */
+export function waitsForUpdate(
+  graph: Graph,
+  sub: Subscription,
+  delivery: DeliveryView,
+  now: number,
+  isOnline: IsOnline,
+  takesFiles: IsOnline,
+): string | null {
+  if (delivery.state !== "pending" || delivery.target !== "machine" || !namesUpload(delivery.event.type))
+    return null;
+  if (delivery.nextAt !== null && delivery.nextAt > now) return null;
+  const authorized = authorizedPlaces(graph, sub.owner, sub.spec, now);
+  if ("problem" in authorized) return null;
+  const online = authorized.places.filter(
+    (place) => (delivery.placeId === null || delivery.placeId === place) && isOnline(place),
+  );
+  return online.length === 0 || online.some(takesFiles)
+    ? null
+    : "It waits for a machine that can take the file: the version of kitshn on each online machine is too old. Update kitshn there.";
+}
 
 /** Why the subscriber may not learn a key name, as the delivery of an event that names one. */
 const KEY_NAME_HIDDEN = "The subscriber may neither list the keys of the card nor read this key.";
@@ -491,6 +586,8 @@ export type PublishResult = { readonly deliveries: number; readonly skipped: num
  */
 export class EventEngine {
   #byType: Map<EventType, Subscription[]> | null = null;
+  /** The subscriptions that the last load skipped. */
+  readonly #unreadable = new Set<string>();
   readonly #storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** The deliveries that ended since the last `takeEnded`, which their subscribers hear of. */
   #ended: EndedDelivery[] = [];
@@ -542,9 +639,14 @@ export class EventEngine {
     this.#byType = null;
   }
 
+  /**
+   * A newer version may have written a subscription that this one cannot read, such as one on an event that it does not
+   * know. It stays in the table with its waiting deliveries, takes no event, and never stops the others.
+   */
   #subscriptions(): Map<EventType, Subscription[]> {
     if (this.#byType !== null) return this.#byType;
     const byType = new Map<EventType, Subscription[]>(EVENT_TYPES.map((type) => [type, []]));
+    this.#unreadable.clear();
     for (const row of this.#sql.exec<{
       id: string;
       owner: string;
@@ -555,7 +657,14 @@ export class EventEngine {
     }>(
       "SELECT id, owner, spec, version, created_at, updated_at FROM event_subscriptions WHERE retired_at IS NULL ORDER BY created_at, id",
     )) {
-      const spec = decodeSpec(row.spec);
+      let spec: SubscriptionSpec;
+      try {
+        spec = decodeSpec(row.spec);
+      } catch {
+        this.#unreadable.add(row.id);
+        console.error(`v3 subscription ${row.id} skipped: this version cannot read it`);
+        continue;
+      }
       byType.get(spec.on)!.push({
         id: row.id,
         owner: row.owner as MemberId,
@@ -759,9 +868,9 @@ export class EventEngine {
       this.invalidate();
       return false;
     }
-    // A subscriber that lost the event, or that may not learn the key that it names, gets nothing and costs no row.
+    // A subscriber that lost the event, or that may not learn what it names, gets nothing and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
-    if (keyNameProblem(graph, sub.owner, event, now) !== null) return false;
+    if (privateProblem(graph, sub.owner, event, now) !== null) return false;
     let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
     const untrusted = untrustedPullRequest(spec, event);
     // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
@@ -915,7 +1024,8 @@ export class EventEngine {
    * `wait-for-place` keeps a delivery for its machine, and after a lost lease under `retry-elsewhere` that machine
    * runs it again only when no other can. `concurrency` must have room. A subscriber that lost the event, or every
    * machine, makes the delivery dead. Each lease counts a new attempt, which is its fencing token. `place-edge` (the
-   * Worker) claims the deliveries of `op` handlers this way, and no machine claims one.
+   * Worker) claims the deliveries of `op` handlers this way, and no machine claims one. A run with a file waits for a
+   * machine that `takesFiles`.
    */
   claim(
     graph: Graph,
@@ -924,6 +1034,7 @@ export class EventEngine {
     isOnline: IsOnline,
     pinnedRecipes: boolean | "missing" = true,
     canRunRecipes: IsOnline = isOnline,
+    takesFiles: IsOnline = isOnline,
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -941,6 +1052,7 @@ export class EventEngine {
     for (const sub of this.allSubscriptions()) {
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
       if (!onEdge && sub.spec.handler.kind === "recipe" && pinnedRecipes === false) continue;
+      if (!onEdge && namesUpload(sub.spec.on) && !takesFiles(placeId)) continue;
       // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
       if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
@@ -1035,15 +1147,18 @@ export class EventEngine {
           continue;
         }
         const rowEvent = JSON.parse(row.event) as EventEnvelope;
-        const keyHidden = keyNameProblem(graph, sub.owner, rowEvent, now);
-        if (keyHidden !== null) {
-          this.#end(row, "dead", keyHidden, now);
+        const hidden = privateProblem(graph, sub.owner, rowEvent, now);
+        if (hidden !== null) {
+          this.#end(row, "dead", hidden, now);
           continue;
         }
         const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
         if (row.place_id === null) {
           const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
-          const online = machines.places.filter((place) => place === placeId || eligible(place));
+          const online = machines.places.filter(
+            (place) =>
+              place === placeId || (eligible(place) && (!namesUpload(sub.spec.on) || takesFiles(place))),
+          );
           const others = online.filter((place) => place !== row.last_place_id);
           if ((others.length > 0 ? others : online)[0] !== placeId) continue;
         }
@@ -1105,7 +1220,13 @@ export class EventEngine {
   }
 
   /** Ends an open delivery as `state`, only while it is in the state and attempt that the caller read. */
-  #end(row: DeliveryRow, state: "dead" | "failed" | "dropped", error: string, now: number): boolean {
+  #end(
+    row: DeliveryRow,
+    state: "dead" | "failed" | "dropped",
+    error: string,
+    now: number,
+    execution: Execution["state"] = "stopping",
+  ): boolean {
     let changed = false;
     this.#write(now, (exec) => {
       changed =
@@ -1114,7 +1235,7 @@ export class EventEngine {
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           state,
           error,
-          finishAttempt(row, "stopping", now),
+          finishAttempt(row, execution, now),
           now,
           row.id,
           row.state,
@@ -1266,6 +1387,38 @@ export class EventEngine {
       return null;
     const sub = this.subscription(row.subscription_id);
     return sub === null || !targetOf(row, sub) ? null : { row, sub };
+  }
+
+  /**
+   * The upload that `placeId` may download for the attempt that it holds at `now`. Null: it holds none, or its event
+   * has no file. A `problem`: the subscriber lost it, and the next heartbeat ends the run.
+   */
+  file(
+    graph: Graph,
+    placeId: CardId,
+    lease: { readonly deliveryId: string; readonly attempt: number },
+    now: number,
+  ): { readonly siteId: CardId; readonly uploadId: string } | { readonly problem: string } | null {
+    const held = this.held(placeId, lease, now);
+    if (held === null || held.row.target !== "machine") return null;
+    const event = JSON.parse(held.row.event) as EventEnvelope;
+    if (!namesUpload(event.type)) return null;
+    const problem = deliveryProblem(graph, held.sub, held.row, now, placeId);
+    if (problem !== null) return { problem };
+    return {
+      siteId: event.subject as CardId,
+      uploadId: (event.data as EventPayload<"site.uploaded">).uploadId,
+    };
+  }
+
+  /** Ends the attempt of `placeId` because the page has no such upload any more. Its handler never started. */
+  dropFile(
+    placeId: CardId,
+    lease: { readonly deliveryId: string; readonly attempt: number },
+    now: number,
+  ): boolean {
+    const held = this.held(placeId, lease, now);
+    return held !== null && this.#end(held.row, "dropped", UPLOAD_DELETED, now, "canceled");
   }
 
   /** A stop request fences work immediately. Only the owner can confirm process exit. */
@@ -1506,6 +1659,7 @@ export class EventEngine {
       for (const row of waiting) {
         const sub = this.subscription(row.subscription_id);
         if (sub === null) {
+          if (this.#unreadable.has(row.subscription_id)) continue;
           if (this.#end(row, "dead", "The subscription is gone.", now)) orphaned += 1;
           continue;
         }

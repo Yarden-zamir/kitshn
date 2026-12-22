@@ -191,7 +191,7 @@ async function callWithAsk(
   if (!answer.ok && "askId" in answer && !answer.identityRequest) {
     const { askId } = answer;
     io.err(`kitshn: ${op} (${label}) waits for approval: ${askLink(client.server, askId)}`);
-    const { state } = await pollAsk(remote, askId, askTimeoutMs, signal);
+    const { state, problem } = await pollAsk(remote, askId, askTimeoutMs, signal);
     if (state !== "approved") {
       if (state === "pending" || state === "aborted") {
         await client.call("ask.cancel", { askId }).catch(() => {});
@@ -199,9 +199,11 @@ async function callWithAsk(
       return fail(
         state === "aborted"
           ? `cancelled ${label} after the client disconnected`
-          : state === "pending"
-            ? `the Ask of ${label} got no answer in ${askTimeoutMs / 1000} s`
-            : `the Ask of ${label} is ${state}`,
+          : problem !== undefined
+            ? `could not read the Ask of ${label}: ${problem}`
+            : state === "pending"
+              ? `the Ask of ${label} got no answer in ${askTimeoutMs / 1000} s`
+              : `the Ask of ${label} is ${state}`,
       );
     }
     if (signal?.aborted) return fail(`cancelled ${label} after approval`);

@@ -141,6 +141,7 @@ async function cli(
         revision: "rev-1",
         placeId: "place-edge",
         state: call.path === "/op/release.deploy" ? "staging" : "confirmed",
+        ...(reply.json as { data?: object }).data,
       });
     const data = (reply.json as { data?: { zones?: unknown } })?.data;
     if (call.path === "/op/subscriptions.list" && !Object.hasOwn(data ?? {}, "subscriptions"))
@@ -1329,7 +1330,38 @@ export default defineApps({
     expect(message).toContain(says);
     expect(message).not.toContain(never);
     expect(message).not.toContain("The previous app stays");
+    expect(message).toContain("Run the same command again");
+    expect(message).not.toContain("kitshn op ");
     expect(server.calls.filter((call) => call.path === "/op/release.activate")).toHaveLength(8);
+  });
+
+  it.each([
+    ["staging", ["release.upload", "release.activate"], "1 file(s) as release rev-1"],
+    ["routing", ["release.activate"], "1 file(s) as release rev-1"],
+    ["cleanup", ["release.activate"], "1 file(s) as release rev-1"],
+    ["confirmed", [], "no changes, already live as release rev-1"],
+  ])("finishes a Site release that the same command left in %s", async (state, calls, says) => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
+      "dist/index.html": "hi",
+    });
+    const release = { revision: "rev-1", placeId: "place-edge", hostnames: ["board.example.com"] };
+    const code = await cli(["deploy"], (call) =>
+      call.path === "/op/release.deploy"
+        ? run({ ...release, state })
+        : call.path === "/op/release.activate"
+          ? run({ ...release, state: "confirmed" })
+          : call.path === "/op/release.upload"
+            ? run({ path: "index.html" })
+            : answer(call),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(out.join("\n")).toContain(`${says} https://board.example.com`);
+    expect(
+      server.calls
+        .map((call) => call.path.slice("/op/".length))
+        .filter((name) => /^release\.(?!deploy)/.test(name)),
+    ).toEqual(calls);
   });
 
   it("asks for the first deploy of an app without card", async () => {
@@ -1653,9 +1685,10 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
           if (call.path === "/op/ask.read") return refuse("access changed");
           return call.path === "/op/" + session ? ask(session) : answer(call);
         });
-        expect(code).toBe(EXIT.failed);
-        expect(err.join("\n")).toContain(kind === "malformed" ? "not an op result" : "access changed");
-        expect(reads).toBe(kind === "malformed" ? 1 : 2);
+        // A read that kitshn refuses is no denial of the Ask, so this never ends with 1.
+        expect(code).toBe(EXIT.asked);
+        expect(err.join("\n")).toContain("access changed (refused). It stays open");
+        expect(reads).toBe(2);
         expect(calls(session)).toHaveLength(1);
         expect(op("cf-app.deploy")).toBeUndefined();
       },

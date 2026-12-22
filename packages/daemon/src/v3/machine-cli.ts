@@ -7,7 +7,8 @@
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import { isRecord } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
-import type { CliIo, Fetch } from "kitshn/v3";
+import type { CliIo, Credentials, Fetch } from "kitshn/v3";
+import { attestOf, type AttestSource } from "kitshn/attest-source";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
 import { processInput } from "kitshn/process-io";
@@ -79,27 +80,9 @@ export const AS_MACHINE = "--as-machine";
 export type ActsAsMachine = typeof AS_MACHINE | null;
 
 /**
- * The attestation of a command: `KITSHN_ATTEST`, else the trimmed token in the file that `KITSHN_ATTEST_FILE` names.
- * Each command reads the file again, so a plugin renews the token of a long-lived process on disk. A file that cannot
- * be read or is empty throws, so the command never falls back to another identity. null: neither is set.
- */
-export function attestOf(env: Env): string | null {
-  if (env["KITSHN_ATTEST"]) return env["KITSHN_ATTEST"];
-  const file = env["KITSHN_ATTEST_FILE"];
-  if (!file) return null;
-  let token: string;
-  try {
-    token = readFileSync(file, "utf8").trim();
-  } catch (error) {
-    throw new CliError(`KITSHN_ATTEST_FILE names ${file}, which cannot be read: ${errorText(error)}`);
-  }
-  if (token === "") throw new CliError(`KITSHN_ATTEST_FILE names ${file}, which is empty.`);
-  return token;
-}
-
-/**
  * The environment of a command that calls kitshn on a joined machine, and `actedAs`: the reason when it acts as the
- * whole machine, else null. `KITSHN_SERVER` comes from machine.json when it is not set. The identity is, in this order:
+ * whole machine, else null, and the attestation (`attest`). `KITSHN_SERVER` comes from machine.json when it is not set.
+ * The identity is, in this order:
  * 1. `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` (`attestOf`): the attested subject. The machine token goes with it only
  *    so Access lets the call in.
  * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
@@ -116,7 +99,7 @@ export function machineEnv(
   acts: ActsAsMachine,
   notice: (line: string) => void,
   login = false,
-): { readonly env: Env; readonly actedAs: ActsAsMachine } {
+): { readonly env: Env; readonly actedAs: ActsAsMachine; readonly attest: AttestSource | null } {
   const target = server ?? (env["KITSHN_SERVER"] || machine.server);
   const own = URL.canParse(target) && new URL(target).origin === new URL(machine.server).origin;
   const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] || machine.server };
@@ -126,15 +109,14 @@ export function machineEnv(
     return { ...withServer, KITSHN_TOKEN: `${machine.clientId}:${machine.clientSecret}` };
   };
   const attest = attestOf(env);
-  if (attest !== null)
-    return { env: { ...machineToken("KITSHN_ATTEST"), KITSHN_ATTEST: attest }, actedAs: null };
-  if (hasOwnCredential(env)) return { env: withServer, actedAs: null };
+  if (attest !== null) return { env: machineToken("KITSHN_ATTEST"), actedAs: null, attest };
+  if (hasOwnCredential(env)) return { env: withServer, actedAs: null, attest };
   if (acts !== null) {
     const machineEnv = machineToken(acts);
     notice(`kitshn: acting as machine ${machine.machineId} (${acts})`);
-    return { env: machineEnv, actedAs: acts };
+    return { env: machineEnv, actedAs: acts, attest };
   }
-  if (login) return { env: withServer, actedAs: null };
+  if (login) return { env: withServer, actedAs: null, attest };
   throw new CliError(
     `no identity for ${machine.server}. Pass ${AS_MACHINE} to act as this machine, or set KITSHN_TOKEN, KITSHN_ATTEST or KITSHN_ATTEST_FILE.`,
   );
@@ -510,8 +492,8 @@ interface Route {
   readonly env: Env;
   /** The daemon route: the `fetch` of every request. */
   readonly fetch?: Fetch;
-  /** The daemon route: no credentials of the CLI. */
-  readonly credentials?: () => Promise<Record<string, string>>;
+  /** The daemon route: no credentials of the CLI. An attested caller: its token, read again for each call. */
+  readonly credentials?: Credentials;
   /** The daemon route: Sessions dial their session host through the link proxy, which adds the machine token. */
   readonly linkSocket?: string;
 }
@@ -525,31 +507,35 @@ async function routeOf(
   rerun: readonly string[] | null = null,
 ): Promise<Route> {
   const read = readMachine(files.machineFile);
-  if (
-    files.requireDaemon &&
-    (read.ok ||
-      acts === AS_MACHINE ||
-      hasOwnCredential(io.env) ||
-      (!io.env["KITSHN_ATTEST"] && !io.env["KITSHN_ATTEST_FILE"]))
-  )
+  const attested = Boolean(io.env["KITSHN_ATTEST"] || io.env["KITSHN_ATTEST_FILE"]);
+  /** The route of a caller with a service token: `attest`, read once already, goes with it. */
+  const direct = async (env: Env, attest: AttestSource | null): Promise<Route> => {
+    if (attest === null) return { env };
+    const { credentials } = await import("kitshn/v3");
+    return {
+      env,
+      credentials: credentials(server ?? env["KITSHN_SERVER"] ?? "", env, io.fetch, null, attest),
+    };
+  };
+  if (files.requireDaemon && (read.ok || acts === AS_MACHINE || hasOwnCredential(io.env) || !attested))
     throw new UsageError(
       "--socket and --data require an attested call through the daemon. Omit them for a direct call.",
     );
   if (read.ok) {
     // The keychain is read only when nothing else names an identity (the order of `machineEnv`).
-    const bare = acts === null && attestOf(io.env) === null && !hasOwnCredential(io.env);
+    const bare = acts === null && !attested && !hasOwnCredential(io.env);
     if (login === "live" && bare) {
       const target = server ?? (io.env["KITSHN_SERVER"] || read.machine.server);
       const state = await loginState(target, io);
       if (state !== "live") throw new CliError(signInMessage(originOf(target), state, rerun, server));
     }
-    return { env: machineEnv(server, io.env, read.machine, acts, io.err, login !== "no").env };
+    const { env, attest } = machineEnv(server, io.env, read.machine, acts, io.err, login !== "no");
+    return direct(env, attest);
   }
   if (acts === AS_MACHINE) throw new CliError(`${AS_MACHINE} needs a joined machine, but ${read.problem}.`);
   // attestOf runs first, so an unreadable or empty KITSHN_ATTEST_FILE fails with any credential.
   const attest = attestOf(io.env);
-  if (hasOwnCredential(io.env))
-    return { env: attest === null ? io.env : { ...io.env, KITSHN_ATTEST: attest } };
+  if (hasOwnCredential(io.env)) return direct(io.env, attest);
   // A login needs a server; with none, the next step is the identity of this machine.
   if (attest === null && login !== "no" && (server ?? io.env["KITSHN_SERVER"])) return { env: io.env };
   if (attest === null)
@@ -769,7 +755,16 @@ async function app(
     io,
     command === "login" ? "any" : "live",
     shim ? null : args,
-  );
+  ).catch(async (error: unknown) => {
+    // `asks wait` ends with 1 only when kitshn says that the Ask was denied or expired. Here nothing asked it yet.
+    const unread = error instanceof CliError || error instanceof SyntaxError;
+    if (command !== "asks" || positionals[1] !== "wait" || !unread || error instanceof UsageError)
+      throw error;
+    const { EXIT, askStaysOpen } = await import("kitshn/v3");
+    io.err(`kitshn: ${askStaysOpen(error.message)}`);
+    return EXIT.asked;
+  });
+  if (typeof route === "number") return route;
   return run({ ...io, ...route });
 }
 

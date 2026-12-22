@@ -66,6 +66,7 @@ import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
+import { fileLease, serveDeliveryFile } from "./delivery-file.ts";
 import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
@@ -1750,6 +1751,12 @@ const routes = {
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
+    const lease = fileLease(url.pathname);
+    if (lease !== null) {
+      const { SITE_DO: sites, BUCKET: bucket } = env;
+      const upload = (siteId: string, id: string) => sites!.getByName(siteId).getUpload(id);
+      return serveDeliveryFile(request, lease, verify, stub, sites && bucket ? { upload, bucket } : null);
+    }
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
     if (url.pathname === DEPLOY_SESSION_PATH) return relaySession(request, stub, verify, "deploy");
     if (url.pathname.startsWith(PROXY_ROUTE)) {

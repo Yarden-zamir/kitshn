@@ -1265,7 +1265,7 @@ export function demoRoomsSource({
         queue.made.some((ask) => ask.id === call.input.askId) &&
         queue.answers[call.input.askId] === undefined;
       if (drop(moves.mine, call.input.askId) === null && !inQueue)
-        return refuse("not-found", `No Ask ${call.input.askId}.`);
+        return refuse("not-found", `No request ${call.input.askId}.`);
       if (inQueue) {
         settled.add(call.input.askId);
         onApproved.delete(call.input.askId);

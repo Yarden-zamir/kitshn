@@ -2,6 +2,7 @@
 // category, status, target, actor and text; opens the detail of an entry inline, or beside the list when enlarged.
 import {
   JOB_STATES,
+  wantWords,
   type CardId,
   type Graph,
   type JobState,
@@ -13,6 +14,7 @@ import {
   HISTORY_CATEGORIES,
   categoriesOf,
   type HistoryCategory,
+  type HistoryAskItem,
   type HistoryItem,
   type HistoryQuery,
   type HistoryStatus,
@@ -124,6 +126,14 @@ function withLive(item: HistoryItem, activities: ReadonlyMap<string, Activity> |
     : item;
 }
 
+const askWords = (item: HistoryAskItem) =>
+  wantWords(item.op, { kind: item.cardId === null ? "room" : "card" });
+/** What a request without a card on this map is about. */
+const askRoom = (item: HistoryAskItem, graph: Graph) => {
+  const room = graph.rooms.get(item.roomId as RoomId);
+  return item.cardId !== null ? "a card" : room ? `Room ${room.name}` : "a Room";
+};
+
 /** The spoken name of an entry, in words. */
 function labelOf(item: HistoryItem, graph: Graph): string {
   const cardName = item.cardId === null ? null : (graph.cards.get(item.cardId as CardId) ?? null);
@@ -134,7 +144,7 @@ function labelOf(item: HistoryItem, graph: Graph): string {
     case "job":
       return `${JOB_VERB[item.job.kind] ?? item.job.kind} ${target}`.trim();
     case "ask":
-      return `Asked to run ${item.op}${target === "" ? "" : ` on ${target}`}`;
+      return `Asked to ${askWords(item)} ${target || askRoom(item, graph)}`;
   }
 }
 
@@ -694,13 +704,7 @@ function HistoryRow(props: HistoryRowProps) {
               </>
             ) : (
               <>
-                Asked to run <span className="mono">{item.op}</span>
-                {card && (
-                  <>
-                    {" on "}
-                    <CardChip card={card} nav={nav} />
-                  </>
-                )}
+                Asked to {askWords(item)} {card ? <CardChip card={card} nav={nav} /> : askRoom(item, graph)}
               </>
             )}
           </div>

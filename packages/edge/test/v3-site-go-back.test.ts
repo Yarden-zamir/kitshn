@@ -4,7 +4,7 @@ import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SiteDO } from "../src/v3/site/do.ts";
 import { MAX_CARRIED, type ClosePlan, type GoBackReply, type GoBackStep } from "../src/v3/site/go-back.ts";
-import { recordSubmission } from "../src/v3/site/submissions.ts";
+import { recordSubmission, recordUploadEvent } from "../src/v3/site/submissions.ts";
 import { faults, remember, restartSite, restores, usePointInTime } from "./point-in-time.ts";
 import { ADMISSION_MS, SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
 import { putCard, stateRows } from "../src/v3/db/store.ts";
@@ -255,7 +255,10 @@ describe("the steps of the site object", () => {
       sql
         .exec<{ event: string }>("SELECT event FROM site_outbox ORDER BY position")
         .toArray()
-        .map(({ event }) => (JSON.parse(event) as { rowId: string }).rowId),
+        .map(({ event }) => {
+          const { rowId, upload } = JSON.parse(event) as { rowId?: string; upload?: { uploadId: string } };
+          return rowId ?? upload?.uploadId;
+        }),
     );
   const MAYBE = "failed: The app went back to an earlier time. This call may have gone out before.";
 
@@ -319,6 +322,34 @@ describe("the steps of the site object", () => {
       "e-new": "queued",
     });
     expect(await events(id)).toEqual(["r3", "r4"]);
+  });
+
+  it("treats a finished upload in the queue as a new row", async () => {
+    const id = "steps-uploads";
+    const uploads = (...names: string[]) =>
+      sqlOf(id, (sql) => {
+        for (const name of names)
+          recordUploadEvent(sql, {
+            id: name,
+            r2Key: `files/${id}/_uploads/${name}/a.pdf`,
+            filename: "a.pdf",
+            contentType: "application/pdf",
+            sizeBytes: 1,
+            createdBy: null,
+            createdAt: 1,
+          });
+        sql.exec("UPDATE site_outbox SET due = ?", later);
+      });
+    await uploads("sent", "waits");
+    const then = await remember(id);
+    await publish(id);
+    await uploads("new");
+    const plan = await closed(id, 1, then);
+    await restored(id, 1, plan.target);
+    await step(id, settle(1, plan, id));
+    expect(await events(id)).toEqual(["waits"]);
+    await undone(id, 2, plan);
+    expect(await events(id)).toEqual(["waits", "new"]);
   });
 
   it("sends nothing again that was on its way when the app closed, also after an Undo", async () => {

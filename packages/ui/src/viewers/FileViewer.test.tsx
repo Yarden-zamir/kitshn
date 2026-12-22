@@ -36,7 +36,7 @@ it("links a legacy Ask and waits for a new upload with direct access", async () 
     const user = userEvent.setup();
     await user.upload(container.querySelector("input")!, new File(["test"], "a.html", { type: "text/html" }));
     await user.click(screen.getByRole("button", { name: "Replace index.html" }));
-    const link = await screen.findByRole("link", { name: /Open the Ask/ });
+    const link = await screen.findByRole("link", { name: /Open the request/ });
     expect(link.getAttribute("href")).toBe("/ask/file%2F1");
     expect(screen.getByRole("alert").textContent).toContain("upload again with direct access");
     expect(screen.queryByText("UPLOADED")).toBeNull();

@@ -58,7 +58,7 @@ function OutcomeNote({ outcome }: { readonly outcome: Outcome }) {
       <span>{outcome.text}</span>
       {outcome.askId !== null && (
         <a href={`/ask/${encodeURIComponent(outcome.askId)}`} target="_blank" rel="noreferrer">
-          Open the Ask ↗
+          Open the request ↗
         </a>
       )}
     </p>
@@ -269,7 +269,7 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
     return {
       text:
         "askId" in result
-          ? `${action.title} waits for an approval. It starts once someone approves the Ask.` +
+          ? `${action.title} waits for an approval. It starts once someone approves the request.` +
             (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
@@ -299,7 +299,7 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
 }
 
 const UNCONFIRMED = {
-  text: "Run unconfirmed. Check Activity and your Asks before starting another run.",
+  text: "Run unconfirmed. Check Activity and your requests before starting another run.",
   askId: null,
 };
 
@@ -450,7 +450,7 @@ function ParamsDialog({ card, graph, viewer, imported, action, gate, onClose, on
   const member = memberName(graph, viewer);
   const transfer = (hasIntent: boolean) => {
     if (hasIntent)
-      return <p className="muted ask-why-hint">Your reason stays on this map. Send the Ask here.</p>;
+      return <p className="muted ask-why-hint">Your reason stays on this map. Send the request here.</p>;
     const result = formatDoDraft(
       {
         server,

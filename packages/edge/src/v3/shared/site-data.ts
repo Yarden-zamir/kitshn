@@ -985,7 +985,14 @@ export class SiteData {
     return due.map((row) => row.object);
   }
 
-  finishUpload(request: SiteRequest, upload: SiteUpload, digest: string, maxBytes: number): UploadCommit {
+  /** `recorded` runs in the transaction that records the upload, and never for a replay. */
+  finishUpload(
+    request: SiteRequest,
+    upload: SiteUpload,
+    digest: string,
+    maxBytes: number,
+    recorded?: () => void,
+  ): UploadCommit {
     let result: UploadCommit = "invalid";
     this.sql.transaction(() => {
       const { filename, contentType, sizeBytes } = upload;
@@ -1009,6 +1016,7 @@ export class SiteData {
         if (stored === "ok") {
           commitRequest(this.sql, request.id, proof, { kind: "upload", id: upload.id });
           this.sql.all("DELETE FROM site_receipts_uploads WHERE object=?", upload.r2Key);
+          recorded?.();
           result = upload;
           return;
         }

@@ -29,6 +29,11 @@ export interface EventDef<P extends Schema.Top> {
    * subscriber gets the event only while it may run `secrets.list` on the card or read that key.
    */
   readonly namesKey?: true;
+  /**
+   * It names an upload of the subject card. The file and its name are as private as the uploads, so a subscriber gets
+   * the event only while it may read them. A handler on a machine also gets a copy of the file.
+   */
+  readonly namesUpload?: true;
 }
 
 export const defineEvent = <P extends Schema.Top>(def: EventDef<P>): EventDef<P> => def;
@@ -144,6 +149,15 @@ export const BUILT_IN_EVENTS = {
     description: "A visitor added a row to a collection of the Active Site card.",
     publishedBy: "kernel",
   }),
+  "site.uploaded": defineEvent({
+    payload: Schema.Struct({ uploadId: Text, filename: Text, contentType: Text, sizeBytes: Count }),
+    level: "use",
+    version: 1,
+    description:
+      "An upload to the Active Site card finished. A handler on a machine gets a copy of the file: a command in $KITSHN_FILE, a recipe function in ctx.file.path.",
+    publishedBy: "kernel",
+    namesUpload: true,
+  }),
   "app.event": defineEvent({
     payload: Schema.Struct({
       /** The card whose app sent it: the daemon stamps it from the card's own mesh socket, never from the app. */
@@ -245,6 +259,9 @@ export const isEventType = (type: string): type is EventType => Object.hasOwn(BU
 
 /** The `ops` entry of a Wire that grants an event: `event:<type>`. */
 export const eventOpName = (type: EventType) => `${EVENT_PREFIX}${type}`;
+
+/** Whether an event names an upload, so that a handler on a machine gets its file. */
+export const namesUpload = (type: EventType): boolean => EventRegistry[type].namesUpload === true;
 
 /** The top-level payload fields of an event, which `match` and a `key` of a subscription may name. */
 export const eventFields = (type: EventType): readonly string[] =>

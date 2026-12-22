@@ -74,6 +74,7 @@ import {
   composeEnvProblem,
   isRelease,
   speaksDrops,
+  speaksEventFiles,
   speaksEvents,
   speaksIdentityProjection,
   speaksPolicy,
@@ -2612,6 +2613,11 @@ export class ConnectBridge {
     if (connected === null || !speaksEvents(connected.attachment.protocol ?? "3.0.0")) return false;
     send(connected.socket, { type: "deliveries.wake" });
     return true;
+  }
+
+  /** Whether the connected daemon of the place downloads the file of a run. */
+  takesFiles(placeId: CardId): boolean {
+    return speaksEventFiles(this.socketOf(placeId)?.attachment.protocol ?? "");
   }
 
   /** Whether a connected daemon explicitly declined pinned recipe deliveries (`pinnedRecipes: false`). */

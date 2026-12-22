@@ -28,7 +28,7 @@ export const MAX_SITE_FILES = SITE_DROP_LIMIT;
 /** The text for people of a refusal or an Ask of a kernel op. */
 const refusalOf = (result: { readonly askId: string } | { readonly error: { readonly message: string } }) =>
   "askId" in result
-    ? "This waits for an approval. It runs once someone approves the Ask; drop again after that."
+    ? "This waits for an approval. It runs once someone approves the request; drop again after that."
     : result.error.message;
 
 /** A drop that failed after it made cards or a Folder, and could not take them back. */
@@ -383,12 +383,12 @@ async function step<T>(
         if (checking) throw new DropFailed("This approval was already checked.", made.cards);
         checking = true;
         const status = await ops.kernel("ask.read", { askId }).catch(() => null);
-        if (!status?.ok) throw pending("Could not read the Ask.");
+        if (!status?.ok) throw pending("Could not read the request.");
         const decision = approvalDecision(status.data, askId, name);
         if (decision === "pending") throw pending(`${name} still needs approval.`);
         if (decision === "verify")
           throw new DropReview(
-            "Check the Ask and Activity. No change was retried." + kept + limit,
+            "Check the request and Activity. No change was retried." + kept + limit,
             made.cards,
             askId,
           );

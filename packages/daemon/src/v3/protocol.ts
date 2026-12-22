@@ -62,8 +62,11 @@ import { Schema } from "effect";
  *
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
+ *
+ * Minor 4.9 adds the file of an event: a run of `site.uploaded` waits for a daemon of 4.9 or later, which downloads the
+ * file before it starts the handler (`speaksEventFiles`). An older one would run the handler with no file.
  */
-export const V3_PROTOCOL = "4.8.0";
+export const V3_PROTOCOL = "4.9.0";
 /** 4.8 validates the identity projection across the entire lease, including future views. */
 export const speaksIdentityProjection = (protocol: string) =>
   /^4\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(protocol) && atLeast(protocol, 4, 8);
@@ -103,6 +106,9 @@ export const speaksDrops = (protocol: string) => atLeast(protocol, 4, 2);
 
 /** Whether a daemon that named `protocol` reads `events` and `deliveries.wake` (4.3 or later). */
 export const speaksEvents = (protocol: string) => atLeast(protocol, 4, 3);
+
+/** Whether a daemon that named `protocol` downloads the file of a run (4.9 or later). */
+export const speaksEventFiles = (protocol: string) => atLeast(protocol, 4, 9);
 
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -1464,7 +1470,7 @@ export type DaemonToPlugin =
   | { readonly type: "forward-head"; readonly status: number; readonly contentType: string | null }
   | { readonly type: "forward-data"; readonly data: string }
   /** The end of a `forward`. An `error` with no `forward-head` before it: the daemon refused or could not send it. */
-  | { readonly type: "forward-end"; readonly error: string | null }
+  | { readonly type: "forward-end"; readonly error: string | null; readonly refused?: boolean }
   | {
       readonly type: "state";
       readonly blob: unknown;
