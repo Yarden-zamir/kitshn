@@ -331,10 +331,12 @@ WORKER_PAGE="https://dash.cloudflare.com/$ACCOUNT/workers/services/view/$SCRIPT"
 secrets='[]'
 if [ "$settings" != "{}" ] && [ "${1:-}" != --google-login ]; then
   versions=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/versions") || exit 1
-  last=$(printf '%s' "$versions" | jq -re '.items[0].id | strings') || die "cannot read which version of the Worker is the latest."
-  last=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/versions/$last") || exit 1
-  secrets=$(printf '%s' "$last" | jq -ce '[.resources.bindings[] | select(.type == "secret_text") | .name]') ||
-    die "cannot read the secrets of the latest version of the Worker."
+  last=$(printf '%s' "$versions" | jq -re '.items[0].id | strings | select(. != "")') ||
+    die "cannot read which version of the Worker is the latest."
+  version=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/versions/$last") || exit 1
+  secrets=$(printf '%s' "$version" | jq -ce --arg id "$last" 'select(.id == $id) | .resources.bindings | arrays |
+    select(all(.[]; .type | type == "string")) | map(select(.type == "secret_text") | .name) |
+    select(all(.[]; type == "string"))') || die "cannot read the secrets of the latest version of the Worker."
   printf '%s' "$settings" | jq -e --argjson secrets "$secrets" '
     [$secrets[], (.bindings[] | select(.type == "secret_text") | .name)] | map(select(. == "KITSHN_STORES_KEY")) |
     length != 1' >/dev/null ||
@@ -574,6 +576,8 @@ go_back() {
     back="It passes the same check."
   else
     back="It does not pass the check either: $WHY. Look at the logs of the Worker at $WORKER_PAGE/production/observability and at https://www.cloudflarestatus.com."
+    # That it answered once in this minute says nothing about now.
+    [ "$SEEN" != "$BACK" ] || SEEN=""
   fi
   [ -z "$STILL" ] || back="$back As before this update, $STILL."
   # Without a clear answer BACK has to answer while the list, which can lag, names it.

@@ -708,6 +708,34 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     },
   );
 
+  const secret = (name?: string) => ({ type: "secret_text", ...(name === undefined ? {} : { name }) });
+  it.each<[string, unknown, unknown]>([
+    ["the list names no version", { items: [{ id: "" }] }, undefined],
+    [
+      "the details are those of another version",
+      undefined,
+      { id: OTHER, resources: { bindings: [secret("KITSHN_STORES_KEY")] } },
+    ],
+    [
+      "a secret has no name",
+      undefined,
+      { id: OLD, resources: { bindings: [secret("KITSHN_STORES_KEY"), secret()] } },
+    ],
+    ["there is no list of secrets", undefined, { id: OLD, resources: { bindings: { a: secret() } } }],
+  ])("does not happen when %s, for it could replace a secret", async (_, versions, details) => {
+    const cloud = cloudflare();
+    cloud.intercept = (method, path) => {
+      if (method !== "GET") return;
+      if (path === `${SCRIPT}/versions` && versions !== undefined) return ok(versions);
+      if (path.startsWith(`${SCRIPT}/versions/`)) return details === undefined ? undefined : ok(details);
+      return;
+    };
+    const { status, err } = await update(cloud, { env: { KITSHN_BACKUP_KEY_NOW: "1" } });
+    expect(status).toBe(1);
+    expect(err).toMatch(/cannot read (which version|the secrets)/);
+    expect(cloud.calls.filter((call) => /^(PUT|PATCH|DELETE)$/.test(call.method))).toEqual([]);
+  });
+
   const upload = (method: string, path: string) => method === "PUT" && path.split("?")[0] === SCRIPT;
   /** The upload gets this answer. With `made` it took effect all the same. */
   const answers = (answer: unknown, made: boolean, changes: Partial<Cloudflare> = {}) =>
@@ -1010,6 +1038,15 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
           listed: () => (late(20) ? [OLD] : cloud.after() < 0 ? [OLD] : [uuid(1)]),
         });
       })(loses(true, broken)),
+    ],
+    [
+      "is not known when the old version answered once and then nothing does",
+      UNKNOWN,
+      ((cloud) =>
+        Object.assign(cloud, {
+          live: () => (cloud.backAt !== null && cloud.now() === cloud.backAt ? OLD : cloud.deployed[0]!),
+          listed: () => [OLD],
+        }))(loses(false, { fresh: () => null, old: (after) => (after < 0 ? {} : { files: false }) })),
     ],
     [
       "is not known when only the edge still has the old version",
