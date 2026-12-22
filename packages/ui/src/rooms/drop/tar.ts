@@ -1,12 +1,12 @@
 // A Compose source bundle in the browser: a POSIX ustar archive (PAX headers for long or non-ASCII paths), gzipped by
 // the native `CompressionStream`. The archive is a Blob of parts, so no file is copied into one big buffer.
-import { storageText } from "@kitshn/core/client";
+import { MAX_BUNDLE_BYTES, storageText } from "@kitshn/core/client";
 
 /**
- * The largest bundle that a drop packs. The Session of `deploy.start` takes any size; the page holds the gzipped bundle
- * in memory, so it stops here. Known limit: revisit if a drop needs more; `kitshn deploy` streams from disk.
+ * The most bytes of files that a drop packs: the page holds the gzipped bundle in memory. Known limit: revisit if a drop
+ * needs more; `kitshn deploy` streams from disk.
  */
-export const MAX_BUNDLE_BYTES = 512_000_000;
+const MAX_FILES_BYTES = 512 * 1024 * 1024;
 
 export interface TarEntry {
   readonly path: string;
@@ -69,7 +69,7 @@ const isInside = (path: string) =>
  * The tar of `entries`. Throws `BundleTooLarge` before it reads a byte when the files pass `limit`, and refuses a path
  * that would leave the bundle (the machine checks again when it unpacks).
  */
-export function tarBlob(entries: readonly TarEntry[], limit = MAX_BUNDLE_BYTES, now = Date.now()): Blob {
+export function tarBlob(entries: readonly TarEntry[], limit = MAX_FILES_BYTES, now = Date.now()): Blob {
   const outside = entries.find((entry) => !isInside(entry.path));
   if (outside !== undefined) throw new Error(`${JSON.stringify(outside.path)} cannot be a path in a bundle.`);
   const blobs = entries.map((entry) => ({
@@ -95,13 +95,13 @@ export function tarBlob(entries: readonly TarEntry[], limit = MAX_BUNDLE_BYTES, 
   return new Blob(parts);
 }
 
-/** The gzip of a tar of `entries`, checked against `limit` before and after compression. */
+/** The gzip of a tar of `entries`. Throws `BundleTooLarge` when a machine would refuse it (`limit`). */
 export async function tarGzip(entries: readonly TarEntry[], limit = MAX_BUNDLE_BYTES): Promise<Blob> {
-  const tar = tarBlob(entries, limit);
+  const tar = tarBlob(entries);
   const gzip = await new Response(tar.stream().pipeThrough(new CompressionStream("gzip"))).blob();
   if (gzip.size > limit)
     throw new BundleTooLarge(
-      `The bundle is ${storageText(gzip.size)} gzipped; the cap is ${storageText(limit)}.`,
+      `The bundle is ${storageText(gzip.size)} after compression; a machine takes at most ${storageText(limit)}. Leave out build output and data.`,
     );
   return new Blob([gzip], { type: "application/gzip" });
 }

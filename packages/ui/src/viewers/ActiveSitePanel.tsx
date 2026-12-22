@@ -369,7 +369,7 @@ function Uploads({
   };
   const fileErr = limitProblem(maxBytes, uploads?.maxBytes, MAX_UPLOAD_BYTES);
   const totalErr = limitProblem(maxTotalBytes, uploads?.maxTotalBytes, MAX_TOTAL_UPLOAD_BYTES);
-  const limit = Math.min(uploads?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES);
+  const limit = uploads?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES;
 
   const saveLimits = () => {
     const { maxBytes: _a, maxTotalBytes: _b, ...rest } = uploads ?? { enabled: true };

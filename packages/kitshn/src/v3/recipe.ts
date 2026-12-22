@@ -202,7 +202,7 @@ export const HTTP_ACTION_TIMEOUT_MIN_MS = 1000;
 export const HTTP_ACTION_TIMEOUT_MAX_MS = 30_000;
 export const HTTP_ACTION_URL_MAX = 2048;
 export const HTTP_ACTION_HEADERS_MAX = 16;
-export const HTTP_ACTION_BODY_MAX_BYTES = 64_000;
+export const HTTP_ACTION_BODY_MAX_BYTES = 64 * 1024;
 /** The most segments of an `expectJsonPath`, and the names that never are one, so a path cannot reach a prototype. */
 export const JSON_PATH_MAX_SEGMENTS = 16;
 const UNSAFE_PATH_SEGMENTS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);

@@ -20,6 +20,7 @@ import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
 import { validFallback } from "./paths.ts";
+import { DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES, MAX_UPLOAD_BYTES } from "./size.ts";
 import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
 import { capabilityWrittenBy, rulesOf as capabilityRules } from "./capability-rules.ts";
 
@@ -254,7 +255,7 @@ export const MAX_LIST_LIMIT = 200;
 /** A page boundary also has to fit the site.rows_list input and an ordinary URL. */
 export const MAX_ROW_CURSOR_LENGTH = 200;
 export const DEFAULT_LIST_LIMIT = 50;
-export { DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES, MAX_UPLOAD_BYTES } from "./size.ts";
+export { DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES, MAX_UPLOAD_BYTES };
 /** Maximum UTF-8 byte size for `site.export` and `site.import` snapshots. */
 export const MAX_EXPORT_BYTES = 16 * 1024 * 1024;
 /** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. Static uploads may not use it. */
@@ -530,15 +531,15 @@ export type QueryConfig = typeof QueryConfigSchema.Type;
 export const queryLevel = (query: QueryConfig) => query.level ?? "view";
 
 /**
- * The two limits accept 100 MiB and 1 GiB, the bounds of older versions, so a config saved then still decodes. The
- * runtime never goes past `MAX_UPLOAD_BYTES` and `MAX_TOTAL_UPLOAD_BYTES`.
+ * `maxBytes` accepts 100 MiB, the bound of older versions, so a config saved then still decodes. The runtime never goes
+ * past `MAX_UPLOAD_BYTES`.
  */
 export const UploadsConfigSchema = Schema.Struct({
   enabled: Schema.Boolean,
   /** No cap of kitshn's own when missing; Cloudflare still caps a request at `MAX_UPLOAD_BYTES`. */
   maxBytes: Schema.optionalKey(Count(100 * 1024 ** 2)),
   /** Total R2 bytes across all uploads of this site. Defaults to `DEFAULT_MAX_TOTAL_UPLOAD_BYTES`. */
-  maxTotalBytes: Schema.optionalKey(Count(1024 ** 3)),
+  maxTotalBytes: Schema.optionalKey(Count(MAX_TOTAL_UPLOAD_BYTES)),
   read: Schema.optionalKey(Schema.Literals(["view", "use", "control"])),
   create: Schema.optionalKey(Schema.Literals(["use", "control"])),
   delete: Schema.optionalKey(Schema.Literals(["author", "author | control", "control"])),

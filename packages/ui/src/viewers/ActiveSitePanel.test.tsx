@@ -125,7 +125,7 @@ describe("ActiveSitePanel", () => {
 
   it("counts the uploads in R2", async () => {
     renderPanel();
-    expect(await screen.findByText("14 files · 38 MB of 250 MB")).toBeTruthy();
+    expect(await screen.findByText("14 files · 38 MB of 262.1 MB")).toBeTruthy();
   });
 
   it("shows a saved upload limit with one decimal and changes only the limit that is edited", async () => {
@@ -134,7 +134,7 @@ describe("ActiveSitePanel", () => {
     const { configure } = renderPanel(graphWith("view", { state: true, uploads }));
     const file = screen.getByLabelText<HTMLInputElement>("Max file size (MB)");
     const total = screen.getByLabelText<HTMLInputElement>("Total storage (MB)");
-    expect([file.value, total.placeholder]).toEqual(["104.9", "250"]);
+    expect([file.value, total.placeholder]).toEqual(["104.9", "262.1"]);
     const save = screen.getByRole("button", { name: "Save limits" });
     await userEvent.type(total, "500");
     await userEvent.click(save);

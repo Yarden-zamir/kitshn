@@ -80,26 +80,26 @@ async function cli(argv: string[], answer: (call: Recorded) => Reply = () => run
 const calls = (name: string) => server!.calls.filter((call) => call.path === `/op/${name}`);
 
 describe("edge Site rules", () => {
-  it("allows exactly 16 KB and refuses one byte more of either file", () => {
+  it("allows exactly 16 KiB and refuses one byte more of either file", () => {
     files({ "dist/_redirects": redirects(EDGE_SITE_RULES_MAX_BYTES), "dist/_headers": "/*\n  X-A: b\n" });
     expect(edgeSiteRulesProblem(join(dir, "dist"), ["_headers", "_redirects"])).toBeNull();
     files({ "dist/_headers": "#".repeat(EDGE_SITE_RULES_MAX_BYTES + 1) });
     expect(edgeSiteRulesProblem(join(dir, "dist"), ["_headers", "_redirects"])).toContain(
-      "_headers is 16001 bytes",
+      "_headers is 16385 bytes",
     );
     // Only the root files count: a nested file of the same name is ordinary content.
-    files({ "dist/_headers": "", "dist/docs/_redirects": redirects(77_000) });
+    files({ "dist/_headers": "", "dist/docs/_redirects": redirects(77 * 1024) });
     expect(edgeSiteRulesProblem(join(dir, "dist"), ["_headers", "docs/_redirects"])).toBeNull();
   });
 
-  it("check fails a 77 KB _redirects of an edge Site with the built output", async () => {
+  it("check fails a 77 KiB _redirects of an edge Site with the built output", async () => {
     files({
       "kitshn.recipe.ts": recipe('{ web: site({ output: "dist" }) }'),
       "dist/index.html": "home",
-      "dist/_redirects": redirects(77_000),
+      "dist/_redirects": redirects(77 * 1024),
     });
     expect(await cli(["check"])).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("web: _redirects is 77000 bytes. The edge limit is 16000 bytes");
+    expect(err.join("\n")).toContain("web: _redirects is 78848 bytes. The edge limit is 16384 bytes");
     files({ "dist/_redirects": redirects(EDGE_SITE_RULES_MAX_BYTES) });
     err = [];
     expect(await cli(["check"])).toBe(EXIT.ok);
@@ -110,7 +110,7 @@ describe("edge Site rules", () => {
     files({
       "kitshn.recipe.ts": recipe('{ web: site({ output: "dist", runsOn: "Linux", hostname: "w" }) }'),
       "dist/index.html": "home",
-      "dist/_redirects": redirects(77_000),
+      "dist/_redirects": redirects(77 * 1024),
     });
     expect(await cli(["check"])).toBe(EXIT.ok);
     expect(out.join("\n")).toContain("web: a machine Site applies no rules of _headers or _redirects");
@@ -120,10 +120,10 @@ describe("edge Site rules", () => {
     files({
       "kitshn.recipe.ts": recipe('{ web: site({ output: "dist", hostname: "w" }) }'),
       "dist/index.html": "home",
-      "dist/_redirects": redirects(77_000),
+      "dist/_redirects": redirects(77 * 1024),
     });
     expect(await cli(["deploy"])).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("_redirects is 77000 bytes");
+    expect(err.join("\n")).toContain("_redirects is 78848 bytes");
     for (const name of ["deploy.ensure_card", "release.deploy", "release.upload", "release.activate"])
       expect(calls(name)).toEqual([]);
   });
@@ -141,7 +141,7 @@ describe("edge Site rules", () => {
         ? run({ revision: "rev-1", placeId: "place-edge", state: "staging" })
         : run({});
     expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("_headers is 16001 bytes");
+    expect(err.join("\n")).toContain("_headers is 16385 bytes");
     expect(err.join("\n")).toContain("kitshn uploaded no files");
     expect(calls("release.deploy")).toHaveLength(1);
     expect(calls("release.upload")).toEqual([]);
@@ -156,7 +156,7 @@ describe("edge Site rules", () => {
           `{ web: site({ card: "docs", output: "dist", ${specified ? 'runsOn: "Linux",' : ""} hostname: "w" }) }`,
         ),
         "dist/index.html": "home",
-        "dist/_redirects": redirects(77_000),
+        "dist/_redirects": redirects(77 * 1024),
       });
       const answer = (call: Recorded) =>
         call.path === "/op/release.deploy"
@@ -166,7 +166,7 @@ describe("edge Site rules", () => {
             : run({});
       expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
       expect(calls("release.bundle")).toHaveLength(1);
-      expect(err.join("\n")).not.toContain("edge limit");
+      expect(err.join("\n")).not.toContain("16 KiB");
     },
   );
 });

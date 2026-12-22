@@ -18,7 +18,7 @@ export function parseManifest(value: unknown): Record<string, { hash: string; si
     if (!path.startsWith("/") || path.length > 500) return `The path ${path} is not valid.`;
     if (typeof file?.hash !== "string" || !/^[0-9a-f]{32}$/.test(file.hash))
       return `The hash of ${path} is not valid.`;
-    if (typeof file.size !== "number" || file.size < 0 || file.size > 25_000_000)
+    if (typeof file.size !== "number" || file.size < 0 || file.size > 25 * 1024 * 1024)
       return `${path} is larger than 25 MB, the limit of a static asset.`;
     manifest[path] = { hash: file.hash, size: file.size };
   }
@@ -48,7 +48,7 @@ export function parseWorkerSecrets(
   const secrets: Record<string, string> = {};
   for (const [name, text] of entries) {
     if (!/^[A-Z0-9_]{1,64}$/.test(name)) return { error: `${name} is not a valid secret name.` };
-    if (typeof text !== "string" || new TextEncoder().encode(text).length > 5_000)
+    if (typeof text !== "string" || new TextEncoder().encode(text).length > 5 * 1024)
       return { error: `The value of ${name} must be text of at most 5 KB.` };
     secrets[name] = text;
   }

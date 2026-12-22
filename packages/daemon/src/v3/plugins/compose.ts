@@ -1,7 +1,7 @@
 // The `compose` machine plugin: Docker Compose apps (`compose-app` cards). By default the app listens on a Unix socket
 // at `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), so no host port is taken (K-607); a recipe may name
 // a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
-import { type CardId, storageText } from "@kitshn/core/client";
+import { type CardId, MAX_BUNDLE_BYTES, storageText } from "@kitshn/core/client";
 import { createSecretScrubber, expandSecretVariants, scrubSecrets, secretValuesOf } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -246,10 +246,8 @@ function planOf(
 
 const KEEP = () => keepReleases(process.env["KITSHN_KEEP_RELEASES"]);
 
-/** The most bytes of a bundle as it comes over the Session (compressed). */
-export const MAX_BUNDLE_BYTES = 256_000_000;
 /** The most bytes of a bundle after gunzip, so a gzip bomb fails before it fills memory or the disk. */
-export const MAX_BUNDLE_TAR_BYTES = 1_000_000_000;
+export const MAX_BUNDLE_TAR_BYTES = 1024 * 1024 * 1024;
 
 /**
  * Validates every entry in a gzipped tar archive before extraction so crafted archives cannot escape the staging
