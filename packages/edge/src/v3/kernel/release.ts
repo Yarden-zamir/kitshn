@@ -806,7 +806,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               : {}),
             text: page
               ? pageText(card.name, addresses, !!head)
-              : `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
+              : `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}.${manifest.active?.anyLogin ? " Anyone who signs in can use this Site." : ""} Manifest ${digest}. Artifact ${artifactDigest}.`,
             bind: { plan, digest, requestId: id ?? null },
             ...(page ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) } : {}),
             ...(repoRun ? { repoRun } : {}),

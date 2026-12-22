@@ -459,8 +459,10 @@ function policiesOf(
     }
   }
   const emails = (list: string[]) => unique(list).map((email) => ({ email: { email } }));
+  // An allow policy still asks for a login, so `everyone` here is each person who proves an identity.
+  const plain: AccessPolicyBody["include"] = access.anyLogin ? [{ everyone: {} }] : emails(people);
   return [
-    ...(people.length === 0 ? [] : [policy("people", { decision: "allow", include: emails(people) })]),
+    ...(plain.length === 0 ? [] : [policy("people", { decision: "allow", include: plain })]),
     ...(passkeyPeople.length === 0
       ? []
       : [

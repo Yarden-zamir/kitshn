@@ -107,7 +107,15 @@ export interface AccessPolicy {
   /** A full-level `everyone` grant compiles to an Access Bypass. */
   readonly bypass: boolean;
   readonly allow: readonly AccessAllow[];
+  /** Only the plain login app of a site with `anyLogin`: Access admits every person who proves an email. */
+  readonly anyLogin?: true;
 }
+
+/** Whether the config of a `site` card gives each verified login `use` while `everyone` views the site. */
+export const wantsAnyLogin = (card: Card | undefined): boolean =>
+  card !== undefined &&
+  workloadDriver(card) === "site" &&
+  capabilityConfig(card, "data")?.["anyLogin"] === true;
 
 /** `off` and `pause` leave Access as the graph says. `lockdown` also drops every Bypass (K-1504). */
 export const PAUSE_MODES = ["off", "pause", "lockdown"] as const;
@@ -455,19 +463,26 @@ export function externalProjection(
             atLeast(row.level, "use"),
         ),
     );
-    const policy = (allow: AccessPolicy["allow"]) =>
-      allow.length ? { cardId: id, bypass: false, allow } : null;
+    const policy = (allow: AccessPolicy["allow"], anyLogin = false): AccessPolicy | null =>
+      allow.length || anyLogin
+        ? { cardId: id, bypass: false, allow, ...(anyLogin ? { anyLogin: true as const } : {}) }
+        : null;
+    const anyLogin = host.bypass && wantsAnyLogin(graph.cards.get(id));
     const plain = host.bypass ? writers.filter((entry) => !entry.needsPasskey) : [];
     const protectedWriters = writers.filter((entry) => entry.needsPasskey);
     return {
-      plain: plain.length
-        ? policy([
-            ...plain,
-            ...protectedWriters
-              .filter((entry) => !plain.some((p) => p.leafId === entry.leafId))
-              .map((entry) => ({ ...entry, needsPasskey: false })),
-          ])
-        : null,
+      plain:
+        plain.length || anyLogin
+          ? policy(
+              [
+                ...plain,
+                ...protectedWriters
+                  .filter((entry) => !plain.some((p) => p.leafId === entry.leafId))
+                  .map((entry) => ({ ...entry, needsPasskey: false })),
+              ],
+              anyLogin,
+            )
+          : null,
       passkey: policy(protectedWriters),
     };
   }

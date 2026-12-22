@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { decodeJwt } from "jose";
 import { currentProjection } from "./external-projection.ts";
 import type { MachineAccess } from "./machine-access.ts";
@@ -573,9 +574,26 @@ export function siteLevel(
   return best;
 }
 
+const VISITOR_KEY = "site_visitor_key";
+
+/**
+ * The principal of a login that no Member stands behind, on a site with `anyLogin`. Pages see it as the author of a
+ * row, so it is a keyed hash: it names no email, nobody can test a guess, and it differs per site.
+ */
+function visitorPrincipal(sql: SqlStorage, cardId: CardId, email: string): MemberId {
+  const key =
+    store.getMeta(sql, VISITOR_KEY) ??
+    store.putMetaIfAbsent(sql, VISITOR_KEY, randomBytes(32).toString("base64url"));
+  const hash = createHmac("sha256", key)
+    .update(JSON.stringify([cardId, email]))
+    .digest("hex");
+  return `visitor-${hash.slice(0, 40)}` as MemberId;
+}
+
 /**
  * The Active Site of a host and who calls it. A login whose email has no person leaf counts as anonymous: Access
- * proved an email, but no Member stands behind it.
+ * proved an email, but no Member stands behind it. With `anyLogin` such a login is a visitor with `use` on this site
+ * only, and a Member who signs in holds at least `use`.
  */
 export function resolveActiveSite(
   sql: SqlStorage,
@@ -611,42 +629,66 @@ export function resolveActiveSite(
       : service !== null
         ? (findLeaf(graph, "token", service) ?? machineMember(graph, service))
         : null;
-  const caller: SiteCaller =
-    leafId === null
-      ? {
-          signedIn: false,
-          principalId: null,
-          leafId: EVERYONE_MEMBER_ID,
-          name: null,
-          kind: "everyone",
-          sets: [],
-          level: readClosed ? null : publicLevel,
-          passkey: false,
-          passkeyLevel: readClosed ? null : publicLevel,
-        }
-      : (() => {
-          const principal = principalOf(graph, leafId);
-          const leaf = getLeaf(graph, leafId);
-          const sets = [...graph.members.values()]
-            .filter((member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true)
-            .map((member) => member.id)
-            .sort();
-          return {
-            signedIn: true,
-            principalId: principal.id,
-            leafId,
-            name: principal.name,
-            kind: principal.kind === "identity" ? "identity" : leaf.verifier,
-            sets,
-            level: readClosed ? null : level(leafId, login?.passkey === true),
-            passkey: login?.passkey === true,
-            passkeyLevel: readClosed ? null : level(leafId, true),
-          };
-        })();
-  const everyoneUses = publicLevel !== null && atLeast(publicLevel, "use");
   const logins =
     projection?.siteLogins(cardId, viewer.now, pauseMode) ??
     siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseMode), viewer.now);
+  const anyLogin = logins.plain?.anyLogin === true;
+  /** The level of a signed-in Member; `anyLogin` raises a person, never a service token. */
+  const memberLevel = (leaf: MemberId, passkey: boolean) => {
+    const held = level(leaf, passkey);
+    return anyLogin && login !== null ? (held === null ? "use" : higherLevel(held, "use")) : held;
+  };
+  const visitor =
+    anyLogin && login !== null && leafId === null
+      ? visitorPrincipal(sql, cardId, login.email.toLowerCase())
+      : null;
+  const caller: SiteCaller =
+    visitor !== null
+      ? {
+          signedIn: true,
+          principalId: visitor,
+          leafId: visitor,
+          name: null,
+          kind: "visitor",
+          sets: [],
+          level: "use",
+          passkey: false,
+          passkeyLevel: "use",
+        }
+      : leafId === null
+        ? {
+            signedIn: false,
+            principalId: null,
+            leafId: EVERYONE_MEMBER_ID,
+            name: null,
+            kind: "everyone",
+            sets: [],
+            level: readClosed ? null : publicLevel,
+            passkey: false,
+            passkeyLevel: readClosed ? null : publicLevel,
+          }
+        : (() => {
+            const principal = principalOf(graph, leafId);
+            const leaf = getLeaf(graph, leafId);
+            const sets = [...graph.members.values()]
+              .filter(
+                (member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true,
+              )
+              .map((member) => member.id)
+              .sort();
+            return {
+              signedIn: true,
+              principalId: principal.id,
+              leafId,
+              name: principal.name,
+              kind: principal.kind === "identity" ? "identity" : leaf.verifier,
+              sets,
+              level: readClosed ? null : memberLevel(leafId, login?.passkey === true),
+              passkey: login?.passkey === true,
+              passkeyLevel: readClosed ? null : memberLevel(leafId, true),
+            };
+          })();
+  const everyoneUses = anyLogin || (publicLevel !== null && atLeast(publicLevel, "use"));
   return {
     kind: "site",
     cardId,

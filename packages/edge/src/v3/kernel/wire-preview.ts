@@ -110,6 +110,7 @@ function sitePolicy(
   const anonymous = { level: grants.activeSite.everyoneLevel, principalId: null };
   return {
     public: access.bypass,
+    ...(login.plain?.anyLogin ? { anyLogin: true as const } : {}),
     plainLogin: [...new Set(login.plain?.allow.map((entry) => entry.leafId))],
     passkeyLogin: [...new Set(login.passkey?.allow.map((entry) => entry.leafId))],
     queries: Object.entries(config.queries ?? {}).map(([name, query]) => {

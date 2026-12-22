@@ -251,6 +251,11 @@ const FEATURES = [
     label: "Visitor choices",
     hint: "Visitors at the same table can share temporary picks without sharing their names.",
   },
+  {
+    key: "anyLogin",
+    label: "Anyone who signs in can use it",
+    hint: "On a public site, a visitor who signs in with any email gets use. They need no account in kitshn.",
+  },
 ] as const;
 
 const MB = 1_000_000;

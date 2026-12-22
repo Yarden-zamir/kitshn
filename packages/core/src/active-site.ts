@@ -10,6 +10,7 @@ import {
   evaluateRule,
   isFullGrant,
   type AccessPolicy,
+  wantsAnyLogin,
   type CardId,
   type Graph,
   type Level,
@@ -55,7 +56,8 @@ export const ACCESS_LOGOUT_PATH = "/cdn-cgi/access/logout";
 export interface SiteLogins {
   /**
    * `<host>/_kitshn/login`: the Members of a full grant above what `everyone` holds that needs no passkey, and the people
-   * of such a grant that needs one, all with a plain login. Its token never proves a passkey.
+   * of such a grant that needs one, all with a plain login. Its token never proves a passkey. With `anyLogin` it admits
+   * every person who proves an email.
    */
   readonly plain: AccessPolicy | null;
   /** `<host>/_kitshn/login/passkey`: the people of such a grant that needs a passkey, and no one else. */
@@ -67,6 +69,8 @@ export interface SiteLogins {
  * - A site that everyone views (a Bypass on the host, which names no one) gets a plain app while a Member holds a full
  *   `use` or `control` grant that needs no passkey, so `/_kitshn/me` tells a writer from a reader. It also admits the
  *   passkey writers with a plain login, so `/_kitshn/login` lets them in and the Worker sends them on to the passkey path.
+ * - `anyLogin` on a site that everyone views gives it a plain app that admits every login. Without that view, as in
+ *   `lockdown`, the option does nothing.
  * - A private site gets no plain app, because its host app already names the caller.
  * - An open site (everyone uses it) gets no app at all. Known limit: a `control` Member of an open site cannot sign in
  *   there; revisit when an open site needs `control` routes.
@@ -98,15 +102,21 @@ export function siteLogins(graph: Graph, cardId: CardId, access: AccessPolicy, n
         (!passkey || entry.verifier === "person"),
     );
   };
-  const policy = (allow: AccessPolicy["allow"]): AccessPolicy | null =>
-    allow.length === 0 ? null : { cardId, bypass: false, allow };
+  const policy = (allow: AccessPolicy["allow"], anyLogin = false): AccessPolicy | null =>
+    allow.length === 0 && !anyLogin
+      ? null
+      : { cardId, bypass: false, allow, ...(anyLogin ? { anyLogin: true as const } : {}) };
+  const anyLogin = access.bypass && wantsAnyLogin(card);
   const plainWriters = access.bypass ? entries(false) : [];
   const passkeyWriters = entries(true);
   return {
     plain:
-      plainWriters.length === 0
+      plainWriters.length === 0 && !anyLogin
         ? null
-        : policy([...plainWriters, ...passkeyWriters.map((entry) => ({ ...entry, needsPasskey: false }))]),
+        : policy(
+            [...plainWriters, ...passkeyWriters.map((entry) => ({ ...entry, needsPasskey: false }))],
+            anyLogin,
+          ),
     passkey: policy(passkeyWriters),
   };
 }
@@ -1013,6 +1023,8 @@ export const ActiveConfigSchema = Schema.Struct({
   live: Schema.optionalKey(Schema.Boolean),
   /** Allow viewers to share an ephemeral choice per socket in an isolated live table. */
   visitorChoices: Schema.optionalKey(Schema.Boolean),
+  /** While everyone views the site, each person who signs in holds `use` on it, registered in kitshn or not. */
+  anyLogin: Schema.optionalKey(Schema.Boolean),
   /** Outgoing hooks at `/_kitshn/hook/<name>`. */
   hooks: Schema.optionalKey(
     Schema.Record(Schema.String, HookConfigSchema).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
@@ -1106,6 +1118,7 @@ export const EDGE_ONLY_FEATURES = [
   "inbound",
   "notify",
   "crons",
+  "anyLogin",
 ] as const satisfies readonly (keyof ActiveConfig)[];
 
 /**

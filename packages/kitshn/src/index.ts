@@ -419,6 +419,7 @@ type SiteConfig = {
   readonly kv?: boolean;
   readonly live?: boolean;
   readonly visitorChoices?: boolean;
+  readonly anyLogin?: boolean;
   readonly hooks?: {
     readonly [x: string]: {
       readonly target:
@@ -539,6 +540,7 @@ const ACTIVE_KEYS = [
   "kv",
   "live",
   "visitorChoices",
+  "anyLogin",
   "hooks",
   "collections",
   "queries",

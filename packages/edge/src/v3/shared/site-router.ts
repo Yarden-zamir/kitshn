@@ -100,8 +100,11 @@ export interface SiteCaller {
   readonly principalId: MemberId | null;
   readonly leafId: MemberId;
   readonly name: string | null;
-  /** `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). */
-  readonly kind: "identity" | Verifier;
+  /**
+   * `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). `visitor` is a
+   * login that no Member stands behind (`anyLogin`): its ids name no Member, so it runs no op.
+   */
+  readonly kind: "identity" | "visitor" | Verifier;
   /** The set Members that hold the leaf. */
   readonly sets: readonly MemberId[];
   /** The highest full level on the site card, or null with none. */
@@ -119,7 +122,7 @@ export interface ActiveSiteVisit {
   readonly config: ActiveConfig;
   /** K-1504: any Pause refuses every runtime write; reads keep working. */
   readonly paused: boolean;
-  /** `everyone` holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+  /** `everyone`, or each login (`anyLogin`), holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
   readonly everyoneUses: boolean;
   /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
   readonly everyoneLevel: Level | null;
@@ -193,6 +196,9 @@ const passkeyRaises = (site: Site) =>
   site.caller.passkeyLevel !== null &&
   !can(site.caller.level, site.caller.passkeyLevel);
 
+/** An op runs under the Wires of a Member, and a visitor of `anyLogin` is none. */
+const noMember = () => fail(403, "refused", "Only a Member of this kitshn can use this button.");
+
 /** A 401 that sends a signed-in caller to prove a passkey (K-1723). */
 const provePasskey = (what: string) =>
   fail(401, "passkey", `Sign in with a passkey to ${what}.`, { login: LOGIN_PASSKEY_PATH });
@@ -220,7 +226,9 @@ function me(site: Site, url: URL, edge: boolean): Response {
     ...(Object.keys(config.collections ?? {}).length ? ["row.create", "patch", "delete"] : []),
     ...(config.uploads?.enabled ? ["upload"] : []),
     ...(edge && Object.values(config.hooks ?? {}).some((h) => h.delivery === "queue") ? ["hook"] : []),
-    ...(edge && caller.signedIn && Object.keys(config.ops ?? {}).length ? ["op"] : []),
+    ...(edge && caller.signedIn && caller.kind !== "visitor" && Object.keys(config.ops ?? {}).length
+      ? ["op"]
+      : []),
   ];
   return json({
     ...((site.caller.signedIn || url.protocol === "https:") && actions.length
@@ -621,6 +629,7 @@ function actionAccess(site: Site, action: string, name: string): Response | null
     if (!config || (action === "hook" && own(site.config.hooks, name)?.delivery !== "queue"))
       return fail(404, "not-found", "No such recoverable action.");
     if (action === "op" && !site.caller.signedIn) return signIn(site, "Sign in to use this button.");
+    if (action === "op" && site.caller.kind === "visitor") return noMember();
     const need = config.level ?? "use";
     return can(site.caller.level, need) ? null : refuse(site, need);
   }
@@ -1286,6 +1295,7 @@ async function opButton(
   const refused = writeGuard(request, url, site);
   if (refused !== null) return refused;
   if (!site.caller.signedIn) return signIn(site, "Sign in to use this button.");
+  if (site.caller.kind === "visitor") return noMember();
   const need: Level = config.level ?? "use";
   if (!can(site.caller.level, need)) return refuse(site, need);
   const body = await readBody(request);

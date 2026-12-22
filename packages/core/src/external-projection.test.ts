@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { siteLogins } from "./active-site.ts";
+import { buildGraph } from "./build.ts";
 import { CONTENT_MFA_MS as day, externalProjection } from "./compile.ts";
 import { C, M, W, card, onCard, onRoom, set, wire, world } from "./testkit.ts";
 import type { PolicyWire } from "./wire-policy.ts";
@@ -100,5 +102,40 @@ describe("external Wire projection", () => {
     expect(p.daemon(id, 0, "lockdown").activeSite?.everyoneLevel).toBeNull();
     expect(p.doors(id, 0, "lockdown")).toMatchObject({ openToAll: false, people: [] });
     expect(p.access(id, 0, "lockdown").bypass).toBe(false);
+  });
+  it("admits any login to the plain app only while everyone views a site that asks for it", () => {
+    const open = card(id, "work", {
+      placeId: "box",
+      capabilities: {
+        workload: { version: 1, config: { driver: "site" }, grantedBy: null },
+        data: { version: 1, config: { state: true, anyLogin: true }, grantedBy: null },
+      },
+    });
+    const at = (wires: PolicyWire[], mode: "off" | "pause" | "lockdown" = "off") => {
+      const p = externalProjection(
+        { ...input, cards: input.cards.map((c) => (c.id === id ? open : c)), wires },
+        day,
+      );
+      const graph = world(wires as never, {
+        cards: [open],
+        members: [set("mixed", "everyone", "alice", "ci")],
+      });
+      const direct = siteLogins(buildGraph(graph), id, p.access(id, 0, mode), 0);
+      const projected = p.siteLogins(id, 0, mode);
+      // The Worker and the reconciler read either one, so they must never disagree.
+      expect(projected.plain?.anyLogin).toBe(direct.plain?.anyLogin);
+      expect(projected.passkey?.anyLogin).toBeUndefined();
+      expect(direct.passkey?.anyLogin).toBeUndefined();
+      return projected.plain?.anyLogin === true;
+    };
+    const view = wire("read", onCard(id), "everyone");
+    const owner = wire("write", onCard(id), "alice", { level: "control", needsPasskey: true });
+    expect(at([view])).toBe(true);
+    expect(at([view, owner])).toBe(true);
+    expect(at([view], "pause")).toBe(true);
+    expect(at([view], "lockdown")).toBe(false);
+    expect(at([owner])).toBe(false);
+    expect(at([])).toBe(false);
+    expect(at([wire("write", onCard(id), "everyone", { level: "use" })])).toBe(false);
   });
 });

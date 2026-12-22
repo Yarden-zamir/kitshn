@@ -64,7 +64,7 @@ function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
     <div className="share-note">
       <strong>{site.public ? "Public Site" : "Restricted Site"}</strong>
       <p>
-        Sign-in · {people(site.plainLogin)}
+        Sign-in · {site.anyLogin ? "Anyone who signs in" : people(site.plainLogin)}
         <br />
         Passkey · {people(site.passkeyLogin)}
       </p>

@@ -168,7 +168,10 @@ function routes(p: PolicyMap["projection"], target: Target, now: number) {
     ]),
     Doors: doors.openToAll ? "public" : list(doors.people.map((e) => e.leafId)),
     ...(site
-      ? { "Site login": allow(site.plain?.allow ?? []), "Site MFA": allow(site.passkey?.allow ?? []) }
+      ? {
+          "Site login": site.plain?.anyLogin ? "anyone who signs in" : allow(site.plain?.allow ?? []),
+          "Site MFA": allow(site.passkey?.allow ?? []),
+        }
       : {}),
   };
 }

@@ -296,6 +296,93 @@ describe("an Active Site", () => {
     });
   });
 
+  it("gives each verified login use with anyLogin, as an author that names no one", async () => {
+    const rules = { read: "author | control", create: "use", update: "author", delete: "author" } as const;
+    const active: ActiveConfig = {
+      state: true,
+      kv: true,
+      collections: { asks: { rules }, own: { rules: { read: "control", create: "control" } } },
+    };
+    const { host, cardId, emails, leaves } = await board("any-login", active);
+    const [eve, mallory] = ["Eve@elsewhere.example", "mallory@elsewhere.example"];
+    const me = async (who: Who, on = host) => (await json(await visit(on, "/_kitshn/me", who))).body;
+    const add = (who: Who, name = "asks") => write(host, `/_kitshn/data/${name}`, who, "POST", { a: 1 });
+
+    // Off by default: Access proved an email, but nobody gave it anything.
+    expect(await me(eve)).toMatchObject({ signedIn: false, level: "view" });
+    expect((await add(eve)).status).toBe(401);
+
+    await made("site.configure", { cardId, active: { ...active, anyLogin: true } }, "changeId");
+    const visitor = await me(eve);
+    expect(visitor).toMatchObject({
+      signedIn: true,
+      principalId: expect.stringMatching(/^visitor-[0-9a-f]{40}$/),
+      name: null,
+      kind: "visitor",
+      sets: [],
+      level: "use",
+      canControl: false,
+      passkey: false,
+    });
+    expect(JSON.stringify(visitor).toLowerCase()).not.toContain("elsewhere");
+    expect((await me(eve!.toLowerCase()))["principalId"]).toBe(visitor["principalId"]);
+    expect((await me(mallory))["principalId"]).not.toBe(visitor["principalId"]);
+
+    // Each visitor reads and changes only their own rows, and never reaches control.
+    const row = (await (await add(eve)).json()) as { id: string; createdBy: string };
+    expect(row.createdBy).toBe(visitor["principalId"]);
+    expect((await visit(host, `/_kitshn/data/asks/${row.id}`, eve)).status).toBe(200);
+    expect((await visit(host, `/_kitshn/data/asks/${row.id}`, mallory)).status).toBe(403);
+    expect((await write(host, `/_kitshn/data/asks/${row.id}`, mallory, "DELETE")).status).toBe(403);
+    expect((await add(eve, "own")).status).toBe(403);
+    expect((await write(host, "/_kitshn/kv/me/x", eve, "PUT", 1)).status).toBe(200);
+    expect((await visit(host, "/_kitshn/kv/me/x", mallory)).status).toBe(404);
+
+    // A Member with only view signs in as themselves and holds use too. An anonymous visitor gains nothing.
+    expect(await me(emails.carol)).toMatchObject({ principalId: leaves.carol, kind: "person", level: "use" });
+    expect(await me(null)).toMatchObject({ signedIn: false, level: "view" });
+    expect((await add(null)).status).toBe(401);
+
+    // The same email is another author on another site, and holds nothing there without the option.
+    const other = await board("any-login-too", { state: true, anyLogin: true });
+    expect((await me(eve, other.host))["principalId"]).not.toBe(visitor["principalId"]);
+    const plain = await board("any-login-off", { state: true });
+    expect(await me(eve, plain.host)).toMatchObject({ signedIn: false, level: "view" });
+
+    const kernel = v3Env.KITSHN.getByName("kitshn");
+    const mode = (value: string) =>
+      runInDurableObject(kernel, (_, state) => putMeta(state.storage.sql, PAUSE_MODE_KEY, value));
+    try {
+      await mode("pause");
+      expect((await add(eve)).status).toBe(503);
+      await mode("lockdown");
+      expect(await me(eve)).toMatchObject({ signedIn: false, level: null });
+    } finally {
+      await mode("off");
+    }
+
+    await made("site.configure", { cardId, active }, "changeId");
+    expect((await add(eve)).status).toBe(401);
+    expect((await visit(host, `/_kitshn/data/asks/${row.id}`, eve)).status).toBe(401);
+  });
+
+  it("keeps a site with anyLogin closed to strangers while everyone cannot view it", async () => {
+    await dev("/api/state");
+    const host = "any-login-private.example.com";
+    const cardId = await made(
+      "card.create",
+      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      "cardId",
+    );
+    await made("site.configure", { cardId, active: { state: true, anyLogin: true } }, "changeId");
+    const stranger = "stranger@elsewhere.example";
+    expect((await json(await visit(host, "/_kitshn/me", stranger))).body).toMatchObject({
+      signedIn: false,
+      level: null,
+    });
+    expect((await visit(host, "/_kitshn/state", stranger)).status).toBe(401);
+  });
+
   it("sends /_kitshn/login back to a path of the site only", async () => {
     const { host, emails } = await board("login", { state: true });
     const login = (next: string | null) =>
@@ -1251,6 +1338,12 @@ describe("an Active Site hook", () => {
     // The other leaf of the same identity shares the limit; another person has their own.
     expect((await call(own.host, "submit", own.emails.anaPhone)).status).toBe(429);
     expect((await call(own.host, "submit", own.emails.bob)).status).toBe(200);
+
+    // With anyLogin anyone can make an email, so a hook with no limit of its own gets the default one.
+    const any = await board("hook-any", { anyLogin: true, hooks: { submit: toApp("app-rate") } as never });
+    for (let i = 0; i < 30; i++)
+      expect((await call(any.host, "submit", "eve@elsewhere.example")).status).toBe(200);
+    expect((await call(any.host, "submit", "eve@elsewhere.example")).status).toBe(429);
 
     const closed = await board("hook-closed", { hooks: { submit: toApp("app-rate") } as never });
     for (let i = 0; i < 3; i++)
@@ -2550,6 +2643,24 @@ describe("an Active Site op button", () => {
       403,
       "refused",
     ]);
+  });
+
+  it("refuses a visitor of anyLogin, whom no Member stands behind", async () => {
+    const target = await opTarget("op-visitor");
+    const button = {
+      cardId: target,
+      op: "site.kv_set",
+      fixedInput: { key: "status" },
+      allowInputKeys: ["value"],
+    };
+    const { host } = await board("op-visitor-board", { anyLogin: true, ops: { status: button } } as never);
+    // Even a target that everyone uses runs no op for a login that names no Member.
+    await wire(target, "everyone", "use");
+    expect(await errorCode(await press(host, "status", "eve@elsewhere.example", { value: "x" }))).toEqual([
+      403,
+      "refused",
+    ]);
+    expect(await targetKey(target, "status")).toBeNull();
   });
 
   it("refuses privilege-granting and config ops (wire.set, site.configure, card.delete) on op buttons", async () => {
