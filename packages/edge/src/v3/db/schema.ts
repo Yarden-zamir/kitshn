@@ -14,6 +14,7 @@ import {
 } from "@kitshn/core/client";
 
 export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
+import { ACCESS_KIND } from "../kernel/kinds.ts";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -920,7 +921,16 @@ export const RUNNING_SERVICE =
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
     AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL AND state IN ('running','queued','succeeded')`;
 
+// Both `card:domain/path` and adopted `app:card:domain/path` name an Access app.
+// Share the expression with the lookup: SQLite matches expression indexes syntactically.
+const app = `(CASE WHEN kind='access_app' THEN key WHEN kind='${ACCESS_KIND}' AND key GLOB 'app:*' THEN substr(key,5) END)`;
+const domain = `substr(${app},instr(${app},':')+1)`;
+export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${domain},1,instr(${domain}||'/','/')-1)) END`;
+export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
+
 const BUDGET_INDEXES = [
+  "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
+  `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
   `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
   "jobs_card_created ON jobs(card_id,created_at DESC)",
   "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
@@ -983,7 +993,8 @@ export const ADDITIONS: readonly Addition[] = [
   TABLES.site_drops,
   TABLES.site_file_publications,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
-  "CREATE INDEX IF NOT EXISTS caller_releases ON site_releases(caller,revision DESC)",
+  // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
+  "DROP INDEX IF EXISTS caller_releases",
   ...Object.values(OAUTH_TABLES),
   ...OAUTH_INDEXES,
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges

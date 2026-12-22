@@ -54,6 +54,19 @@ const fakeCursor = (rowsRead: number, rowsWritten: number) =>
   ({ rowsRead, rowsWritten }) as unknown as SqlStorageCursor<Record<string, SqlStorageValue>>;
 
 describe("UsageMeter", () => {
+  it("waits an hour for quiet leases and shortens the next tick for work", () => {
+    const meter = new UsageMeter();
+    const lease = () =>
+      meter.run("ws.message", null, () => sqlScope.getStore()!.cursors.push(fakeCursor(3, 0)));
+    lease();
+    expect(meter.interval).toBe(HOUR);
+    meter.run("state.read", null, () => {});
+    lease();
+    expect(meter.interval).toBe(USAGE_TICK_MS);
+    meter.take();
+    expect(meter.interval).toBe(HOUR);
+  });
+
   it("counts each run once with the rows of its statements, by operation, card and hostname", async () => {
     const meter = new UsageMeter();
     meter.run("state.read", null, () => {

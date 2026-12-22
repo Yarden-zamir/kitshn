@@ -35,6 +35,8 @@ import {
   machinePlace,
   workloadIngress,
   READS,
+  PROBLEM_EFFECTS,
+  unknownEffect,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -234,6 +236,8 @@ interface Scope {
   readonly now: number;
   /** The Wires that the caller may see, by target key. */
   readonly wires: ReadonlyMap<string, readonly Wire[]>;
+  /** The cards that the caller may see. */
+  readonly cards: ReadonlySet<string>;
 }
 
 /** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
@@ -251,7 +255,11 @@ function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number, map?: 
       : visibleGraph(graph, viewer, now));
   const wires = new Map<string, Wire[]>();
   for (const wire of visible.wires) wires.set(targetKey(wire), [...(wires.get(targetKey(wire)) ?? []), wire]);
-  return { visible, scope: { graph, viewer, admin, now, wires, ...(map && { map }) } satisfies Scope };
+  const cards = new Set(visible.cards.map((card) => card.id));
+  return {
+    visible,
+    scope: { graph, viewer, admin, now, wires, cards, ...(map && { map }) } satisfies Scope,
+  };
 }
 
 /** Whether the caller controls the target in full (no op list, no Ask): then it sees every grant on it. */
@@ -288,7 +296,7 @@ function cardView(
       ? scope.map.projection.access(card.id, scope.now, pauseMode).bypass
       : everyoneViews(audience),
     capabilities: capabilityRecord(
-      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),
+      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
     ),
     links: card.links,
     tags: card.tags,
@@ -329,6 +337,7 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   id: room.id,
   name: room.name,
   parentRoomId: room.parentRoomId,
+  publicView: everyoneViews(effectiveAudience(scope.graph, roomTarget(room.id), scope.now)),
   wires: roomWires(scope, room),
 });
 
@@ -625,8 +634,6 @@ function readAccess(
 
 const cfView = (row: store.CfObject, cardId: string | null): typeof CfObjectView.Type => {
   const error = decodeError(row.error);
-  // Before the first run of this version no effect is stored. An unknown effect on access counts as exposed.
-  const unknown = row.kind.includes("access") ? "exposed" : "unknown";
   return {
     kind: row.kind,
     key: row.key,
@@ -642,7 +649,7 @@ const cfView = (row: store.CfObject, cardId: string | null): typeof CfObjectView
     attempts: error?.attempts ?? 0,
     retryAt: row.retryAt,
     cardId,
-    effect: error === null ? null : (error.effect ?? unknown),
+    effect: error === null ? null : (error.effect ?? unknownEffect(row.kind)),
     since: error?.since ?? null,
     quietUntil: error === null ? null : quietUntil(error, row.retryAt),
     holder: error?.holder?.worker ?? null,
@@ -743,6 +750,29 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** The failed or waiting objects, worst first, so the cap never drops the worst. `more`: how many it dropped. */
+function cfProblems(sql: SqlStorage, limit: number) {
+  const effect = "CASE WHEN json_valid(error) THEN json_extract(error, '$.effect') END";
+  const rank = [
+    "CASE",
+    ...PROBLEM_EFFECTS.map((each, index) => `WHEN ${effect} = '${each}' THEN ${index}`),
+    `WHEN error IS NULL THEN ${PROBLEM_EFFECTS.length}`,
+    `WHEN kind LIKE '%access%' THEN ${PROBLEM_EFFECTS.indexOf(unknownEffect("access_app"))}`,
+    `ELSE ${PROBLEM_EFFECTS.indexOf(unknownEffect("dns"))} END`,
+  ].join(" ");
+  const rows = sql
+    .exec<{ kind: string; key: string; total: number }>(
+      `SELECT kind, key, COUNT(*) OVER () AS total FROM cf_objects
+        WHERE error IS NOT NULL OR retry_at IS NOT NULL ORDER BY ${rank}, kind, key LIMIT ?`,
+      limit,
+    )
+    .toArray();
+  return {
+    rows: rows.flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? []),
+    more: (rows[0]?.total ?? 0) - rows.length,
+  };
+}
+
 /** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
 export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
@@ -761,6 +791,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     "SELECT kind, count(*) AS n FROM cf_objects GROUP BY kind",
   ))
     counts[row.kind] = row.n;
+  const failed = cfProblems(sql, DIAGNOSTIC_ROWS * 5);
   return {
     scope: "system" as const,
     plugins: listPlugins(source, graph, viewer, now),
@@ -774,14 +805,8 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     },
     cloudflare: {
       counts,
-      problems: sql
-        .exec<{ kind: string; key: string }>(
-          "SELECT kind, key FROM cf_objects WHERE error IS NOT NULL OR retry_at IS NOT NULL ORDER BY kind, key LIMIT ?",
-          DIAGNOSTIC_ROWS * 5,
-        )
-        .toArray()
-        .flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? [])
-        .map((row) => cfView(row, cardOf(row))),
+      problems: failed.rows.map((row) => cfView(row, cardOf(row))),
+      moreProblems: failed.more,
     },
     changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
     failedJobs: jobViews(

@@ -113,6 +113,7 @@ export function sqlDropQueue(
   sql: SqlStorage,
   senderOf: DropQueue["senderOf"],
   wake: DropQueue["wake"],
+  reserved: () => void,
 ): DropQueue {
   return {
     senderOf,
@@ -149,6 +150,7 @@ export function sqlDropQueue(
         drop.createdAt,
         drop.expiresAt,
       );
+      reserved();
     },
     commit: (dropId) =>
       sql.exec("UPDATE offline_drops SET state = 'ready' WHERE id = ? AND state = 'uploading'", dropId)

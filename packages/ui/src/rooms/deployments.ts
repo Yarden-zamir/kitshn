@@ -47,8 +47,8 @@ export function configDriftOf(card: Card): CardConfigDrift | null {
 
 /** One sentence for the drift of a card, naming its stores. */
 export function driftText(drift: CardConfigDrift): string {
-  const stores = drift.stores.length === 0 ? "its env bindings" : drift.stores.join(", ");
-  return `Store values changed since the last deploy (${stores}). The app still runs with the old ones.`;
+  const stores = drift.stores.length === 0 ? "" : ` (${drift.stores.join(", ")})`;
+  return `Its settings changed since the last deploy${stores}. The app still runs with the old ones.`;
 }
 
 /**

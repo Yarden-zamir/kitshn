@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { MAX_ROW_CURSOR_LENGTH, MAX_VALUE_BYTES, type RowListQuery } from "@kitshn/core/active-site";
 import { MAX_PAGE_BYTES, SiteData } from "./site-data.ts";
 
@@ -193,4 +193,45 @@ it("resumes on an older field index, including after rolled-back index creation"
   data.sql.all("CREATE INDEX idx_rows_72616e6b ON rows(collection,json_extract(data_json, '$.rank'))");
   expect(resume()).toEqual(["3", "4"]);
   expect(data.sql.all("PRAGMA index_info(idx_rows_72616e6b)")).toHaveLength(2);
+});
+
+it("lists rows of one millisecond in the order they were created, and pages on to later ones", () => {
+  const { data, list, add } = board();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(5000);
+  try {
+    // A row from a fast clock does not pull the new ones along.
+    add("future", 0);
+    const future = { ...data.getRow("work", "future")!, createdAt: 9_000_000, updatedAt: 9_000_000 };
+    expect(data.importSite({ version: 1, rows: [future] })).toBeNull();
+    for (const id of ["c", "a", "d", "b"]) add(id, 0);
+    const oldest = { sort: { by: "createdAt", dir: "asc" } } as const;
+    const first = list({ ...oldest, limit: 4 });
+    expect(first.rows.map((row) => row.id)).toEqual(["c", "a", "d", "b"]);
+    expect(list({ sort: { by: "createdAt", dir: "desc" }, limit: 5 }).rows.map((row) => row.id)).toEqual([
+      "future",
+      "b",
+      "d",
+      "a",
+      "c",
+    ]);
+    // Its id sorts before the boundary of the page, and still the next page holds it.
+    add("0", 0);
+    expect(list({ ...oldest, cursor: first.cursor }).rows.map((row) => row.id)).toEqual(["0", "future"]);
+    expect(data.getRow("work", "b")).toMatchObject({ createdAt: 5003, updatedAt: 5003 });
+    // A change right after the create is never older than the create.
+    data.writeRow({
+      collection: "work",
+      indexes: [],
+      guard: { caller: { level: "use", principalId: "a" }, read: "view", allow: "use" },
+      ifMatch: null,
+      change: { kind: "patch", id: "b", patch: { rank: 1 } },
+    });
+    expect(data.getRow("work", "b")).toMatchObject({ version: 2, createdAt: 5003, updatedAt: 5003 });
+    // Without a burst, the time is that of the clock.
+    clock.mockReturnValue(6000);
+    add("later", 0);
+    expect(data.getRow("work", "later")?.createdAt).toBe(6000);
+  } finally {
+    clock.mockRestore();
+  }
 });

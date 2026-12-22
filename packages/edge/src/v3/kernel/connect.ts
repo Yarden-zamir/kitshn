@@ -97,7 +97,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
-import { sampleSql } from "../db/cost.ts";
+import { sampleSql, storageKey } from "../db/cost.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import {
   SESSION_HOST_PREFIX,
@@ -1004,9 +1004,17 @@ export class ConnectBridge {
 
   private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     if (
-      !["status", "ping", "jobResult", "jobProgress", "result", "job-report", "policy-refresh"].includes(
-        message.type,
-      ) &&
+      // session-health checks the same projection in socketOf below.
+      ![
+        "status",
+        "ping",
+        "jobResult",
+        "jobProgress",
+        "result",
+        "job-report",
+        "policy-refresh",
+        "session-health",
+      ].includes(message.type) &&
       this.withheld(attachment)
     )
       return;
@@ -1543,11 +1551,32 @@ export class ConnectBridge {
    * K-706: pushes the grant table, the Access settings and the reach list of each v3 daemon whose copy changed. Then
    * the Sessions that lost their Wire close (plan section 9), and every Session in a lockdown.
    */
-  async pushGrants(graph: Graph, now: number): Promise<void> {
+  async pushGrants(graph: Graph, now: number, reconciled = false): Promise<void> {
     this.closeSessions(graph, now);
+    // Reconciliation often observes no change. Never extend a deadline here: the
+    // machine still has to request its lease and prove which revision it applied.
+    const epoch = reconciled ? policyEpoch(this.ctx.storage.sql) : null;
     await Promise.all(
       this.ctx.getWebSockets(DAEMON_TAG).map(async (socket) => {
         try {
+          const a = epoch && attachmentOf(socket);
+          if (
+            a &&
+            a.phase === "v3" &&
+            a.policyEpoch === epoch &&
+            a.revision !== undefined &&
+            a.applied === a.revision &&
+            !this.pending.has(socket) &&
+            (a.expiresAt ?? 0) > now &&
+            a.nextTransitionAt === null &&
+            a.policyConfig === this.policyConfig() &&
+            !a.accessEvidence
+          ) {
+            // A plain audience can acquire new path rules even without a database change.
+            // Refresh as on a lease renewal. A changed observation publishes a full policy.
+            if (a.observeAccess) this.machineAccess?.refresh(now);
+            return;
+          }
           await this.pushTo(socket, graph, now);
         } catch (pushError) {
           // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.
@@ -2758,16 +2787,9 @@ const textField = (body: unknown, key: string) => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 
-/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
-export function cardAccess(
-  sql: SqlStorage,
-  graph: Graph,
-  placeId: CardId,
-  now: number,
-  proofs?: MachineAccess,
-  projection = currentProjection(sql),
-): CardAccess[] {
-  const rows = sql
+// A cold refresh and a push to several machines can each need these rows more than once.
+function readAccessRows(sql: SqlStorage) {
+  return sql
     .exec<{
       kind: string;
       key: string;
@@ -2789,6 +2811,32 @@ export function cardAccess(
       ACCESS_KIND,
     )
     .toArray();
+}
+
+const accessByStorage = new WeakMap<SqlStorage, { epoch: string; rows: ReturnType<typeof readAccessRows> }>();
+
+// Only reuse the local rows. Re-evaluate the graph, provider evidence and deadlines on every build.
+// All cf_objects writes, including a change to an unrelated app with a duplicate AUD, rotate policy_epoch.
+function accessRows(sql: SqlStorage) {
+  const key = storageKey(sql);
+  const epoch = store.getMeta(sql, "policy_epoch");
+  const cached = accessByStorage.get(key);
+  if (cached && epoch === cached.epoch) return cached.rows;
+  const rows = readAccessRows(sql);
+  if (epoch !== null) accessByStorage.set(key, { epoch, rows });
+  return rows;
+}
+
+/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
+export function cardAccess(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  now: number,
+  proofs?: MachineAccess,
+  projection = currentProjection(sql),
+): CardAccess[] {
+  const rows = accessRows(sql);
   const cards: CardAccess[] = [];
   let cutoff: number | undefined;
   for (const card of graph.cards.values()) {

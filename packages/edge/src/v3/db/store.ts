@@ -89,6 +89,7 @@ export const OPERATION_USAGE_KEY = "operation_usage";
  * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
  */
 export const USAGE_META_KEY = "usage_state";
+export const ALARM_SETTINGS_KEY = "alarm_settings";
 /** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
 export const TOKEN_WAITS_KEY = "token_waits";
 /** When each machine that is away last reported, and the version it ran then (kernel/connect.ts). */
@@ -110,6 +111,10 @@ export function hasTable(sql: SqlStorage, name: string): boolean {
     throw error;
   }
 }
+
+/** Connection-local mutation counter, including triggers. Only compare within one awake object. */
+export const totalChanges = (sql: SqlStorage) =>
+  sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
 
 export const getMeta = (sql: SqlStorage, key: string): string | null =>
   first(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray())?.value ?? null;
@@ -1635,6 +1640,7 @@ const LOCAL_META_KEYS = [
   BUCKET_MEASURED_KEY,
   OPERATION_USAGE_KEY,
   USAGE_META_KEY,
+  ALARM_SETTINGS_KEY,
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",
 ];

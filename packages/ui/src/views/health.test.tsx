@@ -1,7 +1,7 @@
 // What counts as "Fix now" (issue #693): the effect on people decides, a notice ends with its cause, and money is no
 // outage. The view shows each issue in words, with one button or the name of who can fix it.
 import { opNames } from "@kitshn/core";
-import { buildGraph, type CardId, type JobId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, type CardId, type GraphInput, type JobId, type MemberId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,6 +17,7 @@ const NOW = Date.UTC(2026, 11, 21, 9);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const C = (id: string) => id as CardId;
+const M = (id: string) => id as MemberId;
 type Problem = HealthDiagnostics["problems"][number];
 
 const input = (over: Partial<HealthInput> = {}, online = true): HealthInput => ({
@@ -35,6 +36,7 @@ const input = (over: Partial<HealthInput> = {}, online = true): HealthInput => (
 
 const diagnostics = (problems: readonly Problem[], over: Partial<HealthDiagnostics["plugins"]> = {}) => ({
   problems: [...problems],
+  moreProblems: 0,
   plugins: {
     edgePlugins: [],
     machines: [],
@@ -71,6 +73,15 @@ const problem = (over: Partial<Problem> = {}): Problem => ({
 });
 
 const only = (kind: string, issues: readonly Issue[]) => issues.filter((issue) => issue.kind === kind);
+
+const failed = (jobId: string, at: number) =>
+  ({
+    kind: "job",
+    key: jobId,
+    at,
+    cardId: "riffle",
+    job: { jobId: jobId as JobId, kind: "action", state: "failed", summary: "exit 1", exitCode: 1 },
+  }) as unknown as HistoryItem;
 
 describe("what counts as Fix now", () => {
   it("replays the address notice of 21 December: quiet, then Can wait, then gone", () => {
@@ -165,6 +176,38 @@ describe("what counts as Fix now", () => {
     const [found] = only("cloudflare_problem", healthIssues(input({ diagnostics: diagnostics([old]) })));
     expect(found).toMatchObject({ when: "later", since: null });
     expect(found?.text).toContain("Not checked");
+  });
+
+  it("counts a stored access failure without an effect as exposed", () => {
+    const { cardId: _c, effect: _e, since: _s, quietUntil: _q, holder: _h, ...old } = problem();
+    const policy = { ...old, kind: "access_policy", key: "site:people" };
+    const [found] = only("cloudflare_problem", healthIssues(input({ diagnostics: diagnostics([policy]) })));
+    expect(found).toMatchObject({ when: "now", text: expect.stringContaining("More people may get in") });
+  });
+
+  it("hides a stopped app only behind the row of its offline machine", () => {
+    const issues = (lastSeen: number) =>
+      healthIssues(
+        input({
+          connections: { pi: { agent: "disconnected", generation: null, lastSeen, tunnel: null } },
+          cardHealth: {
+            photos: { state: "stopped", since: NOW - HOUR, service: null, restarts: 0, exitCode: 1 },
+          },
+        }),
+      ).filter((issue) => issue.when === "now");
+    // The machine may only restart, so it has no row yet.
+    expect(issues(NOW - MINUTE).map((issue) => issue.kind)).toContain("app_health");
+    const later = issues(NOW - HOUR).map((issue) => issue.kind);
+    expect(later).toContain("machine_offline");
+    expect(later).not.toContain("app_health");
+  });
+
+  it("never prints the ID of a store that the viewer cannot see", () => {
+    const base = demoGraph(NOW);
+    const text = (cards: typeof base.cards) =>
+      only("app_drift", healthIssues(input({ graph: buildGraph({ ...base, cards }) })))[0]?.text;
+    expect(text(base.cards)).toBe("Still runs with old “secrets”.");
+    expect(text(base.cards.filter((card) => card.id !== "secrets"))).toBe("Still runs with old settings.");
   });
 
   it("sorts a machine by what runs on it, and waits while it may still reconnect", () => {
@@ -264,14 +307,6 @@ describe("what counts as Fix now", () => {
       when: "now",
       text: "Anyone on the internet can use it.",
     });
-    const failed = (jobId: string, at: number) =>
-      ({
-        kind: "job",
-        key: jobId,
-        at,
-        cardId: "riffle",
-        job: { jobId: jobId as JobId, kind: "action", state: "failed", summary: "exit 1", exitCode: 1 },
-      }) as unknown as HistoryItem;
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
   });
@@ -308,10 +343,42 @@ describe("useHealth", () => {
   });
 });
 
-describe("HealthView", () => {
-  async function open(viewer?: string) {
+describe("another viewer in the same tab", () => {
+  it("sees nothing that was read for the one before, also while its own reads run", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const loaded = await source.load();
+    const snapshot = await source.load();
+    const graph = buildGraph(snapshot.graph);
+    const items = [failed("secret-job", NOW)];
+    const answer = Promise.withResolvers<{ items: typeof items; next: null; counts: null }>();
+    const history = vi
+      .spyOn(source.panels, "history")
+      .mockResolvedValueOnce({ items, next: null, counts: null } as never)
+      .mockReturnValue(answer.promise as never);
+    const props = {
+      panels: source.panels,
+      graph,
+      snapshot,
+      now: NOW,
+      open: true,
+      liveTick: 0,
+      systemTick: 0,
+    };
+    const { result, rerender } = renderHook(useHealth, { initialProps: props });
+    const shown = () => result.current.later.some((issue) => issue.id === "job:secret-job");
+    await waitFor(() => expect(shown()).toBe(true));
+    rerender({ ...props, snapshot: { ...snapshot, viewer: M("sam") } });
+    expect(shown()).toBe(false);
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    expect(shown()).toBe(false);
+  });
+});
+
+describe("HealthView", () => {
+  async function open(viewer?: string, wires: GraphInput["wires"] = []) {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const demo = await source.load();
+    const loaded = { ...demo, graph: { ...demo.graph, wires: [...demo.graph.wires, ...wires] } };
     const snapshot = viewer === undefined ? loaded : { ...loaded, viewer: viewer as MemberId, admin: false };
     const graph = buildGraph(snapshot.graph);
     const nav = { onOpenCard: vi.fn() };
@@ -376,6 +443,26 @@ describe("HealthView", () => {
     await open("sam");
     expect(within(row(/Ran out of memory/)).getByText(/^Ask /)).toBeTruthy();
     expect(within(row(/Ran out of memory/)).queryByRole("button", { name: /Restart/ })).toBeNull();
+  });
+
+  it("offers the button to somebody whose share allows only that one operation", async () => {
+    const demo = demoGraph(NOW);
+    const wire = demo.wires.find((each) => each.targetKind === "card")!;
+    await open("sam", [
+      {
+        ...wire,
+        id: "restart-only" as typeof wire.id,
+        who: M("sam"),
+        targetId: C("riffle"),
+        level: "control",
+        ops: ["compose.restart"],
+        asks: null,
+        needsPasskey: false,
+        endsAt: null,
+      } as typeof wire,
+    ]);
+    expect(within(row(/fails its health check/)).getByRole("button", { name: /^Restart/ })).toBeTruthy();
+    expect(within(row(/fails its health check/)).queryByText(/^Ask /)).toBeNull();
   });
 
   it("restarts with one click, and says what kitshn answered", async () => {

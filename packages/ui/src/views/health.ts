@@ -26,6 +26,7 @@ import {
   parseIssueMuteKey,
   secretReadOp,
   storageText,
+  unknownEffect,
   workloadDriver,
   type Card,
   type CardId,
@@ -206,7 +207,7 @@ const again = (retryAt: number | null, now: number) =>
 const cardsOn = (graph: Graph, placeId: CardId) =>
   [...graph.cards.values()].filter((card) => card.placeId === placeId);
 
-/** The machines that no daemon connects from now, by what this tab heard last. */
+/** The machines that no daemon connects from now, by what this tab heard last. Not one that may only restart. */
 function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
   return new Map(
     [...input.graph.cards.values()].flatMap((card) => {
@@ -216,16 +217,17 @@ function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
         agent === undefined
           ? !Object.hasOwn(input.liveMachines ?? {}, card.id) && cardFace(card).status === "offline"
           : agent === "disconnected";
-      return offline ? [[card.id, card] as const] : [];
+      const since = input.connections?.[card.id]?.lastSeen ?? null;
+      const restarts = since !== null && input.now - since < RECONNECT_MS;
+      return offline && !restarts ? [[card.id, card] as const] : [];
     }),
   );
 }
 
 function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
-  const { graph, now, diagnostics } = input;
+  const { graph, diagnostics } = input;
   const away = [...offline.values()].flatMap((machine): Issue[] => {
     const since = input.connections?.[machine.id]?.lastSeen ?? null;
-    if (since !== null && now - since < RECONNECT_MS) return [];
     const apps = cardsOn(graph, machine.id).filter((card) => workloadDriver(card) !== null);
     const ran = diagnostics?.plugins.machines.find((each) => each.placeId === machine.id)?.version ?? null;
     const current = diagnostics?.plugins.runtime.version ?? null;
@@ -308,7 +310,10 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
   const drifted = [...input.graph.cards.values()].flatMap((card): Issue[] => {
     const drift = configDriftOf(card);
     if (drift === null || (card.placeId !== null && offline.has(card.placeId))) return [];
-    const stores = drift.stores.map((store) => title(input.graph, store));
+    const stores = drift.stores.flatMap((store) => {
+      const source = input.graph.cards.get(store);
+      return source === undefined ? [] : [cardFace(source).title];
+    });
     return [
       issue({
         id: `drift:${card.id}`,
@@ -400,9 +405,10 @@ function cloudflareIssues(input: HealthInput): Issue[] {
     (row) => row.cardId ?? null,
   );
   return [...byCard].map(([cardId, rows]): Issue => {
-    const rank = (row: (typeof rows)[number]) => PROBLEM_EFFECTS.indexOf(row.effect ?? "unknown");
+    const effectOf = (row: (typeof rows)[number]) => row.effect ?? unknownEffect(row.kind);
+    const rank = (row: (typeof rows)[number]) => PROBLEM_EFFECTS.indexOf(effectOf(row));
     const worst = rows.toSorted((a, b) => rank(a) - rank(b))[0]!;
-    const effect = worst.effect ?? "unknown";
+    const effect = effectOf(worst);
     const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
     const text = {
       exposed: "More people may get in than the map says.",

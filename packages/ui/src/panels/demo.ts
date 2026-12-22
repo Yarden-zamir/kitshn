@@ -369,6 +369,7 @@ export function demoPanelsSource({
     async diagnostics() {
       return {
         plugins: await readPlugins(),
+        moreProblems: 0,
         problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
       };
     },
