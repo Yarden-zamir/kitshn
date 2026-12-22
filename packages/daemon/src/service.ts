@@ -215,7 +215,9 @@ const macProgram = (program: string) =>
  */
 export function withMacLauncher(plist: string, binary: string, home: string): string | null {
   const [before, after, ...more] = plist.split(macProgram(binary));
-  if (before === undefined || after === undefined || more.length > 0) return null;
+  // launchd starts a `Program` in place of the first argument.
+  if (before === undefined || after === undefined || more.length > 0 || plist.includes("<key>Program</key>"))
+    return null;
   return `${before}${macProgram(macLauncher(home))}${after}`;
 }
 

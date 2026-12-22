@@ -1191,9 +1191,14 @@ export async function startMachine(
   );
   startChores(config.os, process.execPath, homedir(), log);
   const paths = pathsFor(config.os, process.env);
-  // Only the daemon with the machine's default data folder is the installed service.
-  if (config.os === "darwin" && resolve(config.data) === resolve(paths.data))
-    installMacLauncher({ home: homedir(), plist: paths.service, binary: process.execPath, version, log });
+  installMacLauncher({
+    job: process.env["XPC_SERVICE_NAME"],
+    home: homedir(),
+    plist: paths.service,
+    binary: process.execPath,
+    version,
+    log,
+  });
   // A development daemon with a copied config or a server override must not rewrite the user's guide.
   const skill =
     resolve(config.machineFile) === resolve(paths.config) && identity.server === fromFile("server")

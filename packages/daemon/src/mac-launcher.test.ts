@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -40,8 +41,15 @@ function installedMac(options: { readonly version?: string; readonly program?: s
   );
   writeFileSync(plist, before);
   const lines: Array<string> = [];
-  const install = () =>
-    installMacLauncher({ home, plist, binary, version: "new", log: (text) => lines.push(text) });
+  const install = (job: string | null = "com.kitshn.daemon") =>
+    installMacLauncher({
+      job: job ?? undefined,
+      home,
+      plist,
+      binary,
+      version: "new",
+      log: (text) => lines.push(text),
+    });
   return { home, binary, plist, before, lines, install, release, now: () => readFileSync(plist, "utf8") };
 }
 
@@ -84,11 +92,37 @@ describe.skipIf(process.platform === "win32")("the launcher of an installed Mac 
     const mac = installedMac({ program: "/opt/wrapper" });
     mac.install();
     expect(mac.now()).toBe(mac.before);
+    const wrapped = installedMac();
+    const text = wrapped.before.replace("<dict>", "<dict><key>Program</key><string>/opt/wrapper</string>");
+    writeFileSync(wrapped.plist, text);
+    wrapped.install();
+    expect(wrapped.now()).toBe(text);
     rmSync(mac.plist);
     mac.install();
     expect(existsSync(mac.plist)).toBe(false);
     expect(existsSync(macLauncher(mac.home))).toBe(false);
     expect(mac.lines).toEqual([]);
+  });
+
+  it("changes no service for a daemon that launchd did not start", () => {
+    const mac = installedMac();
+    for (const job of [null, "0", "com.example.mine"]) mac.install(job);
+    expect(mac.now()).toBe(mac.before);
+    expect(mac.lines).toEqual([]);
+  });
+
+  it("keeps the permissions of the plist and a change that its owner makes meanwhile", () => {
+    const mac = installedMac();
+    chmodSync(mac.plist, 0o400);
+    mac.install();
+    expect(mac.now()).toBe(mac.before);
+    expect(mac.lines[0]).toContain("the next start tries again");
+    chmodSync(mac.plist, 0o600);
+    // The owner writes while the launcher starts this release for its check.
+    writeFileSync(mac.binary, `#!/bin/sh\nprintf '<!-- mine -->' >> '${mac.plist}'\necho new\n`);
+    mac.install();
+    expect(mac.now()).toBe(serviceFile("darwin", mac.binary, {}, mac.home) + "<!-- mine -->");
+    expect(statSync(mac.plist).mode & 0o777).toBe(0o600);
   });
 
   it("writes through a plist that links into another folder", () => {

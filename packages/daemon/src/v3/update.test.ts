@@ -164,7 +164,7 @@ describe("the watch of a new daemon (K-629)", () => {
   it("rolls back when kitshn never accepts the new daemon before the deadline", async () => {
     const { calls } = watchOf(pending);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(calls).toEqual(["write rolled-back 1", "restore", "restart"]);
+    expect(calls).toEqual(["restore", "write rolled-back 1", "restart"]);
   });
 
   it("counts a dropped connection as a failed start, and rolls back after the last one", async () => {
@@ -174,7 +174,7 @@ describe("the watch of a new daemon (K-629)", () => {
     watch.accepted();
     watch.dropped();
     await vi.runAllTimersAsync();
-    expect(calls).toEqual(["write pending 2", "write rolled-back 2", "restore", "restart"]);
+    expect(calls).toEqual(["write pending 2", "restore", "write rolled-back 2", "restart"]);
   });
 
   it("drops the marker of a rollback that brought this daemon back", () => {

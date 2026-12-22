@@ -363,18 +363,18 @@ export class UpdateWatch {
     this.#marker = null;
     this.io.log(`the update to edge-${marker.to} failed: ${reason} edge-${marker.from} comes back.`);
     try {
-      this.io.write({ ...marker, state: "rolled-back", reason });
-    } catch (error) {
-      // The previous daemon then reports that it started on another release than the marker names.
-      this.io.log(`update.json was not written: ${errorText(error)}`);
-    }
-    try {
       await this.io.restorePrevious(marker);
     } catch (error) {
       // This daemon keeps running, so the marker goes and the next update can run.
       this.io.log(`the previous daemon could not come back: ${errorText(error)}`);
       this.io.remove();
       return;
+    }
+    // After the swap, as in `runGate`.
+    try {
+      this.io.write({ ...marker, state: "rolled-back", reason });
+    } catch (error) {
+      this.io.log(`update.json was not written: ${errorText(error)}`);
     }
     this.io.restart();
   }

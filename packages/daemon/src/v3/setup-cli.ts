@@ -308,10 +308,11 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
     // hands over with no gap.
     await ensureTunnel(readConfig());
     mkdirSync(dirname(file), { recursive: true });
-    // A second install replaces the running daemon, for example after a new download.
-    for (const argv of commands.stop) run(argv, true);
+    // A second install replaces the running daemon, for example after a new download. A failed write, such as on a full
+    // disk, leaves it running.
     if (platform === "darwin") writeMacLauncher(homedir(), process.execPath);
     writeFileSync(file, serviceBytes(serviceFile(platform, process.execPath)));
+    for (const argv of commands.stop) run(argv, true);
     for (const argv of commands.start) run(argv);
     console.log(`kitshn runs as a user service (${file}).`);
     if (platform === "linux") {
