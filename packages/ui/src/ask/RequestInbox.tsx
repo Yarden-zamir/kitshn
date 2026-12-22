@@ -1,5 +1,6 @@
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
@@ -72,6 +73,8 @@ function Inbox({ source, opened, children }: Props) {
   const [account, setAccount] = useState<boolean | null>(null);
   const [quiet, setQuiet] = useState(false);
   const [sending, setSending] = useState(false);
+  // From the press to the last reply, with the passkey sheet between them.
+  useHold(sending);
   const generation = useRef(0);
   // Focus can return from a device challenge before its answer reaches the server.
   // Always reread after submission unless this connection has been discarded.

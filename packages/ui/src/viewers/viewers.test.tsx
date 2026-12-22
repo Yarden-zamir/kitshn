@@ -5,7 +5,14 @@ import { demoDeployAsks } from "../ask/demo-deploy.ts";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { buildGraph, type AskId, type GraphInput } from "@kitshn/core/client";
-import type { StreamEnd, StreamHandlers, StreamLine, StreamSource } from "../lib/stream.ts";
+import { reloadView } from "../lib/reload.ts";
+import {
+  HIDDEN_STREAM_MS,
+  type StreamEnd,
+  type StreamHandlers,
+  type StreamLine,
+  type StreamSource,
+} from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
 import { demoRequests } from "../ask/demo-requests.ts";
 import { InboxPanel } from "./Inbox.tsx";
@@ -81,6 +88,34 @@ describe("SessionViewer", () => {
     await userEvent.type(screen.getByRole("searchbox", { name: "Search Logs" }), "LAYER");
     expect(screen.getByText("2 of 3 lines")).toBeTruthy();
     expect(screen.getByRole("log").querySelectorAll("mark")).toHaveLength(2);
+  });
+
+  it("holds the page while output comes in, and lets it go at the end or after five hidden minutes", () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const first = controlled();
+      const { rerender } = render(<SessionViewer source={first.source} label="Run" />);
+      expect(reloadView().held).toBe(true);
+      first.live();
+      first.line("building");
+      expect(reloadView().held).toBe(true);
+      first.end({ kind: "exit", code: 0, signal: null, error: null });
+      expect(reloadView().held).toBe(false);
+
+      const second = controlled();
+      rerender(<SessionViewer source={second.source} label="Run" />);
+      second.live();
+      expect(reloadView().held).toBe(true);
+      visibility.mockReturnValue("hidden");
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      act(() => void vi.advanceTimersByTime(HIDDEN_STREAM_MS));
+      expect(second.stop).toHaveBeenCalled();
+      expect(reloadView().held).toBe(false);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("turns Follow off when the reader scrolls up, and stops the stream on unmount", async () => {

@@ -30,6 +30,7 @@ import {
   type PresetDraft,
   type TestPreset,
 } from "./key-health.ts";
+import { useDraftHold } from "../lib/reload.ts";
 
 export interface KeyHealthProps {
   readonly keyName: string;
@@ -184,6 +185,7 @@ export function KeyDetails({
         value: `Bearer ${keyRef(keyName, secret)}`,
       },
   );
+  useDraftHold([draft, preset]);
   const next = metaOf(draft, meta);
   const errorOf = (field: keyof MetaDraft) => ("error" in next && next.field === field ? next.error : null);
   const presetError = presetProblem(preset, keyName, secret);

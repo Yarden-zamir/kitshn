@@ -16,7 +16,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { PluginOpRefused } from "../lib/plugin-op.ts";
+import { BACKGROUND, PluginOpRefused } from "../lib/plugin-op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
 import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
@@ -141,7 +141,7 @@ describe("CardOps", () => {
   it("shows the failed Cloudflare rows as Problems", async () => {
     const { source } = renderOps();
     const problems = await screen.findByRole("region", { name: "Problems" });
-    expect(source.diagnostics).toHaveBeenCalledWith("riffle");
+    expect(source.diagnostics).toHaveBeenCalledWith("riffle", BACKGROUND);
     expect(within(problems).getAllByRole("listitem")).toHaveLength(1);
     expect(within(problems).getByText("ERROR")).toBeTruthy();
     expect(within(problems).getByText("zone not found (10020)")).toBeTruthy();
@@ -155,7 +155,7 @@ describe("CardOps", () => {
     ]);
     renderOps({ jobs });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
-    expect(jobs.list).toHaveBeenCalledWith("riffle");
+    expect(jobs.list).toHaveBeenCalledWith("riffle", BACKGROUND);
     expect(
       within(list)
         .getAllByRole("listitem")
@@ -519,7 +519,7 @@ describe("scheduled Actions", () => {
     expect(within(nightly).getByText("in /srv/media")).toBeTruthy();
     expect(within(nightly).getByText("Stores: Restic keys")).toBeTruthy();
     expect(await within(nightly).findByText(/^Next run .* · last run .* started$/)).toBeTruthy();
-    expect(actionSchedules).toHaveBeenCalledWith("nas");
+    expect(actionSchedules).toHaveBeenCalledWith("nas", BACKGROUND);
     // An Action with nothing more to say keeps its plain button.
     expect(within(actions).getByRole("button", { name: "Restart" })).toBeTruthy();
   });

@@ -56,17 +56,6 @@ const STANDING_TAG: Partial<
   pruned: { tone: "stone", text: "Pruned" },
 };
 
-/** The Worker may want a passkey that the preview did not see (a partial map): retry once through it (K-1723). */
-async function withPasskeyRetry(
-  call: (opts: GateCall) => Promise<PluginOpResult>,
-  opts: GateCall,
-): Promise<PluginOpResult> {
-  const result = await call(opts);
-  if (opts.passkey !== true && !result.ok && "error" in result && result.error.code === "passkey")
-    return call({ ...opts, passkey: true });
-  return result;
-}
-
 /** Deployments: the release history of an app card. Nothing for a card with no deploy, rollback or restart Job. */
 export function CardDeployments(props: CardDeploymentsProps) {
   const { card, graph, viewer, now, gateOptions, jobs, source, onOpen, onChanged } = props;
@@ -87,7 +76,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
     setBusy(true);
     setOutcome(null);
     try {
-      const result = await withPasskeyRetry(request, opts);
+      const result = await request(opts);
       setOutcome({
         text: result.ok ? done : (resultNotice(result) ?? "kitshn refused it."),
         askId: !result.ok && "askId" in result ? result.askId : null,
@@ -296,7 +285,7 @@ export function DriftBanner({ card, graph, viewer, now, gateOptions, source }: D
   const redeploy = async (opts: GateCall) => {
     setBusy(true);
     try {
-      const answer = await withPasskeyRetry((each) => source.redeploy(card.id, each), opts);
+      const answer = await source.redeploy(card.id, opts);
       setResult(redeployed(title, answer));
     } catch (error) {
       setResult({ kind: "refused", text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });

@@ -29,6 +29,7 @@ import {
   type TargetScope,
   type WireState,
 } from "./model.ts";
+import { useDraftHold } from "../lib/reload.ts";
 
 const DURATION_OPTIONS: readonly SegmentedOption<Duration>[] = DURATION_ORDER.map((value) => ({
   value,
@@ -186,6 +187,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const choice = ask.state.status === "approved" ? ask.state.choice : effectiveChoice(ask, picked);
   const place = selectedPlace(ask, choice);
   const status = statusAt(ask, now);
+  useDraftHold(picked, status === "pending" ? undefined : picked);
   const state = ask.state;
   const clientGrant = ask.op === "client.grant";
   const once = choice.duration === "once";

@@ -362,16 +362,6 @@ describe("Action discovery from the loaded map", () => {
     expect(screen.queryByRole("link", { name: "Open the Ask ↗" })).toBeNull();
     await dialog("Action unavailable");
   });
-  it("retries only an explicit passkey refusal once when the local preview missed it", async () => {
-    const { runAction } = await fixture();
-    runAction.mockResolvedValueOnce({ ok: false, error: { code: "passkey", message: "Confirm" } });
-    const { palette } = await search("list search");
-    fireEvent.click(palette.getByRole("option"));
-    const form = await dialog("Search <products>");
-    fireEvent.click(form.getByRole("button", { name: "Run" }));
-    expect(await screen.findByText("Job job-1 started.")).toBeTruthy();
-    expect(runAction.mock.calls.map((args) => args[3].passkey)).toEqual([false, true]);
-  });
 
   it("discards an open form on viewer change and hides denied Actions", async () => {
     const { runAction, reload } = await fixture();

@@ -214,6 +214,7 @@ describe("universal secrets and values", () => {
     expect(await keysFor("api")).toEqual(["API_KEY"]);
     expect(await keysFor("region")).toEqual(["REGION"]);
     await expect(keysFor("viewer")).rejects.toMatchObject({ code: "refused" });
+    await expect(keysFor("step")).rejects.toMatchObject({ code: "passkey" });
     const listed = await call("secrets.list", { cardId: "app" }, { memberId: "owner" });
     expect(JSON.stringify(listed)).not.toContain("s3cret");
     expect(listed).toMatchObject({

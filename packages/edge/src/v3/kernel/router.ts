@@ -13,6 +13,13 @@ export const PROOF_PREFIX = PASSKEY_PREFIX + "identity/";
 export const identityPath = (path: string) =>
   path.startsWith(IDENTITY_PREFIX) || path.startsWith(PROOF_PREFIX);
 export const PASSKEY_START_PATH = `${PASSKEY_PREFIX}start`;
+/**
+ * "Sign out everywhere" (K-110), an owner route like the machine routes of join.ts: the second path sits behind the
+ * passkey Access app, for a Wire on the top Room that needs a passkey (K-1723).
+ */
+export const PASSKEY_SIGN_OUT_PATH = `${PASSKEY_PREFIX}sessions/sign-out-all`;
+export const isSignOutPath = (path: string) =>
+  path === "/api/sessions/sign-out-all" || path === PASSKEY_SIGN_OUT_PATH;
 /** The browser page of the CLI passkey login (passkey-cli.ts), behind the passkey Access app. */
 export const PASSKEY_CLI_PATH = `${PASSKEY_PREFIX}cli`;
 /** The CLI side of that login, behind the plain login: start a handoff, then poll it. */

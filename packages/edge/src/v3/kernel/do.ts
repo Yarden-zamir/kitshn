@@ -334,6 +334,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  NO_CHANGE,
   unchanged,
   commit,
   pauseModeOf,
@@ -382,6 +383,7 @@ import {
   noteMachineOffline,
   parityRoute,
   removePushDevice,
+  signOutAll,
   takeOfflineDue,
   type PushDeviceTarget,
 } from "./parity.ts";
@@ -416,6 +418,7 @@ import {
   USAGE_PATH,
   error,
   isParityPath,
+  isSignOutPath,
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
@@ -452,6 +455,10 @@ const startsDeliveries = (name: string, data: unknown) =>
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
+/** The release of the Worker that a tab socket last heard of (`tellTabs`). */
+interface TabAttachment {
+  readonly release: string;
+}
 
 /** The name of the sealed SSH CA in the `secrets` table. */
 const SSH_CA_SECRET = "ssh-ca";
@@ -549,7 +556,7 @@ function topRoomRefusal(
     : error(
         403,
         "passkey",
-        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
+        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}.`,
       );
 }
 
@@ -720,12 +727,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
     void ctx.blockConcurrencyWhile(async () => {
       await Promise.resolve();
+      this.tellTabs();
       try {
         await this.scheduleAlarm(null);
       } catch (alarmError) {
         console.error("v3 alarm not armed on start", alarmError);
       }
     });
+  }
+
+  /**
+   * map/open-tab-version: tells each tab once per release that the Worker changed. A tab socket that hibernated stays
+   * connected through a deploy, so nothing else reaches the tab. The attachment keeps the last release a tab knows,
+   * so a wake reads no rows for this.
+   */
+  private tellTabs(): void {
+    const release = this.deployment()?.version;
+    if (!release) return;
+    for (const socket of this.ctx.getWebSockets(TAB_TAG)) {
+      try {
+        const known = socket.deserializeAttachment() as TabAttachment | null;
+        if (known?.release === release) continue;
+        socket.send(JSON.stringify({ type: "release.changed" } satisfies LiveEvent));
+        socket.serializeAttachment({ release } satisfies TabAttachment);
+      } catch {
+        // A socket that closes now: its tab connects again and checks then.
+      }
+    }
   }
 
   /** The event engine of this object. */
@@ -3276,9 +3304,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         config: accounts as unknown as JsonObject,
         grantedBy: memberId,
       });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `accounts.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3305,9 +3334,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         links: vaultId === null ? others : [...others, { relation: "uses", toCardId: vaultId, config: {} }],
       });
       setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3336,6 +3366,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
       } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
         writer,
@@ -3345,7 +3376,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         null,
       );
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3369,11 +3400,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } else
         setCapability(sql, writer, cardId, "actions", { config: actions as JsonObject, grantedBy: null });
       const now = Date.now();
-      const id = commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
+      const id = !writer.patch.length
+        ? NO_CHANGE
+        : commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
       syncSchedules(sql, loadGraph(sql), now);
       return id;
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -4043,7 +4076,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
+    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4354,6 +4387,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (refused !== null) return refused;
       return this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
     }
+    if (isSignOutPath(path) && request.method === "POST")
+      return (
+        topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
+        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+          this.pushGrants();
+          invalidate(this.ctx, this.identityRuntime());
+        })
+      );
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -4429,6 +4470,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
+      const release = this.deployment()?.version;
+      if (release) server.serializeAttachment({ release } satisfies TabAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
     if (path === STATE_PATH || path === LAYOUT_PATH || checkIds) {
@@ -4514,17 +4557,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        signedOut: () => {
-          this.pushGrants();
-          invalidate(this.ctx, this.identityRuntime());
-        },
         checkSiteFiles: this.checkSiteFiles,
         sql,
         graph,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        cloudflare: this.cloudflare()?.client ?? null,
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
       });
     return error(404, "not-found", "No such kernel route.");

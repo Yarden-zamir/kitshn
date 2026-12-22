@@ -6,9 +6,14 @@ import { deployFiles, httpDropOps } from "./drop/deploy.ts";
 import { droppedFile } from "./drop/normalize.ts";
 import type { DropOps } from "./drop/types.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
-import { httpRoomsSource } from "./source.ts";
+import { httpRoomsSource, isLiveEvent } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("ignores an event type that this UI does not know, as a tab older than the event does", () => {
+  expect(isLiveEvent({ type: "graph.changed", changeId: null })).toBe(true);
+  expect(isLiveEvent({ type: "release.changed" })).toBe(false);
+});
 
 describe("httpRoomsSource", () => {
   it("requests one passive map check for the complete list and accepts a filtered reply", async () => {

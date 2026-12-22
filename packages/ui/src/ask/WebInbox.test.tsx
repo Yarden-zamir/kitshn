@@ -3,6 +3,7 @@ import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import MobileInbox from "./WebInbox.tsx";
 import { useIdentity } from "./use-identity.ts";
 import * as op from "../lib/op.ts";
+import { reloadView } from "../lib/reload.ts";
 import { jsonBody } from "../lib/kernel-fixture.ts";
 
 const origin = "https://home.example";
@@ -247,4 +248,40 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   expect(jsonBody(replies[0]?.[1].body)).toEqual({
     response: { requestId: "one", rowId: "review", action: "deny", nonce: "private" },
   });
+});
+
+it("holds the page while the passkey sheet is open, for a proof and for an enrollment", async () => {
+  const sheet = Promise.withResolvers<never>();
+  const credentials = { get: vi.fn(() => sheet.promise), create: vi.fn(() => sheet.promise) };
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal(
+    "PublicKeyCredential",
+    class {
+      toJSON() {}
+    },
+  );
+  vi.stubGlobal("navigator", { credentials });
+  const row = { ...request.rows[0], kind: "verification", actions: ["verify"] };
+  routes({
+    "/api/identity/inbox": () => ({
+      ...inbox,
+      requests: [{ ...request, rows: [row] }],
+      devices: [{ id: "device-1", label: "browser", expiresAt: null }],
+    }),
+    "/op/passkey/identity/ready": () => ({}),
+    "/api/identity/challenge": () => ({ purpose, nonce: "a".repeat(43), expires: Date.now() + 60_000 }),
+  });
+  let purpose = "key:device-1";
+  render(<MobileInbox opened="one" />);
+  fireEvent.click(await screen.findByText("Verify"));
+  fireEvent.click(await screen.findByText(/Use browser passkey/));
+  await waitFor(() => expect(credentials.get).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(reloadView().held).toBe(true);
+  purpose = "register-browser";
+  fireEvent.click(screen.getByText("Enroll a passkey"));
+  await waitFor(() => expect(credentials.create).toHaveBeenCalledOnce());
+  await act(async () => sheet.reject(new Error("Cancelled")));
+  await screen.findByText(/Enrollment unconfirmed/);
+  await waitFor(() => expect(reloadView().held).toBe(false));
 });

@@ -503,27 +503,28 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     });
 
   // Keep the list and completion under the same policy without loading any value to classify a key.
-  function visibleKeys(context: OpContext, cardId: CardId) {
+  function visibleKeys(context: OpContext, cardId: CardId, passive = false) {
     if (context.caller.memberId === EVERYONE_MEMBER_ID)
       throw new PluginError("refused", "Sign in to list the keys of a card.");
-    const runs = runsFor(
-      config.graph(),
-      { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-      context.now,
-    );
     const target = cardTarget(cardId);
     const exists = config.cards.get(cardId) !== null;
-    const all = exists && runs(target, "control", "secrets.list");
-    const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
-    const shown = exists
-      ? rows
-          .keyKinds(cardId)
-          .filter(({ key, encrypted }) => !key.startsWith(PREVIEW_PREFIX) && (all || reads(key, encrypted)))
-      : [];
+    const keysFor = (passkey: boolean) => {
+      const runs = runsFor(config.graph(), { memberId: context.caller.memberId, passkey }, context.now);
+      const all = exists && runs(target, "control", "secrets.list");
+      const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
+      const shown = exists
+        ? rows
+            .keyKinds(cardId)
+            .filter(({ key, encrypted }) => !key.startsWith(PREVIEW_PREFIX) && (all || reads(key, encrypted)))
+        : [];
+      return all || shown.length > 0 ? { shown, reads } : null;
+    };
+    const keys = keysFor(context.caller.passkey ?? false);
+    if (keys !== null) return keys;
+    // `secrets.names` completes a command line, where nobody can answer a passkey prompt.
+    if (!passive && keysFor(true) !== null) throw new PluginError("passkey", "Confirm with your passkey.");
     // The same answer for a card that does not exist, so a caller cannot probe card ids.
-    if (!all && shown.length === 0)
-      throw new PluginError("refused", `You may not list the keys of ${cardId}.`);
-    return { shown, reads };
+    throw new PluginError("refused", `You may not list the keys of ${cardId}.`);
   }
 
   const secrets: Plugin = {
@@ -540,7 +541,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         passive: true,
         requires: () => [],
         async run(context, input) {
-          return { keys: visibleKeys(context, input.cardId).shown.map(({ key }) => key) };
+          return { keys: visibleKeys(context, input.cardId, true).shown.map(({ key }) => key) };
         },
       }),
       /**

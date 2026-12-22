@@ -6,9 +6,9 @@ import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core
 import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
-import { messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -110,7 +110,7 @@ export function CardActions(props: CardActionsProps) {
   );
   const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
-    async () => (scheduled ? schedules(card.id) : null),
+    async (call) => (scheduled ? schedules(card.id, call) : null),
     `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
   );
   if (!busy && !outcome && shown.length === 0 && hiddenAuto.length === 0)
@@ -125,7 +125,7 @@ export function CardActions(props: CardActionsProps) {
     setBusy(action.name);
     setOutcome(null);
     try {
-      const result = await submitAction(run, card.id, action, params, { passkey, intent });
+      const result = await run(card.id, action, params, { passkey, intent });
       setOutcome(runOutcome(action, result, onStarted));
     } catch (error) {
       setOutcome(runInterruption(error));
@@ -184,7 +184,8 @@ export function CardActions(props: CardActionsProps) {
           ))}
         </ul>
       )}
-      {scheduled && rows.state.status === "failed" && (
+      {rows.locked && <Locked what="the next runs" onUnlock={rows.unlock} why={rows.why} />}
+      {scheduled && rows.state.status === "failed" && !rows.locked && (
         <p className="muted card-ops-hint">Next runs are hidden: {rows.state.message}</p>
       )}
       {outcome !== null && <OutcomeNote outcome={outcome} />}
@@ -261,14 +262,6 @@ function ActionDetails({
       {stores.length > 0 && <span className="ops-meta card-ops-wrap">Stores: {stores.join(", ")}</span>}
     </div>
   );
-}
-
-/** A partial map can miss a passkey requirement. Only a definite refusal permits this second call. */
-async function submitAction(run: RunAction, ...[cardId, action, params, opts]: Parameters<RunAction>) {
-  const result = await run(cardId, action, params, opts);
-  if (!opts.passkey && !result.ok && "error" in result && result.error.code === "passkey")
-    return run(cardId, action, params, { ...opts, passkey: true });
-  return result;
 }
 
 function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (jobId: JobId) => void): Outcome {
@@ -418,7 +411,7 @@ export function PaletteAction({
         const setResult = (result: Outcome | "sending") => setSubmission({ title: action.title, result });
         setResult("sending");
         try {
-          const reply = await submitAction(run, card.id, action, params, {
+          const reply = await run(card.id, action, params, {
             passkey: gate.kind === "passkey",
             intent,
           });
@@ -623,6 +616,10 @@ export function CardJobs(props: CardJobsProps) {
   // A Job that an Action just started is not in the list yet: its caller is the viewer, who needs no gate.
   const gate =
     openJob === null ? ALLOW : jobGate(graph, viewer, card, openJob, outputOp(openJob), now, gateOptions);
+  const view = openJob === null || isActiveJob(openJob) ? "live" : "spool";
+  /** What the viewer opened. When a live Job ends, its spool follows by itself, so that read never prompts. */
+  const [opened, setOpened] = useState({ open, view });
+  if (opened.open !== open) setOpened({ open, view });
   return (
     <section className="card-ops" aria-label="Deploys / Jobs">
       <div className="label">Deploys / Jobs</div>
@@ -637,11 +634,12 @@ export function CardJobs(props: CardJobsProps) {
       )}
       {open !== null && (
         <JobOutput
-          key={`${open} ${openJob === null || isActiveJob(openJob) ? "live" : "spool"}`}
+          key={`${open} ${view}`}
           {...props}
           jobId={open}
           job={openJob}
           gate={gate}
+          interactive={opened.view === view}
           onClose={() => onOpen(null)}
           cardId={card.id}
         />
@@ -733,6 +731,7 @@ export function JobOutput({
   jobId,
   job,
   gate,
+  interactive = true,
   onClose,
 }: Pick<CardJobsProps, "source"> & {
   readonly cardId: CardId;
@@ -741,15 +740,17 @@ export function JobOutput({
   readonly job: JobView | null;
   /** The gate of `jobs.attach` or `jobs.output` for the viewer: a passkey or an Ask waits for the viewer to start it. */
   readonly gate: Gate;
+  /** False: no click opened this output. */
+  readonly interactive?: boolean;
   readonly onClose: () => void;
 }) {
   const [streams] = useState(() => {
-    const streamOf = (opts: { readonly passkey?: boolean; readonly intent?: string }): StreamSource =>
+    const streamOf = (opts: Parameters<JobsSource["attach"]>[3]): StreamSource =>
       job === null || isActiveJob(job)
         ? attachStream(source, cardId, jobId, opts)
         : spoolStream(source, cardId, job, opts);
     return {
-      plain: streamOf({}),
+      plain: streamOf(interactive ? {} : BACKGROUND),
       passkey: streamOf({ passkey: true }),
       ask: (intent: string) => streamOf({ intent }),
     };
