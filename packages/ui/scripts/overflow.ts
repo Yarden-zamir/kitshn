@@ -631,7 +631,10 @@ const CHECKS: readonly Check[] = [
       await join.getByRole("button", { name: "Open machine" }).click();
       if (step === "card") return void (await openCard(page, "riffle"));
       await page.getByRole("button", { name: /^Health/ }).click();
-      await page.getByText("This machine was set up again.").first().waitFor();
+      await page
+        .getByText(/This machine was set up again/)
+        .first()
+        .waitFor();
     }),
   ),
   map("room-matrix", async (page) => {

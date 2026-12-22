@@ -11,11 +11,9 @@ export const NOT_HERE = "Not on this computer yet";
 /** What brings an app back that is `NOT_HERE`. */
 export const howToReturn = (card: Card) => {
   const driver = workloadDriver(card);
-  return `This machine was set up again. ${
-    driver === "local-port" || driver === "port"
-      ? "Start the app there and connect its port again."
-      : "Deploy the app again."
-  }`;
+  return driver === "local-port" || driver === "port"
+    ? "Start the app and connect its port again. This machine was set up again."
+    : "Deploy the app again. This machine was set up again.";
 };
 
 // The Worker also redacts a deployment place the viewer cannot see. Neither
