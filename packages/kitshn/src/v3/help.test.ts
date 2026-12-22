@@ -128,7 +128,6 @@ describe("kitshn --help", () => {
 
 describe("errors that name the next command", () => {
   it.each([
-    ["publish", "share --help"],
     ["history", "op diagnostics.read"],
     ["data", "op site.export"],
   ])("suggests a real command on the first line for %s", async (word, command) => {

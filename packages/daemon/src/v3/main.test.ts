@@ -1560,6 +1560,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
         key: "groceries:groceries.example.com",
         state: "error",
         error: "Access refused",
+        attempts: 3,
         retryAt: null,
       },
     ],
@@ -1664,7 +1665,9 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(text).toContain("room       Photos (photos) in Family (family)");
     expect(text).toContain("inherited  Household use on Family (family)");
     expect(text).toContain("grants     Partner (person) use via Family (room:family)");
-    expect(text).toContain("cloudflare access_app groceries:groceries.example.com  error: Access refused");
+    expect(text).toContain(
+      "cloudflare access_app groceries:groceries.example.com  error: Access refused (3 attempts)",
+    );
     expect(text).toContain("changes    1970-01-01 00:00  Ana: Moved Groceries  (ch1)");
     expect(text).toContain(
       "jobs       1970-01-01 00:00  run ended on Groceries (groceries) by Plan dinner: ls  (j1)",

@@ -36,6 +36,10 @@ const DURATION_OPTIONS: readonly SegmentedOption<Duration>[] = DURATION_ORDER.ma
   label: DURATIONS[value].label,
   ariaLabel: DURATIONS[value].spoken,
 }));
+const VERSION_OPTIONS: readonly SegmentedOption<Duration>[] = [
+  { value: "once", label: "Only this version" },
+  { value: "24h", label: "New versions for a day" },
+];
 const TARGET_OPTIONS: readonly SegmentedOption<TargetScope>[] = [
   { value: "card", label: "This card" },
   { value: "room", label: "Whole Room" },
@@ -45,7 +49,7 @@ const OP_OPTIONS: readonly SegmentedOption<OpScope>[] = [
   { value: "level", label: "Full level" },
 ];
 
-function wireText(duration: Duration, wire: WireState, now: number): string {
+function wireText({ newVersions }: AskView, duration: Duration, wire: WireState, now: number): string {
   switch (wire.kind) {
     case "none":
       return duration === "once" ? "once" : "no Wire came back";
@@ -53,6 +57,12 @@ function wireText(duration: Duration, wire: WireState, now: number): string {
       return "the chosen window is not shown here";
     case "grants": {
       const { active, changed, endsAt, revoked } = wire.grants;
+      if (newVersions && endsAt !== null)
+        return revoked
+          ? "New versions ask again"
+          : endsAt <= now
+            ? "The day is over. New versions ask again."
+            : "New versions allowed · ends in " + countdown(endsAt - now);
       if (revoked && active.length === 0)
         return changed.length ? "Withdrew unchanged grants. Edited Wires remain." : "Approval grants revoked";
       if (!active.length || (endsAt !== null && endsAt <= now)) return "No active grants from this approval";
@@ -208,8 +218,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const revocable =
     state.status === "approved" &&
     state.byYou &&
-    grants?.active.length &&
+    grants &&
+    (grants.active.length > 0 || (ask.newVersions && !grants.revoked)) &&
     (grants.endsAt === null || grants.endsAt > now);
+  const ended = grants !== null && (grants.revoked || (grants.endsAt !== null && grants.endsAt <= now));
   const stamp = (tone: string, title: string, lines: readonly (string | false | undefined)[] = []) => (
     <div className={`stamp ${tone}`}>
       <strong>{title}</strong>
@@ -256,8 +268,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     by,
                     clientGrant && state.wire.kind !== "grants"
                       ? "App access approved"
-                      : wireText(state.choice.duration, state.wire, now),
-                    state.choice.duration !== "once" && wirePreview(ask, state.choice),
+                      : wireText(ask, state.choice.duration, state.wire, now),
+                    state.choice.duration !== "once" && !ended && wirePreview(ask, state.choice),
                     state.job,
                     grants?.changed.length ? `${grants.changed.length} edited separately` : undefined,
                   ])
@@ -380,7 +392,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         ) : (
           <Segmented
             label="Approval counts"
-            options={DURATION_OPTIONS}
+            options={ask.newVersions ? VERSION_OPTIONS : DURATION_OPTIONS}
             value={choice.duration}
             disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
             onChange={(duration) => setChoice({ ...choice, duration })}
@@ -418,7 +430,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         },
       ]}
     >
-      {grants?.revoked && (
+      {grants?.revoked && !ask.newVersions && (
         <p className="decision-note">
           {grants.remaining.length
             ? "Some access remains from other Wires. See Details."
@@ -489,22 +501,24 @@ export function ApprovalCard(props: ApprovalCardProps) {
             onApprove: () => onAnswer(approveInput(ask, choice)),
             children: !fixed && !once && status === "pending" && (
               <section className="ask-strips" aria-label="What the approval covers">
-                <div className="ask-scope">
-                  <Segmented
-                    label="Target scope"
-                    options={TARGET_OPTIONS}
-                    value={choice.targetScope}
-                    disabled={!open || ask.card === null}
-                    onChange={(targetScope) => setChoice({ ...choice, targetScope })}
-                  />
-                  <Segmented
-                    label="Operation scope"
-                    options={OP_OPTIONS}
-                    value={choice.opScope}
-                    disabled={!open}
-                    onChange={(opScope) => setChoice({ ...choice, opScope })}
-                  />
-                </div>
+                {!ask.newVersions && (
+                  <div className="ask-scope">
+                    <Segmented
+                      label="Target scope"
+                      options={TARGET_OPTIONS}
+                      value={choice.targetScope}
+                      disabled={!open || ask.card === null}
+                      onChange={(targetScope) => setChoice({ ...choice, targetScope })}
+                    />
+                    <Segmented
+                      label="Operation scope"
+                      options={OP_OPTIONS}
+                      value={choice.opScope}
+                      disabled={!open}
+                      onChange={(opScope) => setChoice({ ...choice, opScope })}
+                    />
+                  </div>
+                )}
                 <p className="ask-preview" aria-live="polite" data-testid="wire-preview">
                   {wirePreview(ask, choice)}
                 </p>

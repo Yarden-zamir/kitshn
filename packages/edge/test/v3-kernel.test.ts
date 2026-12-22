@@ -2588,7 +2588,7 @@ describe("card.set_capability", () => {
     });
     expect([taken.status, taken.body.error?.message]).toEqual([
       403,
-      "Hostname app.example.com is already claimed by app.",
+      "Hostname app.example.com is already in use.",
     ]);
     const created = await op(object, "ana", "card.create", {
       kind: "site",
@@ -2596,7 +2596,7 @@ describe("card.set_capability", () => {
       placeId: null,
       body: { hostname: "app.example.com" },
     });
-    expect(created.body.error?.message).toBe("Hostname app.example.com is already claimed by app.");
+    expect(created.body.error?.message).toBe("Hostname app.example.com is already in use.");
     // The card that holds it keeps it, and a free hostname goes through.
     expect((await setConfig(object, "ana", "app", { hostname: "app.example.com" })).body.ok).toBe(true);
     expect(
@@ -7452,7 +7452,27 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const object = await seed();
     await op(object, "ana", "wire.set", share("app"));
     await settled(object);
+    const retryAt = Date.now() + 60000;
+    await inDb(object, (sql) => {
+      sql.exec(
+        "UPDATE cf_objects SET error=?, retry_at=? WHERE kind='dns' AND key='app.example.com'",
+        JSON.stringify({ message: "Worker docs holds this address.", attempts: 79, refused: true }),
+        retryAt,
+      );
+    });
+    const problem = {
+      key: "app.example.com",
+      error: "Worker docs holds this address.",
+      attempts: 79,
+      retryAt,
+    };
+    expect(await (await request(object, "ana", "/api/diagnostics")).json()).toMatchObject({
+      cloudflare: { problems: [problem] },
+    });
     const diagnosis = await op(object, "ana", "diagnostics.read", { cardId: "app" });
+    expect(diagnosis.body.data).toMatchObject({
+      cloudflare: expect.arrayContaining([expect.objectContaining(problem)]),
+    });
     expect(diagnosis.status).toBe(200);
     const data = diagnosis.body.data as Extract<Diagnostics, { scope: "card" }>;
     expect(data).toMatchObject({

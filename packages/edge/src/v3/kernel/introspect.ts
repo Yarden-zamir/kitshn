@@ -1,3 +1,4 @@
+import { decodeError } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
@@ -622,20 +623,24 @@ function readAccess(
 
 // ── diagnostics.read ────────────────────────────────────────────────────────
 
-const cfView = (row: store.CfObject): typeof CfObjectView.Type => ({
-  kind: row.kind,
-  key: row.key,
-  state:
-    row.error !== null
-      ? "error"
-      : row.desired === null
-        ? "deleting"
-        : row.applied === null
-          ? "pending"
-          : "applied",
-  error: row.error,
-  retryAt: row.retryAt,
-});
+const cfView = (row: store.CfObject): typeof CfObjectView.Type => {
+  const error = decodeError(row.error);
+  return {
+    kind: row.kind,
+    key: row.key,
+    state:
+      row.error !== null
+        ? "error"
+        : row.desired === null
+          ? "deleting"
+          : row.applied === null
+            ? "pending"
+            : "applied",
+    error: error?.message ?? null,
+    attempts: error?.attempts ?? 0,
+    retryAt: row.retryAt,
+  };
+};
 
 const changeView = ({ id, at, memberName, summary, undoneBy }: ReturnType<typeof changeRows>[number]) => ({
   id,

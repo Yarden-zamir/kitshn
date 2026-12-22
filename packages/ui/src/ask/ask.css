@@ -265,11 +265,13 @@ body.ask-page {
 body:has(.reload-prompt) .ask-body {
   padding-bottom: 64px;
 }
-/* The two scope strips share one row on a phone: a label wraps inside its button instead of widening the page. */
-.ask-scope .seg button {
-  flex: 1 1 auto;
+/* On a phone a label wraps inside its button instead of widening the strip or the page. */
+.ask-strips .seg button {
   min-width: 0;
   white-space: normal;
+}
+.ask-scope .seg button {
+  flex: 1 1 auto;
 }
 
 .ask-effects {

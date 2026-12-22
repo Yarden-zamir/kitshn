@@ -28,6 +28,13 @@ export const tokenApi =
     }
   };
 
+// Provider errors include the request path, which can expose account and object IDs to card viewers.
+function dnsFailure(error: unknown, message: string, soon = false): never {
+  if (!(error instanceof CfApiError)) throw error;
+  const reason = error.message.replace(/^(?:GET|DELETE|PUT|POST) \/\S+?(?: failed \(\d+\))?: /, "");
+  throw new CfApiError(error.status, message + " " + reason, soon ? "soon" : "normal");
+}
+
 const CATCH_ALL = { service: "http_status:404" } as const;
 
 const text = (body: Json | null, name: string): string => {
@@ -56,7 +63,8 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
 
   return {
     prepareLogin: (id, read) => loginMethods(api, account, id, read),
-    async put(request: CfRequest, id: string | null, login) {
+    async put(request: CfRequest, id: string | null, login, recovery) {
+      const call = recovery?.call ?? (<T>(run: () => Promise<T>) => run());
       switch (request.kind) {
         case "access_policy":
           return upsert(`${account}/access/policies`, id, request.body);
@@ -73,6 +81,66 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
           try {
             return await upsert(path, id, record);
           } catch (error) {
+            if (
+              id === null &&
+              recovery &&
+              error instanceof CfApiError &&
+              error.status === 400 &&
+              /\b81062:/.test(error.message)
+            ) {
+              const { reservedHosts, served, unclaimed, paused } = recovery;
+              const domains = `${account}/workers/domains`;
+              const hostname = record.name;
+              const matches = await call(
+                () =>
+                  api<{ id: string; hostname: string; zone_id: string; service: string }[]>(
+                    "GET",
+                    `${domains}?hostname=${encodeURIComponent(hostname)}`,
+                  ),
+                true,
+              ).catch((error) => dnsFailure(error, `Could not look up the Worker for ${hostname}.`));
+              const domain = matches[0];
+              if (
+                matches.length !== 1 ||
+                !domain ||
+                domain.hostname !== hostname ||
+                domain.zone_id !== zoneId ||
+                typeof domain.id !== "string" ||
+                !domain.id ||
+                typeof domain.service !== "string"
+              )
+                dnsFailure(error, `Could not identify the Worker for ${hostname}.`);
+              const { service } = domain;
+              const holder = `Worker ${service} holds ${hostname}.`;
+              if (
+                !service.startsWith("kitshn-folder-") ||
+                reservedHosts.has(hostname.toLowerCase()) ||
+                !unclaimed(service) ||
+                !served()
+              )
+                throw new CfApiError(409, holder);
+              if (paused()) throw new CfApiError(409, holder, "resume");
+              // Reserve the replacement before detaching. A lost DELETE response can mean DNS is already gone.
+              try {
+                await call(() => api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`), false, 2);
+              } catch (failure) {
+                const unknown =
+                  failure instanceof CfApiError &&
+                  (failure.status === 0 || failure.status === 408 || failure.status >= 500);
+                dnsFailure(
+                  failure,
+                  `Could not confirm removal of ${hostname} from Worker ${service}.`,
+                  unknown,
+                );
+              }
+              return call(() => upsert(path, null, record)).catch((failure) =>
+                dnsFailure(
+                  failure,
+                  `Removed ${hostname} from Worker ${service}. Could not confirm the new DNS record.`,
+                  true,
+                ),
+              );
+            }
             // Adopt an existing kitshn-commented DNS record on Cloudflare 81053 (CNAME conflict), 81057 (identical
             // A/AAAA record already exists) or 81058 (an identical record already exists) instead of retrying a
             // failing POST every hour.
@@ -80,10 +148,14 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               error instanceof CfApiError &&
               error.status === 400 &&
               ["81053", "81057", "81058"].some((code) => error.message.includes(code));
-            if (id !== null || !exists) throw error;
-            const existing = await api<readonly { id: string; type: string; comment?: string | null }[]>(
-              "GET",
-              `${path}?name=${encodeURIComponent(record.name)}`,
+            if (id !== null || !exists) dnsFailure(error, `Could not save DNS for ${record.name}.`);
+            const existing = await call(
+              () =>
+                api<readonly { id: string; type: string; comment?: string | null }[]>(
+                  "GET",
+                  `${path}?name=${encodeURIComponent(record.name)}`,
+                ),
+              true,
             );
             const match = existing.find(
               (item) =>
@@ -92,7 +164,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                 (item.comment === "kitshn" || item.comment.startsWith("kitshn ")),
             );
             if (match === undefined) throw error;
-            return upsert(path, match.id, record);
+            return call(() => upsert(path, match.id, record));
           }
         }
         case "worker_route": {
@@ -107,9 +179,9 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               (error.status === 400 || error.status === 409) &&
               (error.message.includes("10020") || error.message.toLowerCase().includes("already exists"));
             if (id !== null || !exists) throw error;
-            const existing = await api<readonly { id: string; pattern: string; script?: string }[]>(
-              "GET",
-              path,
+            const existing = await call(
+              () => api<readonly { id: string; pattern: string; script?: string }[]>("GET", path),
+              true,
             );
             const match = existing.find(
               (item) =>
@@ -118,7 +190,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                   (typeof item.script === "string" && item.script.startsWith("kitshn-"))),
             );
             if (match === undefined) throw error;
-            return upsert(path, match.id, route);
+            return call(() => upsert(path, match.id, route));
           }
         }
         case "tunnel_ingress":

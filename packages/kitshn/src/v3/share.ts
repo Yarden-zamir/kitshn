@@ -121,9 +121,8 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       : roomOf(state.rooms, share.room);
   let hostname = share.hostname;
   if (hostname === undefined) {
-    const card = state.cards.find((card) => card.look === "zone" || Object.hasOwn(card.configs, "zone"));
-    const zone = card ? zoneOfCard(card.id as CardId) : state.zone;
-    if (zone === null || (card && zoneCardId(zone) !== card.id))
+    const zone = zoneOf(state);
+    if (zone === null)
       return usage("kitshn shows no valid zone for the address. Supply a name with --hostname.");
     hostname = `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`;
   }
@@ -247,8 +246,19 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   }
 }
 
+/** The domain of a new address, or null when kitshn shows none. */
+export function zoneOf({ cards, zone }: Pick<Awaited<ReturnType<typeof readState>>, "cards" | "zone">) {
+  const card = cards.find((each) => each.look === "zone" || Object.hasOwn(each.configs, "zone"));
+  if (!card) return zone;
+  const found = zoneOfCard(card.id as CardId);
+  return found !== null && zoneCardId(found) === card.id ? found : null;
+}
+
 /** The Room id of --room: its id, else its name in any case. */
-function roomOf(rooms: readonly { readonly id: string; readonly name: string }[], wanted: string): string {
+export function roomOf(
+  rooms: readonly { readonly id: string; readonly name: string }[],
+  wanted: string,
+): string {
   const byId = rooms.find((room) => room.id === wanted);
   if (byId !== undefined) return byId.id;
   const named = rooms.filter((room) => room.name.toLowerCase() === wanted.toLowerCase());

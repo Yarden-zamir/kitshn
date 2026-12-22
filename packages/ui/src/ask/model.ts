@@ -162,6 +162,8 @@ export interface DeployAnswer {
 export interface AskView {
   readonly oneUse?: boolean;
   readonly publicWire?: boolean;
+  /** A page: the approver can also allow new versions of it for a day. No other window and no Wire applies. */
+  readonly newVersions?: boolean;
   readonly effects?: readonly string[];
   readonly review?: string;
   readonly pendingGrants?: readonly {
@@ -265,6 +267,10 @@ export const statusAt = (ask: AskView, now: number): AskStatus =>
 
 /** The one-line preview of what Approve does. */
 export function wirePreview(ask: AskView, choice: Choice): string {
+  if (ask.newVersions)
+    return choice.duration === "once"
+      ? "Approves this version only. The next one asks again."
+      : `${ask.caller.name} can publish new versions of this page for 24 hours. It asks again if somebody else can open the page.`;
   if (choice.duration === "once") return "Approves this call once.";
   if (ask.pendingGrants?.length) {
     const targets = ask.pendingGrants.map(

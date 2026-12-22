@@ -11,7 +11,7 @@ One coordinator designs, reviews and merges. Implementers build. The best produc
 | Implement | Opus 5.6 or Astra 6.3 |
 | Quick review | Coordinator |
 | Full review | Coordinator, and Neon high side by side |
-| Fix a flaky test | Opus 5.6, in its own pull request |
+| Fix a flaky test | Opus 5.6, started as soon as someone sees the flake, in its own pull request |
 
 A model the user names wins over this table. Take the exact model id from `orchestrator_capabilities`, never from memory.
 
@@ -23,11 +23,13 @@ A design is an issue of about one page with the label `design`: what was measure
 
 ## Implement
 
-Give each domain one writer and each writer a worktree with a named branch. Changes to the same files wait for each other. A request to implement includes pushing the branch and keeping its pull request current.
+Give each domain one writer and each writer a worktree with a named branch. A request to implement includes pushing the branch and keeping its pull request current.
 
-1. Start from the current `main`. Never work in a shared checkout, on the default branch or on a detached HEAD.
+Name the files when you assign work. If two changes edit the same files, stack the second branch on the first, so that one author sees both and nobody resolves the same conflict twice. Keep all other changes independent. There is no merge queue, because GitHub offers it only to organizations.
+
+1. Start from the current `main`, or from the branch you stack on. Never work in a shared checkout, on the default branch or on a detached HEAD.
 2. Push the first useful commit and open a draft that links the issue. Push each coherent step, and always before a pause or handback. Read the staged diff for secrets, private data and unrelated files first.
-3. Run the tests and type checks of the code you touch. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
+3. Run the test files of the code you touch, and `pnpm run check:static` before each push. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
 4. Keep the description true for the current head: what changes for a user, decisions with reasons, evidence, risks. A visual change shows current screenshots on desktop and phone, light and dark. Use synthetic data.
 5. If a push or a pull request fails, read the remote state before you try again. Report a block at once with the exact error.
 
@@ -37,7 +39,7 @@ Test policy with the pure graph oracle, Worker routes in workerd with signed tok
 
 The coordinator chooses the depth.
 
-- **Full** for who can act, secrets, public exposure, data that cannot be restored, the reconciler and its alarms, and joining, installing or updating. Also for a diff that one reader cannot hold in mind.
+- **Full** for who can act, what a person reads before they approve, secrets, public exposure, data that cannot be restored, the reconciler and its alarms, and joining, installing or updating. Also for a diff that one reader cannot hold in mind.
 - **Quick** for the rest. It still covers the whole diff and the evidence.
 
 Reviewers get a fixed revision and try to break its most important promise. The coordinator merges all findings into one list. The implementer answers each with a fix and a test, or with a reason. This repeats until the coordinator approves. Ask Neon again only when a fix changed the risky part.
@@ -61,7 +63,12 @@ A change is breaking when somebody who updates must do something, or when someth
 
 ## Flaky tests
 
-A test that fails without a cause in the change is a defect in the test or in the product. Compare with `main`, then give it to an Opus 5.6 agent the same day. Do not rerun until it is green.
+Every flake gets an agent. A test that fails without a cause in the change is a defect in the test or in the product, and it blocks every other pull request too.
+
+1. Whoever sees it compares with `main` and tells the coordinator the test, the run and the time. Never rerun until it is green.
+2. The coordinator starts an Opus 5.6 agent for it at once, unless one already works on it. [The brief](../../.claude/skills/kitshn-coordinate/SKILL.md#briefs) says what the agent needs.
+3. The agent reproduces the failure, fixes the cause and looks for other tests with the same cause. A retry, a longer timeout or a skipped test is not a fix.
+4. The fix merges first. Then rerun the checks that the flake stopped.
 
 ## Watch
 

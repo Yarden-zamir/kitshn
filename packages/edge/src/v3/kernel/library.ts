@@ -131,6 +131,21 @@ export function libraryUpload(sql: SqlStorage, id: string, host: string | null) 
   };
 }
 
+/** The address that an imported page or file keeps on the library host of its kind. */
+export function libraryAddress(sql: SqlStorage, id: string, zone: string | null) {
+  if (!zone || !hasLibrary(sql)) return null;
+  const item = sql
+    .exec<{ kind: string; name: string; file_name: string | null }>(
+      `SELECT l.kind, l.file_name, coalesce((SELECT name FROM library_addresses a
+         WHERE a.kind=l.kind AND a.item_id=l.id ORDER BY a.rowid DESC LIMIT 1), l.id) AS name FROM library l WHERE l.id=?`,
+      id,
+    )
+    .toArray()[0];
+  if (!item) return null;
+  const file = item.kind === "file" ? "/" + encodeURIComponent(item.file_name ?? "") : "";
+  return `https://${item.kind}s.${zone}/${encodeURIComponent(item.name)}${file}`;
+}
+
 export const isLibraryId = (id: string) => /^[23456789abcdefghjkmnpqrstuvwxyz]{20}$/.test(id);
 
 /**

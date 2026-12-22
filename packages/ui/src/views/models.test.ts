@@ -300,13 +300,29 @@ describe("healthIssues", () => {
     ];
     const issues = healthIssues({
       ...base(graph),
-      diagnostics: { plugins, problems: [] },
+      diagnostics: {
+        plugins,
+        problems: [
+          {
+            kind: "dns",
+            key: "docs.example.com",
+            state: "error",
+            error: "Worker docs holds this address.",
+            attempts: 79,
+            retryAt: NOW,
+          },
+        ],
+      },
       failures,
       pauseMode: "lockdown",
     });
+    expect(issues.find((issue) => issue.kind === "cloudflare_problem")?.detail).toMatch(
+      /^Worker docs holds this address\. 79 attempts\. Next retry at [^{}]+$/,
+    );
     const titles = issues.filter((issue) => issue.area !== "machines" && issue.area !== "permissions");
     expect(titles.map((issue) => issue.title)).toEqual([
       "kitshn is in lockdown",
+      "Cloudflare dns · docs.example.com",
       "Backup storage is not set up",
       "The github plugin is off",
       "An Action failed on riffle",

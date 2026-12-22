@@ -96,6 +96,7 @@ function fakeOps(answers: Record<string, unknown> = {}) {
         data: typeof answer === "function" ? (answer as (input: unknown) => unknown)(input) : answer,
       };
     },
+    sleep: async () => {},
     deployBundle: async (cardId, start, bundle) => {
       calls.push({ name: "deploy.start", input: { cardId, ...start } });
       bundles.push(bundle);
@@ -147,20 +148,19 @@ describe("files", () => {
       expect(now?.id).toBe("files:file");
       const { ops, calls } = fakeOps();
       await now!.run(input(now!), ops);
-      expect(calls[0]).toEqual({
+      expect(calls[0]).toMatchObject({
         name: "card.create",
         input: {
           name,
           roomId: ROOM,
           placeId: null,
-          capabilities: { workload: { driver: "site", hostname: null, file: name } },
+          capabilities: { workload: { driver: "site", hostname: null, name } },
+          siteDrop: { hostname: null, source: "folder", files: [{ path: name, contentType: type }] },
         },
       });
-      expect(calls[1]).toMatchObject({
-        name: "files.publish",
-        input: { cardId: "card1", path: null, contentType: type },
-      });
-      expect(calls[1]?.bytes?.size).toBe(3);
+      const upload = calls.find((each) => each.name === "release.upload");
+      expect(upload).toMatchObject({ input: { cardId: "card1", path: name } });
+      expect(upload?.bytes?.size).toBe(3);
     }
   });
 
@@ -240,6 +240,7 @@ describe("files", () => {
     expect(calls.map((each) => each.name)).toEqual([
       "card.create",
       "release.deploy",
+      "release.missing",
       "release.upload",
       "release.activate",
     ]);
@@ -356,7 +357,13 @@ describe("files", () => {
       leftCardIds: ["card1"],
       message: expect.stringContaining("Activity"),
     });
-    expect(calls.map((c) => c.name)).toEqual(["card.create", "release.deploy", "release.upload"]);
+    // Four attempts, then the Card stays for Activity.
+    expect(calls.map((c) => c.name)).toEqual([
+      "card.create",
+      "release.deploy",
+      "release.missing",
+      ...Array.from({ length: 4 }, () => "release.upload"),
+    ]);
   });
   it("leaves a demo drop editable without sending it to Activity", async () => {
     const site = await pick(folder("blog", file("index.html")), "files:site");
@@ -431,6 +438,7 @@ describe("stores", () => {
   it("an .env file is secrets, values or a file", async () => {
     const payload = loose(file(".env.production", env));
     expect(await ids(payload)).toEqual(["stores:secrets", "stores:values", "files:file"]);
+    expect((await pick(payload, "files:file")).unavailable).toContain("never takes a hidden file");
     const secret = await pick(payload, "stores:secrets");
     const { ops, calls } = fakeOps();
     await secret.run(input(secret), ops);
