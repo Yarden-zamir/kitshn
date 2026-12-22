@@ -616,7 +616,7 @@ const CHECKS: readonly Check[] = [
         await join.getByLabel("SSH install command", { exact: true }).waitFor({ timeout: 30_000 });
     }),
   ),
-  ...(["form", "lost", "command", "online", "card"] as const).map((step) =>
+  ...(["form", "lost", "command", "online", "card", "health"] as const).map((step) =>
     map(`connect-again-${step}`, async (page) => {
       const panel = await openCard(page, "studio");
       await panel.getByRole("button", { name: "Connect again…" }).click();
@@ -629,7 +629,9 @@ const CHECKS: readonly Check[] = [
       await join.getByText("Not on this computer yet").waitFor({ timeout: 30_000 });
       if (step === "online") return;
       await join.getByRole("button", { name: "Open machine" }).click();
-      await openCard(page, "riffle");
+      if (step === "card") return void (await openCard(page, "riffle"));
+      await page.getByRole("button", { name: /^Health/ }).click();
+      await page.getByText("This machine was set up again.").first().waitFor();
     }),
   ),
   map("room-matrix", async (page) => {
