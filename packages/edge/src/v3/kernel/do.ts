@@ -6153,23 +6153,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker for `/deploy/check`: whether this version of the kernel does its work. A throw means that the
-   * map does not load. The first call of a version keeps when it started, so a machine that connected and then left
-   * for its own update still counts.
+   * map does not load. It writes nothing.
    */
   async updateCheck() {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    const version = this.deployment()?.id ?? null;
-    const [known, time] = (store.getMeta(sql, "update_check") ?? "").split(" ");
-    const since = known === String(version) ? Number(time) : this.startedAt;
-    if (known !== String(version)) store.putMeta(sql, "update_check", `${version} ${since}`);
     const graph = loadGraph(sql);
     // The same answer that the map of an owner gets. A new kitshn has no owner before the first visit.
     const owner = [...graph.members.values()].find(
       ({ id, kind }) => kind === "leaf" && holdsTopRoom(graph, id, READ_MAP, now),
     );
     if (owner) await this.mapResponse(sql, graph, owner.id, now).body?.cancel();
-    const machines = this.bridge()?.machinesSince(since) ?? { connected: 0, reached: 0 };
+    const machines = this.bridge()?.machines() ?? { connected: 0, reached: 0 };
     const pages = sql
       .exec<{ host: string }>(
         // A page that is written again still answers.
@@ -6180,7 +6175,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       .map(({ host }) => host);
     const due = this.nextAlarm(sql, now, null, false);
     const alarm = due === null || (await this.ctx.storage.getAlarm()) !== null;
-    return { version, alarm, ...machines, pages };
+    return { version: this.deployment()?.id ?? null, alarm, ...machines, pages };
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */

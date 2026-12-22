@@ -666,6 +666,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       hosts: adminHosts(this.env),
       release: daemonVersion(this.env),
       workerVersion: this.env.KITSHN_VERSION,
+      ...(this.env.CF_VERSION_METADATA && { kernel: this.env.CF_VERSION_METADATA.id }),
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
       zone: this.env.KITSHN_ZONE,

@@ -73,8 +73,9 @@ export const freshRoutes = {
   "GET /accounts/acc/workers/domains": ok([]),
 };
 
-/** The secret_text bindings that an operator may set on an upgraded Worker. */
+/** The secrets of an upgraded Worker. An operator may set some variables as secrets. */
 export const MIGRATED_SECRETS = [
+  "CLOUDFLARE_API_TOKEN",
   "KITSHN_V3_RECONCILE",
   "KITSHN_V3_DAEMON_UPGRADE",
   "ACCESS_PASSKEY_AUD",
@@ -126,7 +127,7 @@ export const migratedRoutes = {
   "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [{ id: "kitshn deploys" }] }),
   "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v1" }]),
   "GET /accounts/acc/workers/scripts/kitshn/secrets": ok(
-    ["CLOUDFLARE_API_TOKEN", ...MIGRATED_SECRETS].map((name) => ({ name, type: "secret_text" })),
+    MIGRATED_SECRETS.map((name) => ({ name, type: "secret_text" })),
   ),
   "GET /accounts/acc/workers/domains": ok(
     [HOST, "pages.example.com", "files.example.com"].map((hostname) => ({ hostname, service: "kitshn" })),
