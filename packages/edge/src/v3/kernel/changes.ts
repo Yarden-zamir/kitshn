@@ -519,8 +519,12 @@ export function lostApprovals(
       const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
       const known = recipients.filter((leaf) => before.members.has(leaf));
       if (!answerable(after, [], approvers)) return back.has(id) || answerable(before, [], approvers);
+      // A recipient that an Undo brings back had no approvals to lose, and `answerable` reads no recipients as anybody.
       return (
-        !back.has(id) && answerable(before, known, approvers) && !answerable(after, recipients, approvers)
+        !back.has(id) &&
+        known.length > 0 &&
+        answerable(before, known, approvers) &&
+        !answerable(after, recipients, approvers)
       );
     })
     .map(({ id }) => id);

@@ -1,5 +1,7 @@
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
+import { useHold } from "../lib/reload.ts";
+import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { RequestPrompt, RequestText, useRequestClock, validThrough } from "./RequestPrompt.tsx";
 
@@ -53,6 +55,8 @@ function Inbox({ source, opened }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>("loading");
   const [notice, setNotice] = useState("");
   const [sending, setSending] = useState(false);
+  // From the press to the last reply, with the passkey sheet between them.
+  useHold(sending);
   const generation = useRef(0);
   // Focus can return from a device challenge before its answer reaches the server.
   // Always reread after submission unless this connection has been discarded.
@@ -94,9 +98,10 @@ function Inbox({ source, opened }: Props) {
       generation.current++;
       setSnapshot("offline");
     };
-    const unsubscribe = source.subscribe(reload);
+    const unseen = whenVisible(reload);
+    const unsubscribe = source.subscribe(unseen.run);
     window.addEventListener("focus", reload);
-    window.addEventListener("online", reload);
+    window.addEventListener("online", unseen.run);
     window.addEventListener("offline", disconnect);
     window.addEventListener("pageshow", reload);
     reload();
@@ -104,8 +109,9 @@ function Inbox({ source, opened }: Props) {
       connection.current++;
       generation.current++;
       unsubscribe();
+      unseen.cancel();
       window.removeEventListener("focus", reload);
-      window.removeEventListener("online", reload);
+      window.removeEventListener("online", unseen.run);
       window.removeEventListener("offline", disconnect);
       window.removeEventListener("pageshow", reload);
     };
@@ -116,7 +122,10 @@ function Inbox({ source, opened }: Props) {
   const pending = list.filter((item) => item.state === "pending" && now < item.expiresAt);
   const needsRefresh = pending.some((item) => now >= validThrough(item));
   useEffect(() => {
-    if (needsRefresh) void read(++generation.current);
+    if (!needsRefresh) return;
+    const unseen = whenVisible(() => void read(++generation.current));
+    unseen.run();
+    return unseen.cancel;
   }, [needsRefresh]);
 
   async function answer(request: RequestView, response: RequestResponse) {

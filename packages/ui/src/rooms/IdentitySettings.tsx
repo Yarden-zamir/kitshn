@@ -14,6 +14,7 @@ import {
   type Trust,
 } from "./identity-sharing.ts";
 import "./share.css";
+import { useDraftHold } from "../lib/reload.ts";
 
 const keyFields = {
   ES256: { fixed: { kty: "EC", crv: "P-256" }, fields: ["x", "y"] },
@@ -120,6 +121,7 @@ export function IdentitySettings({
   const [baseline] = useState(() => ({ revision: identity.revision, viewer: identity.viewer }));
   const [trust, setTrust] = useState(identity.trust);
   const [saved, setSaved] = useState(false);
+  useDraftHold(trust, saved ? trust : undefined);
   const review = useIdentityReview(
     identity,
     () => {

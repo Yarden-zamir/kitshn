@@ -48,6 +48,7 @@ import {
   type StoresSource,
 } from "./stores.ts";
 import "./env.css";
+import { useHold } from "../lib/reload.ts";
 
 const MASK = "••••••••";
 const GUARD_DEBOUNCE_MS = 300;
@@ -127,6 +128,7 @@ export function StoreEditor({
   const [newValue, setNewValue] = useState("");
   /** Whether a new key is sealed: picked in the add form, else as the keys that the card holds now. */
   const [sealNew, setSealNew] = useState<boolean | null>(null);
+  useHold(edit !== null || newKey !== "" || newValue !== "");
   const valueInput = useRef<HTMLDivElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {

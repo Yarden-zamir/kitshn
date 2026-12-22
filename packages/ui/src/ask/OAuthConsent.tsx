@@ -13,6 +13,7 @@ import { Checkbox } from "../primitives/Toggle.tsx";
 import "../styles/controls.css";
 import "./client-consent.css";
 import "./oauth-consent.css";
+import { useDraftHold } from "../lib/reload.ts";
 
 const labels: Record<Duration, string> = { "1h": "1 hour", "1d": "1 day", "7d": "7 days" };
 const durations = SHARE_DURATIONS.map((value) => ({ value, label: labels[value] }));
@@ -46,6 +47,7 @@ function Request({
 }: OAuthConsentProps) {
   const [duration, setDuration] = useState<Duration>("1h");
   const [selected, setSelected] = useState<string[]>([]);
+  useDraftHold([duration, selected]);
   const choices = new Map<string, Card>();
   for (const card of cards) {
     if (!card.cardId.trim()) continue;

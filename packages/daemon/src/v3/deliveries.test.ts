@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { type DeliveryHandler, DeliveryWorker, type Lease } from "./deliveries.ts";
 import { commandHandler } from "./event-command.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
-import { tempFolder } from "./testkit.ts";
+import { holdTimers, tempFolder } from "./testkit.ts";
 
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
@@ -141,6 +141,9 @@ describe("delivery worker", () => {
     );
 
   it("kills a run whose heartbeats reach kitshn for no whole lease, and never completes it", async () => {
+    const keepalive = holdTimers(20);
+    const leaseEnd = holdTimers(150);
+    const now = Date.now();
     const { ops, callsOf } = fakeOps([lease("d1", "x")], { "deliveries.heartbeat": unreachable });
     const logs: string[] = [];
     const worker = new DeliveryWorker({
@@ -149,10 +152,15 @@ describe("delivery worker", () => {
       log: (text) => logs.push(text),
       keepaliveMs: 20,
       leaseMs: 150,
+      now: () => now,
     });
     worker.wake();
+    await eventually(() => leaseEnd.armed() === 1 && keepalive.armed() === 1);
+    keepalive.fire();
+    await eventually(() => logs.some((line) => line.includes("no heartbeat, the next one tries again")));
+    leaseEnd.fire();
     await worker.idle();
-    expect(callsOf("deliveries.heartbeat").length).toBeGreaterThan(0);
+    expect(callsOf("deliveries.heartbeat")).toHaveLength(1);
     expect(callsOf("deliveries.complete")).toEqual([]);
     expect(logs.some((line) => line.includes("no heartbeat reached kitshn"))).toBe(true);
   });

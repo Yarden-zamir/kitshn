@@ -40,6 +40,7 @@ import {
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { describeRows, matchesSource, type IdentitySharing } from "./identity-sharing.ts";
 import "./share.css";
+import { useHold } from "../lib/reload.ts";
 
 interface Props {
   identity?: IdentitySharing | undefined;
@@ -264,6 +265,7 @@ export function useSharing(props: Props) {
   const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
   const [review, setReview] = useState<Impact | null>(null);
+  useHold(review !== null || intent !== null);
   const [editor, setEditor] = useState<"invite" | Level | Wire | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");

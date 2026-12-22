@@ -135,6 +135,7 @@ Overview replaces tiny card text with lines and keeps Room names and status mark
 - **A drop saves its slot only once its move lands, against the room as it shows then:** a card or Folder dropped in another Room saves the layout in `onLanded` / `onCommit` through `rebaseSlot` (`rooms/drop.ts`) on the grids of the last render, never the grids captured at the drop.
 - **No state sync in effects of `useRooms`:** an effect that calls `setActions` (or any setter) whenever the snapshot changes made the join test of `controls.test.tsx` (fake `setTimeout`) hang and ran the worker out of memory. Update derived state where the snapshot loads (`pruneLanded` in `rooms/store.ts`).
 - **Portaled overlays & map drag handlers:** React drag events bubble through portals to ancestor map handlers (`RoomsMap`), and `elementsFromPoint` sees through open menus and dialogs. Guard map-level drop/drag handlers with `event.target instanceof Node && event.currentTarget.contains(event.target)`.
+- **Drafts and reloads:** An open tab reloads itself for a new version (`src/lib/reload.ts`). Every reason to reload goes through that file and shows in `ReloadPrompt`. A form outside a `Dialog`, an upload or a running batch calls `useDraftHold(draft, saved)`, `useHold(active)` or `holdWhile(promise)`, so the reload waits. A read that a timer or a live event starts goes through `whenVisible` (`src/lib/visible.ts`), so a hidden tab requests nothing.
 
 ## 6. Done Checklist
 

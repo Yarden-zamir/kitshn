@@ -10,6 +10,7 @@ import {
 } from "@kitshn/core/history";
 import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
+import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
@@ -601,6 +602,7 @@ export const httpPanelsSource: PanelsSource = {
         message: str,
         machines: (value) => value === undefined || (Array.isArray(value) && value.every(str)),
       });
+      noteServerIdentity(data.state === "on" ? "on" : "off");
       return data as unknown as IdentityStatus;
     },
     async set(enabled, acceptOffline) {

@@ -1,7 +1,8 @@
-import { watchMapRequests } from "../lib/map-requests.ts";
+import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
 import { Identity, identityEnabled } from "./identity.ts";
+import { whenVisible } from "../lib/visible.ts";
 
 type State = "loading" | "offline" | "signed-out" | "unknown" | Identity;
 // A push opens a route, never an action. Only dismiss Kitshn request notifications after an
@@ -85,11 +86,13 @@ export function useIdentity(
         void dismissResolved(new Set(ids)).catch(() => {});
         dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
         clearTimeout(timer);
-        if (live.length) timer = setTimeout(update, Math.min(...live.map((item) => item.expiresAt - now)));
+        if (live.length)
+          timer = setTimeout(unseen.run, Math.min(...live.map((item) => item.expiresAt - now)));
       } catch {
         if (token === version) clear();
       }
     };
+    const unseen = whenVisible(() => void update(), mapRequestsWait);
     const operations = watchMapRequests(
       viewer,
       () => void update(),
@@ -98,17 +101,18 @@ export function useIdentity(
     const stop = current.subscribe(update);
     window.addEventListener("focus", update);
     window.addEventListener("pageshow", update);
-    window.addEventListener("online", update);
+    window.addEventListener("online", unseen.run);
     window.addEventListener("offline", clear);
     void update();
     return () => {
       version++;
       clearTimeout(timer);
+      unseen.cancel();
       operations.close();
       stop();
       window.removeEventListener("focus", update);
       window.removeEventListener("pageshow", update);
-      window.removeEventListener("online", update);
+      window.removeEventListener("online", unseen.run);
       window.removeEventListener("offline", clear);
     };
   }, [current, viewer]);

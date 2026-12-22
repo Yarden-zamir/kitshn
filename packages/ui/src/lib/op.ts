@@ -13,6 +13,7 @@ import {
   type OpName,
   type OpResult,
 } from "@kitshn/core/client";
+import { holdPage, holdWhile } from "./reload.ts";
 
 export interface CallOpOptions {
   /** Route through the passkey Access app (K-1723). */
@@ -94,7 +95,7 @@ const LOGINS = {
  */
 function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => void): Promise<void> {
   const spec = LOGINS[kind];
-  return new Promise<void>((resolve, reject) => {
+  const login = new Promise<void>((resolve, reject) => {
     const fail = (message: string, popupBlocked?: boolean) =>
       reject(new OpTransportError(401, message, popupBlocked));
     if (typeof window === "undefined" || typeof window.open !== "function") return fail(spec.unavailable);
@@ -155,6 +156,7 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
   }).then(() => {
     if (kind === "passkey") recordPasskey("fresh");
   });
+  return holdWhile(login);
 }
 
 /** Open from a direct gesture. Closing the review cancels its outstanding handshake. */
@@ -476,9 +478,10 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.checkSession,
   );
 
-/** Posts an op and checks the outer shape of its answer. */
+/** Posts an op and checks the outer shape of its answer. The page stays until it answers. */
 export async function postOp(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
   const requestId = opts.requestId ?? crypto.randomUUID();
+  const release = holdPage();
   try {
     const watch =
       identityMapOperations.some((op) => op === name) && identityEnabled() ? mapRequestWatcher() : undefined;
@@ -519,6 +522,8 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
       return recovered;
     }
     throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
+  } finally {
+    release();
   }
 }
 

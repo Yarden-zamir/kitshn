@@ -1,6 +1,7 @@
 // Turns combined approvals and trusted devices on or off (`identity.status`, `identity.set`), for an owner in Settings.
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { identityEnabled } from "../lib/identity-enabled.ts";
+import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
@@ -13,16 +14,11 @@ type Step =
   | { readonly status: "idle" | "confirm" | "sending" }
   | { readonly status: "failed"; readonly message: string };
 
-/** The page got its identity marker when it loaded, so a change needs a new page. */
-const reloadPage = () => window.location.reload();
-
 export function IdentitySwitch({
   source,
-  reload = reloadPage,
   marked = identityEnabled(),
 }: {
   readonly source: PanelsSource;
-  readonly reload?: () => void;
   /** Whether this page runs with combined approvals on. */
   readonly marked?: boolean;
 }) {
@@ -40,8 +36,12 @@ export function IdentitySwitch({
   const poll = useEffectEvent(read.reload);
   useEffect(() => {
     if (!starting) return;
-    const timer = setInterval(() => poll(), POLL_MS);
-    return () => clearInterval(timer);
+    const unseen = whenVisible(() => poll());
+    const timer = setInterval(unseen.run, POLL_MS);
+    return () => {
+      clearInterval(timer);
+      unseen.cancel();
+    };
   }, [starting]);
 
   const set = async (enabled: boolean, acceptOffline: readonly string[] = []) => {
@@ -113,11 +113,6 @@ export function IdentitySwitch({
             </>
           ) : (
             <div className="ops-row">
-              {!marked && (
-                <Button size="sm" variant="primary" onClick={reload}>
-                  Reload
-                </Button>
-              )}
               <Button size="sm" disabled={sending} onClick={confirm}>
                 Turn off…
               </Button>

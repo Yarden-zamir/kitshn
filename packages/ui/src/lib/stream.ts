@@ -6,6 +6,7 @@ import type { PluginOpResult } from "./op.ts";
 import type { PluginOpRefusal } from "./plugin-op.ts";
 import { isRecord } from "./kernel.ts";
 import { openSession, sessionKey, type CloseWhy, type SessionEnd, type SessionHandlers } from "./session.ts";
+import { onVisibility, tabHidden } from "./visible.ts";
 
 /** `note`: a line from kitshn itself, such as a reconnect. */
 export type StreamChannel = "stdout" | "stderr" | "note";
@@ -76,6 +77,42 @@ export function refusalEnd(
   const reason = result.error.code === "not-found" ? notFound : result.error.message;
   return { kind: "failed", text: `kitshn refused ${what.toLowerCase()}: ${reason}` };
 }
+
+/** How long a stream keeps running in a hidden tab. */
+export const HIDDEN_STREAM_MS = 5 * 60_000;
+
+/** Ends a stream once its tab was hidden for `HIDDEN_STREAM_MS`. Its lines stay, and the viewer offers a restart. */
+export const endWhenHidden =
+  (source: StreamSource): StreamSource =>
+  (handlers) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      clearTimeout(timer);
+      if (tabHidden()) timer = setTimeout(end, HIDDEN_STREAM_MS);
+    };
+    const unlisten = onVisibility(watch);
+    const unwatch = () => {
+      clearTimeout(timer);
+      unlisten();
+    };
+    const stop = source({
+      ...handlers,
+      onEnd: (why) => {
+        unwatch();
+        handlers.onEnd(why);
+      },
+    });
+    const end = () => {
+      unwatch();
+      stop();
+      handlers.onEnd({ kind: "done", text: "The output stopped because nobody looked at this tab." });
+    };
+    watch();
+    return () => {
+      unwatch();
+      stop();
+    };
+  };
 
 /** The Pass of an op answer (`SessionGrant` of the core), or null when the answer holds none. */
 export function grantOf(data: unknown): SessionGrant | null {

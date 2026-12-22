@@ -723,6 +723,71 @@ scenario("a recipient always leaves a group, also the last one", async (f) => {
   expect(f.shares()).toHaveLength(2);
 });
 
+scenario("the approvers stay protected whoever receives the share, and Undo needs only them", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  for (const id of ["crew", "leads"]) putMember(f.sql, { kind: "set", id, body: { name: id } });
+  addMemberEdge(f.sql, "crew", "bob");
+  addMemberEdge(f.sql, "leads", "sam");
+  f.share(combined(["leads", "alice"], { who: "crew" }));
+  const set = (memberId: string, ...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId, name: memberId, memberIds });
+  const refused = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
+
+  // Nobody, an outsider, one approver, the other one, everybody.
+  const recipients = [[], ["bob"], ["alice"], ["sam"], ["alice", "sam"], ["alice", "bob", "sam"]];
+  for (const who of recipients) {
+    expect(await set("crew", ...who)).toMatchObject({ ok: true });
+    expect(await set("leads")).toMatchObject(refused);
+    // Alice alone cannot give both approvals.
+    expect(await set("leads", "alice")).toMatchObject(refused);
+    expect(await f.op("member.delete", { memberId: "sam" })).toMatchObject(refused);
+    expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: false });
+  }
+
+  for (const who of recipients) {
+    expect(await set("crew", "bob")).toMatchObject({ ok: true });
+    const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+      data: { changeId: string };
+    };
+    const undo = () => f.op("change.undo", { changeId: deleted.data.changeId });
+    expect(await set("crew", ...who)).toMatchObject({ ok: true });
+    for (const approvers of [[], ["alice"]]) {
+      expect(await set("leads", ...approvers)).toMatchObject({ ok: true });
+      expect(await undo()).toMatchObject(refused);
+      expect(f.shares()).toHaveLength(0);
+    }
+    expect(await set("leads", "sam")).toMatchObject({ ok: true });
+    expect(await undo()).toMatchObject({ ok: true });
+    expect(f.shares()).toHaveLength(1);
+  }
+});
+
+scenario("Undo brings back the last recipient, also one that never got every approval", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  // The bot belongs to Alice, so she cannot approve its requests.
+  putMember(f.sql, { kind: "identity", id: "alice-all", body: { name: "Alice" } });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["alice", "bot"]) addMemberEdge(f.sql, "alice-all", id);
+  for (const id of ["bot", "bob"]) addMemberEdge(f.sql, "crew", id);
+  f.share(combined(["sam", "alice"], { who: "crew" }));
+  expect(
+    await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bot"] }),
+  ).toMatchObject({ ok: true });
+  const revoked = (await f.op("device.revoke", { memberId: "bot" })) as unknown as {
+    ok: boolean;
+    data: { changeId: string };
+  };
+  expect(revoked).toMatchObject({ ok: true });
+  expect(await f.op("change.undo", { changeId: revoked.data.changeId })).toMatchObject({ ok: true });
+  expect(f.shares()).toHaveLength(1);
+});
+
 scenario("a first deploy keeps what a lasting approval chose after its login is old", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });

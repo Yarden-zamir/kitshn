@@ -1,9 +1,12 @@
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
+import { mapRequestsWait } from "../lib/map-requests.ts";
 import { identityLogin } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";
 
 import { identityEnabled } from "../lib/identity-enabled.ts";
+import { holdWhile } from "../lib/reload.ts";
+import { whenVisible } from "../lib/visible.ts";
 export { identityEnabled };
 
 export function check(ok: unknown): asserts ok {
@@ -162,14 +165,15 @@ export class Identity {
   }
 
   start() {
-    const notify = () => {
+    const unseen = whenVisible(() => {
       if (!this.lifetime.signal.aborted) this.invalidate();
-    };
+    }, mapRequestsWait);
+    this.lifetime.signal.addEventListener("abort", unseen.cancel);
     this.socket = connectLive({
       url: "wss://" + location.host + api + "events",
-      onMessage: notify,
+      onMessage: unseen.run,
       onStatus: (status) => {
-        if (status !== "connecting") notify();
+        if (status !== "connecting") unseen.run();
       },
     });
     this.schedule();
@@ -215,7 +219,7 @@ export class Identity {
     if (this.expires <= Date.now()) this.expire();
     const active = AbortSignal.any([this.lifetime.signal, signal]);
     try {
-      return await post((protectedRoute ? protectedApi : api) + route, body, active);
+      return await holdWhile(post((protectedRoute ? protectedApi : api) + route, body, active));
     } catch (error) {
       if (error instanceof Refused && !protectedRoute && (route === "refresh" || route === "inbox"))
         this.expire();

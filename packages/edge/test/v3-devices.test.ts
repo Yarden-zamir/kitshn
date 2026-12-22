@@ -147,8 +147,14 @@ async function invite(object: string, input: unknown = { name: "Pixel" }) {
   return body.data as { code: string; link: string; memberSetId: string | null; expiresAt: number };
 }
 
-const accountCalls = (object: string) =>
-  runInDurableObject(stub(object), (instance) => [...instance.account.calls]);
+/**
+ * What kitshn changed in the Cloudflare account. A join also owes a reconciler run, whose alarm looks up the session
+ * relay token (a GET) at any moment, so a list of all calls depends on timing.
+ */
+const accountWrites = (object: string) =>
+  runInDurableObject(stub(object), (instance) =>
+    instance.account.calls.filter((call) => !call.startsWith("GET ")),
+  );
 
 describe("device invites (K-1601)", () => {
   it("lets an owner make a 15-minute invite into their own set, and keeps only the hash of the code", async () => {
@@ -229,11 +235,11 @@ describe("device invites (K-1601)", () => {
     expect(stored.change).toEqual([
       { summary: "device.join Pixel in Ana (the app says: Pixel 9)", member: "ana" },
     ]);
-    expect(await accountCalls(object)).toEqual(["POST /accounts/acct/access/service_tokens"]);
+    expect(await accountWrites(object)).toEqual(["POST /accounts/acct/access/service_tokens"]);
 
     const replay = await redeem(object, { code });
     expect(replay.status).toBe(404);
-    expect(await accountCalls(object)).toHaveLength(1);
+    expect(await accountWrites(object)).toHaveLength(1);
   });
 
   it("refuses a malformed, an unknown and an expired code, and waits during a pause", async () => {
@@ -267,7 +273,7 @@ describe("device invites (K-1601)", () => {
     expect((await redeem(object, { code })).status).toBe(410);
     // The expired row is gone, so the code reads as unknown.
     expect((await redeem(object, { code })).status).toBe(404);
-    expect(await accountCalls(object)).toEqual([]);
+    expect(await accountWrites(object)).toEqual([]);
   });
 
   it("lists only placed cards with an address that the token reaches through Access", async () => {
@@ -299,7 +305,7 @@ describe("device invites (K-1601)", () => {
     const revoked = await op(object, ana, "device.revoke", { memberId: leafId });
     expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
     expect(revoked.body.data?.["serviceTokenDeleted"]).toBe(true);
-    expect(await accountCalls(object)).toContain("DELETE /accounts/acct/access/service_tokens/st-1");
+    expect(await accountWrites(object)).toContain("DELETE /accounts/acct/access/service_tokens/st-1");
     expect(await inDb(object, (sql) => [getMember(sql, leafId), membersOf(sql, "ana-devices")])).toEqual([
       null,
       ["ana"],
@@ -360,7 +366,7 @@ describe("device invites (K-1601)", () => {
       503,
       "Run the bootstrap again to turn on the device list.",
     ]);
-    expect(await accountCalls(object)).toEqual([]);
+    expect(await accountWrites(object)).toEqual([]);
     await deviceApp(true);
     expect((await redeem(object, { code })).status).toBe(200);
   });
@@ -380,7 +386,14 @@ describe("device invites (K-1601)", () => {
     const gone = await invite(object, { name: "Tablet", memberSetId: "guests" });
     await inDb(object, (sql) => sql.exec("DELETE FROM members WHERE id = ?", "guests"));
     expect((await redeem(object, { code: gone.code })).status).toBe(410);
-    expect(await accountCalls(object)).toEqual([
+    // The reconciler run that the join owes, before the comparison: its lookup is no part of the join.
+    await runInDurableObject(stub(object), async (instance) => {
+      await instance.alarm();
+      expect(instance.account.calls).toContain(
+        "GET /accounts/acct/access/service_tokens?name=kitshn%20sessions%20proxy",
+      );
+    });
+    expect(await accountWrites(object)).toEqual([
       "POST /accounts/acct/access/service_tokens",
       "POST /accounts/acct/access/service_tokens",
       "POST /accounts/acct/access/service_tokens",

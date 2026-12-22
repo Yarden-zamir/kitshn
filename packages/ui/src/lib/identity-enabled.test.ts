@@ -1,36 +1,36 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { noteServerIdentity, pageIsStale, resetStalePage, watchStalePage } from "./identity-enabled.ts";
+import { noteServerIdentity } from "./identity-enabled.ts";
+import { KernelReadError, readJson } from "./kernel.ts";
+import { reloadView, resetReload } from "./reload.ts";
 
-afterEach(() => {
-  resetStalePage();
-  vi.unstubAllGlobals();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 const page = (marked: boolean, protocol = "https:") => {
-  resetStalePage();
+  resetReload();
   vi.stubGlobal("location", { protocol });
   vi.stubGlobal("document", { querySelector: () => (marked ? { getAttribute: () => "1" } : null) });
 };
-const staleAfter = (server: string | null) => {
+const reasonAfter = (server: string | null) => {
   noteServerIdentity(server);
-  return pageIsStale();
+  return reloadView().reason;
 };
 
-it("marks a page stale only when its marker disagrees with the server, and tells once", () => {
+it("asks for a reload only when the marker of the page disagrees with the server", () => {
   page(true);
-  expect([staleAfter("on"), staleAfter(null), staleAfter("off")]).toEqual([false, false, true]);
+  expect([reasonAfter("on"), reasonAfter(null), reasonAfter("off")]).toEqual([null, null, "rules"]);
   page(false);
-  const told = vi.fn();
-  const stop = watchStalePage(told);
-  expect([staleAfter("off"), staleAfter(null), staleAfter("on"), staleAfter("on")]).toEqual([
-    false,
-    false,
-    true,
-    true,
-  ]);
-  stop();
-  expect(told).toHaveBeenCalledOnce();
+  expect([reasonAfter("off"), reasonAfter(null), reasonAfter("on")]).toEqual([null, null, "rules"]);
   // Without HTTPS a page never gets the marker, so a reload would not help.
   page(false, "http:");
-  expect(staleAfter("on")).toBe(false);
+  expect(reasonAfter("on")).toBeNull();
+});
+
+it("learns it from a refused read", async () => {
+  page(false);
+  vi.stubGlobal(
+    "fetch",
+    async () => new Response("{}", { status: 403, headers: { "Kitshn-Identity": "on" } }),
+  );
+  await expect(readJson("/api/state")).rejects.toBeInstanceOf(KernelReadError);
+  expect(reloadView().reason).toBe("rules");
 });

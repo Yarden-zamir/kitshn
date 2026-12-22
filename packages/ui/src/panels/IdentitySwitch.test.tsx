@@ -1,10 +1,14 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const off: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
 
@@ -13,10 +17,9 @@ function open(first: IdentityStatus, marked = false) {
   const set = vi.fn(async (enabled: boolean, _acceptOffline: readonly string[]) => {
     server.status = enabled ? { ...off, state: "starting", readyAt: Date.now() + 125_000 } : off;
   });
-  const reload = vi.fn();
   const source = { identity: { status: async () => server.status, set } } as unknown as PanelsSource;
-  render(<IdentitySwitch source={source} reload={reload} marked={marked} />);
-  return { server, set, reload };
+  render(<IdentitySwitch source={source} marked={marked} />);
+  return { server, set };
 }
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 
@@ -56,16 +59,32 @@ describe("IdentitySwitch", () => {
     expect(set).toHaveBeenCalledWith(true, ["place-attic"]);
   });
 
-  it("asks an older page to reload once it is on", async () => {
-    const { reload } = open({ ...off, state: "on" });
-    await userEvent.click(await button("Reload"));
-    expect(reload).toHaveBeenCalledOnce();
+  it("tells an older page to reload once it is on", async () => {
+    open({ ...off, state: "on" });
+    expect(await screen.findByText("On. Reload this page to use it.")).toBeTruthy();
+  });
+
+  it("follows a start only while somebody looks, and once more when the tab returns", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const starting: IdentityStatus = { ...off, state: "starting", readyAt: Date.now() + 125_000 };
+    const status = vi.fn(async (_read: IdentityRead) => starting);
+    render(<IdentitySwitch source={{ identity: { status } } as unknown as PanelsSource} marked={false} />);
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    await pass(0);
+    await pass(5_000);
+    expect(status).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("hidden");
+    await pass(120_000);
+    expect(status).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("visible");
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(status).toHaveBeenCalledTimes(3);
   });
 
   it("warns before it suspends shares, and reports them while it is off", async () => {
     const { set } = open({ ...off, state: "on" }, true);
     expect(await screen.findByText("On.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
     await userEvent.click(await button("Turn off…"));
     expect(screen.getByText(/give no access until you turn this on again/)).toBeTruthy();
     await userEvent.click(await button("Yes, turn off"));
