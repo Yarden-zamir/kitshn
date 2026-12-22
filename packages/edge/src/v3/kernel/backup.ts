@@ -15,9 +15,9 @@ import { pauseModeOf } from "./op.ts";
 
 export const BACKUP_PLUGIN = "backup";
 
-/** K-1818: the `meta` key of the bytes of the whole R2 bucket, as the last daily run measured them. */
+/** K-1818: the `meta` key of the bytes of the whole R2 bucket, as the last daily measure found them. */
 export const BUCKET_BYTES_KEY = "backup_bucket_bytes";
-/** The `meta` key of what fills the bucket (`StorageParts`), measured in the same run. */
+/** The `meta` key of what fills the bucket (`StorageParts`), from the same measure. */
 export const BUCKET_PARTS_KEY = "backup_bucket_parts";
 /** The caller of the jobs of the daily run; History and diagnostics show it as is. */
 export const DAILY_BACKUP_CALLER = "kitshn";
@@ -219,11 +219,10 @@ export interface Backups {
   readonly plugin: Plugin;
   /**
    * K-1817, K-1818: the daily run, which its row of `action_schedules` starts at 03:00 UTC (`BACKUP_SCHEDULE`):
-   * measures the bucket, then starts one backup for each card of `dailyBackupCards`. Returns the cards whose job
-   * started. The scheduler skips the run of a paused day. A card whose machine is offline logs and waits for the next
+   * starts one backup for each card of `dailyBackupCards`. Returns the cards whose job started. The scheduler skips the run of a paused day. A card whose machine is offline logs and waits for the next
    * day.
    */
-  daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[]>;
+  daily(now: number): Promise<readonly CardId[]>;
 }
 
 export function backups(config: BackupConfig): Backups {
@@ -304,7 +303,7 @@ export function backups(config: BackupConfig): Backups {
       cardId,
       runId,
       password,
-      // K-1818: the daemon refuses at 8 GB, from the size that the last daily run measured.
+      // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found.
       bucketBytes: Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0),
       // K-1817: prune once a week, on Sundays (UTC).
       prune: new Date(now).getUTCDay() === 0,
@@ -312,20 +311,10 @@ export function backups(config: BackupConfig): Backups {
     return { jobId, runId };
   }
 
-  async function daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[]> {
+  async function daily(now: number): Promise<readonly CardId[]> {
     if (pauseModeOf(sql) !== "off") {
       console.warn("v3 daily backups: kitshn is paused, so the run of today is skipped (K-1504).");
       return [];
-    }
-    if (bucket !== null) {
-      try {
-        const { bytes, ...parts } = await measureBucket(bucket);
-        store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
-        store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
-      } catch (error) {
-        // The last measure stays, so the guard still has a size.
-        console.error("v3 daily backups: the bucket size (K-1818) failed", error);
-      }
     }
     const started: CardId[] = [];
     for (const cardId of dailyBackupCards(sql)) {

@@ -25,6 +25,7 @@ import {
   opPatternCovers,
   parseIssueMuteKey,
   secretReadOp,
+  storageText,
   workloadDriver,
   type Card,
   type CardId,
@@ -59,7 +60,7 @@ import type { RoomsSnapshot } from "../rooms/source.ts";
 /** The one button of an issue. The view gates it, and says whom to ask when the viewer may not press it. */
 export type Fix =
   | { readonly kind: "card"; readonly cardId: CardId; readonly label?: string }
-  | { readonly kind: "restart" | "redeploy" | "reset-key" | "activity"; readonly cardId: CardId }
+  | { readonly kind: "restart" | "redeploy" | "activity"; readonly cardId: CardId }
   | { readonly kind: "sign-in"; readonly cardId: CardId; readonly slotId: string }
   | { readonly kind: "allow-run"; readonly cardId: CardId; readonly runId: string }
   | { readonly kind: "room"; readonly roomId: RoomId }
@@ -238,18 +239,15 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
         name: cardFace(machine).title,
         text:
           apps.length > 0
-            ? `Offline, so ${names(apps)} ${apps.length === 1 ? "is" : "are"} down.`
+            ? `Offline, so ${names(apps)} ${apps.length === 1 ? "is" : "are"} down. Turn it on.`
             : old
               ? "Asleep with an old version. It updates itself when it wakes."
               : "Offline. Nothing runs on it.",
         since,
-        detail: "Turn it on and it connects by itself. Reset its key only if it runs and stays offline.",
+        detail: "It connects by itself once it is on.",
         facts: ran === null ? [] : [["Version", ran]],
         cardId: machine.id,
-        fix:
-          diagnostics === null
-            ? { kind: "card", cardId: machine.id }
-            : { kind: "reset-key", cardId: machine.id },
+        fix: { kind: "card", cardId: machine.id },
       }),
     ];
   });
@@ -317,7 +315,7 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
         when: "later",
         icon: "undo",
         name: cardFace(card).title,
-        text: `Works with old values. ${stores.length === 0 ? "Its settings" : stores.join(", ")} changed since.`,
+        text: `Works, but not yet with its new ${stores.length === 0 ? "settings" : `values of ${stores.map((store) => `“${store}”`).join(", ")}`}.`,
         since: drift.since,
         cardId: card.id,
         fix: { kind: "redeploy", cardId: card.id },
@@ -776,11 +774,10 @@ const reportedIssues = (input: HealthInput): Issue[] =>
 // ── The free plan ───────────────────────────────────────────────────────────
 
 const count = (value: number) => Math.round(value).toLocaleString("en-US");
-const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(2)} GB`;
 
 /** A quota amount in its unit: requests and rows as counts, duration in GB-s, storage in GB. */
 export function usageAmount(quota: Pick<UsageQuotaView, "unit">, value: number): string {
-  if (quota.unit === "bytes") return gigabytes(value);
+  if (quota.unit === "bytes") return storageText(value);
   return quota.unit === "GB-s" ? `${count(value)} GB-s` : count(value);
 }
 
@@ -816,11 +813,11 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
     name: "Storage",
     text:
       (cost > 0
-        ? `${gigabytes(used)} used. The part above the free 10 GB costs ${cost < 0.01 ? "less than $0.01" : `$${cost.toFixed(2)}`} a month.`
-        : `${gigabytes(used)} of the free 10 GB used. More costs $0.015 per GB a month.`) + most,
+        ? `${storageText(used)} used. The part above the free 10 GB costs ${cost < 0.01 ? "less than $0.01" : `$${cost.toFixed(2)}`} a month.`
+        : `${storageText(used)} of the free 10 GB used. More costs $0.015 per GB a month.`) + most,
     facts: [
-      ...kinds.map(([kind, bytes]): Fact => [STORAGE_KIND[kind], gigabytes(bytes)]),
-      ...cards.slice(0, 5).map((each): Fact => [title(input.graph, each.id), gigabytes(each.bytes)]),
+      ...kinds.map(([kind, bytes]): Fact => [STORAGE_KIND[kind], storageText(bytes)]),
+      ...cards.slice(0, 5).map((each): Fact => [title(input.graph, each.id), storageText(each.bytes)]),
     ],
     cardId: null,
     fix:

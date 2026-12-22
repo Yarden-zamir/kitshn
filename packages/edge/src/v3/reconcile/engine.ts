@@ -765,18 +765,25 @@ export async function reconcile({
       );
     });
   };
+  /** Whether the map lets everyone in here, so no failure of this application can let in more people than it says. */
+  const wantsEveryone = ({ desired: want }: Row): boolean =>
+    want?.kind === "access_app" &&
+    want.body.policyKeys.some((key) => {
+      const policy = policyRow(key)?.desired;
+      return policy?.kind === "access_policy" && policy.body.decision === "bypass";
+    });
   const accessEffect = (row: Row): ProblemEffect => {
     const uses = ({ desired: want, applied }: Row) =>
       (want?.kind === "access_app" && want.body.policyKeys.includes(row.key)) ||
       (row.applied !== null && policyIds(applied?.body ?? null).includes(row.applied.id));
     return worstEffect(
       (row.kind === "access_app" ? [row] : ofKind("access_app").filter(uses)).map((app) => {
-        if (app.applied !== null) return wider(app) ? "exposed" : "stale";
+        const open = wantsEveryone(app) ? "stale" : "exposed";
+        if (app.applied !== null) return wider(app) ? open : "stale";
         if (app.desired?.kind !== "access_app") return "stale";
         const { domain } = app.desired.body;
-        // Without its login path a page still answers, and nobody gets in who should not.
-        if (domain.includes("/")) return "unknown";
-        return answers(domain) === false ? "down" : "exposed";
+        // The application of a path (`/public/op`) guards no page of its own: its host answers without it.
+        return !domain.includes("/") && answers(domain) === false ? "down" : open;
       }),
     );
   };

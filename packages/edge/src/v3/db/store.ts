@@ -89,6 +89,10 @@ export const STORES_REVISION_KEY = "stores_revision";
 export const USAGE_META_KEY = "usage_state";
 /** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
 export const TOKEN_WAITS_KEY = "token_waits";
+/** When each machine that is away last reported, and the version it ran then (kernel/connect.ts). */
+export const LAST_REPORTS_KEY = "machine_last_reports";
+/** When this installation last measured its R2 bucket (kernel/do.ts). Another one measures its own. */
+export const BUCKET_MEASURED_KEY = "bucket_measured_at";
 
 /**
  * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
@@ -458,6 +462,13 @@ export const linksTo = (
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
+  // A machine takes its last report with it.
+  sql.exec(
+    `UPDATE meta SET value = (SELECT json_group_object(r.key, json(r.value)) FROM json_each(meta.value) r WHERE r.key <> ?1)
+      WHERE key = ?2 AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
+    id,
+    LAST_REPORTS_KEY,
+  );
 };
 
 // ── capability_sync ───────────────────────────────────────────────────────────
@@ -1618,6 +1629,8 @@ const LOCAL_META_KEYS = [
   SHARING_SYNC_KEY,
   STORES_REVISION_KEY,
   TOKEN_WAITS_KEY,
+  LAST_REPORTS_KEY,
+  BUCKET_MEASURED_KEY,
   USAGE_META_KEY,
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",

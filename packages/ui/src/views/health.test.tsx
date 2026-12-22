@@ -3,7 +3,7 @@
 import { opNames } from "@kitshn/core";
 import { buildGraph, type CardId, type JobId, type MemberId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
@@ -108,12 +108,12 @@ describe("what counts as Fix now", () => {
     expect(near).toMatchObject({
       when: "later",
       name: "Storage",
-      text: "9.79 GB of the free 10 GB used. More costs $0.015 per GB a month. Mostly sites.",
+      text: "9.8 GB of the free 10 GB used. More costs $0.015 per GB a month. Mostly sites.",
       fix: { kind: "card", cardId: "trek-site", label: "Open trek-site" },
     });
     expect(near!.facts.slice(0, 2)).toEqual([
-      ["Sites", "5.90 GB"],
-      ["Backups", "3.10 GB"],
+      ["Sites", "5.9 GB"],
+      ["Backups", "3.1 GB"],
     ]);
     const [above] = stored(14_000_000_000);
     expect(above).toMatchObject({ when: "later" });
@@ -182,7 +182,11 @@ describe("what counts as Fix now", () => {
         ),
       );
     expect(offline("pi", NOW - MINUTE)).toEqual([]);
-    expect(offline("pi", NOW - HOUR)[0]).toMatchObject({ when: "now", text: "Offline, so photos is down." });
+    expect(offline("pi", NOW - HOUR)[0]).toMatchObject({
+      when: "now",
+      text: "Offline, so photos is down. Turn it on.",
+      fix: { kind: "card", cardId: "pi" },
+    });
     // A machine that runs nothing: asleep, with the version that it ran.
     const graph = buildGraph({
       ...demoGraph(NOW),
@@ -204,7 +208,7 @@ describe("what counts as Fix now", () => {
       when: "later",
       text: "Asleep with an old version. It updates itself when it wakes.",
       facts: [["Version", "2.9.4"]],
-      fix: { kind: "reset-key" },
+      fix: { kind: "card", cardId: "pi" },
     });
   });
 
@@ -218,7 +222,12 @@ describe("what counts as Fix now", () => {
     ).filter((issue) => issue.cardId === "riffle");
     expect(issues).toMatchObject([
       { when: "now", text: "Keeps crashing.", fix: { kind: "restart" } },
-      { when: "later", kind: "app_drift", fix: { kind: "redeploy" } },
+      {
+        when: "later",
+        kind: "app_drift",
+        text: "Works, but not yet with its new values of “secrets”.",
+        fix: { kind: "redeploy" },
+      },
     ]);
     const away = healthIssues(
       input(
@@ -265,6 +274,37 @@ describe("what counts as Fix now", () => {
       }) as unknown as HistoryItem;
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
+  });
+});
+
+describe("useHealth", () => {
+  it("reads once when it opens, with each event while it is open, and nothing when it closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const loading = source.load();
+      await vi.advanceTimersByTimeAsync(10);
+      const snapshot = await loading;
+      const graph = buildGraph(snapshot.graph);
+      const read = vi.spyOn(source.panels, "diagnostics");
+      const usage = vi.spyOn(source.panels, "usage");
+      const props = { panels: source.panels, graph, snapshot, now: NOW, liveTick: 0 };
+      const { rerender } = renderHook(useHealth, { initialProps: { ...props, open: false, systemTick: 0 } });
+      const step = async (open: boolean, systemTick: number, now = NOW) => {
+        rerender({ ...props, now, open, systemTick });
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(usage).toHaveBeenCalledTimes(read.mock.calls.length);
+        return read.mock.calls.length;
+      };
+      expect(await step(false, 1)).toBe(1);
+      expect(await step(true, 2)).toBe(2);
+      expect(await step(true, 3)).toBe(3);
+      expect(await step(false, 3)).toBe(3);
+      expect(await step(false, 4)).toBe(3);
+      expect(await step(false, 4, NOW + HOUR)).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -349,7 +389,13 @@ describe("HealthView", () => {
   it("reviews what a new key displaces before it resets one", async () => {
     const { source } = await open();
     const reset = vi.spyOn(source.panels, "resetKey");
-    await userEvent.click(within(row(/Offline, so photos/)).getByRole("button", { name: "Reset key…" }));
+    // A new key keeps a sleeping machine offline, so its button waits in the details.
+    const offline = within(row(/Offline, so photos/));
+    expect(offline.queryByRole("button", { name: "Reset key…" })).toBeNull();
+    expect(offline.getByRole("button", { name: "Open card" })).toBeTruthy();
+    await userEvent.click(offline.getByRole("button", { name: /^pi/ }));
+    expect(offline.getByText("Is it on, and still offline?")).toBeTruthy();
+    await userEvent.click(offline.getByRole("button", { name: "Reset key…" }));
     const dialog = within(screen.getByRole("dialog"));
     expect(dialog.getByText("The key that pi holds now stops working.")).toBeTruthy();
     expect(dialog.getByText("photos")).toBeTruthy();

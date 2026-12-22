@@ -60,7 +60,7 @@ describe("UsageSection", () => {
     expect(within(quotaItem("SQL rows read today")).getByText("102%")).toBeTruthy();
     expect(within(quotaItem("Durable Object requests today")).getByText("82,000 / 100,000")).toBeTruthy();
     expect(within(quotaItem("Durable Object duration today")).getByText("not measured")).toBeTruthy();
-    expect(within(quotaItem("R2 storage")).getByText("0.00 GB / 10.00 GB")).toBeTruthy();
+    expect(within(quotaItem("R2 storage")).getByText("0 B / 10 GB")).toBeTruthy();
   });
 
   it("never turns storage coral, since passing the free 10 GB stops nothing", () => {
