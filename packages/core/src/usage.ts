@@ -132,6 +132,17 @@ export function causeLabel(id: string): string {
   return USAGE_CALLERS[caller as UsageCaller] + ": " + activity;
 }
 
+/** What fills R2, as the last daily run measured it. `cards`: the largest ones first, with their backups. */
+export interface StorageParts {
+  readonly kinds: Readonly<Partial<Record<StorageKind, number>>>;
+  readonly cards: readonly { readonly id: string; readonly bytes: number }[];
+}
+export type StorageKind = "sites" | "files" | "backups" | "other";
+
+/** Dollars a month for R2 above the free 10 GB, at $0.015 per GB. Passing the 10 GB stops nothing. */
+export const storageCost = (bytes: number): number =>
+  (Math.max(0, bytes - quotaOf("r2Bytes").limit) / 1e9) * 0.015;
+
 /** The read of `GET /api/usage`. */
 export interface UsageSummary {
   readonly day: string;
@@ -146,6 +157,8 @@ export interface UsageSummary {
     readonly zones: AnalyticsStatus;
   };
   readonly quotas: readonly UsageQuotaView[];
+  /** Absent until a daily run measured it; an older Worker never sends it. */
+  readonly storage?: StorageParts;
   readonly anomalies: readonly UsageAnomaly[];
   /** The busiest cards and operations today, by Durable Object requests then rows read. */
   readonly cards: readonly UsageRow[];

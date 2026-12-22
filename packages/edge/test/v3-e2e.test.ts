@@ -1777,6 +1777,8 @@ describe("backup.run and backup.restore", () => {
       );
     const tick = (now: number) => runInDurableObject(object, (instance) => instance.runActionSchedules(now));
     await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
+    await v3Env.BUCKET!.put("site-releases/docs/r1/index.html", new Uint8Array(900));
+    await v3Env.BUCKET!.put("backups/docs/data/1", new Uint8Array(100));
     let r2Bytes = 0;
     for (const object of (await v3Env.BUCKET!.list()).objects) r2Bytes += object.size;
 
@@ -1796,6 +1798,10 @@ describe("backup.run and backup.restore", () => {
         bucketBytes: r2Bytes,
         prune: true,
       });
+      const usage = await runInDurableObject(object, (instance) => instance.usageRead(sunday + 3 * HOUR));
+      expect(usage.storage?.cards).toContainEqual({ id: "docs", bytes: 1000 });
+      expect(usage.storage?.kinds.sites).toBeGreaterThanOrEqual(900);
+      expect(Object.values(usage.storage!.kinds).reduce((a, b) => a + b, 0)).toBe(r2Bytes);
       expect(await jobOf(String(job["id"]))).toMatchObject({ caller: "kitshn", state: "running" });
       daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "daily" } });
       // The row moved to the next day, so the alarm runs it once a day.

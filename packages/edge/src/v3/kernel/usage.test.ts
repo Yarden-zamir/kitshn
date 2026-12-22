@@ -294,6 +294,8 @@ describe("thresholds", () => {
     });
     expect(alerts).toEqual([expect.objectContaining({ metric: "r2Bytes", tier: 90 })]);
     expect(alertMessage(alerts[0]!, () => null).body).toBe("9.20 GB of 10.00 GB, 92%.");
+    // Storage never stops kitshn, so its push is no alarm.
+    expect(alertUrgency(alerts[0]!)).toBe("normal");
   });
 
   it("notifies an R2 tier once while storage stays in it, also across midnight, and again after it fell below", () => {

@@ -7511,6 +7511,11 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       error: "Worker docs holds this address.",
       attempts: 79,
       retryAt,
+      // A row that an older kitshn wrote names no effect, so nobody calls it an outage.
+      cardId: "app",
+      effect: "unknown",
+      since: null,
+      quietUntil: null,
     };
     expect(await (await request(object, "ana", "/api/diagnostics")).json()).toMatchObject({
       cloudflare: { problems: [problem] },

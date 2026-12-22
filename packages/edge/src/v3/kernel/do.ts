@@ -1,4 +1,4 @@
-import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, type StorageParts } from "@kitshn/core/usage";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -176,6 +176,7 @@ import {
 import {
   BACKUP_PLUGIN,
   BUCKET_BYTES_KEY,
+  BUCKET_PARTS_KEY,
   backupAccess,
   backups,
   hasDailyBackupCards,
@@ -2257,6 +2258,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now,
       this.measuredR2Bytes(sql),
       this.usageAnalytics() !== null,
+      JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "null") as StorageParts | null,
     );
   }
 

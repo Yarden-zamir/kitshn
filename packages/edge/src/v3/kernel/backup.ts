@@ -3,6 +3,7 @@
 // runs the backup hook of the card's plugin (capability 7) and answers with `jobResult`, which ends the row
 // (connect.ts). `backup.list` reads those rows back. The alarm of the Durable Object starts the daily run (K-1817).
 import { machinePlace, type CardId, type Graph, BY_CALL, READS } from "@kitshn/core";
+import type { StorageKind, StorageParts } from "@kitshn/core/usage";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { JOB_STATES } from "../db/schema.ts";
@@ -16,6 +17,8 @@ export const BACKUP_PLUGIN = "backup";
 
 /** K-1818: the `meta` key of the bytes of the whole R2 bucket, as the last daily run measured them. */
 export const BUCKET_BYTES_KEY = "backup_bucket_bytes";
+/** The `meta` key of what fills the bucket (`StorageParts`), measured in the same run. */
+export const BUCKET_PARTS_KEY = "backup_bucket_parts";
 /** The caller of the jobs of the daily run; History and diagnostics show it as is. */
 export const DAILY_BACKUP_CALLER = "kitshn";
 
@@ -71,7 +74,7 @@ export function backupAccess(
 /** The part of an R2 bucket that the size guard reads. */
 export interface BucketLister {
   list(options?: { readonly cursor?: string }): Promise<{
-    readonly objects: readonly { readonly size: number }[];
+    readonly objects: readonly { readonly key: string; readonly size: number }[];
     readonly truncated: boolean;
     readonly cursor?: string;
   }>;
@@ -162,16 +165,35 @@ export function restorePoints(sql: SqlStorage, cardId: CardId): RestorePoint[] {
     .filter((point) => point.state !== "succeeded" || keptRuns === null || keptRuns.has(point.runId));
 }
 
-/** K-1818: the bytes of every object of the bucket, as v2 measured them. */
-export async function bucketBytes(bucket: BucketLister): Promise<number> {
+const STORAGE_KINDS: Readonly<Record<string, StorageKind>> = {
+  "site-releases": "sites",
+  "site-files": "sites",
+  files: "files",
+  backups: "backups",
+};
+const STORED_CARDS = 20;
+
+/** K-1818: the bytes of every object of the bucket, and what fills it by kind and by card (`<prefix>/<cardId>/…`). */
+export async function measureBucket(
+  bucket: BucketLister,
+): Promise<StorageParts & { readonly bytes: number }> {
   let bytes = 0;
+  const kinds: Partial<Record<StorageKind, number>> = {};
+  const cards = new Map<string, number>();
   let cursor: string | undefined;
   do {
     const page = await bucket.list(cursor === undefined ? {} : { cursor });
-    for (const object of page.objects) bytes += object.size;
+    for (const { key, size } of page.objects) {
+      bytes += size;
+      const [prefix = "", cardId] = key.split("/");
+      const kind = Object.hasOwn(STORAGE_KINDS, prefix) ? STORAGE_KINDS[prefix]! : "other";
+      kinds[kind] = (kinds[kind] ?? 0) + size;
+      if (kind !== "other" && cardId) cards.set(cardId, (cards.get(cardId) ?? 0) + size);
+    }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
-  return bytes;
+  const largest = [...cards].sort((a, b) => b[1] - a[1]).slice(0, STORED_CARDS);
+  return { bytes, kinds, cards: largest.map(([id, size]) => ({ id, bytes: size })) };
 }
 
 /**
@@ -297,7 +319,9 @@ export function backups(config: BackupConfig): Backups {
     }
     if (bucket !== null) {
       try {
-        store.putMeta(sql, BUCKET_BYTES_KEY, String(await bucketBytes(bucket)));
+        const { bytes, ...parts } = await measureBucket(bucket);
+        store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
+        store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
       } catch (error) {
         // The last measure stays, so the guard still has a size.
         console.error("v3 daily backups: the bucket size (K-1818) failed", error);
