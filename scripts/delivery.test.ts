@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1159,8 +1159,10 @@ test("a stopped release retries network steps and never a test", () => {
   expect(edge.jobs.daemon!.strategy!["fail-fast"]).toBe(false);
 });
 
-test("the second try starts only for the newest commit, when every failed job stopped at a network step", () => {
+describe("the retry of a stopped release", () => {
+  let id = 0;
   const failed = (name: string, ...steps: string[]) => ({
+    id: ++id,
     name,
     conclusion: "failure",
     steps: [
@@ -1168,43 +1170,96 @@ test("the second try starts only for the newest commit, when every failed job st
       ...steps.map((step) => ({ name: step, conclusion: "failure" })),
     ],
   });
+  /** `why`: the annotation that GitHub puts on a job that never started. */
+  const cancelled = (name: string, why: string) => ({
+    id: ++id,
+    name,
+    conclusion: "cancelled",
+    steps: [],
+    why,
+  });
   const upload = failed("daemon darwin-x64", "Run actions/upload-artifact@v7");
   const gate = failed("kitshn v3 checks", "Require every check");
   const suite = failed("tests", "Run pnpm run test");
-  const run = (jobs: object[], head = sha) =>
+  const noMachine = cancelled(
+    "daemon darwin-arm64",
+    "The job was not acquired by Runner of type hosted even after multiple attempts",
+  );
+  /** `tries`: the jobs of each attempt; after the last one the run ends as `end`. `heads`: main at each look. */
+  const run = (tries: object[][], { end = "success", heads = [sha], state = "" } = {}) =>
     sandbox(
-      `case "$*" in
-         *attempts/1/jobs*) echo "$JOBS" | jq -c '.[]' ;;
-         *commits/main*) echo "$HEAD" ;;
-         *) echo "$*" >> calls ;;
+      `next() { n=$(cat "$1" 2>/dev/null || echo 0); echo $((n + 1)) > "$1"; echo "$n"; }
+       all="$*"
+       case "$*" in
+         *attempts/*/jobs*) n="\${all#*attempts/}"; jq -c --argjson n "\${n%%/*}" '.[$n - 1][]' <<< "$TRIES" ;;
+         *check-runs/*) n="\${all#*check-runs/}"
+           jq -r --argjson id "\${n%%/*}" '.[][] | select(.id == $id).why' <<< "$TRIES" ;;
+         *commits/main*) jq -r --argjson n "$(next looks)" '.[$n] // .[-1]' <<< "$HEADS" ;;
+         "run rerun"*) echo "$*" >> calls ;;
+         *) n=$(($(grep -c rerun calls 2>/dev/null || true) + 1))
+           if [[ -n "$STATE" ]]; then echo "$STATE"
+           elif ((n > $(jq length <<< "$TRIES"))); then echo "$n completed $END"
+           else echo "$n completed failure"; fi ;;
        esac`,
       (dir) => {
+        writeFileSync(join(dir, "sleep"), '#!/bin/bash\necho "sleep $1" >> calls\n', { mode: 0o755 });
         const result = shell(dir, ["-c", retryStep.run!], {
           ...retryStep.env,
           RUN: "7",
           BRANCH: "main",
           SHA: sha,
-          HEAD: head,
-          JOBS: JSON.stringify(jobs),
+          TRIES: JSON.stringify(tries),
+          HEADS: JSON.stringify(heads),
+          END: end,
+          STATE: state,
           GITHUB_STEP_SUMMARY: join(dir, "summary"),
         });
         expect(result.status, result.output).toBe(0);
-        return result;
+        return { calls: result.calls.trim().split("\n").filter(Boolean), output: result.output };
       },
     );
-  for (const jobs of [[upload], [upload, failed("static", "Run pnpm/action-setup@v6"), gate]]) {
-    const result = run(jobs);
-    expect(result.calls.trim(), result.output).toBe("run rerun 7 --failed");
-    expect(result.output).toContain("daemon darwin-x64 stopped at Run actions/upload-artifact@v7");
-  }
-  expect(run([upload], other).calls).toBe("");
-  for (const jobs of [
-    [suite, gate],
-    [upload, suite, gate],
-    [failed("build-release", "Run node scripts/check-app-skill-package.ts")],
-    [failed("daemon linux-x64")],
-    [{ ...upload, conclusion: "cancelled" }],
-    [upload, { name: "deploy", conclusion: "success", steps: [] }],
-  ])
-    expect(run(jobs).calls, JSON.stringify(jobs)).toBe("");
+  const again = "run rerun 7 --failed";
+
+  test("starts at once after a network step, and only once", () => {
+    for (const jobs of [[upload], [upload, failed("static", "Run pnpm/action-setup@v6"), gate]]) {
+      const result = run([jobs]);
+      expect(result.calls, result.output).toEqual([again]);
+      expect(result.output).toContain("daemon darwin-x64 stopped at Run actions/upload-artifact@v7");
+      expect(result.output).toContain("Try 2: ended as success");
+    }
+    const twice = run([[upload], [upload]]);
+    expect(twice.calls).toEqual([again]);
+    expect(twice.output).toContain("a network step failed twice");
+  });
+
+  test("spreads its tries while GitHub has no free machine, and gives up after the last", () => {
+    expect(run([[noMachine]]).calls).toEqual(["sleep 15m", again]);
+    const busy = run([[noMachine], [noMachine], [noMachine], [noMachine]]);
+    expect(busy.calls).toEqual(["sleep 15m", again, "sleep 30m", again, "sleep 60m", again]);
+    expect(busy.output).toContain("no free machine after 4 tries");
+    // Each cause keeps its own limit.
+    expect(run([[noMachine], [upload]]).calls).toEqual(["sleep 15m", again, again]);
+  });
+
+  test("never retries a test, a job that was cancelled for another reason or a run that deployed", () => {
+    for (const jobs of [
+      [suite, gate],
+      [upload, suite, gate],
+      [noMachine, suite],
+      [failed("build-release", "Run node scripts/check-app-skill-package.ts")],
+      [failed("daemon linux-x64")],
+      [{ ...upload, conclusion: "cancelled", why: "" }],
+      [cancelled("daemon darwin-arm64", "The run was canceled by @someone.")],
+      [upload, { id: ++id, name: "deploy", conclusion: "success", steps: [] }],
+    ])
+      expect(run([jobs]).calls, JSON.stringify(jobs)).toEqual([]);
+  });
+
+  test("leaves the release to a newer commit, and a run that somebody continued to them", () => {
+    expect(run([[upload]], { heads: [other] }).calls).toEqual([]);
+    expect(run([[noMachine]], { heads: [sha, other] }).calls).toEqual(["sleep 15m"]);
+    for (const state of ["2 in_progress null", "2 completed cancelled"])
+      expect(run([[noMachine]], { state }).calls).toEqual(["sleep 15m"]);
+    expect(run([[upload]], { end: "cancelled" }).output).toContain("Try 2: ended as cancelled");
+  });
 });

@@ -88,7 +88,15 @@ Compare both `edge-<version>` and `edge` with the full checked revision. The rol
 | Wrong version tag, incomplete files or invalid checksums | Stop before promotion. Investigate the original release. | Stop. |
 | Newer rolling tag | Refuse the stale update. | Refuse the stale retry. |
 
-A run on the default branch that stops at a network step, such as an artifact upload, starts its failed jobs once more by itself ([retry workflow](../../.github/workflows/edge-retry.yml)). Finished jobs keep their results, so only the missing platform builds again. It never retries a failed test, a second failure or a commit that is no longer the newest. The summary of the retry run gives the reason. To continue such a run by hand, use `gh run rerun <run> --failed`.
+Some runs on the default branch start their failed jobs again by themselves ([retry workflow](../../.github/workflows/edge-retry.yml)). Finished jobs keep their results, so only the missing platform builds again.
+
+| Why the run stopped | New tries |
+| --- | --- |
+| A network step failed, such as an artifact upload | One, at once |
+| GitHub had no free machine for a job | Up to three, after 15, 30 and 60 minutes |
+| A test or another check failed, or somebody cancelled the run | None |
+
+A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason for each step. To continue by hand, use `gh run rerun <run> --failed`. The retry then leaves the run to you.
 
 If the rolling upload fails, retry publication for the same revision after you check both tags. Do not replace files under a version tag. Before each install attempt, the deploy job checks both tags again. If either lookup fails or returns another revision, inspect the current release before you retry.
 
