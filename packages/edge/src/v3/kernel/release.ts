@@ -428,6 +428,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       (verdict.verdict === "ask" && ((!plan.approvalId && !plan.consentId) || (caller.noAsk && !inspectOnly)))
     )
       changed();
+    // A draft ends with the approval that it started from, also for a caller who needs none any more: the clean-up may
+    // have its files by then. The caller stages again.
+    if (!row.current) {
+      const ends = draftEnds(row, plan);
+      if (ends !== null && ends <= now) changed();
+    }
     // A live version needs no consent any more. Until then each step checks who can open the page now.
     const live = plan.page && row.current;
     if (
@@ -439,10 +445,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       changed();
     if (plan.approvalId && !live) {
       const ask = store.getAsk(sql, plan.approvalId);
-      if (!ask || ask.state !== "approved" || (!row.current && ask.expiresAt <= now)) changed();
+      if (ask?.state !== "approved") changed();
       const spec = decodeSpec(ask.spec);
       if (
-        (!row.current && spec.usedAt !== null) ||
         !spec.answer ||
         (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
         spec.revoked ||
@@ -477,6 +482,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     return { graph, card, plan, needsProof };
   }
+  const draftEnds = (
+    { request_id }: Pick<ReleaseRow, "request_id">,
+    { approvalId: approval, consentId }: Pick<Plan, "approvalId" | "consentId">,
+  ) => approvalEnds(sql, { request_id, approval, consent: consentId ?? null });
   const consentOf = (
     graph: Graph,
     caller: PluginCaller,
@@ -840,12 +849,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       return outcome(row);
     });
     if (staged.revision === revision) {
-      const { approvalId, consentId } = plan;
-      const ends = approvalEnds(sql, {
-        request_id: requestId,
-        approval: approvalId,
-        consent: consentId ?? null,
-      });
+      const ends = draftEnds({ request_id: requestId }, plan);
       if (ends !== null) pruneAt(sql, cardId, ends);
       notify();
     }

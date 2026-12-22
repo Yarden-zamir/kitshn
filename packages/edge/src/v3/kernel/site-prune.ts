@@ -45,7 +45,10 @@ export const nextPrune = (sql: SqlStorage) =>
     .exec<{ due: number | null }>(`SELECT min(${DUE}) AS due FROM plugin_kv WHERE plugin_kind=?`, PRUNE_KIND)
     .one().due;
 
-/** When the approval of a draft ends, or null for a draft that needs none. The draft cannot go live after it. */
+/**
+ * When the approval that a draft started from ends, or null for a draft that started without one. `verify` of
+ * release.ts refuses the draft from then on, whoever calls, so the clean-up can remove its files.
+ */
 export function approvalEnds(sql: SqlStorage, { request_id, approval, consent }: Draft): number | null {
   const id = approval ?? consent;
   if (!id) return null;

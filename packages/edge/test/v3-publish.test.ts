@@ -28,6 +28,7 @@ import { inDb, stub, testEnv, wire } from "./kernel.ts";
 type Identity = { verifier: string; externalId: string };
 const ana = { verifier: "person", externalId: "ana@example.com" };
 const cleo = { verifier: "person", externalId: "cleo@example.com" };
+const bob = { verifier: "person", externalId: "bob@example.com" };
 const agent = { verifier: "token", externalId: "thread-1" };
 const second = { verifier: "token", externalId: "thread-2" };
 const HOST = "report.example.com";
@@ -124,19 +125,20 @@ async function first(
   object: string,
   duration = "once",
   files: Record<string, string> = { "index.html": "one" },
+  who: Identity = agent,
 ) {
   const input = await draft(files);
-  const { askId } = await op(object, agent, "card.create", input);
+  const { askId } = await op(object, who, "card.create", input);
   expect(await approve(object, askId, duration)).toMatchObject({ ok: true });
-  const { cardId } = (await op(object, agent, "card.create", input)).data;
+  const { cardId } = (await op(object, who, "card.create", input)).data;
   const manifest = dropManifest(input.siteDrop);
-  const staged = await op(object, agent, "release.deploy", {
+  const staged = await op(object, who, "release.deploy", {
     cardId,
     requestId: input.siteDrop.requestId,
     manifest,
   });
   expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
-  const live = await send(object, agent, cardId, staged.data, files, manifest);
+  const live = await send(object, who, cardId, staged.data, files, manifest);
   expect(live).toMatchObject({ ok: true, data: { page: { version: 1 } } });
   return { cardId: cardId as string, askId, input, live: live.data };
 }
@@ -697,6 +699,100 @@ describe("what R2 keeps of a Site", () => {
     expect((await waiting.finish((await waiting.deploy()).data)).data.page.version).toBe(2);
   });
 
+  // A caller with direct control does not ask any more. That must not keep a draft alive whose files may be gone. Here
+  // the caller controls everything with a passkey and asks without one, so its access stays the same all along.
+  describe.each(["its own request", "the request that made the page", "a day approval"])(
+    "a draft that started from %s, once its caller has direct control",
+    (from) => {
+      async function staged() {
+        const object = await seed();
+        await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+        await inDb(object, (sql) => {
+          putMember(sql, { id: "bob", kind: "leaf", ...bob, body: { name: "Bob" } });
+          putWire(sql, wire("ask-bob", { targetId: "team", who: "bob", asks: "ana" }));
+          putWire(sql, wire("control", { who: "bob", needsPasskey: true }));
+        });
+        let cardId: string, askId: string | undefined, draftOf: { revision: string };
+        let manifest: object = { key: "site", move: false, files: await filesOf(site("new")) };
+        if (from === "the request that made the page") {
+          const input = await draft(site("new"));
+          ({ askId } = await op(object, bob, "card.create", input));
+          await approve(object, askId);
+          ({ cardId } = (await op(object, bob, "card.create", input)).data);
+          manifest = dropManifest(input.siteDrop);
+          const { requestId } = input.siteDrop;
+          draftOf = (await op(object, bob, "release.deploy", { cardId, requestId, manifest })).data;
+        } else {
+          const day = from === "a day approval";
+          ({ cardId, askId } = await first(object, day ? "24h" : "once", site("v0"), bob));
+          const update = await next(object, bob, cardId, site("new"));
+          if (!day) {
+            askId = update.reply.askId;
+            await approve(object, askId);
+          }
+          draftOf = (await update.deploy()).data;
+        }
+        const plan = await inDb(object, (sql) =>
+          sql
+            .exec(
+              "SELECT json_extract(plan,'$.approvalId') AS own, json_extract(plan,'$.consentId') AS page FROM site_releases WHERE revision=?",
+              draftOf.revision,
+            )
+            .one(),
+        );
+        expect(plan).toEqual(
+          from === "its own request" ? { own: askId, page: null } : { own: null, page: askId },
+        );
+        const direct = { ...bob, passkeyApp: true };
+        const input = ref(cardId, draftOf);
+        const upload = (path: string) =>
+          op(object, direct, "passkey/release.upload", { ...input, path }, "new");
+        expect(await upload("index.html")).toMatchObject({ ok: true });
+        const activate = () => op(object, direct, "passkey/release.activate", { ...input, manifest });
+        const has = async () => (await stored(cardId)).includes("new/index.html");
+        const clean = async () => {
+          await inDb(object, (sql) => pruneAt(sql, cardId, 0));
+          await prune(object, Date.now());
+        };
+        return { object, askId: askId!, upload, activate, has, clean };
+      }
+
+      it("goes live before the approval ends", async () => {
+        const { upload, activate, has, clean } = await staged();
+        await clean();
+        expect(await has()).toBe(true);
+        expect((await upload("a/b.css")).ok).toBe(true);
+        expect(await activate()).toMatchObject({ ok: true });
+        await clean();
+        expect(await has()).toBe(true);
+      });
+
+      it.each(["expires", "is revoked"])(
+        "is refused after the approval %s, and only then loses its files",
+        async (how) => {
+          const { object, askId, upload, activate, has, clean } = await staged();
+          expect((await upload("a/b.css")).ok).toBe(true);
+          await inDb(object, (sql) =>
+            how === "expires"
+              ? sql.exec(
+                  `UPDATE asks SET expires_at=1, spec=CASE WHEN json_extract(spec,'$.answer.until') IS NULL THEN spec
+                 ELSE json_set(spec,'$.answer.until',1) END WHERE id=?`,
+                  askId,
+                )
+              : sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId),
+          );
+          // Refused already before the clean-up, so nobody meets a draft with some of its files.
+          expect((await upload("a/b.css")).error?.message).toBe(RELEASE_CHANGED);
+          expect((await activate()).error?.message).toBe(RELEASE_CHANGED);
+          expect(await has()).toBe(true);
+          await clean();
+          expect(await has()).toBe(false);
+          expect((await activate()).ok).toBe(false);
+        },
+      );
+    },
+  );
+
   it("gives an upload that a newer version overtook a day, and never cuts one off", async () => {
     const { object, cardId } = await start();
     const old = (await next(object, ana, cardId, site("old"))).reply.data;
@@ -859,6 +955,7 @@ describe("what R2 keeps of a Site", () => {
          VALUES('rev-1',?,'ana','other','m','confirmed','{}')`,
         cardId,
       ),
+    "a stored version with another kind of name": () => {},
     "a plan that is not JSON": (sql, cardId) =>
       sql.exec("UPDATE site_releases SET plan='not json' WHERE card_id=? AND request_id='odd'", cardId),
     "a plan that is no object": (sql, cardId) =>
@@ -877,6 +974,8 @@ describe("what R2 keeps of a Site", () => {
     const files = await filesOf(site("draft"));
     const manifest = { key: "site", move: false, files };
     await op(object, ana, "release.deploy", { cardId, requestId: "odd", manifest });
+    const stray = what.startsWith("a stored version");
+    if (stray) await bucket.put(revisionPrefix(cardId, "rev-1") + "x", "x");
     const plans = (sql: SqlStorage) =>
       sql
         .exec("SELECT revision, plan FROM site_releases WHERE card_id=? ORDER BY revision", cardId)
@@ -889,7 +988,7 @@ describe("what R2 keeps of a Site", () => {
     await prune(object, Date.now() + 40 * DAY);
     const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes(cardId));
     log.mockRestore();
-    expect(await stored(cardId)).toHaveLength(6);
+    expect(await stored(cardId)).toHaveLength(stray ? 7 : 6);
     expect(await inDb(object, plans)).toEqual(before);
     expect(lines).toHaveLength(1);
     expect(await inDb(object, nextPrune)).toBeNull();
