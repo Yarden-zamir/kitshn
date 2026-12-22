@@ -50,7 +50,7 @@ The coordinator approves and merges what passed review and CI, without asking ag
 
 - Merge the exact head that was reviewed.
 - Every merge that touches `packages/` ships a release that reconnects every tab and machine. Land ready pull requests close together, so they share one. If they touch the same files, test the combination on a draft branch first and never merge that draft.
-- Afterwards compare `/deploy/version` with `main`, use the change the way its user would, and remove the worktree.
+- Afterwards read how the release ended. A version that breaks something [goes back by itself](../operations/delivery.md#an-update-that-breaks-something-goes-back), and the job `deploy` then fails with the reason. If it stayed, use the change the way its user would, and remove the worktree.
 
 ## Breaking changes
 

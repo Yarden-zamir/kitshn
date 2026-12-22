@@ -87,6 +87,8 @@ import { accessAudience, previewWire } from "./wire-preview.ts";
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
   readonly version: string;
+  /** The id that Cloudflare gave this version of the Worker. Each upload and each changed secret makes a new one. */
+  readonly id?: string;
   readonly host: string;
   readonly zone: string | null;
 }

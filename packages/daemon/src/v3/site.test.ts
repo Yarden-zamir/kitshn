@@ -54,10 +54,10 @@ async function deploy(host: PluginHost, cardId: string, input: unknown, bytes: U
 }
 
 /** A GET of the site over its Unix socket. */
-const get = async (data: string, cardId: string, path: string) => {
+const get = async (data: string, cardId: string, path: string, accept = "text/html") => {
   const response = await fetch(`http://site${path}`, {
     unix: siteSocketOf(data, C(cardId)),
-    headers: { accept: "text/html" },
+    headers: { accept },
   } as RequestInit);
   return { status: response.status, text: await response.text(), headers: response.headers };
 };
@@ -241,7 +241,8 @@ describe("the site plugin (a site on a machine)", () => {
       ["/api/sync", 404, "Not found."],
       ["/app.js", 404, "Not found."],
     ] as const)
-      expect(await get(data, "docs", path)).toMatchObject({ status, text });
+      for (const accept of ["text/html", "*/*"])
+        expect(await get(data, "docs", path, accept)).toMatchObject({ status, text });
     const failed = await deploy(host, "docs", settings, await bundle({ "index.html": "other" }));
     expect(failed.status.code).not.toBe(0);
     expect(await get(data, "docs", "/deep")).toMatchObject({ status: 200, text: "shell" });

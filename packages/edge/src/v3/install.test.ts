@@ -5,15 +5,22 @@ import { join } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { stampRelease } from "../../scripts/release.ts";
 import { describe, expect, it } from "vitest";
+import {
+  HOST,
+  appId,
+  aud,
+  policyId,
+  pageInfo,
+  ok,
+  freshMfa,
+  existingApp,
+  freshRoutes,
+  latestVersion,
+  MIGRATED_SECRETS,
+  migratedRoutes,
+} from "./install.fixture.ts";
 
 const installPath = join(import.meta.dirname, "../../public/install");
-const HOST = "kit.example.com";
-
-/** The ids that the fake Cloudflare gives a new application or policy; fixtures of existing ones use the same. */
-const slug = (text: string) => text.replaceAll(/[^a-z0-9]/g, "-");
-const appId = (domain: string) => `app-${slug(domain)}`;
-const aud = (domain: string) => `aud-${slug(domain)}`;
-const policyId = (name: string) => `policy-${slug(name)}`;
 
 interface Call {
   readonly method: string;
@@ -82,126 +89,6 @@ if [ -n "$out" ]; then printf '%s' "$answer" >"$out"; else printf '%s' "$answer"
 [ -z "$code" ] || printf '%s' "$(printf '%s' "$answer" | jq -r '.httpStatus // 200')"
 `;
 
-const pageInfo = (count: number, page = 1, total = count, size = 50) => ({
-  count,
-  page,
-  total_count: total,
-  per_page: size,
-  total_pages: Math.ceil(total / size),
-});
-const ok = (result: unknown) => ({
-  success: true,
-  errors: [],
-  result,
-  ...(Array.isArray(result) ? { result_info: pageInfo(result.length) } : {}),
-});
-
-/** The routes that both accounts answer the same. */
-const commonRoutes = {
-  "GET /user/tokens/verify": ok({ status: "active" }),
-  "GET /accounts": ok([{ id: "acc", name: "Account" }]),
-  "GET /zones": ok([{ id: "zone", name: "example.com" }]),
-  "GET /zones/zone/dns_records": ok([]),
-  "GET /zones/zone/workers/routes": ok([]),
-  "GET /accounts/acc/access/organizations": ok({ auth_domain: "team.cloudflareaccess.com" }),
-  "GET /accounts/acc/access/identity_providers": ok([{ id: "pin", type: "onetimepin" }]),
-  "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
-};
-
-const freshMfa = { allowed_authenticators: ["security_key", "biometrics"], session_duration: "10m" };
-const existingApp = (domain: string, name: string, policies: string[], custom_pages: string[] = []) => ({
-  id: appId(domain),
-  aud: aud(domain),
-  uid: appId(domain),
-  name,
-  domain,
-  type: "self_hosted",
-  session_duration: name === "kitshn passkey" ? "10m" : "24h",
-  custom_pages,
-  policies: policies.map((policy, index) => ({
-    id: policyId(policy),
-    precedence: index + 1,
-    name: policy,
-    decision: "allow",
-  })),
-});
-
-const freshRoutes = {
-  ...commonRoutes,
-  "GET /accounts/acc/access/apps": ok([]),
-  "GET /accounts/acc/access/policies": ok([]),
-  "GET /accounts/acc/access/custom_pages": ok([]),
-  "GET /accounts/acc/workers/scripts/kitshn/settings": {
-    success: false,
-    errors: [{ code: 10007, message: "not found" }],
-  },
-  "GET /accounts/acc/r2/buckets": ok({ buckets: [] }),
-  "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [] }),
-  "GET /accounts/acc/workers/scripts": ok([]),
-  "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([]),
-  "GET /accounts/acc/workers/domains": ok([]),
-};
-
-/** The secret_text bindings that an operator may set on an upgraded Worker. */
-const MIGRATED_SECRETS = [
-  "KITSHN_V3_RECONCILE",
-  "KITSHN_V3_DAEMON_UPGRADE",
-  "ACCESS_PASSKEY_AUD",
-  "KITSHN_STORES_KEY",
-];
-
-const migratedRoutes = {
-  ...commonRoutes,
-  "GET /accounts/acc/access/apps": ok([
-    {
-      ...existingApp(HOST, "kitshn admin", ["kitshn circle Owner"], ["page-kitshn chef"]),
-      allowed_idps: ["pin", "existing-google"],
-      auto_redirect_to_identity: false,
-    },
-    existingApp(`${HOST}/install`, "kitshn install (public)", ["kitshn public paths"]),
-    existingApp(`${HOST}/join`, "kitshn join (public)", ["kitshn public paths"]),
-    existingApp(`${HOST}/deploy`, "kitshn deploy (public)", ["kitshn public paths"]),
-    existingApp(`${HOST}/connect`, "kitshn connect", ["kitshn machines"]),
-    existingApp(`${HOST}/agent`, "kitshn agent keys", ["kitshn machines"]),
-    existingApp(`${HOST}/device`, "kitshn devices", ["kitshn machines"]),
-    existingApp(`${HOST}/api/fresh`, "kitshn fresh passkey", ["kitshn fresh passkey"]),
-    existingApp(`${HOST}/op/passkey`, "kitshn passkey", ["kitshn fresh passkey"]),
-    existingApp("pages.example.com/login", "kitshn pages login", ["kitshn machines"]),
-    existingApp("pages.example.com/login/passkey", "kitshn pages login (passkey)", []),
-    existingApp("files.example.com/login", "kitshn files login", ["kitshn machines"]),
-    existingApp("files.example.com/login/passkey", "kitshn files login (passkey)", []),
-  ]),
-  "GET /accounts/acc/access/policies": ok(
-    ["kitshn circle Owner", "kitshn public paths", "kitshn machines", "kitshn fresh passkey"].map((name) => ({
-      id: policyId(name),
-      name,
-      ...(name === "kitshn fresh passkey" ? { mfa_config: freshMfa, decision: "allow" } : {}),
-    })),
-  ),
-  // Without the custom pages permission the applications keep their pages as they are.
-  "GET /accounts/acc/access/custom_pages": {
-    success: false,
-    errors: [{ code: 10000, message: "Authentication error" }],
-  },
-  "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
-    bindings: [
-      { type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn" },
-      { type: "plain_text", name: "KITSHN_HOST", text: HOST },
-      { type: "plain_text", name: "KITSHN_V3_BACKUP", text: "1" },
-      ...MIGRATED_SECRETS.map((name) => ({ type: "secret_text", name })),
-    ],
-  }),
-  "GET /accounts/acc/r2/buckets": ok({ buckets: [{ name: "kitshn" }] }),
-  "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [{ id: "kitshn deploys" }] }),
-  "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v1" }]),
-  "GET /accounts/acc/workers/scripts/kitshn/secrets": ok(
-    ["CLOUDFLARE_API_TOKEN", ...MIGRATED_SECRETS].map((name) => ({ name, type: "secret_text" })),
-  ),
-  "GET /accounts/acc/workers/domains": ok(
-    [HOST, "pages.example.com", "files.example.com"].map((hostname) => ({ hostname, service: "kitshn" })),
-  ),
-};
-
 /** Runs the whole bootstrap against the fake Cloudflare and a minimal bundle. */
 function bootstrap(
   routes: object,
@@ -260,17 +147,15 @@ function bootstrap(
         .filter(({ type }) => type === "plain_text")
         .map(({ name, text }) => [name, text]),
     );
-    const secretPuts = calls
-      .filter(
-        ({ method, path }) => method === "PUT" && path === "/accounts/acc/workers/scripts/kitshn/secrets",
-      )
-      .map(({ body }) => JSON.parse(body) as Binding);
+    // Code, variables and secrets become one version of the Worker.
+    expect(calls.filter(({ method, path }) => method !== "GET" && path.endsWith("/secrets"))).toEqual([]);
+    const secrets = (metadata.bindings ?? []).filter(({ type }) => type === "secret_text");
     const bodies = (method: string, path: string) =>
       calls
         .filter((call) => call.method === method && call.path === path)
         .map(({ body }) => JSON.parse(body) as unknown);
     const modes = terminal === undefined ? "" : readFileSync(join(dir, "modes"), "utf8");
-    return { run, calls, metadata, plain, secretPuts, bodies, modes };
+    return { run, calls, metadata, plain, secrets, bodies, modes };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -310,6 +195,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
         { name: "OWNER_EMAILS", text: owners },
       ],
     }),
+    ...latestVersion([]),
     [apps]: { ...ok([]), result_info: { total_count: 51, per_page: 0 } },
     [apps + second]: migratedRoutes[apps],
     [policies]: firstPage,
@@ -369,7 +255,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(run.stderr + run.stdout).not.toContain("private-owner");
     expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
   });
-  it("Worker preflight checks again after staging assets before updating secrets or uploading", () => {
+  it("Worker preflight checks again after staging assets before the upload", () => {
     const { run, calls } = bootstrap({
       ...migratedRoutes,
       [scripts]: { ...ok([worker]), afterAssets: ok([{ ...worker, tag: "new" }]) },
@@ -690,18 +576,17 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
   });
 
   it.each(["n", "y"])("reviews adding publishing without moving the map (answer %s)", (answer) => {
-    const { run, plain, bodies, secretPuts, calls } = bootstrap(
+    const { run, plain, bodies, secrets } = bootstrap(
       {
         ...freeRoutes,
         [scripts]: ok([worker]),
-        "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([
-          { name: "CLOUDFLARE_API_TOKEN", type: "secret_text" },
-        ]),
+        ...latestVersion(["CLOUDFLARE_API_TOKEN"]),
         [settings]: ok({
           bindings: [
             { type: "durable_object_namespace", class_name: "Kitshn" },
             { name: "KITSHN_HOST", text: accountHost },
             { name: "OWNER_EMAILS", text: "me+site@example.com" },
+            { name: "CLOUDFLARE_API_TOKEN", type: "secret_text" },
           ],
         }),
       },
@@ -711,25 +596,21 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(run.stdout + run.stderr).toContain("replaces the Worker's stored token");
     if (answer === "n") {
       expect(run.status).not.toBe(0);
-      expect(secretPuts).toEqual([]);
+      expect(secrets).toEqual([]);
       return;
     }
     expect(run.status, run.stderr).toBe(0);
     expect(plain.get("KITSHN_HOST")).toBe(accountHost);
     expect(plain.get("KITSHN_ZONE")).toBe("example.com");
-    expect(secretPuts.filter(({ name }) => name === "CLOUDFLARE_API_TOKEN").map(({ text }) => text)).toEqual([
+    expect(secrets.filter(({ name }) => name === "CLOUDFLARE_API_TOKEN").map(({ text }) => text)).toEqual([
       "synthetic-token",
     ]);
-    const writes = calls.filter((c) => c.method === "PUT").map((c) => c.path);
-    expect(writes.indexOf("/accounts/acc/workers/scripts/kitshn/secrets")).toBeLessThan(
-      writes.indexOf("/accounts/acc/workers/scripts/kitshn"),
-    );
     expect(
       bodies("PUT", "/accounts/acc/workers/domains").map((x) => (x as { hostname: string }).hostname),
     ).toEqual(["pages.example.com", "files.example.com"]);
   });
   it("uses the reviewed address and owner, hides the token and restores the terminal", () => {
-    const { run, plain, modes, secretPuts } = bootstrap(
+    const { run, plain, modes, secrets } = bootstrap(
       {
         ...freshRoutes,
         "GET /accounts/acc/access/policies": ok([
@@ -751,7 +632,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(run.status, run.stderr).toBe(0);
     expect(plain.get("KITSHN_HOST")).toBe("kitshn.example.com");
     expect(plain.get("OWNER_EMAILS")).toBe("me+site@example.com");
-    expect(secretPuts.find(({ name }) => name === "CLOUDFLARE_API_TOKEN")?.text).toBe("synthetic-token");
+    expect(secrets.find(({ name }) => name === "CLOUDFLARE_API_TOKEN")?.text).toBe("synthetic-token");
     expect(run.stdout + run.stderr).not.toContain("synthetic-token");
     expect(modes).toBe("-g\n-echo\nsaved\n");
     expect(run.stdout).toContain("https://kitshn.com/install/#deploy");
@@ -851,7 +732,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
 });
 
 describe("the bootstrap on a new account (K-1201)", () => {
-  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(freshRoutes);
+  const { run, calls, metadata, plain, secrets, bodies } = bootstrap(freshRoutes);
   const created = bodies("POST", "/accounts/acc/access/apps") as Array<{
     domain: string;
     session_duration: string;
@@ -924,7 +805,7 @@ describe("the bootstrap on a new account (K-1201)", () => {
   });
 
   it("stores a new stores key as a secret and never prints it", () => {
-    const stores = secretPuts.filter(({ name }) => name === "KITSHN_STORES_KEY");
+    const stores = secrets.filter(({ name }) => name === "KITSHN_STORES_KEY");
     expect(stores).toHaveLength(1);
     expect(stores[0]?.type).toBe("secret_text");
     expect(stores[0]?.text?.length).toBeGreaterThanOrEqual(32);
@@ -955,7 +836,23 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
     });
     writeFileSync(join(bundle, "assets.json"), "{}");
     stampRelease(bundle, tarball, version, daemon);
-    const { run, plain } = bootstrap(migratedRoutes, {
+    const made = "00000000-0000-4000-8000-000000000001";
+    const routes = {
+      ...migratedRoutes,
+      "PUT /accounts/acc/workers/scripts/kitshn": ok({ deployment_id: made.replaceAll("-", "") }),
+      [`GET https://${HOST}/deploy/check`]: {
+        worker: made,
+        kernel: made,
+        map: true,
+        files: true,
+        alarm: true,
+        connected: 0,
+        reached: 0,
+        reads: 21,
+        pages: [],
+      },
+    };
+    const { run, plain } = bootstrap(routes, {
       KITSHN_BUNDLE: tarball,
       CAPTURE_WORKER: join(dir, "uploaded.js"),
     });
@@ -1021,7 +918,7 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
 }, 60_000);
 
 describe("a second bootstrap run on a migrated account (K-1205)", () => {
-  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(migratedRoutes, {
+  const { run, calls, metadata, plain, secrets, bodies } = bootstrap(migratedRoutes, {
     KITSHN_V3_RECONCILE: "0",
   });
 
@@ -1068,7 +965,7 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
   });
 
   it("updates only the secrets that it must, and never rotates the stores key", () => {
-    expect(secretPuts).toEqual([
+    expect(secrets).toEqual([
       { name: "KITSHN_V3_RECONCILE", text: "0", type: "secret_text" },
       { name: "ACCESS_PASSKEY_AUD", text: aud(`${HOST}/op/passkey`), type: "secret_text" },
     ]);
@@ -1076,22 +973,22 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
 });
 
 describe("a new install with KITSHN_V3_BACKUP=1 (K-1815)", () => {
-  const { run, plain, secretPuts } = bootstrap(freshRoutes, { KITSHN_V3_BACKUP: "1" });
+  const { run, plain, secrets } = bootstrap(freshRoutes, { KITSHN_V3_BACKUP: "1" });
 
   it("turns backups on and makes no backup key without KITSHN_BACKUP_KEY_NOW=1", () => {
     expect(run.status, run.stderr).toBe(0);
     expect(plain.get("KITSHN_V3_BACKUP")).toBe("1");
-    expect(secretPuts.some(({ name }) => name === "KITSHN_BACKUP_KEY")).toBe(false);
+    expect(secrets.some(({ name }) => name === "KITSHN_BACKUP_KEY")).toBe(false);
     expect(run.stdout).toContain("backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1");
   });
 });
 
 describe("a new install with KITSHN_GITHUB_WEBHOOK_SECRET (K-2118)", () => {
-  const { run, secretPuts } = bootstrap(freshRoutes, { KITSHN_GITHUB_WEBHOOK_SECRET: "hook-s3cret" });
+  const { run, secrets } = bootstrap(freshRoutes, { KITSHN_GITHUB_WEBHOOK_SECRET: "hook-s3cret" });
 
   it("stores the webhook secret of the GitHub App and never prints it", () => {
     expect(run.status, run.stderr).toBe(0);
-    expect(secretPuts.filter(({ name }) => name === "GITHUB_WEBHOOK_SECRET")).toEqual([
+    expect(secrets.filter(({ name }) => name === "GITHUB_WEBHOOK_SECRET")).toEqual([
       { name: "GITHUB_WEBHOOK_SECRET", text: "hook-s3cret", type: "secret_text" },
     ]);
     expect(`${run.stdout}${run.stderr}`).not.toContain("hook-s3cret");
@@ -1158,7 +1055,7 @@ describe("the install and join scripts", () => {
 });
 
 const FAKE_BODIES: Record<string, string> = {
-  curl: 'echo corrupt > "$4"',
+  curl: 'for path do :; done; echo corrupt > "$path"',
   uname: "echo MINGW64_NT-10.0-26100",
 };
 

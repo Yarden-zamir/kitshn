@@ -191,6 +191,118 @@ describe("device invites (K-1601)", () => {
     expect((await invite(object, { name: "Pixel", memberSetId: "guests" })).memberSetId).toBe("guests");
   });
 
+  describe("with an approval", () => {
+    const agent: Identity = { verifier: "token", externalId: "agent.access" };
+    const once = { answer: "approve", targetScope: "room", opScope: "op", duration: "once" };
+    /** The agent asks ana for everything on kitshn. The set with the harmless name holds bob and controls kitshn. */
+    async function asking() {
+      const object = await seed();
+      await inDb(object, (sql) => {
+        putMember(sql, {
+          id: "agent",
+          kind: "leaf",
+          verifier: agent.verifier,
+          externalId: agent.externalId,
+          body: { name: "Claude" },
+        });
+        putMember(sql, { id: "agents", kind: "set", body: { name: "Agents" } });
+        addMemberEdge(sql, "agents", "agent");
+        putMember(sql, { id: "bob-all", kind: "identity", body: { name: "Bob" } });
+        addMemberEdge(sql, "bob-all", "bob");
+        putMember(sql, { id: "helpers", kind: "set", body: { name: "Helpers" } });
+        addMemberEdge(sql, "helpers", "bob-all");
+        const everything = { targetId: KITSHN_ROOM_ID, level: "control" } as const;
+        putWire(sql, wire("w-helpers", { ...everything, who: "helpers" }));
+        putWire(sql, wire("w-agents", { ...everything, who: "agents", asks: "ana" }));
+      });
+      return object;
+    }
+    const ask = async (object: string, name: string, input: unknown) => {
+      const { status, body } = await op(object, agent, name, input);
+      expect(status, JSON.stringify(body)).toBe(202);
+      const { askId } = body as unknown as { askId: string };
+      const { data } = (await op(object, ana, "ask.read", { askId })).body;
+      return { askId, text: data?.text, effects: data?.effects as string[], decision: data?.decision };
+    };
+    const FULL = (joins: string) =>
+      `The device "My phone" ${joins}, so it gets full control of kitshn without asking.`;
+
+    it.each([
+      ["a set that controls kitshn", { memberSetId: "helpers" }, FULL("joins Helpers"), "Helpers"],
+      ["an identity in such a set", { identityId: "bob-all" }, FULL("counts as Bob"), "Bob"],
+      [
+        "both",
+        { identityId: "bob-all", memberSetId: "guests" },
+        FULL("counts as Bob and joins Guests"),
+        "Bob and Guests",
+      ],
+      [
+        "a set with less",
+        { memberSetId: "guests" },
+        'The device "My phone" joins Guests and gets the same access.',
+        "Guests",
+      ],
+      [
+        "the set of the caller, which must ask",
+        {},
+        'The device "My phone" joins Agents and gets the same access.',
+        "Agents",
+      ],
+    ])("says whose access the device gets: %s", async (_, home, effect, homes) => {
+      const object = await asking();
+      const { text, effects } = await ask(object, "device.invite", { name: "My phone", ...home });
+      expect(text).toBe('add the device "My phone"');
+      expect(effects).toEqual([
+        effect,
+        `Its login lasts one year. What it may do changes with ${homes}.`,
+        "Claude gets the link and can use it instead of a device.",
+      ]);
+    });
+
+    it("needs a new look when the group gets full control after the request or after the answer", async () => {
+      const everything = { who: "guests", targetId: KITSHN_ROOM_ID, level: "control" } as const;
+      const input = { name: "My phone", memberSetId: "guests" };
+      const grow = (object: string) => inDb(object, (sql) => putWire(sql, wire("w-guests", everything)));
+
+      const before = await asking();
+      const open = await ask(before, "device.invite", input);
+      await grow(before);
+      expect((await op(before, ana, "ask.answer", { askId: open.askId, ...once })).body.ok).toBe(false);
+
+      const after = await asking();
+      const approved = await ask(after, "device.invite", input);
+      expect((await op(after, ana, "ask.answer", { askId: approved.askId, ...once })).body.ok).toBe(true);
+      await grow(after);
+      const again = await ask(after, "device.invite", input);
+      expect(again.askId).not.toBe(approved.askId);
+      expect(again.effects[0]).toBe(FULL("joins Guests"));
+    });
+
+    it("counts for one invite", async () => {
+      const object = await asking();
+      const input = { name: "My phone", memberSetId: "helpers" };
+      const { askId } = await ask(object, "device.invite", input);
+      const longer = await op(object, ana, "ask.answer", { askId, ...once, duration: "1h" });
+      expect(longer.body.ok).toBe(false);
+      expect((await op(object, ana, "ask.answer", { askId, ...once })).body.ok).toBe(true);
+      expect((await op(object, agent, "device.invite", input)).body.data?.memberSetName).toBe("Helpers");
+      expect((await op(object, agent, "device.invite", input)).status).toBe(202);
+    });
+
+    it("asks nobody about a group that does not exist", async () => {
+      const object = await asking();
+      const refused = await op(object, agent, "device.invite", { name: "My phone", memberSetId: "nope" });
+      expect(refused.body.error?.code).toBe("not-found");
+      expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+    });
+
+    it("says which device a removal takes away", async () => {
+      const object = await asking();
+      const { effects } = await ask(object, "device.revoke", { memberId: "agent" });
+      expect(effects).toContain("Claude loses its access.");
+    });
+  });
+
   it("trades a code once for a token leaf in the set, and answers in the kitshn 2 shape", async () => {
     const object = await seed();
     const { code } = await invite(object);

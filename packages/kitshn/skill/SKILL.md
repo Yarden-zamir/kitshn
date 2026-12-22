@@ -17,7 +17,6 @@ Show setup progress as a short checklist. In HTML chat, use Kitshn cards with wa
 
 - Check `kitshn whoami` for the server and Member. Preserve any supplied attestation. Use `--as-machine` only with explicit authority to act as the whole machine.
 - Search with `kitshn ls <query>`. Inspect `kitshn show <card>` or `kitshn show <card> <action>`. Use exact IDs for writes. For workload, hostname and inherited access, check `kitshn op state.read`. A visible Action still needs authorization.
-- For a proposed Wire, Site upload, Session or release activation, run `kitshn ready` to find the check. Check the exact terms with `--json`. Stop on unknown evidence or an already confirmed result. A ready answer expires when conditions change. Execute once under the same identity, with a request ID where supported.
 - On ordinary MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on each of `state.read` and `state.readiness` before using it for discovery. Send `_passive: true` and only listed fields. If unsupported, use known IDs or request a selection.
 - Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`. For CLI login, passive checks or calling an op, use `kitshn skill show local-cli`. For Google sign-in setup use `kitshn skill show google-login`.
 
@@ -64,7 +63,7 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 
 ## Use a secret
 
-Put a key for one app on the Card of that app, and name that Card in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. Everybody with `control` on the Card can read it too.
+Put a key for one app on the Card of that app, and name that Card in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. No place is narrower: everybody with `control` on the Card can read the key, and could also take it from the running app. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
 
 ```sh
 pbpaste | kitshn vault set shop STRIPE_KEY
@@ -75,7 +74,7 @@ A Compose app also names the key under `environment` in its Compose file. A Site
 
 Check key names with `kitshn vault list <store>`. Pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
 
-Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. If an app only needs to call an API, check `kitshn skill show proxies` before giving it the credential. For account slots or an attested caller use `kitshn skill show accounts`.
+Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. When you choose how an app calls an API, see `kitshn skill show proxies`: the app can call it without ever holding the credential. For account slots or an attested caller use `kitshn skill show accounts`.
 
 ## Recover without repeating a write
 

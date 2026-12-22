@@ -784,6 +784,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * this instance ran one, so a wake after a restart always runs the full alarm.
    */
   private alarmOwed: number | null | "unknown" = "unknown";
+  /** An alarm run is under way. `getAlarm` reads null until it sets the next time. */
+  private alarmRuns = false;
   /** The last usage tick (`flushedAt` of the row), read once. */
   private usageTickAt: number | undefined;
   /** When this instance started: the first usage tick waits a whole tick after it, never a wake at once. */
@@ -6154,6 +6156,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return times.length === 0 ? null : Math.min(...times);
   }
 
+  /**
+   * RPC of the Worker for `/deploy/check`: whether this version of the kernel does its work. A throw means that the
+   * map does not load. It writes nothing.
+   */
+  async updateCheck() {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const graph = loadGraph(sql);
+    // The same answer that the map of an owner gets. A new kitshn has no owner before the first visit.
+    const owner = [...graph.members.values()].find(
+      ({ id, kind }) => kind === "leaf" && holdsTopRoom(graph, id, READ_MAP, now),
+    );
+    if (owner) await this.mapResponse(sql, graph, owner.id, now).body?.cancel();
+    const machines = this.bridge()?.machines() ?? { connected: 0, reached: 0 };
+    const pages = sql
+      .exec<{ host: string }>(
+        // A page that is written again still answers.
+        "SELECT host FROM public_pages WHERE host!='' AND state IN ('live','writing') AND until_ms>? ORDER BY host",
+        now,
+      )
+      .toArray()
+      .map(({ host }) => host);
+    const due = this.nextAlarm(sql, now, null, false);
+    const alarm = due === null || this.alarmRuns || (await this.ctx.storage.getAlarm()) !== null;
+    return { version: this.deployment()?.id ?? null, alarm, ...machines, pages };
+  }
+
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
   private async reconcile(now: number, expired: readonly TimedWire[]): Promise<number | null> {
     const config = this.cloudflare();
@@ -6248,7 +6277,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * announces the keys that crossed a stage of their expiry, ends the leases of deliveries that ran out, starts the deliveries that came due, and sets the next due time. It
    * never throws.
    */
-  override alarm(): Promise<void> {
+  override async alarm(): Promise<void> {
     const now = Date.now();
     let usageOnly = false;
     try {
@@ -6256,8 +6285,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (wakeError) {
       console.error("v3 usage wake not checked", wakeError);
     }
-    if (usageOnly) return this.usage.run("alarm.usage", null, () => this.usageAlarm(now));
-    return this.usage.run("alarm", null, () => this.fullAlarm());
+    this.alarmRuns = true;
+    try {
+      if (usageOnly) await this.usage.run("alarm.usage", null, () => this.usageAlarm(now));
+      else await this.usage.run("alarm", null, () => this.fullAlarm());
+    } finally {
+      this.alarmRuns = false;
+    }
   }
 
   /** A wake only for the usage tick: no reconciler run, no sweep. It keeps every retry that the object owes. */

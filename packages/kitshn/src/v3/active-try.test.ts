@@ -75,25 +75,22 @@ it("previews document misses without hiding missing assets or upstream errors", 
   const get = (path: string) => fetch(base + path, { headers: { accept: "text/html" } });
   // Node fetch supplies cors by default. Use the HTTP client for browser navigation headers.
   const { request } = await import("node:http");
-  const visit = (path: string, method = "GET") =>
+  const browser = { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const visit = (path: string, method = "GET", headers: Record<string, string> = browser) =>
     new Promise<{ status: number; body: string }>((resolve, reject) => {
-      request(
-        base + path,
-        {
-          method,
-          headers: { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
-        },
-        (response) => {
-          let body = "";
-          response.on("data", (chunk) => (body += chunk));
-          response.on("end", () => resolve({ status: response.statusCode!, body }));
-        },
-      )
+      request(base + path, { method, headers }, (response) => {
+        let body = "";
+        response.on("data", (chunk) => (body += chunk));
+        response.on("end", () => resolve({ status: response.statusCode!, body }));
+      })
         .on("error", reject)
         .end();
     });
   expect(await visit("/missing/1.2?tab=a")).toEqual({ status: 200, body: "shell" });
   expect(await visit("/missing", "HEAD")).toEqual({ status: 200, body: "" });
+  // A chat that makes a preview of a shared link takes any type.
+  expect(await visit("/missing", "GET", { accept: "*/*" })).toEqual({ status: 200, body: "shell" });
+  expect((await visit("/missing.js", "GET", { accept: "*/*" })).status).toBe(404);
   for (const path of ["/missing.js", "//", "//app.js"]) expect((await visit(path)).status).toBe(404);
   expect((await visit("/offline")).status).toBe(503);
   expect((await get("/missing")).status).toBe(404);

@@ -929,6 +929,13 @@ export const V3_SCHEMA_VERSION = MIGRATIONS.length;
 export const IDENTITY_SCHEMA_VERSION = 21;
 if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
   throw new Error("Identity migration must follow schema 20");
+/**
+ * What an update compares before it uploads (`public/install`): the newest data that this code reads, and the oldest
+ * reader that still reads the data after this code started. Raise the second when an older Worker can no longer read
+ * what this one writes: in this database, in the object of a Site or in R2. Then no update to it can go back.
+ */
+export const READS_DATA = IDENTITY_SCHEMA_VERSION;
+export const NEEDS_READER = V3_BASE_SCHEMA_VERSION;
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Reuse the schema checks from this wake only for the revision observed with them.
