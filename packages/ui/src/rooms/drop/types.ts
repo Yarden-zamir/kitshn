@@ -87,6 +87,8 @@ export interface DropOps {
   ) => Promise<void>;
   /** One line of progress for the dialog, such as `Uploading 3 of 12`. */
   readonly progress?: (text: string) => void;
+  /** The wait before a repeated upload; a timer by default. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 export interface DropResult {

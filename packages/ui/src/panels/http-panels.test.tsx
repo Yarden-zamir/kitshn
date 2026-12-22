@@ -125,7 +125,7 @@ const job = (
 describe("over the Worker", () => {
   it("reads system diagnostics once on the plain login and rejects an incomplete Cloudflare report", async () => {
     const problems = [
-      { kind: "worker-route", key: "docs", state: "error", error: "No route", retryAt: null },
+      { kind: "worker-route", key: "docs", state: "error", error: "No route", attempts: 2, retryAt: null },
     ];
     const data = { scope: "system", plugins: pluginsBody, cloudflare: { problems } };
     // A map read like /api/plugins, so an owner whose Wire needs a passkey reads Health without one.

@@ -38,12 +38,20 @@ const diagnostics = (patch: Partial<CardDiagnostics> = {}) =>
   ({
     scope: "card",
     cloudflare: [
-      { kind: "dns", key: "riffle:riffle.example.com", state: "applied", error: null, retryAt: null },
+      {
+        kind: "dns",
+        key: "riffle:riffle.example.com",
+        state: "applied",
+        error: null,
+        attempts: 0,
+        retryAt: null,
+      },
       {
         kind: "worker-route",
         key: "riffle:riffle.example.com",
         state: "error",
         error: "zone not found (10020)",
+        attempts: 3,
         retryAt: Date.UTC(2026, 11, 1, 12),
       },
     ],
