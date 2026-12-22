@@ -4,10 +4,9 @@ import { describe, expect, it } from "vitest";
 import { MAP_ROUTE, VIEW_IDS, hashOfRoute, routeOfHash } from "./views.ts";
 
 describe("view routes", () => {
-  it("reads each view and the card of Activity and Releases from the hash", () => {
+  it("reads each view and the card of Activity from the hash", () => {
     expect(routeOfHash("")).toEqual(MAP_ROUTE);
     expect(routeOfHash("#health")).toEqual({ view: "health", cardId: null });
-    expect(routeOfHash("#releases/riffle")).toEqual({ view: "releases", cardId: "riffle" });
     expect(routeOfHash("#activity/a%20b")).toEqual({ view: "activity", cardId: "a b" });
     // Health and the Inbox take no card; an unknown name is the map.
     expect(routeOfHash("#health/riffle")).toEqual({ view: "health", cardId: null });
@@ -24,8 +23,8 @@ describe("view routes", () => {
       const route = { view, cardId: null };
       expect(routeOfHash(hashOfRoute(route))).toEqual(route);
     }
-    const scoped = { view: "releases" as const, cardId: "pr/88" as CardId };
-    expect(hashOfRoute(scoped)).toBe("#releases/pr%2F88");
+    const scoped = { view: "activity" as const, cardId: "pr/88" as CardId };
+    expect(hashOfRoute(scoped)).toBe("#activity/pr%2F88");
     expect(routeOfHash(hashOfRoute(scoped))).toEqual(scoped);
   });
 });

@@ -225,12 +225,30 @@ export function seesKey(
   return runs("secrets.list") || runs(secretReadOp(key)) || runs(valueReadOp(key));
 }
 
+function withoutHiddenStores(card: Card, cards: ReadonlySet<string>): Card {
+  const workload = card.capabilities.workload;
+  const drift = workload?.config["configDrift"];
+  if (!workload || !isJsonObject(drift) || !Array.isArray(drift["stores"])) return card;
+  const stores = drift["stores"].filter((id) => typeof id === "string" && cards.has(id));
+  if (stores.length === drift["stores"].length) return card;
+  const config = { ...workload.config, configDrift: { ...drift, stores } };
+  return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
+}
+
 /**
  * A card as a viewer who does not read the whole map sees it: the key names of its `values_meta` and any
  * `{secret:KEY}` / `{value:KEY}` inside its `http` Actions only when the viewer may list them (`secrets.list`) or read
  * that key one by one, as `secrets.list` answers. So a viewer or a Wire for one key never learns sibling key names.
+ * `cards` are the cards that the viewer sees: the stores behind "Out of date" name no other one.
  */
-export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: number): Card {
+export function shownCard(
+  graph: Graph,
+  viewer: MemberId,
+  whole: Card,
+  now: number,
+  cards: ReadonlySet<string>,
+): Card {
+  const card = withoutHiddenStores(whole, cards);
   const meta = card.capabilities.values_meta;
   const actions = card.capabilities.actions;
   const keys = meta?.config["keys"];
@@ -334,7 +352,8 @@ export function readState(
       const body = store.getLayout(sql, scope);
       if (body !== null) uiLayout[scope] = body;
     }
-  const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now));
+  const cardIds = new Set<string>(cards.map((card) => card.id));
+  const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now, cardIds));
   const liveMachines: Record<string, PlaceLive> = {};
   if (liveOf !== undefined) {
     for (const card of shownCards) {

@@ -24,7 +24,8 @@ type Props = Pick<DropOps, "kernel"> & {
   viewer: string;
   cardId: CardId | null;
   liveTick: number;
-  onRelease?: (id: CardId) => void;
+  /** Names the Site: the list is not on its card. */
+  named?: boolean;
 };
 
 async function localReferences(viewer: string, rows: ReleaseProgress[], checked: Set<string>) {
@@ -155,7 +156,7 @@ function ReleaseRow({
   row,
   unlock,
   done,
-  onRelease,
+  named,
   ...props
 }: Props & { row: ReleaseProgress; unlock: () => void; done: (text: string, transient?: boolean) => void }) {
   const [left, setLeft] = useState<Missing>();
@@ -304,7 +305,7 @@ function ReleaseRow({
   return (
     <article className="recovery-item">
       <div className="recovery-actions">
-        {onRelease && <strong>{row.name}</strong>}
+        {named && <strong>{row.name}</strong>}
         <Tag tone={stopped ? "coral" : "warning"}>{headline}</Tag>
       </div>
       <p>{explanation}</p>
@@ -326,11 +327,6 @@ function ReleaseRow({
         <details>
           <summary>Release details</summary>
           <p className="mono">{revision}</p>
-          {!review && cardId && onRelease && (
-            <Button size="sm" onClick={() => onRelease(cardId)}>
-              View release
-            </Button>
-          )}
           {row.routedAt !== null && <p>Route observed {new Date(row.routedAt).toLocaleString()}</p>}
         </details>
       )}

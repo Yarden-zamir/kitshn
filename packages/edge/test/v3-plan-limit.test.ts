@@ -336,6 +336,7 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   const stopped = await (await stop(action)).text();
   expect(stopped).toContain("five seconds");
   expect(stopped).toContain("Open map");
+  expect(stopped).toContain("Public apps on machines stay open");
   expect(stopped).not.toContain("<form");
   expect((await stop(action)).status).toBe(409);
   const fresh = () =>
@@ -346,6 +347,16 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
     restore = undefined;
     store.deleteWire(state.storage.sql, "page1");
   });
+  for (const path of ["/", "/_kitshn/me"]) {
+    const response = await serveHost(
+      new Request("https://" + hosts[2] + path),
+      settings,
+      stub(),
+      undefined,
+      createSiteCache(),
+    );
+    expect(response.status).toBe(503);
+  }
   const id = (await map()).pageStop!.id;
   expect((await map(reader)).pageStop).toMatchObject({ canRestart: false });
   expect((await restart(id, reader)).ok).toBe(false);

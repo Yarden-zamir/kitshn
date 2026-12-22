@@ -19,7 +19,13 @@ export async function publishedPage(bucket: R2Bucket | undefined, host: string, 
     if (!page.answer || !Number.isSafeInteger(page.endsAt) || !(now() < page.endsAt)) return null;
     if (
       page.answer.kind === "public-site"
-        ? typeof page.answer.prefix !== "string"
+        ? typeof page.answer.prefix !== "string" ||
+          [
+            page.answer.headersFile,
+            page.answer.redirectsFile,
+            page.answer.fallbackKey,
+            page.answer.revision,
+          ].some((value) => value !== undefined && typeof value !== "string")
         : page.answer.kind !== "public-file" ||
           typeof page.answer.key !== "string" ||
           typeof page.answer.fileName !== "string"

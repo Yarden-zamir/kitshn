@@ -283,6 +283,17 @@ it("serves through an unreadable publication and rechecks a lookup that expired 
   now = 4995;
   expect(await (await visit()).text()).toBe("guide");
   expect(reads).toBe(2);
+  // The 48-hour publication can also expire during a read. The grant itself is permanent.
+  now = 0;
+  await bucket.put(
+    key,
+    JSON.stringify({ answer: { kind: "public-site", prefix: "files/guide/" }, endsAt: 4998 }),
+  );
+  const lease = createSiteCache(() => now);
+  now = 4995;
+  expect(
+    await (await serveHost(new Request("https://" + host), local, object, undefined, lease)).text(),
+  ).toBe("guide");
   await runInDurableObject(object, (_, state) => store.deleteWire(state.storage.sql, "guide"));
   now += 5000;
   expect((await visit()).status).toBe(403);
