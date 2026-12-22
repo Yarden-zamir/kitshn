@@ -1,11 +1,13 @@
-// Site records come from /api/state, independent of the last reported workload. The deploy feed adds Jobs and Asks.
+// Which apps are live, and what is off about each. The card says which release its machine reported last, and
+// `/api/state` says how far a Site got; the deploy entries of History add the attempts and the Asks. It never says that
+// a release runs that no machine reported.
 import {
   ACTIVE_JOB_STATES,
   workloadDriver,
   type Card,
-  type CardConfigDrift,
   type CardDeployState,
   type CardHealth,
+  type CardProblem,
   type CardId,
   type Graph,
   type JobState,
@@ -23,146 +25,64 @@ import type { KernelState, SiteReleaseStatus } from "../lib/kernel.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { configDriftOf, deployStateOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
-import { placementWarning, type PlacementRecords } from "../rooms/placement.ts";
 import { healthOf } from "../rooms/health.ts";
+import { placementWarning, type PlacementRecords } from "../rooms/placement.ts";
+import { APP_DOWN, APP_TEXT } from "./health.ts";
 
-/** A Site joins the list through its release record, even before its workload changes driver. */
-const APP_DRIVERS: ReadonlySet<WorkloadDriver> = new Set(["compose", "cf-worker", "service"]);
-
-export const DRIVER_LABEL: Readonly<Record<WorkloadDriver, string>> = {
-  compose: "Compose",
-  "cf-worker": "Worker",
-  service: "Service",
-  site: "Site",
-  "local-port": "Local port",
-  port: "Port",
+const APP_DRIVERS: ReadonlySet<WorkloadDriver | null> = new Set(["compose", "cf-worker", "service"]);
+const isApp = (card: Card) => {
+  try {
+    return APP_DRIVERS.has(workloadDriver(card));
+  } catch {
+    return false;
+  }
 };
 
-export interface ReleaseRow {
+export interface LiveApp {
   readonly card: Card;
   readonly site: SiteReleaseStatus | null;
-  readonly warning: ReturnType<typeof placementWarning>;
-  readonly driver: WorkloadDriver | null;
-  /** The release that runs, as the machine reported it; null when no deploy from #384 on reached the card. */
+  /** The release that runs, as the machine reported it; null when no report reached the card. */
   readonly deploy: CardDeployState | null;
-  readonly drift: CardConfigDrift | null;
-  readonly health: CardHealth | undefined;
-  /** The newest deploy, rollback, restart or teardown Job of the card in the loaded feed. */
-  readonly lastJob: HistoryJobItem | null;
   /** A deploy Ask of the card that still waits for an answer. */
   readonly waiting: HistoryAskItem | null;
-  /** Every deploy entry of the card in the loaded feed, newest first. */
-  readonly entries: readonly HistoryItem[];
+  /** What is off; null when the app is live and nothing waits. */
+  readonly off: Off | null;
+  /** The machine says that nobody reaches it. */
+  readonly down: boolean;
 }
 
-const driverOf = (card: Card): WorkloadDriver | null => {
-  try {
-    return workloadDriver(card);
-  } catch {
-    return null;
-  }
-};
-
-/**
- * The rows of the Releases view: every app card, and any other card with a release or a deploy entry. Rows that need
- * attention come first (a deploy that runs, waits, failed, or a drift), then the newest release.
- */
-export function releaseRows(
-  graph: Graph,
-  feed: readonly HistoryItem[],
-  cardHealth: Readonly<Record<string, CardHealth>>,
-  siteReleases: KernelState["siteReleases"] = {},
-  placements?: PlacementRecords,
-): ReleaseRow[] {
-  const entries = new Map<CardId, HistoryItem[]>();
-  for (const item of feed) {
-    if (item.cardId === null || !inCategory(item, "deploys")) continue;
-    const id = item.cardId as CardId;
-    entries.set(id, [...(entries.get(id) ?? []), item]);
-  }
-  const rows: ReleaseRow[] = [];
-  for (const card of graph.cards.values()) {
-    const site = Object.hasOwn(siteReleases, card.id) ? siteReleases[card.id]! : null;
-    const driver = site ? "site" : driverOf(card);
-    const deploy = deployStateOf(card);
-    const own = (entries.get(card.id) ?? []).toSorted((a, b) => b.at - a.at);
-    if (!site && !(driver !== null && APP_DRIVERS.has(driver)) && deploy === null && own.length === 0)
-      continue;
-    rows.push({
-      card,
-      warning: placementWarning(card, placements),
-      driver,
-      site,
-      deploy,
-      drift: configDriftOf(card),
-      health: healthOf(cardHealth, card.id),
-      lastJob: own.find((item): item is HistoryJobItem => item.kind === "job") ?? null,
-      waiting:
-        own.find((item): item is HistoryAskItem => item.kind === "ask" && item.state === "pending") ?? null,
-      entries: own,
-    });
-  }
-  return rows.sort(
-    (a, b) =>
-      STANDING_ORDER[releaseStanding(a).kind] - STANDING_ORDER[releaseStanding(b).kind] ||
-      (b.deploy?.at ?? 0) - (a.deploy?.at ?? 0) ||
-      cardFace(a.card).title.localeCompare(cardFace(b.card).title),
-  );
-}
-
-type StandingKind = "deploying" | "waiting" | "failed" | "placement" | "drift" | "active" | "none";
-const STANDING_ORDER: Record<StandingKind, number> = {
-  failed: 0,
-  waiting: 1,
-  deploying: 2,
-  placement: 3,
-  drift: 3,
-  active: 4,
-  none: 5,
-};
-
-interface Standing {
-  readonly kind: StandingKind;
+interface Off {
   readonly tone: TagTone;
-  /** The tag text. */
+  /** The pill. */
   readonly label: string;
-  /** One sentence on what runs now, true to what kitshn knows. */
+  /** What it means, in the details. */
   readonly text: string;
 }
 
 const ACTIVE_STATES: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 
-const SITE_STANDING: Record<SiteReleaseState, Standing> = {
-  staging: {
-    kind: "deploying",
-    tone: "info",
-    label: "Staging",
-    text: "The Site awaits the complete set of files. Activation remains unconfirmed.",
-  },
-  activating: {
-    kind: "deploying",
-    tone: "info",
-    label: "Activating",
-    text: "kitshn started activation. The target has yet to confirm the revision.",
-  },
+const SITE_OFF: Readonly<Record<SiteReleaseState, Off | null>> = {
+  staging: { tone: "info", label: "Uploading", text: "Not all files have arrived." },
+  activating: { tone: "info", label: "Switching", text: "The switch to the new files is not confirmed." },
   routing: {
-    kind: "deploying",
     tone: "warning",
-    label: "Routing",
-    text: "kitshn recorded the revision. Traffic to this Site remains unconfirmed.",
+    label: "Address not checked",
+    text: "The new files are in place. Which version people reach is not confirmed.",
   },
   cleanup: {
-    kind: "deploying",
     tone: "warning",
-    label: "Cleanup",
-    text: "kitshn verified the route. Cleanup of the previous workload remains unconfirmed.",
+    label: "Cleanup left",
+    text: "People reach the new version. The old one is not removed yet.",
   },
-  confirmed: {
-    kind: "active",
-    tone: "green",
-    label: "Confirmed",
-    text: "kitshn confirmed the Site release.",
-  },
+  confirmed: null,
+};
+
+const SICK: Readonly<Record<CardProblem, string>> = {
+  "oom-killed": "Out of memory",
+  "crash-loop": "Keeps crashing",
+  stopped: "Stopped",
+  unhealthy: "Fails its check",
+  restarting: "Starting again",
 };
 
 /** Route verification and cleanup can resume without the original manifest. */
@@ -172,58 +92,95 @@ export function siteRecoveryCommand(cardId: CardId, site: SiteReleaseStatus) {
   return "kitshn op release.activate '" + ref + "'";
 }
 
-/**
- * Where the app of a row stands. A failed deploy never claims the new release runs: the machine keeps the release it
- * reported last, and with no report the view says it does not know.
- */
-export function releaseStanding(row: ReleaseRow, viewer?: string): Standing {
-  if (row.site && (!row.warning || row.site.state !== "confirmed")) return SITE_STANDING[row.site.state];
-  const job = row.lastJob?.job;
-  const reported =
-    row.deploy === null
-      ? "kitshn has no release record for it."
-      : `The last reported release is ${row.deploy.activeRelease}.`;
-  if (job !== undefined && ACTIVE_STATES.has(job.state))
+function offOf(
+  card: Card,
+  site: SiteReleaseStatus | null,
+  health: CardHealth | undefined,
+  placement: ReturnType<typeof placementWarning>,
+  job: HistoryJobItem["job"] | undefined,
+  waiting: HistoryAskItem | null,
+): Off | null {
+  if (site !== null && site.state !== "confirmed") return SITE_OFF[site.state];
+  // Coral is for an app that nobody reaches, as under "Fix now" in Health.
+  if (health !== undefined)
     return {
-      kind: "deploying",
-      tone: "info",
-      label: `${job.kind} · ${job.state}`,
-      text: `The ${job.kind} is ${job.state}. ${reported}`,
+      tone: APP_DOWN.includes(health.state) ? "coral" : "warning",
+      label: SICK[health.state],
+      text: APP_TEXT[health.state],
     };
-  if (row.waiting !== null)
+  if (site === null && job !== undefined && ACTIVE_STATES.has(job.state))
+    return { tone: "info", label: "Deploying", text: "Until it ends, people reach the version before." };
+  if (waiting !== null)
+    return { tone: "warning", label: "Waits for approval", text: "A new version waits for an answer." };
+  if (site === null && job !== undefined && FAILED_JOB_STATES.has(job.state))
+    return job.state === "lost"
+      ? {
+          tone: "warning",
+          label: "Last deploy unknown",
+          text: "The machine lost the deploy. Check which version people reach before you try again.",
+        }
+      : {
+          tone: "warning",
+          label: "Last deploy failed",
+          text: "Check the app and its logs, and fix the cause before you try again.",
+        };
+  if (placement !== null)
     return {
-      kind: "waiting",
       tone: "warning",
-      label: "Waits for approval",
-      text: `A ${row.waiting.op} waits for ${row.waiting.approverId === viewer ? "your" : `${row.waiting.approverName}'s`} answer. ${reported}`,
+      label: placement,
+      text: "Check where the app runs before you change its place.",
     };
-  if (job !== undefined && FAILED_JOB_STATES.has(job.state)) {
-    const record = row.deploy === null ? "No release on record. " : "";
+  if (configDriftOf(card) !== null)
     return {
-      kind: "failed",
-      tone: job.state === "lost" ? "warning" : "coral",
-      label: `${job.kind} ${job.state}`,
-      text:
-        record +
-        (job.state === "lost"
-          ? "The outcome is unknown. Check which version serves traffic before you retry."
-          : "Check the app and its logs. Fix the cause before you retry."),
-    };
-  }
-  if (row.warning)
-    return {
-      kind: "placement",
-      tone: "warning",
-      label: row.warning,
-      text: "Check where the app is running before changing its place.",
-    };
-  if (row.drift !== null)
-    return {
-      kind: "drift",
       tone: "warning",
       label: "Out of date",
-      text: `Store values changed after the deploy. ${reported}`,
+      text: "Values that it reads changed after the deploy. Deploy it again to use them.",
     };
-  if (row.deploy !== null) return { kind: "active", tone: "green", label: "Active", text: reported };
-  return { kind: "none", tone: "stone", label: "No release", text: reported };
+  return null;
+}
+
+/** Every app, and any other card with a release or a deploy entry in `feed`: what is off comes first, then the newest release. */
+export function liveApps(
+  graph: Graph,
+  feed: readonly HistoryItem[],
+  cardHealth: Readonly<Record<string, CardHealth>>,
+  siteReleases: KernelState["siteReleases"] = {},
+  placements?: PlacementRecords,
+): LiveApp[] {
+  const entries = Map.groupBy(
+    feed.filter((item) => inCategory(item, "deploys")).toSorted((a, b) => b.at - a.at),
+    (item) => item.cardId,
+  );
+  const apps = [...graph.cards.values()].flatMap((card): LiveApp[] => {
+    const site = Object.hasOwn(siteReleases, card.id) ? siteReleases[card.id]! : null;
+    const deploy = deployStateOf(card);
+    const own = entries.get(card.id) ?? [];
+    if (site === null && deploy === null && own.length === 0 && !isApp(card)) return [];
+    const job = own.find((item): item is HistoryJobItem => item.kind === "job")?.job;
+    if (site === null && job?.kind === "teardown" && job.state === "succeeded") return [];
+    const waiting =
+      own.find((item): item is HistoryAskItem => item.kind === "ask" && item.state === "pending") ?? null;
+    const placement = placementWarning(card, placements);
+    const health = healthOf(cardHealth, card.id);
+    const off = offOf(card, site, health, placement, job, waiting);
+    const down = health !== undefined && APP_DOWN.includes(health.state);
+    return [{ card, site, deploy, waiting, off, down }];
+  });
+  // Coral, warning, running, live, then the ones that nothing reported.
+  const rank = ({ off, site, deploy }: LiveApp) =>
+    off === null
+      ? site === null && deploy === null
+        ? 4
+        : 3
+      : off.tone === "coral"
+        ? 0
+        : off.tone === "warning"
+          ? 1
+          : 2;
+  return apps.sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (b.deploy?.at ?? 0) - (a.deploy?.at ?? 0) ||
+      cardFace(a.card).title.localeCompare(cardFace(b.card).title),
+  );
 }
