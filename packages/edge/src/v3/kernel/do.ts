@@ -5671,6 +5671,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // the change ends, such as a Session of a lost computer, waits for Cloudflare.
       const { token } = outcome.result.data as { readonly token: string };
       await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+      // A code that ends unused leaves this token for the alarm.
+      await this.scheduleAlarm(null);
     }
     return outcome;
   }

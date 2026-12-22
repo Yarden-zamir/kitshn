@@ -452,7 +452,7 @@ async function withProjects<T>(
       has: (project) => held.has(project),
     });
   } finally {
-    for (const project of [...held]) drop(project);
+    for (const project of held) drop(project);
   }
 }
 
