@@ -554,6 +554,8 @@ async function finishRun(
 ): Promise<number> {
   const { io } = remote;
   if (!isRecord(data)) return fail(`${name} answered no result.`);
+  if (flags.notify && data["notifies"] === false)
+    io.err("kitshn: --notify reaches no device now, so nobody gets a push when this ends.");
   if (data["kind"] === "done") {
     const exitCode = typeof data["exitCode"] === "number" ? data["exitCode"] : null;
     const signal = typeof data["signal"] === "string" ? data["signal"] : null;
@@ -1289,9 +1291,33 @@ const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 /** How often `jobs logs --follow` and `asks wait` read again. */
 const POLL_MS = 2000;
 
+/** How many quiet reads of `jobs logs --follow` pass before it asks whether the Job is over: a lost Job never says so. */
+const QUIET_READS = 5;
+
+/** Says on stderr how a Job ended, and answers the exit code that `kitshn run` gives for the same end. */
+function jobEnd(io: CliIo, jobId: string, job: Record<string, unknown>): number {
+  const state = text(job["state"]);
+  const signal = typeof job["signal"] === "string" ? job["signal"] : null;
+  const exitCode = typeof job["exitCode"] === "number" ? job["exitCode"] : null;
+  const code = exitCodeOf({ code: exitCode, signal });
+  const say = (how: string) => io.err(`kitshn: Job ${jobId} ${safeText(how)}`);
+  if (state === "succeeded") {
+    say("succeeded.");
+    return EXIT.ok;
+  }
+  if (state === "lost")
+    say("is lost: its machine no longer finds the process, so nobody knows how it ended.");
+  else if (state === "canceled") say("was canceled.");
+  else if (signal !== null) say(`failed: signal ${signal} ended it.`);
+  else if (exitCode !== null) say(`failed with exit code ${exitCode}.`);
+  // Only a Job that got no exit code keeps the reason in its summary.
+  else say(`failed: ${text(job["summary"]) || "it gave no reason"}`);
+  return code === EXIT.ok ? EXIT.remote : code;
+}
+
 /**
  * `kitshn jobs <card> [<jobId>]`, `kitshn jobs logs|attach|stop <card> <jobId>`. A machine name stands for its place
- * card. `logs` reads the spool of the machine; `--follow` reads until the Job ends.
+ * card. `logs` reads the spool of the machine; `--follow` reads until the Job ends, and exits as `kitshn run` does.
  */
 export async function jobs(
   remote: Remote,
@@ -1348,19 +1374,42 @@ export async function jobs(
     case "logs": {
       const encoder = new TextEncoder();
       const stderr = stderrOf(io);
+      const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
+      /** The Job once it is over; null while it waits or runs. */
+      const ended = async () => {
+        const job = await callData(client, "jobs.get", { cardId, jobId });
+        if (!isRecord(job)) return fail("jobs.get answered no Job.");
+        return job["state"] === "queued" || job["state"] === "running" ? null : job;
+      };
+      let over = null as Record<string, unknown> | null;
+      let quiet = 0;
       for (;;) {
-        const data = await callData(client, "jobs.output", { cardId, jobId, from });
+        const data = await callData(client, "jobs.output", { cardId, jobId, from }).catch(async (error) => {
+          // A Job that never started, or that its machine lost, has no output to read.
+          const job = flags.follow && error instanceof CliError ? await ended().catch(() => null) : null;
+          if (job === null) throw error;
+          over = job;
+          return { out: "", err: "", next: from, done: true };
+        });
         if (!isRecord(data) || !isRecord(data["next"])) return fail("jobs.output answered no output.");
         const out = text(data["out"]);
         const err = text(data["err"]);
         if (out !== "") await io.write(encoder.encode(out));
         if (err !== "") await stderr(encoder.encode(err));
         from = { out: Number(data["next"]["out"]), err: Number(data["next"]["err"]) };
-        if (data["done"] === true) return EXIT.ok;
-        if (out === "" && err === "") {
+        const idle = out === "" && err === "";
+        if (data["done"] === true || (idle && (!flags.follow || over !== null))) {
           if (!flags.follow) return EXIT.ok;
-          await (io.sleep ?? wait)(POLL_MS);
+          // The machine tells kitshn the end a moment after it writes the last output.
+          while ((over ??= await ended()) === null) await sleep(POLL_MS);
+          return jobEnd(io, jobId, over);
+        }
+        if (!idle) quiet = 0;
+        else {
+          await sleep(POLL_MS);
+          // The caller of an older kitshn may read the output and not the Job, so a refusal here ends nothing.
+          if (++quiet % QUIET_READS === 0) over = await ended().catch(() => null);
         }
       }
     }

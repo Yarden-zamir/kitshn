@@ -81,7 +81,7 @@ describe("the map", () => {
     const asks = await source.inbox();
     vi.spyOn(source, "inbox").mockReturnValue(queue.promise);
     await tap("/ask/ask-new");
-    expect(within(inbox()!).getByText("Loading the ask…")).toBeTruthy();
+    expect(within(inbox()!).getByText("Loading the request…")).toBeTruthy();
     await act(async () => queue.resolve([...asks, { ...asks[0]!, id: "ask-new" as AskId }]));
     expect(await within(inbox()!).findByText(`${asks.length + 1} of ${asks.length + 1}`)).toBeTruthy();
   });

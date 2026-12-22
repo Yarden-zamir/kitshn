@@ -9098,8 +9098,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const message = {
       id: `ask:${askId}`,
       tag: `ask:${askId}`,
-      title: "set the secret TOKEN of shop-vault (preview value: false)",
-      body: expect.stringContaining("asks to run secrets.set"),
+      title: expect.stringMatching(/ wants to change the values in shop-vault$/),
+      body: "set the secret TOKEN of shop-vault (preview value: false)",
       path: `/ask/${askId}`,
     };
     expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([
@@ -9120,6 +9120,42 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     // The re-send of the same call joins the pending Ask, so it pushes nothing new.
     expect((await op(object, shop, "secrets.set", storeSet)).body.askId).toBe(askId);
     expect(await pushes()).toHaveLength(2);
+  });
+
+  it("names the card in the push and the bell only for an approver who sees it", async () => {
+    const object = await seedShopVault();
+    const jwk = await generateVapidJwk();
+    const device = (id: string): PushDevice => ({
+      id,
+      endpoint: `https://push.example.com/${id}`,
+      keys: { p256dh: "p-key", auth: "a-key" },
+      label: null,
+      createdAt: 1,
+    });
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      // Both answer for acme, and the agent holds no Wire on the card.
+      deleteWire(sql, "w-agent-deployments");
+      writeDevices(sql, "ana", [device("ana")]);
+      writeDevices(sql, "agent", [device("agent")]);
+    });
+    expect((await op(object, shop, "secrets.set", storeSet)).status).toBe(202);
+    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+    await until(async () => (await pushes()).length === 2);
+    const pushed = new Map(
+      (await pushes()).map(({ endpoint, message }) => [
+        endpoint.split("/").at(-1),
+        (message as { title: string }).title,
+      ]),
+    );
+    expect(pushed.get("ana")).toMatch(/ wants to change the values in shop-vault$/);
+    expect(pushed.get("agent")).toMatch(/ wants to change the values in a card$/);
+    for (const who of ["ana", "agent"] as const) {
+      const bell = (await (await request(object, who, "/api/notifications")).json()) as {
+        events: { kind: string; title: string }[];
+      };
+      expect(bell.events.find((event) => event.kind === "ask")?.title).toBe(pushed.get(who));
+    }
   });
 
   it("reruns the waiting workflow run after any approved Ask of a GitHub Actions run", async () => {
@@ -9736,6 +9772,76 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     // bob reaches neither the card nor the place, and the agent is no person.
     expect(await devicesOf(object, "bob")).toEqual(["bob-phone"]);
     expect(await devicesOf(object, "agent")).toEqual(["agent-phone"]);
+  });
+
+  it("pushes the Job of an agent to the person who joined its machine, once, and names only what they see", async () => {
+    const object = await seedPush();
+    const joined = (joinedBy: string | null) =>
+      inDb(object, (sql) =>
+        putCard(
+          sql,
+          withCapability(getCard(sql, "vps")!, "place", {
+            machine: { clientId: "vps.access", ...(joinedBy === null ? {} : { joinedBy }) },
+          }),
+        ),
+      );
+    await inDb(object, (sql) => {
+      writeDevices(sql, "ana", [device("ana-phone")]);
+      for (const [id, externalId] of [
+        ["m-vps", "vps"],
+        ["m-thread", "vps/t3:thread-1"],
+      ] as const)
+        putMember(sql, { id, kind: "leaf", verifier: "place", externalId, body: { name: id } });
+    });
+    /** The pushes of one Job of the card `worker` that asked for them and ended. */
+    const ended = async (caller: string, state: Job["state"], more: Partial<Job> = {}) => {
+      const jobId = crypto.randomUUID();
+      const job = { id: jobId, placeId: "vps", cardId: "worker", kind: "exec.run", caller, state } as const;
+      await runInDurableObject(stub(object), (instance, durable) => {
+        const rest = { progress: null, summary: "make", createdAt: Date.now(), notify: true };
+        putJob(durable.storage.sql, { ...job, ...rest, ...more });
+        const event = { type: "job.updated", jobId, state, cardId: "worker", progress: null } as const;
+        instance.publish([{ event: { ...event, kind: "exec.run" }, to: "all" }]);
+        return instance.backgroundDone();
+      });
+      return takePushes(object);
+    };
+
+    // Nobody recorded joined the machine, and a repository has no person behind it.
+    await joined(null);
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
+    expect(await ended("repo:example/app", "succeeded")).toEqual([]);
+    await joined("ana");
+    expect(await ended("m-thread", "succeeded")).toEqual(["ana-phone make on worker ended"]);
+    expect(await ended("m-vps", "lost")).toEqual(["ana-phone make on worker lost"]);
+    // A person hears of their own Job on their own devices.
+    expect(await ended("bob", "succeeded")).toEqual(["bob-phone make on worker ended"]);
+    // A failure already reaches everybody who sees the card or the machine, so ana hears of it once.
+    const seen = ["ana-phone exec.run of worker failed", "stranger-phone exec.run failed"];
+    expect(await ended("m-thread", "failed")).toEqual(seen);
+
+    // bob joined the machine and sees neither the card nor the machine: he learns only that a Job ended.
+    await joined("bob");
+    expect(await ended("m-thread", "succeeded")).toEqual(["bob-phone exec.run ended"]);
+    expect(await ended("m-thread", "failed")).toEqual([
+      "ana-phone exec.run of worker failed",
+      "bob-phone exec.run failed",
+      "stranger-phone exec.run failed",
+    ]);
+    // Without --notify, the failure of an agent stays with those who see it.
+    expect(await ended("m-thread", "failed", { notify: false })).toEqual(seen);
+    expect(await ended("m-thread", "lost", { notify: false, progress: { notify: "on-fail" } })).toEqual([
+      "bob-phone exec.run lost",
+    ]);
+    await mute(object, "bob", "job", "forever");
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
+    await mute(object, "bob", "job", null);
+    // Only a person counts, and only while they are a Member. The device rows stay behind.
+    await joined("agent");
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
+    await joined("bob");
+    await inDb(object, (sql) => sql.exec("DELETE FROM members WHERE id = 'bob'"));
+    expect(await ended("m-thread", "succeeded")).toEqual([]);
   });
 
   it("pushes a machine that stays offline for the grace time, once per episode", async () => {

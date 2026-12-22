@@ -4,7 +4,7 @@
 import type { Access, AskDecision, RequestView } from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
-import { targetName, type AskView } from "./model.ts";
+import { targetName, wants, type AskView } from "./model.ts";
 
 /** A block that Approve waits for: it never folds away, and the screen says so when it does not fit. */
 export interface Must {
@@ -69,7 +69,7 @@ export function merged(musts: readonly Must[]): Must[] {
 export const changesOf = (decision: AskDecision): readonly string[] =>
   linesOf(decision, "change").filter((text) => text !== decision.headline);
 
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The text of the call with the names of its card and Room in place of their ids. Details keep the exact text. */
 function named(ask: AskView): string {
@@ -87,13 +87,13 @@ function named(ask: AskView): string {
 export function sentenceOf(ask: AskView): { readonly text: string; readonly whole: boolean } {
   const part = (text: string) => ({ text, whole: false });
   const target = targetName(ask);
-  if (ask.deploy) return part(ask.deploy.transition ? `Move ${target} to a Site` : `Create ${target}`);
+  if (ask.deploy?.transition) return part(`Move ${target} to a Site`);
+  if (ask.deploy && ask.card && !ask.part) return part(`Create ${target}`);
   if (ask.decision.headline !== null) return { text: ask.decision.headline, whole: true };
   const text = named(ask);
   if (text.length <= 110 && !text.includes("\n") && !text.startsWith(ask.op))
     return { text: capital(text), whole: true };
-  if (ask.op.startsWith("exec.")) return part(`Run a command on ${target}`);
-  return part(ask.op.endsWith(".deploy") ? `Deploy ${target}` : `Run ${ask.op} on ${target}`);
+  return part(capital(wants(ask)));
 }
 
 /** The blocks that the approver must have on screen before Approve works. */

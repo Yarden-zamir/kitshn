@@ -1345,25 +1345,28 @@ async function deployApp(
         if (result.revision !== plan.revision) return fail("The release reply names another revision.");
         if (result.state === "cleanup") break;
       }
-      const retry = `kitshn op release.activate '${JSON.stringify(ref)}'`;
+      const again = requestId ? "Run this workflow run again" : "Run the same command again";
       if (result.state === "cleanup")
-        io.err(`kitshn: Site active. Cleanup remains for ${targetCardId}. Retry with ${retry}`);
+        io.err(
+          `kitshn: The Site ${targetCardId} is live, but its old app is not removed yet. ${again} to finish.`,
+        );
       // `routing`: the release is current and serves its files; kitshn has not yet seen its route, and retires a
       // moved app only after it does. `staging` and `activating`: the release is not current, the previous one serves.
       else if (result.state === "routing")
         return fail(
           `Site release ${plan.revision} is active on ${targetCardId}, but kitshn has not ` +
-            `confirmed its route yet. Verify the address. A moved app stays until routing is confirmed. Check with ` +
-            `kitshn op release.inspect '${JSON.stringify({ cardId: targetCardId })}', and finish with ${retry}`,
+            `confirmed its route yet. A moved app stays until then. ${again} to finish.`,
         );
       else if (result.state !== "confirmed")
         return fail(
           `Site release ${plan.revision} is not active (${result.state}). Any previous release remains in place. ` +
-            `Retry the same build with the original caller.`,
+            `${again} with the same build to finish.`,
         );
       return done([
-        `${files.length} file(s) as release ${plan.revision}`,
-        ...(hostnames ?? []).map((host) => "https://" + host),
+        plan.state === "confirmed"
+          ? `no changes, already live as release ${plan.revision}`
+          : `${files.length} file(s) as release ${plan.revision}`,
+        ...(result.hostnames ?? hostnames ?? []).map((host) => "https://" + host),
       ]);
     }
     case "file": {
@@ -1843,7 +1846,7 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set(
 export const COMMANDS: ReadonlySet<string> = new Set(
   COMMAND_SPECS.filter((spec) => spec.scope === "app").map((spec) => spec.name),
 );
-/** The commands that exit with the code of a remote command, so a failure of kitshn itself exits 255. */
+/** The commands that exit with the code of a remote command, as `jobs logs --follow` does: a failure of kitshn exits 255. */
 const REMOTE_EXIT: ReadonlySet<string> = new Set(["run", "ssh", "cp"]);
 
 /** `--env KEY=VALUE` flags as a record. */
@@ -2350,6 +2353,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     if (error instanceof UsageError) return EXIT.usage;
     // `asks wait` ends with 1 only when kitshn says so. Without an identity, for example, it could not ask.
     if (error instanceof AskedError || unread) return EXIT.asked;
-    return command !== undefined && REMOTE_EXIT.has(command) ? EXIT.remote : EXIT.failed;
+    const follows = command === "jobs" && own.includes("--follow");
+    return command !== undefined && (REMOTE_EXIT.has(command) || follows) ? EXIT.remote : EXIT.failed;
   }
 }

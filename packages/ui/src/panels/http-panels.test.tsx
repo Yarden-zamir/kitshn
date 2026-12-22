@@ -286,7 +286,7 @@ describe("over the Worker", () => {
       state: "pending",
       canceled: false,
       readable,
-      op: `op.${id}`,
+      op: id === "mine" ? "compose.restart" : "compose.rollback",
       text: "compose.deploy riffle",
       intent: null,
       approverId: "dana",
@@ -306,9 +306,9 @@ describe("over the Worker", () => {
       },
     });
     render(<HistoryPanel {...historyProps} />);
-    const mine = await screen.findByRole("listitem", { name: "Asked to run op.mine on riffle" });
+    const mine = await screen.findByRole("listitem", { name: "Asked to restart riffle" });
     expect(within(mine).getByRole("link", { name: "Review ↗" })).toBeTruthy();
-    const theirs = screen.getByRole("listitem", { name: "Asked to run op.theirs on riffle" });
+    const theirs = screen.getByRole("listitem", { name: "Asked to roll back riffle" });
     expect(within(theirs).queryByRole("link", { name: "Review ↗" })).toBeNull();
   });
 

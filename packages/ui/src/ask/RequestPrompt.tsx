@@ -1,8 +1,8 @@
-import type { RequestAction, RequestResponse, RequestView } from "@kitshn/core/client";
+import { wantWords, type RequestAction, type RequestResponse, type RequestView } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { accessText, changesOf, decisionOf, undoable, warningsOf } from "./consequences.ts";
+import { accessText, capital, changesOf, decisionOf, undoable, warningsOf } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
 import { countdown } from "./model.ts";
 import "./request.css";
@@ -26,13 +26,6 @@ const labels: Record<RequestAction, string> = {
   deny: "Deny",
   verify: "Verify",
   attest: "Sign check",
-};
-/** What the operations that people meet most do to the target. Details name the operation itself. */
-const verbs: Partial<Record<string, string>> = {
-  "compose.deploy": "Deploy",
-  "release.deploy": "Deploy",
-  "wire.delete": "Change access to",
-  "wire.set": "Change access to",
 };
 const outcomes = {
   ready: "Requirements met. Waiting for the caller.",
@@ -72,16 +65,15 @@ export function useRequestClock() {
   return now;
 }
 
+/** What the request does, before its target, which the caller can name. Details show the operation itself. */
+export const requestWords = ({ op, target }: Pick<RequestView, "op" | "target">) =>
+  capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
   return (
     <>
-      {verbs[request.op] ?? (
-        <>
-          <RequestText value={request.op} /> on
-        </>
-      )}{" "}
-      <RequestText value={request.target} />
+      {requestWords(request)} <RequestText value={request.target} />
     </>
   );
 }

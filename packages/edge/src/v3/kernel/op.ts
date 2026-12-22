@@ -204,7 +204,7 @@ import {
   toWire,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
-import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { destinationSnapshot } from "./file-destination.ts";
 import { sha256Hex } from "./parity.ts";
@@ -2127,14 +2127,8 @@ function pluginAskText(
   return renderText(call.op.ask, rawInput, context);
 }
 
-function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
-  if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const leaves = callerLeaves(graph, viewer);
-  return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
-}
-
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
-  if (!canSeeTarget(graph, viewer, target, now)) return targetKey(target);
+  if (!seesTarget(graph, viewer, target, now)) return targetKey(target);
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
     return room ? `Room "${room.name}" (${targetKey(target)})` : targetKey(target);
@@ -3345,15 +3339,17 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           job.caller === ask.caller &&
           cardId &&
           graph.cards.has(cardId) &&
-          evaluateRule(
-            graph,
-            {
-              caller: caller.memberId,
-              passkey: caller.passkey,
-              requirements: [{ ...cardTarget(cardId), level: "view", op: "jobs.get" }],
-            },
-            now,
-          ).verdict === "run"
+          // The caller of a Job reads it with no Wire (`jobs.get`).
+          ((caller.memberId === job.caller && caller.memberId !== EVERYONE_MEMBER_ID) ||
+            evaluateRule(
+              graph,
+              {
+                caller: caller.memberId,
+                passkey: caller.passkey,
+                requirements: [{ ...cardTarget(cardId), level: "view", op: "jobs.get" }],
+              },
+              now,
+            ).verdict === "run")
         )
           return step(spec.job, { kind: "followJob", cardId, jobId: job.id });
         return step("A Job started. Verify the outcome with someone who can read its status.", {

@@ -128,8 +128,8 @@ kitshn asks wait ask-123 --timeout 300
 
 - Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
 - For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. Each new upload needs its own one-time approval.
-- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 0 on approval, 1 on denial or expiry, 2 for no such Ask, and 3 while pending or when it cannot read the Ask. Read `ask.read.nextAction` or use `asks wait --json`. A decision can start a detached Job. Use the card and Job IDs in `followJob` with `kitshn jobs <card> <job>`. Only `retryExact` directs the original client to repeat the unchanged call. If guidance is missing or says `verify`, check the target without resubmitting. A wait timeout only ends the poll.
-- To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. After approval, follow `nextAction`. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
+- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 0 on approval, 1 on denial or expiry, 2 for no such Ask, and 3 while pending or when it cannot read the Ask. Then [read the next action](local-cli.md#read-the-next-action).
+- To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Replacing an existing Wire still requires you to hold the access yourself.
 - For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
 - For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. If the outcome is `ask`, use `kitshn asks wait <askId>` to check the decision before acting. For eligible Asks, the first eight distinct request IDs can recover the link. Save the link for file uploads, interactive sessions, machine joins and deployment onboarding. If `requestRecovery` is `unavailable`, keep the returned Ask link. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
 - For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, use the map. On older installations, you can also use `kitshn login --passkey` and `kitshn op ... --passkey`.
@@ -146,7 +146,7 @@ caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
 kitshn access grant box "$caller" --level control --op exec.run --until 1h
 ```
 
-If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry. Verify with `kitshn access box` before running the command.
+If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry.
 
 ### Read the next action
 
@@ -158,7 +158,7 @@ kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
 | --- | --- |
 | `{"state":"pending","nextAction":{"kind":"wait","onApproval":"startJob"}}` | Share the Ask link. Approval can start the Job. After a wait timeout, leave it pending. |
 | `{"state":"denied","nextAction":{"kind":"stop","reason":"denied"}}` | Stop. Do not retry the same request. |
-| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs box job-123`. |
+| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs logs box job-123 --follow`. |
 | `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
 | `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}` | Inspect the target without resubmitting. Do the same if guidance is missing. |
 | `{"state":"approved","nextAction":{"kind":"retryExact"}}` | Only the original client may repeat the unchanged call with the same artifact. |
@@ -229,14 +229,14 @@ kitshn vault delete personal OLD_KEY
 
 ### Store a secret from the clipboard
 
-Run only the line for your system. These commands replace `API_TOKEN` in `personal`.
+Run only the line for your system.
 
 - macOS — `pbpaste | kitshn vault set personal API_TOKEN`
 - Wayland — `wl-paste --no-newline | kitshn vault set personal API_TOKEN`
 - X11 — `xclip -selection clipboard -out | kitshn vault set personal API_TOKEN`
 - Windows PowerShell — `Get-Clipboard -Raw | kitshn vault set personal API_TOKEN`
 
-Run `kitshn access personal` to see direct and inherited access. Anyone with effective `control` covering `secrets.read.API_TOKEN` can read it, subject to the Wire’s conditions. A partial view can hide readers. Check the key name with `kitshn vault list personal` without printing the secret.
+Run `kitshn access personal` to see direct and inherited access. Anyone with effective `control` covering `secrets.read.API_TOKEN` can read it, subject to the Wire’s conditions. A partial view can hide readers.
 
 ### Read a vault while kitshn is unreachable
 

@@ -156,7 +156,7 @@ export function demoKindAsks(now: number): AskView[] {
       },
       card: { id: "studio" as CardId, name: "studio" },
       room: { id: "machines" as RoomId, name: "Machines" },
-      op: "exec.start",
+      op: "exec.run",
       needsPasskey: true,
       review: "demo-job",
       command: `run bash -c "${SCRIPT}" in /srv/riffle on studio, with the stores riffle-secrets`,
