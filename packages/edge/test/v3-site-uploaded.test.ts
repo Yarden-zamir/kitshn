@@ -460,6 +460,28 @@ describe("the file of a run", () => {
     nextDaemon.socket.close(1000);
   });
 
+  it("waits for each file while every machine is offline, says so, and comes oldest first", async () => {
+    const { cardId, upload, publish } = await page("up-offline");
+    const box = await machine("up-offline-a");
+    const sub = await subscribe(command(cardId, box.id));
+    const skips = await subscribe(command(cardId, box.id, { catchUp: false }));
+    await upload("first", "first.pdf");
+    await publish();
+    await upload("second", "second.pdf");
+    await publish();
+    const waits = { state: "pending", error: expect.stringContaining("every machine is offline") };
+    expect(await deliveries(sub)).toMatchObject([waits, waits]);
+    expect(await stored(skips)).toEqual([]);
+    const daemon = await box.daemon(V3_PROTOCOL);
+    expect((await deliveries(sub)).map(({ error }) => error)).toEqual([null, null]);
+    for (const text of ["first", "second"]) {
+      const lease = await claim(box);
+      expect(await download(box, lease!)).toMatchObject({ status: 200, text });
+      await complete(box, lease!, { _tag: "ack" });
+    }
+    daemon.socket.close(1000);
+  });
+
   it("names one attempt in its path and nothing else", () => {
     expect(fileLease("/connect/deliveries/d-1/12/file")).toEqual({ deliveryId: "d-1", attempt: 12 });
     for (const path of [
