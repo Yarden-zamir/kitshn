@@ -35,6 +35,7 @@ import {
   machinePlace,
   workloadIngress,
   READS,
+  isGuest,
   PROBLEM_EFFECTS,
   unknownEffect,
 } from "@kitshn/core";
@@ -389,6 +390,7 @@ export function readStateSummary(
       externalId: member.kind === "leaf" ? member.externalId : null,
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
+      ...(isGuest(member) ? { guest: true as const } : {}),
     })),
     asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
       askSummary(ask, graph, now, viewer),

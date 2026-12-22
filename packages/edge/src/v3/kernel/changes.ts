@@ -101,7 +101,16 @@ const RowPatch = Schema.Union([
     after: Schema.NullOr(CapabilityState),
   }),
   Schema.Struct({ table: Schema.Literal("wires"), id: Id, before: Schema.NullOr(WireRow) }),
-  Schema.Struct({ table: Schema.Literal("members"), id: Id, before: Schema.NullOr(MemberState) }),
+  Schema.Struct({
+    table: Schema.Literal("members"),
+    id: Id,
+    before: Schema.NullOr(MemberState),
+    /**
+     * The change created this guest. Undo takes back only the Wires: the guest leaves with the last one, stays while
+     * another share needs it, and stays for good once it is a full Member (`access/guest`).
+     */
+    guest: Schema.optionalKey(Schema.Literal(true)),
+  }),
 ]);
 const Patch = Schema.Array(RowPatch);
 
@@ -152,6 +161,8 @@ export const rowKey = (entry: Pick<RowPatch, "table" | "id">) => `${entry.table}
 export class Writer {
   readonly patch: RowPatch[] = [];
   readonly #seen = new Set<string>();
+  /** The Members that this change took a Wire from, and the guests that it wrote. */
+  readonly #losers = new Set<string>();
   readonly #capabilities = new Map<string, { -readonly [K in keyof CapabilityPatch]: CapabilityPatch[K] }>();
   readonly #sql: SqlStorage;
 
@@ -275,6 +286,8 @@ export class Writer {
     const before = store.recordedWire(this.#sql, id) as WireState | null;
     if (same(before, next, (wire) => ({ ...wire, ops: wire.ops?.toSorted() ?? null }))) return;
     this.#record({ table: "wires", id, before });
+    if (before !== null) this.#losers.add(before.who);
+    if (before?.asks) this.#losers.add(before.asks);
     if (next?.requirements !== undefined)
       store.insertExtendedWire(this.#sql, next, parseWireRequirements(next.requirements));
     else if (next !== null) store.putWire(this.#sql, next);
@@ -289,7 +302,10 @@ export class Writer {
     const memberIds = store.membersOf(sql, id);
     const before = member === null ? null : { member, memberIds };
     if (same(before, next, (state) => ({ ...state, memberIds: state.memberIds.toSorted() }))) return;
-    this.#record({ table: "members", id, before });
+    const isGuest = next?.member.kind === "leaf" && store.isGuestBody(next.member.body);
+    this.#record({ table: "members", id, before, ...(isGuest && before === null ? { guest: true } : {}) });
+    // Undo of "make them a full Member" can leave a guest whose shares ended meanwhile.
+    if (isGuest) this.#losers.add(id);
     if (next === null) {
       store.deleteMember(sql, id);
       return;
@@ -297,6 +313,14 @@ export class Writer {
     store.putMember(sql, next.member);
     for (const old of memberIds) store.removeMemberEdge(sql, id, old);
     for (const memberId of next.memberIds) store.addMemberEdge(sql, id, memberId);
+  }
+
+  /**
+   * `access/guest`: removes each guest that lost its last Wire. Every recorded change ends with this (`commit`), so a
+   * share that ends in any of them takes its guest along, and Undo brings both back.
+   */
+  dropGuestsWithoutShare() {
+    for (const id of store.guestsWithoutShare(this.#sql, this.#losers)) this.member(id, null);
   }
 
   /** Writes the `before` state of a patch row back. */
@@ -331,9 +355,18 @@ export class Writer {
 export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null {
   if (entry.before === null) return null;
   const member = (id: string) => store.getMember(sql, id) !== null;
+  const isGuestId = (id: string) => store.isGuestBody(store.getMember(sql, id)?.body ?? null);
   switch (entry.table) {
     case "members": {
       const { member: row, memberIds } = entry.before;
+      if (row.kind === "leaf" && store.isGuestBody(row.body)) {
+        const [set] = store.setsHolding(sql, row.id);
+        if (set !== undefined) return `${store.labelOf(row)} is in the group ${set} now.`;
+        if (store.approves(sql, row.id)) return `${store.labelOf(row)} approves other shares now.`;
+      }
+      const guests = memberIds.filter((id) => isGuestId(id));
+      if (guests.length > 0)
+        return `The members ${guests.join(", ")} of ${row.kind} ${row.id} are guests now.`;
       if (row.kind === "leaf") {
         const holder = store.leafIdOf(sql, row.verifier, row.externalId);
         if (holder !== null && holder !== row.id)
@@ -365,6 +398,8 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
       if (!member(who)) return `Member ${who} of Wire ${entry.id} is gone.`;
       const lost = approvers.find((id) => !member(id));
       if (lost !== undefined) return `The approver ${lost} of Wire ${entry.id} is gone.`;
+      const guest = approvers.find(isGuestId);
+      if (guest !== undefined) return `The approver ${guest} of Wire ${entry.id} is a guest now.`;
       return null;
     }
     case "cards": {
@@ -439,9 +474,12 @@ export function readChange(
 export const decodePatch = (text: string): readonly RowPatch[] =>
   Schema.decodeUnknownSync(Patch)(JSON.parse(text));
 
+/** The row of a guest that the change created, which Undo leaves to the rule of guests. */
+export const createdGuest = (entry: RowPatch) => entry.table === "members" && entry.guest === true;
+
 /** K-1506: a later change that touches a row of `change` blocks its undo, so an undo never reverts newer work. */
 export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
-  const keys = new Set(change.patch.map(rowKey));
+  const keys = new Set(change.patch.filter((entry) => !createdGuest(entry)).map(rowKey));
   return sql
     .exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id", change.id)
     .toArray()
