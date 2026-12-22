@@ -1,6 +1,6 @@
 // Issue #672: an agent that may only ask publishes a page. One approval covers the page, its address, its files and
 // who can open it. A day approval covers new versions for the same people, and ends with Revoke and Lockdown.
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
@@ -1327,6 +1327,20 @@ describe("a Card without a file", () => {
     expect(reply).toMatchObject({ ok: true });
     await pass(Date.now());
     expect(await there()).toBe(false);
+  });
+
+  it.each(["deny", "cancel"])("goes in the alarm that a %s owes", async (how) => {
+    const page = await stopped();
+    const { object, there } = page;
+    const askId = await again(page);
+    await runInDurableObject(stub(object), async (_, state) => state.storage.deleteAlarm());
+    await (how === "deny"
+      ? op(object, ana, "ask.answer", { askId, answer: "deny" })
+      : op(object, agent, "ask.cancel", { askId }));
+    await vi.waitFor(async () => {
+      await runDurableObjectAlarm(stub(object));
+      expect(await there()).toBe(false);
+    });
   });
 
   it("goes when its approval expires, and Undo brings it back for good", async () => {
