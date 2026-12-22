@@ -73,10 +73,11 @@ export async function stopRoute(
     return new Response("Pages changed. Reload /stop.", { status: 409 });
   }
   try {
-    if (await kernel().resumePages(viewer.email, viewer.issuedAt, viewer.expiresAt, value.id))
-      return stopScreen((await control(env.BUCKET))!.value);
+    await kernel().resumePages(viewer.email, viewer.issuedAt, viewer.expiresAt, value.id);
   } catch (error) {
     if (!dailyLimit(error)) throw error;
   }
-  return stopScreen(value, true);
+  const latest = await control(env.BUCKET);
+  if (!latest || !permits(latest.value, viewer.email, viewer.issuedAt)) return deny();
+  return stopScreen(latest.value, latest.value.stopped);
 }

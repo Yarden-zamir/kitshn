@@ -2,8 +2,6 @@ import * as store from "../src/v3/db/store.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { PageWriter } from "../src/v3/kernel/public-pages.ts";
 import { pageKey } from "../src/v3/public-page.ts";
-import { serveHost, createSiteCache } from "../src/v3/worker.ts";
-import { strangerKeys } from "./access.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
@@ -13,8 +11,8 @@ import { getValue, putCard } from "../src/v3/db/store.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { dailyLimit, limitResponse } from "../src/v3/plan-limit.ts";
-import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
+import worker, { serveHost, createSiteCache, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { strangerKeys, accessToken, stubAccessCerts } from "./access.ts";
 
 const message = "Exceeded allowed rows read in Durable Objects free tier.";
 const now = Date.parse("2026-12-31T23:59:59.500Z");
@@ -340,4 +338,32 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   expect((await visit(1)).status).toBe(403);
   expect((await visit(2)).status).toBe(200);
   expect((await stop(restart)).status).toBe(409);
+
+  // A role edit commits just before the outage. The last published owner can still
+  // stop, but cannot restart even before the owner list catches up.
+  const last = await form(await stop());
+  await runInDurableObject(stub(), (_, state) => {
+    state.storage.sql.exec(
+      "DELETE FROM member_edges WHERE set_id='owners' AND member_id IN (SELECT id FROM members WHERE external_id=?)",
+      owner,
+    );
+    exhaust(state.storage, /.*/);
+  });
+  const stale = await form(await stop(last));
+  await runInDurableObject(stub(), () => {
+    restore?.();
+    restore = undefined;
+  });
+  expect((await stop(stale)).status).toBe(503);
+  await runInDurableObject(stub(), async (_, state) =>
+    new PageWriter().sync(state.storage, bucket, () => {}),
+  );
+  expect((await stop()).status).toBe(403);
+  expect((await visit(0)).status).toBe(503);
+  const second = await accessToken("admin-aud", { email: "second@example.com" });
+  expect(await form(await stop("/stop", second))).toMatch(/^\/stop\?resume=/);
+  expect((await stop(stale, second)).status).toBe(409);
+  const restartAgain = await form(await stop("/stop", second));
+  expect((await stop(restartAgain, second)).status).toBe(200);
+  expect((await visit(0)).status).toBe(200);
 });

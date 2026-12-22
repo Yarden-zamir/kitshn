@@ -44,6 +44,14 @@ Public static Sites and files with their own address can stay online for up to 4
 
 Remove public access on the map or choose **Lockdown** to close all public pages. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
 
+### Stop all public pages
+
+If the map will not load, add `/stop` to your map address. For example, open `https://kit.example.com/stop`. Use your map login and choose **Stop all public pages**. You need permanent owner access that does not require an extra approval or passkey. Wait for **Public pages are stopped**. The stop stays in effect after the daily limit resets.
+
+When the map is available, check which pages are public and turn off Lockdown. Return to `/stop` and choose **Restart public pages**. A page you made private stays private.
+
+During an outage, the last confirmed owners can stop pages. Someone who just lost ownership may still stop them until the change takes effect. Only a current owner can restart them.
+
 ## Share with someone who has never signed in
 
 Check for an existing Member first. Creating a person also grants everything **All people** (`all:people`) can open. Enrollment needs control of the top Room for `member.set`. If refused, ask an owner to enroll the person.

@@ -5,7 +5,7 @@ import { digest } from "./identity/session.ts";
 // owner list can overwrite a newer stop. Keep addresses out of the stored list.
 export const controlKey = PUBLIC_ROOT + "stop";
 export type Owners = { owners: string[]; signedOutAt: number };
-export type Control = Owners & { id: string; stopped: boolean; resumed: number };
+export type Control = Owners & { id: string; ownersId: string; stopped: boolean; resumed: number };
 export type ControlBucket = Pick<R2Bucket, "put" | "get">;
 export function permits(owners: Owners, email: string, issuedAt: number) {
   return issuedAt > 0 && issuedAt * 1000 >= owners.signedOutAt && owners.owners.includes(digest(email));
@@ -17,7 +17,8 @@ export async function control(bucket: Pick<R2Bucket, "get"> | undefined) {
   if (
     typeof value.stopped !== "boolean" ||
     !Number.isSafeInteger(value.resumed) ||
-    typeof value.id !== "string"
+    typeof value.id !== "string" ||
+    !/^[a-f0-9-]{36}$/.test(value.id)
   )
     throw new Error("Unknown page control");
   return { value, etag: object.etag };

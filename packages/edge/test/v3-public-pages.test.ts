@@ -5,6 +5,7 @@ import { type CardId } from "@kitshn/core";
 import { uploadKey } from "@kitshn/core/active-site";
 import { card } from "../src/v3/db/testkit.ts";
 import * as store from "../src/v3/db/store.ts";
+import { workerMetadata } from "../src/v3/plugins/cf-worker.ts";
 import { cardPrefix } from "../src/v3/plugins/files.ts";
 import { dropKey } from "../src/v3/plugins/drops.ts";
 import { siteFilePrefix } from "../src/v3/kernel/site-file.ts";
@@ -172,6 +173,22 @@ it("keeps all card and upload keys outside the control root", async () => {
   const versions = async () =>
     Promise.all([key, stop].map(async (target) => (await bucket.head(target))?.version));
   const before = await versions();
+  // An app can call a binding BUCKET, but cannot ask for the Worker's R2 binding.
+  const app = workerMetadata(
+    { main: "worker.js", compatibilityDate: "2026-10-20", kv: ["BUCKET"], vars: { PREFIX: PUBLIC_ROOT } },
+    {
+      kv: new Map([["BUCKET", "kitshn"]]),
+      secrets: {},
+      assets: null,
+      access: { teamDomain: "", audiences: [] },
+    },
+  );
+  expect(app).toMatchObject({
+    metadata: {
+      bindings: expect.arrayContaining([{ name: "BUCKET", type: "kv_namespace", namespace_id: "kitshn" }]),
+    },
+  });
+  expect(JSON.stringify(app)).not.toContain("r2_bucket");
   for (const path of [key, stop, "../" + stop]) {
     for (const target of [
       cardPrefix(id) + path,

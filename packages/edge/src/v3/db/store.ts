@@ -1628,6 +1628,7 @@ const LOCAL_META_KEYS = [
   ALARM_SETTINGS_KEY,
   "pages_dirty",
   "page_owners",
+  "page_rebuild",
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",
 ];

@@ -5527,7 +5527,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!prior?.value.stopped || prior.value.id !== id || !allowed()) return false;
     // First finish outstanding closes, then renew every live host from the current graph.
     await this.syncPages();
-    sql.exec("UPDATE public_pages SET due=0 WHERE state IN ('live','writing','closing')");
+    // A retry continues the same rebuild, even when the installation needs multiple batches.
+    this.ctx.storage.transactionSync(() => {
+      if (store.getMeta(sql, "page_rebuild") !== id) {
+        sql.exec("UPDATE public_pages SET due=0 WHERE state='live'");
+        store.putMeta(sql, "page_rebuild", id);
+      }
+      sql.exec("UPDATE public_pages SET due=0 WHERE state IN ('writing','closing')");
+    });
     await this.syncPages();
     await this.scheduleAlarm(null);
     return this.ctx.blockConcurrencyWhile(async () => {
@@ -5542,7 +5549,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .toArray().length
       )
         return false;
-      return !!(await replaceControl(bucket, prior, { ...prior.value, stopped: false, resumed: Date.now() }));
+      return !!(await replaceControl(bucket, prior, {
+        ...prior.value,
+        stopped: false,
+        resumed: Math.max(Date.now(), prior.value.resumed + 1),
+      }));
     });
   }
 
