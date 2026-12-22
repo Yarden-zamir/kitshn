@@ -2319,8 +2319,12 @@ export function reusable(
       !requesterStillAsks(graph, ask, spec, now, accepted ? now : callerProvedAt))
   )
     return false;
+  // A lasting approval already took effect with its Wires. Its other choices must not lapse before them, or a first
+  // deploy would run on those Wires with the suggestion that the approver changed.
   const answerGraph =
-    answer.passkey === true && !accepted ? graphForProof(graph, answer.passkeyAt ?? 0, now) : graph;
+    answer.passkey === true && answer.duration === "once" && !accepted
+      ? graphForProof(graph, answer.passkeyAt ?? 0, now)
+      : graph;
   if (
     answerVerdict(
       answerGraph,
@@ -2668,8 +2672,9 @@ async function answer(
       throw new OpFailure("refused", "Refused: the caller no longer holds the Wires of this call.");
   }
 
-  // Only an approval that starts its Job uses the login of the Ask. Another call proves it again when it runs.
-  if (!requesterStillAsks(graph, ask, spec, now, run === undefined ? now : 0))
+  // An approval that starts its Job or connects a client uses the login of the Ask. Another call proves it again when
+  // it runs.
+  if (!requesterStillAsks(graph, ask, spec, now, run === undefined && !spec.client ? now : 0))
     throw new OpFailure(
       "refused",
       "The caller no longer holds the same request authority. Submit the call again.",
@@ -2944,15 +2949,21 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
       if (isPaused(sql)) return step(PAUSED_MESSAGE, { kind: "verify", reason: "paused" });
       try {
-        if (
+        const applies = (accepted: boolean) =>
           reusable(graph, ask, spec.requirements, now, {
             requestedWire: spec.requestedWire,
             callerProvedAt: now,
-          })
-        )
+            accepted,
+          });
+        if (applies(false))
           return step("Approved. Retry the exact same call (same op, same input) now: it runs once.", {
             kind: "retryExact",
           });
+        if (applies(true))
+          return step(
+            "The passkey login of this approval is more than ten minutes old. Make the call again to make a new Ask.",
+            { kind: "stop", reason: "expired" },
+          );
       } catch (error) {
         if (!(error instanceof MissingError || error instanceof OpFailure || error instanceof GraphError))
           throw error;

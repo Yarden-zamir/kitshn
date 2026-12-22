@@ -35,11 +35,11 @@ After the first start, kitshn checks each passkey login more strictly, even whil
 
 You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one.
 
-A share that asks for a recent passkey also limits how long an approval waits. Ten minutes after the passkey login of the person who asked or approved, that login no longer counts. Send the request again to renew it.
+A share that asks for a recent passkey also limits how long an approval waits. Ten minutes after the passkey login of the person who asked or approved, that login no longer counts. Send the request again to renew it. An approval that you give for a longer time keeps working until it ends.
 
 ## Remove a person or device
 
-kitshn refuses to remove a person or device while a share needs their approval. The same applies when too few people would remain to give every approval, also after you edit a group. Change the approvers of that share first.
+kitshn refuses to remove a person or device while a share needs their approval. The same applies when too few people would remain to give every approval, also after you edit a group. Change the approvers of that share first. You can always remove someone who only receives the share.
 
 If you delete a Room, a Card or a person that has access through combined approvals, Undo brings the share back with all its approvals.
 

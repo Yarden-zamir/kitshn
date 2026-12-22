@@ -137,7 +137,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
     }
   }
-  requireValid(answerable(graph, w.who, approvals));
+  requireValid(answerable(graph, leaves, approvals));
   return leaves;
 }
 const list = (items: string[]) => items.sort().join(", ") || "none";

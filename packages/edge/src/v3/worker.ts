@@ -325,11 +325,14 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         const policy = this.passkeyAccess();
         // `setup` names the missing setting.
         if (policy === null) return null;
+        const waited = new AbortController();
         try {
           // A hanging Cloudflare must not hold up the answer of a turn off, which has already happened.
           await Promise.race([
             policy.prepare(),
-            scheduler.wait(POLICY_WAIT_MS).then(() => Promise.reject(new Error("No answer from Cloudflare"))),
+            scheduler
+              .wait(POLICY_WAIT_MS, { signal: waited.signal })
+              .then(() => Promise.reject(new Error("No answer from Cloudflare"))),
           ]);
           return policy.confirmed()
             ? null
@@ -343,6 +346,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             code: "passkey-policy-unknown",
             message: "Could not read the passkey login from Cloudflare. Try again in a minute.",
           };
+        } finally {
+          waited.abort();
         }
       },
     };

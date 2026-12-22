@@ -446,26 +446,31 @@ export function approvedWires(sql: SqlStorage, graph: Graph) {
 }
 
 /**
- * Whether different people can give each approval for at least one person of `who`. The devices and logins of one
- * identity count once, and with several approvals nobody approves their own request (`buildWirePolicy`).
+ * Whether different people can give each approval for at least one of `recipients`, or at all while there are none. The
+ * devices and logins of one identity count once, and with several approvals nobody approves their own request
+ * (`buildWirePolicy`).
  */
-export function answerable(graph: Graph, who: MemberId, approvers: readonly MemberId[]): boolean {
+export function answerable(
+  graph: Graph,
+  recipients: readonly MemberId[],
+  approvers: readonly MemberId[],
+): boolean {
   const principal = (id: MemberId) => principalOf(graph, id).id;
   const choices = approvers.map((approver) =>
     [...(graph.leavesOf.get(approver) ?? [])]
       .filter((id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier))
       .map(principal),
   );
-  if (choices.length < 2) return distinctAssignment(choices);
-  return [...(graph.leavesOf.get(who) ?? [])].some((leaf) => {
+  if (choices.length < 2 || recipients.length === 0) return distinctAssignment(choices);
+  return recipients.some((leaf) => {
     const self = principal(leaf);
     return distinctAssignment(choices.map((ids) => ids.filter((id) => id !== self)));
   });
 }
 
 /**
- * The Wires that nobody could approve any more after a change of Members, so they could never run. `restored`: what an
- * Undo wrote back. Its combined Wires count even if the Members changed before the Undo.
+ * The Wires that nobody could approve any more after a change of Members, so they could never run. Both sides ask for
+ * the recipients that remain, so removing a recipient alone never loses an approval. `restored`: what an Undo wrote back. Its combined Wires count even if the Members changed before the Undo.
  */
 export function lostApprovals(
   sql: SqlStorage,
@@ -480,12 +485,14 @@ export function lostApprovals(
     ),
   );
   return approvedWires(sql, after)
-    .filter(
-      ({ id, who, approvers, endsAt }) =>
-        (endsAt === null || endsAt > now) &&
-        (back.has(id) || answerable(before, who as MemberId, approvers)) &&
-        !answerable(after, who as MemberId, approvers),
-    )
+    .filter(({ id, who, approvers, endsAt }) => {
+      if (endsAt !== null && endsAt <= now) return false;
+      const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
+      const known = recipients.filter((leaf) => before.members.has(leaf));
+      return (
+        (back.has(id) || answerable(before, known, approvers)) && !answerable(after, recipients, approvers)
+      );
+    })
     .map(({ id }) => id);
 }
 

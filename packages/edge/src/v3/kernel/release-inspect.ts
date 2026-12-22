@@ -28,7 +28,12 @@ export function inspectReleases(
   if (caller.cause || caller.preview) return [];
   const graph = loadGraph(sql);
   const result: ReleaseProgress[] = [];
-  function approvalState(id: AskId, fallback: ReleaseProgress["state"]): ReleaseProgress["state"] {
+  /** `accepted`: a release already runs on this approval (`spendApproval`). */
+  function approvalState(
+    id: AskId,
+    fallback: ReleaseProgress["state"],
+    accepted: boolean,
+  ): ReleaseProgress["state"] {
     const ask = getAsk(sql, id);
     if (!ask) return "expired";
     if (ask.state === "denied") return "denied";
@@ -36,7 +41,10 @@ export function inspectReleases(
     if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
     const now = Date.now();
     if (ask.expiresAt <= now) return "expired";
-    if (ask.state === "approved" && !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now }))
+    if (
+      ask.state === "approved" &&
+      !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now, accepted })
+    )
       return "changed";
     return fallback;
   }
@@ -127,7 +135,7 @@ export function inspectReleases(
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
     else if (drop && draft && !dropMatches(sql, graph, drop, draft, askKey, card)) state = "changed";
-    else if (askId && !row?.current) state = approvalState(askId, state);
+    else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
     if (draft?.siteDrop.hostname && cardId && state !== "superseded") {
       const hostnames = [draft.siteDrop.hostname];
       const requirements = config.zoneRequirements?.({ cardId, hostnames }, "release.deploy") ?? [];
@@ -211,7 +219,7 @@ export function inspectReleases(
         cardId: input.cardId,
         requestId: input.requestId,
         revision: null,
-        state: approvalState(ask.id, "deploy"),
+        state: approvalState(ask.id, "deploy", false),
         askId: ask.id,
         source: caller.oidcRepoId ? "workflow" : "client",
         name: graph.cards.get(input.cardId)!.name,

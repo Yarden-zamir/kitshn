@@ -687,6 +687,102 @@ scenario("the recipient is no approver among several, and an ended Wire holds no
   expect(await undo()).toMatchObject({ ok: true });
 });
 
+scenario("a recipient always leaves a group, also the last one", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
+  putMember(f.sql, { kind: "set", id: "agents", body: { name: "Agents" } });
+  addMemberEdge(f.sql, "agents", "bot");
+  f.share(
+    combined(["sam", "alice"], { who: "crew" }),
+    combined(["sam", "owner"], { id: "two", who: "agents" }),
+  );
+  const crew = (...memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+  // Alice never could approve her own request, so losing Bob takes nothing from her.
+  expect(await crew("alice")).toMatchObject({ ok: true });
+  expect(await crew()).toMatchObject({ ok: true });
+  expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject({ ok: true });
+  // The approvers stay protected while nobody receives the share.
+  expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: false });
+  expect(f.shares()).toHaveLength(2);
+});
+
+scenario("a first deploy keeps what a lasting approval chose after its login is old", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
+  f.share(combined([], { id: "sam", who: "sam", level: "control" }, true));
+  const deploy = () =>
+    f.op(
+      "deploy.ensure_card",
+      {
+        cardId: "app-x",
+        key: "app",
+        driver: "site",
+        hostnames: [],
+        suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      },
+      { person: "bot", passkey: false },
+    );
+  const answer = {
+    ...approve(await deploy()),
+    duration: "forever",
+    targetScope: "room",
+    opScope: "level",
+    wires: [],
+  };
+  expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+  f.advance(11 * MINUTE);
+  expect(await deploy()).toMatchObject({ ok: true, data: { created: true } });
+  expect(f.sql.exec("SELECT who FROM wires WHERE target_id='app-x' AND who='everyone'").toArray()).toEqual(
+    [],
+  );
+});
+
+scenario(
+  "a release that runs on an approval stays usable, and an unused approval names its age",
+  async (f) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
+    f.share(combined([], { id: "sam", who: "sam", level: "control" }, true));
+    putCard(
+      f.sql,
+      card("page", {
+        roomId: "garden",
+        placeId: "place-edge",
+        capabilities: { workload: { driver: "site", appKey: "app", hostnames: [] } },
+      }),
+    );
+    const as = { person: "bot", passkey: false };
+    const file = { path: "index.html", contentType: "text/html", sha256: "0".repeat(64) };
+    const manifest = { key: "app", move: false, hostnames: [], files: [file] };
+    const start = (requestId: string) => f.op("release.deploy", { cardId: "page", requestId, manifest }, as);
+    const states = async (requestId: string) =>
+      (
+        (await f.op("release.inspect", { requestId }, as)) as unknown as { data: { state: string }[] }
+      ).data.map(({ state }) => state);
+    const next = async (askId: string) =>
+      ((await f.op("ask.read", { askId }, as)) as unknown as { data: { nextAction: object } }).data
+        .nextAction;
+    const staged = approve(await start("staged"));
+    expect(await f.op("ask.answer", staged, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await start("staged")).toMatchObject({ ok: true });
+    const unused = approve(await start("unused"));
+    expect(await f.op("ask.answer", unused, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await next(unused.askId)).toMatchObject({ kind: "retryExact" });
+    f.advance(11 * MINUTE);
+    expect(await states("staged")).toEqual(["staging"]);
+    expect(await next(unused.askId)).toEqual({ kind: "stop", reason: "expired" });
+    // Retrying makes a new Ask instead of running on the old approval.
+    expect(approve(await start("unused")).askId).not.toBe(unused.askId);
+  },
+);
+
 scenario("Undo of an earlier edit never removes combined requirements that came later", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
