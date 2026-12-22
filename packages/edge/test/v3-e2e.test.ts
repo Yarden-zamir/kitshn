@@ -6524,6 +6524,50 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     },
   );
 
+  it("closes the Sessions of a lost computer while Cloudflare still makes the next token", async () => {
+    const daemon = await execDaemon();
+    await addSecondMachine();
+    const made = Promise.withResolvers<void>();
+    let asked = false;
+    const spy = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) =>
+      vi.spyOn(instance as unknown as { accountApi: () => unknown }, "accountApi").mockReturnValue({
+        accountId: "acct",
+        call: async (method: string, path: string) => {
+          if (method !== "POST" || !path.endsWith("/access/service_tokens")) return {};
+          asked = true;
+          await made.promise;
+          return { id: "st-3", client_id: "third.access", client_secret: "test" };
+        },
+      }),
+    );
+    try {
+      await inObject((sql) =>
+        putWire(sql, { ...shareWire("vps-1"), id: "w-lost", who: "vps-2", level: "control" }),
+      );
+      const { pair, thumbprint } = await sessionKey();
+      const input = { cardId: "vps-1", argv: ["top"], key: thumbprint };
+      const grant = (await op("machine2", "exec.run", input)).body.data as Grant;
+      expect((await redeem(daemon, grant, pair, "n")).ok).toBe(true);
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+      expect((await jobIn(grant.jobId, "running"))?.state).toBe("running");
+      const seen = daemon.messages.length;
+      let answered = false;
+      const cut = op("owner", "machine.join", { placeId: "vps-2", cutOff: true }).finally(
+        () => (answered = true),
+      );
+      await until(() => asked, "the call to Cloudflare");
+      expect((await daemon.next("sessions-close", seen)) as unknown).toMatchObject({ jobIds: [grant.jobId] });
+      expect(answered).toBe(false);
+      made.resolve();
+      expect((await cut).status).toBe(200);
+    } finally {
+      made.resolve();
+      spy.mockRestore();
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-lost'"));
+      daemon.socket.close();
+    }
+  });
+
   it("hears nothing about the computer from a daemon that names no installation", async () => {
     const daemon = await execDaemon();
     const status = { type: "status", version: "3.0.0", os: "linux", plugins: [] };

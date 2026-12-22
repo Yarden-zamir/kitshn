@@ -5620,15 +5620,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {
-      // The Access service token propagates while the user copies and runs the join command.
-      const { token } = outcome.result.data as { readonly token: string };
       const { placeId, cutOff } = input as OpInput<"machine.join">;
       if (placeId !== undefined && cutOff === true) {
         this.bridge()?.disconnect(placeId);
         // A lost computer must not wait for the alarm, which reconciles first. The alarm tries again what fails here.
         this.ctx.waitUntil(cleanJoins(this.ctx.storage.sql, this.accountApi(), Date.now()));
       }
-      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
     }
     // Subscriptions have audit records, not graph patches. Only their event projection changed.
     if (
@@ -5658,6 +5655,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
       await this.scheduleAlarm(reconcile ? Date.now() : null);
+    }
+    if (name === "machine.join" && outcome.result.ok) {
+      // The Access service token propagates while the user copies and runs the join command. It comes last: nothing that
+      // the change ends, such as a Session of a lost computer, waits for Cloudflare.
+      const { token } = outcome.result.data as { readonly token: string };
+      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
     }
     return outcome;
   }
