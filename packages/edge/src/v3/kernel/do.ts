@@ -5644,14 +5644,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       await this.syncPages();
       await this.scheduleAlarm(null);
-      // A Worker may still remember a page that just became private. The stop holds until that answer has run out.
-      const { drained } = sql
-        .exec<{ drained: number | null }>(
-          "SELECT max(due) AS drained FROM public_pages WHERE state='draining'",
-        )
-        .one();
-      const wait = Math.min((drained ?? 0) - Date.now(), HOST_TTL_MS);
-      if (wait > 0) await scheduler.wait(wait);
       const prior = await control(bucket);
       if (!prior?.value.stopped || prior.value.id !== id)
         throw new OpFailure("refused", "The stop changed. Reload the map.");
@@ -5659,8 +5651,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         dirtyPages(sql) ||
         sql
           .exec(
-            `SELECT 1 FROM public_pages WHERE state IN ('writing','closing') OR (state='live' AND until_ms<=?1)
-              OR (state='draining' AND due>?1) LIMIT 1`,
+            "SELECT 1 FROM public_pages WHERE state IN ('writing','closing') OR (state='live' AND until_ms<=?) LIMIT 1",
             Date.now(),
           )
           .toArray().length

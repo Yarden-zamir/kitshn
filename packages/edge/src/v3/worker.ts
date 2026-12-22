@@ -849,11 +849,18 @@ function hostLookup<T>(
 
 export function createSiteCache(now = () => Date.now(), openAssets = () => caches.open("kitshn-site-v1")) {
   let stopped = false,
-    stopRead = 0;
+    stopRead = 0,
+    restarts = 0;
   const cachedStop = hostLookup<boolean>(now, () => true);
+  /** A page can close during a stop. So a Worker that sees the restart forgets every answer that it learned before. */
+  const sinceRestart =
+    <A extends unknown[], R>(lookup: (host: string, ...rest: A) => R) =>
+    (host: string, ...rest: A) =>
+      lookup(`${restarts} ${host}`, ...rest);
   return {
     openAssets,
     now,
+    restarts: () => restarts,
     stopped: (bucket: R2Bucket | undefined, ctx?: SiteContext) =>
       cachedStop(
         "stop",
@@ -861,7 +868,10 @@ export function createSiteCache(now = () => Date.now(), openAssets = () => cache
           try {
             const read = ++stopRead;
             const current = (await control(bucket))?.value.stopped ?? false;
-            if (read === stopRead) stopped = current;
+            if (read === stopRead) {
+              if (stopped && !current) restarts++;
+              stopped = current;
+            }
           } catch {
             /* Keep the last confirmed decision through an R2 outage. */
           }
@@ -869,14 +879,18 @@ export function createSiteCache(now = () => Date.now(), openAssets = () => cache
         },
         ctx,
       ),
-    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number; recheck?: number }>(
-      now,
-      (host) => host.kind !== "broken",
-      (host) => host.endsAt ?? Infinity,
+    host: sinceRestart(
+      hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number; recheck?: number }>(
+        now,
+        (host) => host.kind !== "broken",
+        (host) => host.endsAt ?? Infinity,
+      ),
     ),
-    active: hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
-      now,
-      (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+    active: sinceRestart(
+      hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
+        now,
+        (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+      ),
     ),
     // Only static reads can recheck both the selected app and the sign-out cutoff in content().
     auth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(
@@ -1110,6 +1124,7 @@ export async function serveHost(
     return Response.redirect(url.toString(), 308);
   }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
+  const restarts = cache.restarts();
   const lookup = () =>
     cache.host(
       url.hostname,
@@ -1137,7 +1152,10 @@ export async function serveHost(
       fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx),
     );
     if (response === null) return stoppedPage();
-    if (cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)) {
+    if (
+      cache.restarts() !== restarts ||
+      cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)
+    ) {
       const fresh = await lookup();
       if (fresh.kind !== "public-site" && fresh.kind !== "public-file")
         return serveHost(request, env, stub, ctx, cache);
@@ -1183,6 +1201,7 @@ export async function serveHost(
     }
     if (site.kind === "site") {
       if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
+      if (cache.restarts() !== restarts) return serveHost(request, env, stub, ctx, cache);
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
         login: viewer,

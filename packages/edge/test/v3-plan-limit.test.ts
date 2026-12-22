@@ -237,7 +237,6 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   const clock = Date.now.bind(Date);
   let ahead = 0;
   vi.spyOn(Date, "now").mockImplementation(() => clock() + ahead);
-  vi.spyOn(scheduler, "wait").mockImplementation(async (ms) => void (ahead += ms));
   const owner = "owner@example.com";
   const token = await accessToken("admin-aud", { email: owner });
   const origin = "https://kit.example.com";
@@ -299,7 +298,7 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
         card(id, {
           capabilities: {
             workload: { driver: "site", hostname },
-            ...(i === 2 ? { data: { state: true } } : {}),
+            ...(i === 2 ? { data: { collections: { notes: {} } } } : {}),
           },
         }),
       );
@@ -349,20 +348,27 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   expect((await fresh()).status).toBe(503);
   expect(gets.mock.calls.filter(([name]) => name.startsWith("files/"))).toEqual([]);
   gets.mockRestore();
-  // One Worker remembers the stop first, and three seconds later the page that becomes private next.
-  const memory = createSiteCache();
-  const warm = (index: number) =>
-    serveHost(new Request("https://" + hosts[index]), settings, stub(), undefined, memory);
-  expect((await warm(0)).status).toBe(503);
+  // Two Workers remember the stop first, and three seconds later an app that becomes private next.
+  const warm = (index: number, path: string) => {
+    const memory = createSiteCache();
+    return (at = index) =>
+      serveHost(
+        new Request("https://" + hosts[at] + (at === index ? path : "/")),
+        settings,
+        stub(),
+        undefined,
+        memory,
+      );
+  };
+  const page = warm(1, "/"),
+    notes = warm(2, "/_kitshn/data/notes");
+  for (const read of [page, notes]) expect((await read(0)).status).toBe(503);
   ahead += 3000;
   await runInDurableObject(stub(), () => {
     restore?.();
     restore = undefined;
   });
-  expect((await warm(1)).status).toBe(503);
-  await runInDurableObject(stub(), (_, state) => {
-    store.deleteWire(state.storage.sql, "page1");
-  });
+  for (const read of [page, notes]) expect((await read()).status).toBe(503);
   for (const path of ["/", "/_kitshn/me"]) {
     const response = await serveHost(
       new Request("https://" + hosts[2] + path),
@@ -373,6 +379,9 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
     );
     expect(response.status).toBe(503);
   }
+  await runInDurableObject(stub(), (_, state) => {
+    for (const id of ["page1", "page2"]) store.deleteWire(state.storage.sql, id);
+  });
   const id = (await map()).pageStop!.id;
   expect((await map(reader)).pageStop).toMatchObject({ canRestart: false });
   expect((await restart(id, reader)).ok).toBe(false);
@@ -397,7 +406,8 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   expect(await (await restart(id, confirmed, true)).json()).toMatchObject({ ok: true });
   expect((await map()).pageStop).toBeUndefined();
   ahead += 2000;
-  expect((await warm(1)).status).toBe(403);
+  expect((await page()).status).toBe(403);
+  expect((await notes()).status).toBe(401);
   expect((await bucket.head(pageKey(hosts[0]!)))?.etag).not.toBe(old?.etag);
   expect((await fresh()).status).toBe(200);
   expect(
