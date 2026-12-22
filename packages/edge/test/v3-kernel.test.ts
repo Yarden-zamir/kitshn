@@ -7608,6 +7608,26 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(await (await request(object, "ana", "/api/diagnostics")).json()).toMatchObject({
       cloudflare: { problems: [problem] },
     });
+    // The list has a cap, and it never drops the worst.
+    const failure = (effect: string) => JSON.stringify({ message: "refused", attempts: 1, since: 1, effect });
+    await runInDurableObject(stub(object), (_, state) => {
+      const put = (kind: string, key: string, error: string) =>
+        state.storage.sql.exec("INSERT INTO cf_objects(kind, key, error) VALUES(?, ?, ?)", kind, key, error);
+      for (let i = 0; i < 100; i++) put("access_app", `c${i}:host${i}`, failure("stale"));
+      put("access_policy", "z:people", failure("exposed"));
+      put("access_policy", "z:text", "An older kitshn stored only this.");
+    });
+    const { cloudflare } = (await (await request(object, "ana", "/api/diagnostics")).json()) as Extract<
+      Diagnostics,
+      { scope: "system" }
+    >;
+    expect(cloudflare.problems.slice(0, 3).map(({ key, effect }) => [key, effect])).toEqual([
+      ["z:people", "exposed"],
+      ["z:text", "exposed"],
+      ["app.example.com", "unknown"],
+    ]);
+    expect(cloudflare.problems.length + cloudflare.moreProblems!).toBe(103);
+    expect(cloudflare.moreProblems).toBeGreaterThan(0);
     const diagnosis = await op(object, "ana", "diagnostics.read", { cardId: "app" });
     expect(diagnosis.body.data).toMatchObject({
       cloudflare: expect.arrayContaining([expect.objectContaining(problem)]),

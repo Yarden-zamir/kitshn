@@ -132,7 +132,7 @@ describe("over the Worker", () => {
     const data = { scope: "system", plugins: pluginsBody, cloudflare: { problems } };
     // A map read like /api/plugins, so an owner whose Wire needs a passkey reads Health without one.
     const http = worker({ "GET /api/diagnostics": data });
-    expect(await source.diagnostics()).toEqual({ plugins: pluginsBody, problems });
+    expect(await source.diagnostics()).toEqual({ plugins: pluginsBody, problems, moreProblems: 0 });
     expect(http.sent).toEqual([{ route: "GET /api/diagnostics", body: null }]);
     worker({ "GET /api/diagnostics": { ...data, cloudflare: {} } });
     await expect(source.diagnostics()).rejects.toThrow("/api/diagnostics: no problems list");

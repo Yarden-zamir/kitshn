@@ -172,6 +172,8 @@ export interface RoomRef {
   readonly name: string;
   /** Everyone can open what is in it. */
   readonly public: boolean;
+  /** kitshn says that not everyone can. An older one does not say. */
+  readonly closed: boolean;
 }
 interface AskRef {
   readonly effects: readonly string[];
@@ -239,7 +241,9 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
     rooms: rooms.map((room): RoomRef => ({
       id: text(room["id"]),
       name: text(room["name"]),
-      public: opensToEveryone(room),
+      // Older servers name no `publicView`.
+      public: room["publicView"] === true || opensToEveryone(room),
+      closed: room["publicView"] === false,
     })),
     cards: list(state["cards"]).map((card): CardRef => ({
       id: text(card["id"]),

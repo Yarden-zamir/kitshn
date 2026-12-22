@@ -213,3 +213,98 @@ describe("an address that another Worker holds", () => {
     expect(effectOf("dns")).toBe("unknown");
   });
 });
+
+describe("what a visitor gets behind a tunnel", () => {
+  const tunnel = (open: boolean) =>
+    plan(world(open ? [] : [wire("alice", { card: "site" }, "alice")], { publicSite: open }), [exposure()])
+      .objects;
+  const longer = (desired: ReturnType<typeof tunnel>) =>
+    desired.map((object) =>
+      object.kind === "access_app" ? { ...object, body: { ...object.body, session_duration: "1h" } } : object,
+    );
+  const update = (kind: string) => (call: Call) =>
+    call.op === "put" && call.kind === kind && call.id !== null;
+
+  it("is down when the page became public and its tunnel still asks for a token that nobody gets", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(tunnel(false));
+    cloudflare.fail(isPut("tunnel_ingress"), 403);
+    await run(tunnel(true));
+    expect(effectOf("tunnel_ingress")).toBe("down");
+  });
+
+  it("works on when the tunnel of a page that stays private refuses a change", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(tunnel(false));
+    cloudflare.fail(isPut("tunnel_ingress"), 403);
+    await run(
+      tunnel(false).map((object) =>
+        object.kind === "tunnel_ingress"
+          ? {
+              ...object,
+              body: {
+                ...object.body,
+                ingress: object.body.ingress.map((rule) =>
+                  rule.hostname === HOST ? { ...rule, service: "http://localhost:9090" } : rule,
+                ),
+              },
+            }
+          : object,
+      ),
+    );
+    expect(effectOf("tunnel_ingress")).toBe("stale");
+  });
+
+  it("is down, not open, when the application that gives the token is gone", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(tunnel(false));
+    cloudflare.fail(update("access_app"), 404);
+    cloudflare.fail(isPut("access_app"), 403);
+    await run(longer(tunnel(false)));
+    expect(effectOf("access_app")).toBe("down");
+  });
+
+  it("keeps the check of the tunnel when the application is gone and a new one is refused", async () => {
+    const { cloudflare, run } = setup();
+    await run(tunnel(false));
+    const { calls } = cloudflare;
+    calls.length = 0;
+    cloudflare.fail(update("access_app"), 404);
+    cloudflare.fail(isPut("access_app"), 403);
+    await run(longer(tunnel(false)));
+    // The tunnel is not written again, and the next try still names the application that kitshn knows.
+    await run(longer(tunnel(false)), cloudflare, BACKOFF_MAX_MS + 1);
+    const ids = calls.map((call) => (call.op === "put" ? [call.kind, call.id === null] : [call.op]));
+    expect(ids).toEqual([
+      ["access_app", false],
+      ["access_app", true],
+      ["access_app", false],
+      ["access_app", true],
+    ]);
+  });
+});
+
+describe("a write whose answer got lost", () => {
+  /** Cloudflare does the write, and the answer never arrives. */
+  const lost = (cloudflare: FakeCloudflare, kind: string): CfApiClient =>
+    Object.assign(cloudflare, {
+      put: async (request: CfRequest, id: string | null) => {
+        const done = await FakeCloudflare.prototype.put.call(cloudflare, request, id);
+        if (request.kind === kind) throw new CfApiError(0, "The answer got lost.");
+        return done;
+      },
+    });
+
+  it.each(["dns", "worker_route"])("is unknown, not down, for the %s of a new page", async (kind) => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(publicSite, lost(cloudflare, kind));
+    expect(effectOf(kind)).toBe("unknown");
+  });
+
+  it("still counts as exposed when it takes access away", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(shared("alice", "bob"));
+    await run(shared("alice"), lost(cloudflare, "access_policy"));
+    expect(effectOf("access_policy")).toBe("exposed");
+  });
+});

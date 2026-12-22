@@ -43,6 +43,9 @@ export type IssueSeverity = (typeof ISSUE_SEVERITIES)[number];
  */
 export const PROBLEM_EFFECTS = ["exposed", "down", "unknown", "stale"] as const;
 export type ProblemEffect = (typeof PROBLEM_EFFECTS)[number];
+/** The effect of a failure that an older kitshn stored without one. An unknown effect on access counts as exposed. */
+export const unknownEffect = (kind: string): ProblemEffect =>
+  kind.includes("access") ? "exposed" : "unknown";
 
 /** Built-in Health issue kinds, shared across core, Worker (`notify_mutes`), daemon and Health UI. */
 export const BUILT_IN_ISSUE_KINDS = [

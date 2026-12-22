@@ -460,6 +460,8 @@ if (first.cursor !== null) {
 
 The page and total use the same read and the same row permissions. A filtered or author-only count can scan many rows, so request it only when needed. The agent operation `site.rows_list` accepts the same option.
 
+Rows sort by `createdAt` in the order they arrived. If several arrive in one millisecond, each later one gets the next free millisecond, so `createdAt` can run slightly ahead of the clock.
+
 Keep the same reader, filters and sort while paging. Each page sees current data. Refresh from the first page after changes to the sort order. A cursor from an older release using offsets, a replaced dataset or a moved or deleted boundary for a mutable sort returns a restart instruction. Discard the old pages and request the first page again without a cursor.
 
 #### Index a filtered list

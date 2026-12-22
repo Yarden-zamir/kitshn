@@ -158,7 +158,10 @@ export type { ChangeDetail, HistoryItem, HistoryQuery, HistoryResponse };
 
 export interface HealthDiagnostics {
   readonly plugins: PluginsList;
+  /** The worst first. */
   readonly problems: Extract<Diagnostics, { scope: "system" }>["cloudflare"]["problems"];
+  /** How many more there are. */
+  readonly moreProblems: number;
 }
 
 export interface PanelsSource {
@@ -524,8 +527,10 @@ export const httpPanelsSource: PanelsSource = {
     const body = await getJson("/api/diagnostics");
     if (!isRecord(body) || body.scope !== "system")
       throw new Error("/api/diagnostics: expected system diagnostics.");
+    const more = isRecord(body.cloudflare) ? body.cloudflare.moreProblems : 0;
     return {
       plugins: decodePlugins(body.plugins),
+      moreProblems: typeof more === "number" ? more : 0,
       problems: listOf<HealthDiagnostics["problems"][number]>(
         body.cloudflare,
         "problems",
