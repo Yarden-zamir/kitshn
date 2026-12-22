@@ -103,7 +103,12 @@ import {
   askBinding,
   renderAsk,
   showValue,
+  type Aftermath,
+  type AskLine,
   type AskTemplate,
+  UNSTATED,
+  afterOf,
+  line,
   isPlaceCard,
   defaultPlaceOf,
   isZoneCard,
@@ -130,7 +135,11 @@ import {
   reviewKey,
   grantOrigin,
   grantStatus,
+  accessOf,
+  classified,
   proposedEffects,
+  requestedWireEffects,
+  type Proposal,
   memberReview,
   fingerprint,
   answersAsk,
@@ -156,11 +165,12 @@ import {
   touchedLater,
   undoProblem,
   undoMoves,
+  type RowPatch,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
-import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf, toWire } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
@@ -919,21 +929,28 @@ async function run(
             text,
             hash,
             requirements,
+            after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
             ...(call.op === "routes.configure" && route
               ? {
                   onAsk: route.remember,
                   oneTimeReview: () => {
-                    const effects = routeReview(sql, graph, call.input);
-                    if (typeof effects === "string") throw invalid(effects);
-                    return effects;
+                    const lines = routeReview(sql, graph, call.input);
+                    if (typeof lines === "string") throw invalid(lines);
+                    return lines;
                   },
                 }
+              : {}),
+            ...(call.op === "change.undo"
+              ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
+              : {}),
+            ...(call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
+              ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
               : {}),
             ...(call.op === "card.create"
               ? {
                   ...(save ? { oneUse: true, onAsk: (id: string) => save(null, id) } : {}),
-                  effects: Object.keys(call.input.capabilities).map(
-                    (key) => "Add capability " + showValue(key),
+                  lines: Object.keys(call.input.capabilities).map((key) =>
+                    line.change("Add capability " + showValue(key)),
                   ),
                 }
               : {}),
@@ -1230,15 +1247,17 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
+    after: Aftermath;
     verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
-    oneTimeReview?: () => readonly string[];
+    oneTimeReview?: () => readonly AskLine[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: () => void;
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
-    effects?: readonly string[];
+    lines?: readonly AskLine[];
+    gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
     wireChange?: OpInput<"wire.set">;
@@ -1325,7 +1344,7 @@ export function gate(
     !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
-  const effects = call.oneTimeReview?.();
+  const lines = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
     if (caller.siteAction?.approval) {
@@ -1406,7 +1425,7 @@ export function gate(
       {
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
-        ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
+        ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
         pending: verdict.pending,
         ...(repoRun === undefined ? {} : { repoRun }),
       },
@@ -1495,7 +1514,7 @@ async function runPlugin(
   }
   let graph = loadGraph(sql);
   let verifiedFile: string | undefined;
-  let uploadEffects: string[] | undefined;
+  let uploadLines: AskLine[] | undefined;
   if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
     if (
       !isRecord(call.input) ||
@@ -1545,11 +1564,11 @@ async function runPlugin(
     const hostnames = hosts.length
       ? "Hostnames: " + hosts.map(showValue).join(", ")
       : "No hostname serves it yet.";
-    uploadEffects = [
-      "Served content type: " + showValue(call.input["contentType"]),
+    uploadLines = [
+      line.change("Served content type: " + showValue(call.input["contentType"])),
       everyoneViews(effectiveAudience(graph, target, now))
-        ? "Everyone can view this file."
-        : "The file keeps its existing access.",
+        ? line.open("Everyone can view this file.")
+        : line.change("The file keeps its existing access."),
       ...(view["kind"] === "imported"
         ? [
             "All library links keep serving this file." + (hosts.length ? " " + hostnames : ""),
@@ -1558,7 +1577,8 @@ async function runPlugin(
         : [
             hostnames,
             `Publish the first version${address === undefined ? "" : " at " + address} with ${bytes}`,
-          ]),
+          ]
+      ).map(line.change),
     ];
   }
   const replay = plugins.command?.replay();
@@ -1581,6 +1601,7 @@ async function runPlugin(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
+  const after = afterOf(call.op.after ?? UNSTATED, call.input);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
     : gate(
@@ -1592,9 +1613,10 @@ async function runPlugin(
           text: reviewText,
           hash,
           requirements: call.requirements,
+          after,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
-          ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
+          ...(verifiedFile ? { verifiedFile, oneUse: true, lines: uploadLines! } : {}),
         },
         paused,
         now,
@@ -1624,7 +1646,7 @@ async function runPlugin(
               storage,
               loadGraph(sql),
               caller,
-              { op: name, text: reviewText, hash, requirements: call.requirements, recheckOnly: true },
+              { op: name, text: reviewText, hash, requirements: call.requirements, after, recheckOnly: true },
               false,
               at,
             );
@@ -1904,10 +1926,15 @@ export function createAsk(
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
     oneUse?: boolean;
+    after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
-    effects?: readonly string[];
+    lines?: readonly AskLine[];
+    headline?: string;
+    /** The access that the caller of this function computed. null: it cannot tell. */
+    gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
+    wireChange?: OpInput<"wire.set">;
     subjects?: readonly string[];
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
@@ -1931,14 +1958,7 @@ export function createAsk(
       op === "organize.createRoomAndMove",
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
-    ...(ask.requestedWire
-      ? {
-          requestedWire: ask.requestedWire,
-          publicWire:
-            receivesWire(ask.requestedWire, "everyone") &&
-            leavesOf(graph, ask.requestedWire.who).has(EVERYONE_MEMBER_ID),
-        }
-      : {}),
+    ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
@@ -1959,21 +1979,33 @@ export function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  const effects = [...(member?.effects ?? proposedEffects(graph, base, now)), ...(ask.effects ?? [])];
+  const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
+  const lines = [...proposal.lines, ...(ask.lines ?? [])];
+  const gained = [...proposal.gained, ...(ask.gained ?? [])];
   if (
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
   ) {
     const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now);
-    if (extra)
-      effects.push(
-        `Give the creator control of the new Room${extra.needsPasskey ? " with a passkey" : ""}${extra.endsAt === null ? " permanently" : " until " + new Date(extra.endsAt).toISOString()}.`,
+    if (extra) {
+      gained.push(extra);
+      lines.push(
+        line.change(
+          `Give the creator control of the new Room${extra.needsPasskey ? " with a passkey" : ""}${extra.endsAt === null ? " permanently" : " until " + new Date(extra.endsAt).toISOString()}.`,
+        ),
       );
+    }
   }
+  const { undo, access } = ask.after;
+  const review = classified(lines, {
+    undo,
+    access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
+    headline: ask.headline ?? proposal.headline,
+  });
   const spec: AskSpec = {
     ...base,
-    effects,
-    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, effects }, now),
+    ...review,
+    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, ...review }, now),
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
@@ -2087,6 +2119,8 @@ export async function gateDeployEnsure(
     readonly op: string;
     readonly text: string;
     readonly requirements: readonly Requirement[];
+    readonly after: Aftermath;
+    readonly lines?: readonly AskLine[];
     readonly placeCriteria?: PlaceCriteria;
     readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
@@ -2158,6 +2192,8 @@ export async function gateDeployEnsure(
       hash,
       requirements: options.requirements,
       pending: verdict.pending,
+      after: options.after,
+      ...(options.lines ? { lines: options.lines } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
@@ -2956,6 +2992,32 @@ const changeNumber = (changeId: ChangeId): number => {
   if (!Number.isSafeInteger(id) || id <= 0) throw new OpFailure("not-found", `No change ${changeId}.`);
   return id;
 };
+
+/**
+ * The access that an Undo gives back: the Wires that return. A change of Members, Rooms or the Room of a card moves
+ * access in ways that only the finished graph shows, so those leave it unstated.
+ */
+function undoReview(
+  graph: Graph,
+  patch: readonly RowPatch[],
+): Pick<Proposal, "lines"> & { gained: Proposal["gained"] | null } {
+  const wires = patch.flatMap((entry) =>
+    entry.table === "wires" && entry.before !== null ? [entry.before] : [],
+  );
+  const lines = wires.flatMap((wire) =>
+    graph.members.has(wire.who as MemberId)
+      ? requestedWireEffects(graph, { ...toWire(wire), wireId: null }).lines
+      : [],
+  );
+  const known = patch.every(
+    (entry) =>
+      entry.before === null ||
+      entry.table === "wires" ||
+      entry.table === "card_capabilities" ||
+      (entry.table === "cards" && graph.cards.get(entry.id as CardId)?.roomId === entry.before.roomId),
+  );
+  return { lines, gained: known ? wires : null };
+}
 
 /**
  * Undo needs `control` on every Room, card and Wire target that it writes back, and on the top Room for Members. A

@@ -10,12 +10,10 @@ import type { MachinePlugin } from "../plugin.ts";
 import type { DnsRecord, Exposure } from "../protocol.ts";
 import { type Argv, type Runner, must } from "../run.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
-import { SetInput, DoorInput } from "../driver-contracts.ts";
+import { DOOR_SECONDS, SetInput, DoorInput } from "../driver-contracts.ts";
 
 /** The nftables table of the doors. kitshn changes no other table. */
 export const DOORS_TABLE = "kitshn_doors";
-/** A door stays open this long after a person opened it. */
-export const DOOR_SECONDS = 12 * 3600;
 
 type PortCard = typeof SetInput.Type & {
   readonly cardId: CardId;

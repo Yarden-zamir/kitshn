@@ -21,7 +21,7 @@ import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { BY_CALL, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -924,6 +924,7 @@ describe("Asks", () => {
                 ({ targetKind: "card", targetId: id as CardId, level: "control", op: "card.move" }) as const,
             ),
           ],
+          after: { undo: "history", access: "graph" },
         } as const;
         const now = Date.now();
         const gated = gate(storage, graph, caller, call, false, now);
@@ -1648,18 +1649,30 @@ describe("wire.set grant cap", () => {
     const grant = { ...proposal, who: "crew" };
     const askId = (await op(object, "agent", "wire.set", grant)).body.askId!;
     expect(await viewGrant(object, "ana", askId)).toMatchObject({
-      publicWire: true,
+      decision: {
+        lines: expect.arrayContaining([
+          { text: expect.stringContaining("Anyone on the internet"), kind: "public" },
+        ]),
+        undo: "history",
+        access: "forever",
+      },
       effects: expect.arrayContaining([
         expect.stringContaining("Anyone on the internet"),
         expect.stringContaining("Current recipients (1)"),
       ]),
     });
-    expect(await viewGrant(object, "agent", askId)).toMatchObject({ effects: [], review: null });
+    expect(await viewGrant(object, "agent", askId)).toMatchObject({
+      effects: [],
+      review: null,
+      decision: { headline: null, lines: [], access: null },
+    });
     await inDb(object, (sql) => addMemberEdge(sql, "crew", "bob"));
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const keyed = (await op(object, "agent", "wire.set", { ...grant, needsPasskey: true })).body.askId!;
     const view = await viewGrant(object, "ana", keyed);
-    expect(view).not.toHaveProperty("publicWire", true);
+    expect(view).not.toMatchObject({
+      decision: { lines: expect.arrayContaining([expect.objectContaining({ kind: "public" })]) },
+    });
     expect(view).toMatchObject({
       effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
     });
@@ -3091,6 +3104,7 @@ describe("raw upload approval boundary", () => {
             op: name,
             text,
             hash,
+            after: BY_CALL,
             requirements,
             pending: [{ requirement, approvers: ["ana" as MemberId] }],
           },

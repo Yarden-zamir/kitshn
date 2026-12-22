@@ -1,6 +1,16 @@
 // The public contract for built-in machine calls. Service source uses a direct Session.
 import { Schema } from "effect";
-import { composeOps, execOps, kernelOps } from "@kitshn/core";
+import {
+  composeOps,
+  execOps,
+  kernelOps,
+  BY_CALL,
+  READS,
+  lost,
+  type After,
+  type Aftermath,
+  type Undo,
+} from "@kitshn/core";
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
 import { SSH_IDENTITIES_OP, SSH_SIGN_OP } from "kitshn/ssh-agent";
 import {
@@ -101,6 +111,8 @@ export const SetInput = Schema.Struct({
     }),
   ),
 });
+/** A door stays open this long after a person opened it. */
+export const DOOR_SECONDS = 12 * 3600;
 export const DoorInput = Schema.Struct({ ip: Text });
 export const ShareInput = Schema.Struct({ hostname: Hostname, port: Port });
 export const SiteRollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
@@ -129,6 +141,8 @@ const call = <F extends Schema.Struct.Fields, O extends Schema.Top>(
   input: Schema.Struct<F>,
   output: O,
   description: string,
+  /** What an approval of a call leaves behind, which the Worker shows. A machine never sends it. */
+  after: After<Schema.Struct<F>["Type"]>,
   lowersAccess = false,
 ) => ({
   mode: "call" as const,
@@ -136,14 +150,20 @@ const call = <F extends Schema.Struct.Fields, O extends Schema.Top>(
   input: Schema.Struct({ ...target, ...input.fields }),
   output,
   description,
+  after,
   lowersAccess,
 });
-const stream = <F extends Schema.Struct.Fields>(input: Schema.Struct<F>, description: string) => ({
+const stream = <F extends Schema.Struct.Fields>(
+  input: Schema.Struct<F>,
+  description: string,
+  after: Aftermath,
+) => ({
   mode: "session" as const,
   level: "use" as const,
   input: Schema.Struct({ ...target, ...input.fields, key: session.input.fields.key }),
   output: session.output,
   description,
+  after,
   lowersAccess: false,
 });
 
@@ -153,6 +173,7 @@ export const machineOps = {
     DeployInput,
     Schema.Struct({ service: Service, deploy: DeployReport, warning: Schema.optionalKey(Schema.String) }),
     "Deploy a Compose app on its machine.",
+    BY_CALL,
   ),
   "compose.restart": { ...composeOps["compose.restart"], mode: "call", lowersAccess: false },
   "compose.rollback": { ...composeOps["compose.rollback"], mode: "call", lowersAccess: false },
@@ -161,34 +182,50 @@ export const machineOps = {
     ComposeLogsInput,
     Schema.Struct({ text: Schema.String }),
     "Read recent Compose logs.",
+    READS,
   ),
-  "compose.logs_live": stream(empty, "Open a Session for live Compose logs."),
+  "compose.logs_live": stream(empty, "Open a Session for live Compose logs.", READS),
   "compose.remove": call(
     "control",
     RemoveInput,
     Schema.Null,
     "Remove a Compose app and optionally its volumes.",
+    ({ volumes }) =>
+      lost(
+        volumes === true
+          ? "The app and the data in its volumes go for good."
+          : "Undo in History does not bring the app back.",
+      ),
     true,
   ),
   "service.publish": {
-    ...stream(ServicePublishInput, "Upload committed source and start a service."),
+    ...stream(ServicePublishInput, "Upload committed source and start a service.", BY_CALL),
     level: "control",
   },
-  "service.apply": call("control", ApplyInput, serviceChange, "Configure and start a service."),
-  "service.start": call("control", empty, serviceChange, "Start a service."),
-  "service.stop": call("control", empty, serviceChange, "Stop a service.", true),
-  "service.remove": call("control", empty, empty, "Remove a service.", true),
+  "service.apply": call("control", ApplyInput, serviceChange, "Configure and start a service.", BY_CALL),
+  "service.start": call("control", empty, serviceChange, "Start a service.", BY_CALL),
+  "service.stop": call("control", empty, serviceChange, "Stop a service.", BY_CALL, true),
+  "service.remove": call(
+    "control",
+    empty,
+    empty,
+    "Remove a service.",
+    lost("Undo in History does not bring the service back."),
+    true,
+  ),
   "service.status": call(
     "view",
     empty,
     Schema.Struct({ status, service: Schema.NullOr(service) }),
     "Inspect service status and configuration.",
+    READS,
   ),
   "service.logs": call(
     "use",
     ServiceLogsInput,
     Schema.Struct({ lines: Schema.Array(Schema.String) }),
     "Read recent service logs.",
+    READS,
   ),
   "site.rollback": call(
     "control",
@@ -199,26 +236,37 @@ export const machineOps = {
       releases: Schema.Array(Text),
     }),
     "Activate a retained Site release.",
+    BY_CALL,
   ),
   "site.releases": call(
     "view",
     empty,
     Schema.Struct({ current: Schema.NullOr(Text), releases: Schema.Array(Text) }),
     "List Site releases on a machine.",
+    READS,
   ),
-  "site.remove": call("control", empty, empty, "Remove a Site from a machine.", true),
+  "site.remove": call(
+    "control",
+    empty,
+    empty,
+    "Remove a Site from a machine.",
+    lost("Undo in History does not bring the files of the Site back."),
+    true,
+  ),
   "localhost.share": call(
     "control",
     ShareInput,
     Schema.Struct({ online: Schema.Boolean }),
     "Expose a local port.",
+    { undo: "call", access: "forever" },
   ),
-  "localhost.stop": call("control", empty, Schema.Null, "Stop a local port share."),
+  "localhost.stop": call("control", empty, Schema.Null, "Stop a local port share.", BY_CALL),
   "ports.set": call(
     "control",
     SetInput,
     Schema.Struct({ records: Schema.Array(DnsRecord) }),
     "Configure a port and its DNS records.",
+    { undo: "call", access: "forever" },
   ),
   "ports.open_door": call(
     "use",
@@ -229,9 +277,14 @@ export const machineOps = {
       seconds: Schema.optionalKey(Schema.Int),
     }),
     "Open a port for a visitor.",
+    { undo: "call", access: { ms: DOOR_SECONDS * 1000 } },
   ),
-  "ports.remove": call("control", empty, Schema.Null, "Remove a port and its doors.", true),
-  [BEAM_OP]: stream(BeamInput, "Send a file to the machine inbox over a Session."),
+  "ports.remove": call("control", empty, Schema.Null, "Remove a port and its doors.", BY_CALL, true),
+  [BEAM_OP]: stream(
+    BeamInput,
+    "Send a file to the machine inbox over a Session.",
+    lost("Undo in History does not take the file back."),
+  ),
   [SSH_IDENTITIES_OP]: call(
     "view",
     empty,
@@ -241,12 +294,14 @@ export const machineOps = {
       ),
     }),
     "List the machine's SSH identities.",
+    READS,
   ),
   [SSH_SIGN_OP]: call(
     "control",
     SignInput,
     Schema.Struct({ signature: Schema.String }),
     "Ask a machine to sign with an SSH identity.",
+    lost("A signature cannot be taken back."),
   ),
 } as const;
 

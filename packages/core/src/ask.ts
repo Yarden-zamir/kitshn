@@ -9,6 +9,66 @@ export interface AskTemplate {
   readonly secret?: readonly string[];
 }
 
+/**
+ * How the effect of an approved call goes away again. `history`: Undo in History restores it. `call`: another call sets
+ * it back. `nothing`: the call changes nothing. `lost`: nothing brings it back, and the sentence says what is lost.
+ */
+export type Undo = "history" | "call" | "nothing" | { readonly lost: string };
+/**
+ * How long the access lasts that an approved call gives: to a time, or `ms` from when it runs. Never how long the
+ * approval itself counts.
+ */
+export type Access = "none" | "forever" | { readonly until: number } | { readonly ms: number };
+
+/**
+ * What an approved call leaves behind. `graph`: the Worker reads the access from the Wires that the change gives. null:
+ * nobody said, so the approver reads that it may last and cannot be undone.
+ */
+export interface Aftermath {
+  readonly undo: Undo | null;
+  readonly access: Access | "graph" | null;
+}
+/**
+ * What an op says next to its `ask` text. Every op that can raise an Ask must say it, so a new op does not compile
+ * without it. The method syntax lets the function of a narrow input sit in a record of ops.
+ */
+export type After<I = unknown> = Aftermath | { of(input: I): Aftermath }["of"];
+export const afterOf = <I>(after: After<I>, input: I): Aftermath =>
+  typeof after === "function" ? after(input) : after;
+
+export const READS = { undo: "nothing", access: "none" } as const satisfies Aftermath;
+export const BY_HISTORY = { undo: "history", access: "none" } as const satisfies Aftermath;
+export const BY_CALL = { undo: "call", access: "none" } as const satisfies Aftermath;
+/** An op of an outside plugin, which no code of kitshn vouches for. */
+export const UNSTATED = { undo: null, access: null } as const satisfies Aftermath;
+export const lost = (what: string) =>
+  ({ undo: { lost: what }, access: "none" }) as const satisfies Aftermath;
+
+/**
+ * What one effect line of an Ask tells the approver. `final`: something goes or happens for good. `public`: something
+ * opens to people who did not sign in. `change`: anything else.
+ */
+export type LineKind = "change" | "public" | "final";
+export interface AskLine {
+  readonly text: string;
+  readonly kind: LineKind;
+}
+/** An effect line, made where its text is written. */
+export const line = {
+  change: (text: string): AskLine => ({ text, kind: "change" }),
+  open: (text: string): AskLine => ({ text, kind: "public" }),
+  final: (text: string): AskLine => ({ text, kind: "final" }),
+};
+
+/** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */
+export interface AskDecision {
+  /** What the call does in one sentence, when that says more than its text. */
+  readonly headline: string | null;
+  readonly lines: readonly AskLine[];
+  readonly undo: Undo | null;
+  readonly access: Access | null;
+}
+
 /** Why the caller asks, in its own words: the `/op` header (URI-encoded), the `/mcp` argument and the CLI flag. */
 export const INTENT_HEADER = "x-kitshn-intent";
 export const INTENT_ARG = "_intent";

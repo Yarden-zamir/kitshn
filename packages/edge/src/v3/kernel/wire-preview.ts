@@ -252,11 +252,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
         recipient.verifier === "proxy_token" ||
         receivesWire(next, recipient.verifier)
       : full)
-      ? requestedWireEffects(
-          graph,
-          next,
-          receivesWire(next, "everyone") && leavesOf(graph, next.who).has(EVERYONE_MEMBER_ID),
-        )
+      ? requestedWireEffects(graph, next).lines.map((each) => each.text)
       : [];
   if (old) effects.unshift(previousWireEffect(graph, old, next ? "Replace" : "Remove"));
   const pendingProposals = next

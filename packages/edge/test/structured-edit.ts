@@ -6,6 +6,8 @@ import {
   PLACE_EDGE_ID,
   type Graph,
   type CardId,
+  BY_CALL,
+  line,
 } from "@kitshn/core";
 import { Schema, Option } from "effect";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginOp } from "../src/v3/plugins/contract.ts";
@@ -93,6 +95,7 @@ export function structuredEdit<
     input,
     output: definition.result,
     description: "Apply a conditional edit to an opted-in Action. Check the current revision first.",
+    after: BY_CALL,
     ask: {
       text: "Apply {action} on {card} to {destination} at revision {expectedRevision} with definition {definitionRevision}.",
     },
@@ -101,7 +104,7 @@ export function structuredEdit<
     requirementOps: ["action"],
     oneTimeReview(value, binding) {
       check(value);
-      return ["Edit reference " + fingerprint(binding, "edit_v1").slice(0, 16)];
+      return [line.change("Edit reference " + fingerprint(binding, "edit_v1").slice(0, 16))];
     },
     requires() {
       // A single installed Action owns this operation. Untrusted fields cannot select a different Wire.

@@ -14,7 +14,7 @@ import {
   IMAGE_DIGEST,
   RELEASE_TAG,
 } from "./deploys.ts";
-import type { AskTemplate } from "./ask.ts";
+import { BY_CALL, type After, type AskTemplate } from "./ask.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
 
@@ -92,6 +92,8 @@ export interface ComposeOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly level: Level;
   readonly description: string;
   readonly ask: AskTemplate;
+  /** What an approval leaves behind. */
+  readonly after: After<I["Type"]>;
 }
 const defineComposeOp = <I extends Schema.Top, O extends Schema.Top>(def: ComposeOpDef<I, O>) => def;
 
@@ -107,6 +109,7 @@ export const composeOps = {
     description:
       "Restart the running containers of a Compose app card (its active slot), or only one service. No rebuild.",
     ask: COMPOSE_RESTART_ASK,
+    after: BY_CALL,
   }),
   "compose.rollback": defineComposeOp({
     input: Schema.Struct({
@@ -130,6 +133,7 @@ export const composeOps = {
     description:
       "Start a release that the machine kept (default: the one before the active release) with no rebuild. A blue-green app switches only after its health check passes.",
     ask: COMPOSE_ROLLBACK_ASK,
+    after: BY_CALL,
   }),
   "deploy.redeploy": defineComposeOp({
     input: Schema.Struct({ cardId: CardId, rebuild: Schema.optionalKey(Schema.Boolean) }),
@@ -138,6 +142,7 @@ export const composeOps = {
     description:
       "Redeploy an app card with its current store values: on its machine from the active release when kitshn holds every key, else through its GitHub workflow, else it answers the CLI command to run.",
     ask: DEPLOY_REDEPLOY_ASK,
+    after: BY_CALL,
   }),
 };
 
