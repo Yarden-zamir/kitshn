@@ -24,6 +24,7 @@ import {
   type WireId,
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
+import { mayHoldDuty } from "./guest.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements } from "./wire-requirements.ts";
@@ -154,10 +155,10 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   for (const [i, mine] of candidates.entries()) {
     const requirement = request.requirements[i]!;
     if (mine.some((grant) => grant.asks === null)) continue;
-    // An approver set with no leaf can never answer, so it does not count.
+    // An approver with nobody who can answer does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
       (approver) =>
-        [...leavesOf(graph, approver)].some((id) => !isRestrictedVerifier(getLeaf(graph, id).verifier)),
+        [...leavesOf(graph, approver)].some((id) => id === request.caller || mayHoldDuty(getLeaf(graph, id))),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -261,7 +262,7 @@ export interface AnswerRequest {
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
   if (!callerLeaves(graph, request.ask.caller).size) return refuseWithoutHints(request.ask.requirements);
-  if (!isApprover(graph, request.approver, request.ask.approverId))
+  if (!isApprover(graph, request.approver, request.ask.approverId, request.ask.caller))
     return { verdict: "refuse", reason: "not-approver" };
   const scope = ruleScope(graph, request.ask.requirements, now, request.passkey);
   if (!scope.canRun(request.approver, (grant) => grant.asks === null))

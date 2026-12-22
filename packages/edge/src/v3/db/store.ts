@@ -602,29 +602,36 @@ export const isGuestBody = (body: Json): boolean =>
   typeof body === "object" && body !== null && "guest" in body && body.guest === true;
 
 /**
- * The guests that hold no Wire any more. One that a Wire asks for approval stays, because its row would take that Wire
- * along.
+ * The guests among `losers`, the Members that lost a Wire in this write, who hold none any more. Each costs two rows by
+ * key, so a change that ends no share pays nothing for guests. A guest that a Wire asks for approval stays, because its
+ * row would take that Wire along: only an older version writes such a Wire.
  */
-export const guestsWithoutShare = (sql: SqlStorage): string[] => {
-  const guests = sql
-    .exec<{ id: string }>(
-      `SELECT id FROM members m WHERE kind = 'leaf' AND json_extract(body, '$.guest') = 1
-         AND NOT EXISTS (SELECT 1 FROM wires w WHERE w.who = m.id OR w.asks = m.id)`,
-    )
-    .toArray()
-    .map((row) => row.id);
-  if (guests.length === 0) return guests;
-  const asked = new Set(extendedWires(sql).flatMap((wire) => wire.approvers as readonly string[]));
-  return guests.filter((id) => !asked.has(id));
-};
+export const guestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): string[] =>
+  [...new Set(losers)].filter(
+    (id) =>
+      sql
+        .exec(
+          `SELECT 1 FROM members m WHERE id = ? AND json_extract(body, '$.guest') = 1
+             AND NOT EXISTS (SELECT 1 FROM wires w WHERE w.who = m.id)`,
+          id,
+        )
+        .toArray().length > 0 && !approves(sql, id),
+  );
 
 /**
  * `access/guest`: removes the guests whose last Wire went, for a write that History does not record. A recorded change
  * ends with `Writer.dropGuestsWithoutShare`, so that Undo brings them back.
  */
-export const dropGuestsWithoutShare = (sql: SqlStorage): void => {
-  for (const id of guestsWithoutShare(sql)) deleteMember(sql, id);
+export const dropGuestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): void => {
+  for (const id of guestsWithoutShare(sql, losers)) deleteMember(sql, id);
 };
+
+/** Who holds a Wire on this Card itself. */
+export const holdersOfCard = (sql: SqlStorage, cardId: string): string[] =>
+  sql
+    .exec<{ who: string }>("SELECT who FROM wires WHERE target_kind = 'card' AND target_id = ?", cardId)
+    .toArray()
+    .map((row) => row.who);
 
 /** The id of the leaf that holds `verifier` `externalId` (UNIQUE in the schema), or null. */
 export const leafIdOf = (sql: SqlStorage, verifier: string, externalId: string): string | null =>

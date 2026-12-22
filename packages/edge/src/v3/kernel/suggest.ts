@@ -1,9 +1,12 @@
 // The `suggest` of a recipe on a first deploy (docs/internals/deploys.md K-819): where the new card goes and which
 // Wires it starts with. kitshn resolves each part against this graph, the Ask shows every part, and its approver keeps,
 // changes or drops each one. Only a first deploy reads it; after that the map owns placement and access.
+import { createHmac } from "node:crypto";
 import {
-  GUEST_MESSAGE,
+  canonicalJson,
   EVERYONE_MEMBER_ID,
+  GUEST_MESSAGE,
+  mayHoldDuty,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   type ApprovedRoom,
@@ -16,7 +19,6 @@ import {
   type Target,
   type WireGrant,
   isAddress,
-  isGuest,
   isPlaceCard,
   isSelfReportedSet,
   SELF_REPORTED_SET_MESSAGE,
@@ -222,11 +224,14 @@ export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | 
   return guestApproverProblem(graph, asks);
 }
 
-/** A guest gives no approvals: that is a duty in the map, not something that somebody shared with them. */
-export const guestApproverProblem = (graph: Graph, id: string | null) => {
-  const member = id === null ? undefined : graph.members.get(id as MemberId);
-  return isGuest(member) ? `${member.name} ${GUEST_MESSAGE}, so that they can approve.` : null;
-};
+/**
+ * A guest gives no approvals: that is a duty in the map, not something that somebody shared with them. The text names
+ * nobody, because the caller may have sent the id of a Member whom they cannot see.
+ */
+export const guestApproverProblem = (graph: Graph, id: string | null) =>
+  id === null || mayHoldDuty(graph.members.get(id as MemberId))
+    ? null
+    : `The approver ${GUEST_MESSAGE}, so that they can approve.`;
 
 /** Why an approved Wire cannot be made in this graph, or null. */
 export const approvedWireProblem = (graph: Graph, wire: ApprovedWire): string | null =>
@@ -259,10 +264,23 @@ export function writeRoom(writer: Writer, graph: Graph, room: ApprovedRoom | nul
 }
 
 /**
+ * The Member ID of the guest at this address. It stays the same when they leave and come back, because the rows and the
+ * keys of an Active Site belong to an ID. Apps show it to other visitors, so it follows from the address through the
+ * private key of the Ask bindings: a plain hash would let a visitor test an address.
+ */
+export function guestId(key: Uint8Array, address: string): MemberId {
+  const hex = createHmac("sha256", key)
+    .update(`access/guest id\n${canonicalJson(address)}`)
+    .digest("hex");
+  return hex.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") as MemberId;
+}
+
+/**
  * Gives the Member of each recipient, and writes a leaf for an identity that nobody holds. A new person is a guest
  * (`access/guest`). Two recipients with one new identity make one leaf: `graph` predates them, so it does not have it.
+ * `key` is the private key of the installation (`guestId`), or null when no recipient is new.
  */
-export function recipientWriter(sql: SqlStorage, writer: Writer, graph: Graph) {
+export function recipientWriter(sql: SqlStorage, writer: Writer, graph: Graph, key: Uint8Array | null) {
   const made = new Map<string, MemberId>();
   return (who: Recipient): { readonly memberId: MemberId; readonly created: boolean } => {
     if ("memberId" in who) return { memberId: who.memberId, created: false };
@@ -270,8 +288,13 @@ export function recipientWriter(sql: SqlStorage, writer: Writer, graph: Graph) {
     const externalId = raw.toLowerCase();
     const found = findLeaf(graph, verifier, externalId) ?? made.get(`${verifier}:${externalId}`) ?? null;
     if (found !== null) return { memberId: found, created: false };
-    // A repo leaf takes the id and the owner set that its verifier gives it, so its first deploy finds it.
-    const memberId = (verifier === "repo" ? `repo:${externalId}` : crypto.randomUUID()) as MemberId;
+    if (key === null) throw new Error("These Wires create no Member.");
+    // A repo leaf takes the id and the owner set that its verifier gives it, so its first deploy finds it. A former guest
+    // can still hold the ID of this address: as a full Member they may have changed their address.
+    const guest = verifier === "person" ? guestId(key, externalId) : null;
+    const memberId = (
+      guest === null ? `repo:${externalId}` : graph.members.has(guest) ? crypto.randomUUID() : guest
+    ) as MemberId;
     made.set(`${verifier}:${externalId}`, memberId);
     const body = verifier === "person" ? { name: externalId, guest: true } : { name: externalId };
     writer.member(memberId, {
@@ -301,10 +324,16 @@ export function writeWires(
   sql: SqlStorage,
   writer: Writer,
   graph: Graph,
-  options: { readonly cardId: CardId; readonly wires: readonly ApprovedWire[]; readonly now: number },
+  options: {
+    readonly cardId: CardId;
+    readonly wires: readonly ApprovedWire[];
+    readonly now: number;
+    /** For the ID of a new guest. null: these Wires create nobody, as those of a preview. */
+    readonly key: Uint8Array | null;
+  },
 ): string[] {
   const skipped: string[] = [];
-  const recipient = recipientWriter(sql, writer, graph);
+  const recipient = recipientWriter(sql, writer, graph, options.key);
   for (const wire of options.wires) {
     const problem = approvedWireProblem(graph, wire);
     if (problem !== null) {

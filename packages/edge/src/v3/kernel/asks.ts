@@ -23,6 +23,7 @@ import {
   effectiveWires,
   isActive,
   isGuest,
+  mayHoldDuty,
   isRestrictedVerifier,
   opPatternCovers,
   asTarget,
@@ -385,6 +386,21 @@ export function unusedApproval(
     .toArray();
   return row === undefined ? null : store.getAsk(sql, row.id);
 }
+
+/** Whether this caller already made exactly this call on an approval, so its outcome tells the caller nothing new. */
+export const ranOnApproval = (
+  sql: SqlStorage,
+  key: { readonly caller: MemberId; readonly op: string; readonly argsHash: string },
+): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
+         AND json_extract(spec, '$.usedAt') IS NOT NULL LIMIT 1`,
+      key.caller,
+      key.op,
+      key.argsHash,
+    )
+    .toArray().length > 0;
 
 export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   sql.exec("UPDATE asks SET spec = json_set(spec, '$.usedAt', ?) WHERE id = ?", now, id);
@@ -768,6 +784,7 @@ export type AskView = ReturnType<typeof askView>;
 export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
   const leaf = graph.members.get(viewer);
   if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
+  if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
   if (approvers.has(viewer)) return true;
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;

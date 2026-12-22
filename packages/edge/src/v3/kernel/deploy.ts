@@ -1035,6 +1035,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               );
           }
 
+          const key = await config.askKey();
           // The gate awaited, so check the current graph again before the write; nothing below awaits until it.
           refusePaused();
           const current = loadGraph(sql);
@@ -1193,7 +1194,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
-            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime }));
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
             if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
             commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
             return placed;
@@ -1402,7 +1403,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             if (wires.length === 0) return;
             const writer = new Writer(sql);
-            skipped.push(...writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now }));
+            skipped.push(
+              ...writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now, key: null }),
+            );
             commit(
               sql,
               writer,
@@ -1451,8 +1454,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           if (hasPendingRetirement(sql, previewId))
             throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
+          const holders = store.holdersOfCard(sql, previewId);
           store.deleteCard(sql, previewId);
-          store.dropGuestsWithoutShare(sql);
+          store.dropGuestsWithoutShare(sql, holders);
           deleteCardSiteMeta(sql, previewId);
           trackSiteCard(sql, previewId, existing, null, Date.now());
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
