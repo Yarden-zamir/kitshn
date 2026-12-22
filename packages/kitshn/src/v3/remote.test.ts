@@ -7,7 +7,7 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { connect as netConnect, createServer, type AddressInfo, type Socket } from "node:net";
+import { connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -101,15 +101,6 @@ async function until<T>(read: () => T | null | undefined, what: string): Promise
     await new Promise((done) => setTimeout(done, 5));
   }
   throw new Error(`no ${what}`);
-}
-
-/** A local port that nothing listens on. */
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const { port } = probe.address() as AddressInfo;
-  await new Promise((done) => probe.close(done));
-  return port;
 }
 
 /** A local signal for `onSignal`: `signal.send` calls the handler that the command installed last. */
@@ -638,13 +629,13 @@ describe("kitshn forward and connect", () => {
     }
   };
 
-  const listening = (forwarding?: Promise<number>) => {
+  /** The port of the command. Two test files can want the same one, so the command chooses. */
+  const listening = (forwarding: Promise<number>) => {
     const found = until(
       () =>
         lines.find((line) => line.startsWith("connect to localhost:"))?.slice("connect to localhost:".length),
       "local port",
     ).then(Number);
-    if (forwarding === undefined) return found;
     return Promise.race([
       found,
       forwarding.then((code) => {
@@ -656,14 +647,8 @@ describe("kitshn forward and connect", () => {
   it("carries a client that half-closes: its whole upload first, then the whole answer", async () => {
     const machine = echoAtClose();
     const signal = localSignal();
-    const local = await freePort();
-    const forwarding = cli(
-      ["forward", "box", `8080:${local}`],
-      (call) => machine.grant(call),
-      machine,
-      signal.io,
-    );
-    expect(await listening(forwarding)).toBe(local);
+    const forwarding = cli(["forward", "box", "8080"], (call) => machine.grant(call), machine, signal.io);
+    const local = await listening(forwarding);
     // More than the first credit of a stream, both ways.
     const payload = randomBytes(INITIAL_CREDIT_BYTES * 2 + 1);
     const [a, b] = await Promise.all([halfClose(local, payload), halfClose(local, payload.subarray(0, 10))]);
@@ -672,6 +657,28 @@ describe("kitshn forward and connect", () => {
     signal.send();
     expect(await forwarding).toBe(EXIT.ok);
     expect(op("exec.forward")?.input).toMatchObject({ cardId: "place-1", port: 8080 });
+  });
+
+  it.each([
+    ["forward", "box", "8080"],
+    ["connect", "db"],
+  ])("%s takes a free port when its own is taken, and stops when the caller named it", async (...command) => {
+    const machine = echoAtClose();
+    const start = (argv: string[], io = {}) => cli(argv, (call) => machine.grant(call), machine, io);
+    const signal = localSignal();
+    const first = start(command, signal.io);
+    const taken = await listening(first);
+    lines.length = 0;
+    const named =
+      command[0] === "forward" ? ["forward", "box", `8080:${taken}`] : [...command, "--port", `${taken}`];
+    expect(await start(named)).toBe(EXIT.failed);
+    expect(lines.at(-1)).toContain(`cannot listen on localhost:${taken}`);
+    lines.length = 0;
+    const other = localSignal();
+    const second = start(command, other.io);
+    expect(await listening(second)).not.toBe(taken);
+    for (const { send } of [signal, other]) send();
+    expect(await Promise.all([first, second])).toEqual([EXIT.ok, EXIT.ok]);
   });
 
   it("keeps the upload open after the machine closed its side, and closes it once the client ends", async () => {
@@ -687,13 +694,7 @@ describe("kitshn forward and connect", () => {
       },
     }));
     const signal = localSignal();
-    const local = await freePort();
-    const forwarding = cli(
-      ["forward", "box", `8080:${local}`],
-      (call) => machine.grant(call),
-      machine,
-      signal.io,
-    );
+    const forwarding = cli(["forward", "box", "8080"], (call) => machine.grant(call), machine, signal.io);
     const socket = await dial(await listening(forwarding));
     const got: Buffer[] = [];
     socket.on("data", (chunk: Buffer) => got.push(chunk));
@@ -711,10 +712,8 @@ describe("kitshn forward and connect", () => {
         if (frame.channel === "dial") session.close(4403, "revoked");
       },
     }));
-    const local = await freePort();
-    const forwarding = cli(["forward", "box", `8080:${local}`], (call) => machine.grant(call), machine);
-    await listening(forwarding);
-    const socket = netConnect({ port: local, host: "127.0.0.1" });
+    const forwarding = cli(["forward", "box", "8080"], (call) => machine.grant(call), machine);
+    const socket = netConnect({ port: await listening(forwarding), host: "127.0.0.1" });
     socket.on("error", () => {});
     await new Promise((done) => socket.on("close", done));
     expect(await forwarding).toBe(EXIT.failed);
@@ -729,14 +728,8 @@ describe("kitshn forward and connect", () => {
       },
     }));
     const signal = localSignal();
-    const local = await freePort();
-    const connecting = cli(
-      ["connect", "db", "--port", String(local)],
-      (call) => machine.grant(call),
-      machine,
-      signal.io,
-    );
-    await listening();
+    const connecting = cli(["connect", "db"], (call) => machine.grant(call), machine, signal.io);
+    const local = await listening(connecting);
     const socket: Socket = netConnect({ port: local, host: "127.0.0.1" }, () => socket.write("hi"));
     const closed = new Promise((done) => socket.on("close", done));
     await new Promise((done) => socket.once("data", done));
