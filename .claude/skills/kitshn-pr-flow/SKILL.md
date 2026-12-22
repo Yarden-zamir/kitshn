@@ -9,11 +9,11 @@ description: Implement a kitshn v3 change in a worktree, publish it as a pull re
 
 1. Push the first useful commit and open the draft. Use conventional commits without tool credits. Start the description with 🤖 and link the design issue.
 2. Describe the result for a user first. Add `### Decisions` with reasons for choices that someone could question. If you found a better way than the design, say what you changed and why.
-3. Run single test files and the type check of the package you touch. `pnpm --filter <package> run test <file>` selects the right runner. CI runs everything else on each push.
+3. Run single test files. `pnpm --filter <package> run test <file>` selects the right runner. Run `pnpm run check:static` before each push. CI runs everything else.
 4. For the UI, use the `kitshn-ui` skill and `gh-pr-images`. Look at every screenshot yourself before you publish it. Run `pnpm --filter @kitshn/ui build` too, because it checks the bundle.
 5. Update the docs, examples and generated files that the change makes wrong.
 6. When it is done, check that the remote head is your local commit, wait for CI and report: pull request, head, what works, what is not verified. Leave it as a draft.
-7. Answer each review finding with a fix and a test, or with a reason. Compare a failure that looks unrelated with `main`, and report it instead of rerunning it.
+7. Answer each review finding with a fix and a test, or with a reason. Compare a failure that looks unrelated with `main`. If the change did not cause it, it is a flake: report the test, the run and the time instead of rerunning it, so that the coordinator can [start an agent for it](../../../docs/v3/WORKFLOW.md#flaky-tests).
 
 ## Build constraints
 
