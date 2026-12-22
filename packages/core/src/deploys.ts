@@ -57,6 +57,8 @@ export interface SiteRelease {
   readonly placeId: string;
   readonly manifestDigest: string;
   readonly artifactDigest: string;
+  /** The addresses of the Site, also when the recipe names none. */
+  readonly hostnames?: readonly string[];
   readonly page?: PublishedPage;
 }
 
