@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
 import { CARD_ICON_SYMBOLS, CARD_ICON_COLORS, CARD_NAME_MAX } from "./card.ts";
-import { renderAsk } from "./ask.ts";
+import { NONE, renderAsk } from "./ask.ts";
 import { samples } from "./op-samples.ts";
 import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
 import {
@@ -183,6 +183,32 @@ describe("OpRegistry", () => {
     }
     expect(renderAsk(kernelOps["card.move"].ask!, samples["card.move"])).toBe(
       "move the card c1 to the Room r1",
+    );
+  });
+
+  it("leaves a part that names nothing out of the title of a request", () => {
+    // The kernel writes the title of these itself.
+    const written = new Set<OpName>(["wire.set", "wire.share", "organize.createRoomAndMove"]);
+    const withoutValue: string[] = [];
+    for (const name of opNames) {
+      const ask = kernelOps[name].ask;
+      if (ask === undefined || written.has(name)) continue;
+      for (const key of Object.keys(samples[name])) {
+        let input: OpInput<typeof name>;
+        try {
+          input = decodeOpInput(name, { ...samples[name], [key]: null });
+        } catch {
+          continue;
+        }
+        withoutValue.push(`${name}.${key}`);
+        expect(renderAsk(ask, input, kernelAskContext(name, input)), `${name} without ${key}`).not.toContain(
+          NONE,
+        );
+      }
+    }
+    expect(withoutValue).toContain("room.create.parentRoomId");
+    expect(renderAsk(kernelOps["room.create"].ask!, { name: "Games", parentRoomId: "r1" })).toBe(
+      "create the Room Games in r1",
     );
   });
 
