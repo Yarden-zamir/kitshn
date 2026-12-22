@@ -1,5 +1,6 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
+import { isRecord } from "@kitshn/core/client";
 import type { CardId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
 import {
   historySearch,
@@ -11,7 +12,7 @@ import {
 import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
-import { getJson, isRecord } from "../lib/kernel.ts";
+import { getJson } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 

@@ -66,6 +66,7 @@ import {
   type UidCheckMode,
   UNSTATED,
   afterOf,
+  isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -113,8 +114,6 @@ import {
   validateJsonSchema,
   type JsonSchema,
 } from "@kitshn/core";
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
 import { signedOutAt } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
@@ -1356,7 +1355,7 @@ export class ConnectBridge {
       store.putJob(sql, {
         ...job,
         progress: {
-          ...(isObject(job.progress) ? job.progress : {}),
+          ...(isRecord(job.progress) ? job.progress : {}),
           deploy: event.deploy as unknown as store.Json,
         },
       });
@@ -1511,7 +1510,7 @@ export class ConnectBridge {
       backup === undefined && deploy === undefined
         ? job.progress
         : {
-            ...(isObject(job.progress) ? job.progress : {}),
+            ...(isRecord(job.progress) ? job.progress : {}),
             ...backup,
             ...(deploy === undefined ? {} : { deploy: deploy as unknown as store.Json }),
           };
@@ -2788,9 +2787,6 @@ export class ConnectBridge {
 
 /** The daemon output that a job row keeps; the rest stays in the daemon log. */
 const JOB_SUMMARY_MAX_CHARS = 2000;
-
-const isObject = (value: unknown): value is Record<string, store.Json> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const decodeState = (blob: ArrayBuffer): { blob: unknown; rev: string } => {
   const value = JSON.parse(new TextDecoder().decode(blob)) as { rev?: unknown; blob?: unknown };

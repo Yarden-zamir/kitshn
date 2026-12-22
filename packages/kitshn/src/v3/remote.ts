@@ -4,7 +4,7 @@
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
-import type { PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
+import type { OpError, PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
 import { EVERYONE_MEMBER_ID, REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -13,9 +13,9 @@ import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
-import { CliError, errorText, fail } from "../cli-error.ts";
+import { CliError, RefusedError, UsageError, errorText, fail } from "../cli-error.ts";
 import {
-  TransientHttpError,
+  HttpAnswerError,
   credentials,
   hasOidc,
   opClient,
@@ -26,6 +26,7 @@ import {
 } from "./client.ts";
 import {
   EXIT,
+  askStaysOpen,
   callData,
   dataOf,
   isRecord,
@@ -1440,14 +1441,20 @@ export async function asks(remote: Remote, json: boolean) {
 }
 
 /**
- * `kitshn asks wait <askId|link> [--timeout <s>]`: reads `ask.read` until the Ask is answered. Exits 0 when approved
- * (read the next instruction before retrying), 1 when denied or expired, and 3 when it still waits at `--timeout`. Without
- * `--timeout`, it reads until kitshn says the Ask is no longer pending, which kitshn says once the Ask expires.
+ * `kitshn asks wait <askId|link> [--timeout <s>]`: waits for the answer (`pollAsk`). Exits 0 when approved (read the next
+ * instruction before retrying), 1 only when kitshn says denied or expired, 2 for no such Ask, and 3 while it waits: at
+ * `--timeout`, or when the CLI cannot read it any more. Then stderr says why.
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {
-  const { state, data } = await pollAsk(remote, askIdOf(value), timeoutMs);
+  const askId = askIdOf(value);
+  const { state, data, problem } = await pollAsk(remote, askId, timeoutMs).catch((error: unknown) => {
+    if (error instanceof NoSuchAsk) throw new UsageError(error.message, false);
+    throw error;
+  });
+  if (problem !== undefined)
+    remote.io.err(`kitshn: ${askStaysOpen(problem)} Run the same command again to go on waiting.`);
   if (json) remote.io.out(JSON.stringify(data));
-  else {
+  else if (problem === undefined) {
     const direction = isRecord(data) ? data["nextAction"] : null;
     remote.io.out(safeText(state) + ": " + (isRecord(data) ? safeText(text(data["next"])) : ""));
     if (state === "approved" && isRecord(direction) && direction["kind"] === "followJob") {
@@ -1462,37 +1469,104 @@ export async function waitAsk(remote: Remote, value: string, timeoutMs: number |
         remote.io.out("kitshn jobs " + card + " " + job);
     }
   }
-  return state === "approved" ? EXIT.ok : state === "pending" ? EXIT.asked : EXIT.failed;
+  return state === "approved"
+    ? EXIT.ok
+    : state === "denied" || state === "expired"
+      ? EXIT.failed
+      : EXIT.asked;
+}
+
+/** kitshn has no such Ask for this caller. */
+class NoSuchAsk extends CliError {}
+
+/** An Ask stays open for at most a day, so a wait without `--timeout` that never hears of it ends then too. */
+const ASK_LIFE_MS = 24 * 60 * 60_000;
+/** One read of an Ask gives up after this long, so a dead connection never holds the wait. */
+const ASK_READ_MS = 30_000;
+/** The last read before `--timeout` still gets this long. */
+const LAST_READ_MS = 3000;
+
+/** The op errors that another read can get past. */
+const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
+
+const isRedirect = (error: unknown) =>
+  error instanceof TypeError &&
+  (Reflect.get(error, "code") === "UnexpectedRedirect" ||
+    (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
+
+/** One read of an Ask: its data, or why there is none and whether another read can help. */
+async function readAsk(
+  { client, io }: Remote,
+  askId: string,
+  signal: AbortSignal,
+): Promise<
+  { readonly data: Record<string, unknown> } | { readonly problem: string; readonly again: boolean }
+> {
+  const failed = (problem: string, again: boolean) => {
+    // An attestation that ended: only a plugin that writes a file can renew it.
+    if (!/attestation is not valid/i.test(problem)) return { problem, again };
+    return io.env["KITSHN_ATTEST"]
+      ? {
+          problem: `${problem} KITSHN_ATTEST holds the token itself, so it cannot be renewed: set a new one, or name its file in KITSHN_ATTEST_FILE.`,
+          again: false,
+        }
+      : { problem, again: true };
+  };
+  try {
+    const answer = await client.call("ask.read", { askId }, { signal });
+    if (answer.ok)
+      return isRecord(answer.data) && text(answer.data["state"]) !== ""
+        ? { data: answer.data }
+        : failed("ask.read answered no state.", true);
+    if ("askId" in answer) return failed("ask.read needs an approval of its own.", false);
+    const { code, message } = answer.error;
+    if (code === "not-found") throw new NoSuchAsk(message);
+    return failed(`${message} (${code})`, PASSING.has(code));
+  } catch (error) {
+    if (error instanceof NoSuchAsk) throw error;
+    if (isRedirect(error))
+      return failed("kitshn sent this call to a sign-in page. Check your login or token.", false);
+    if (!(error instanceof CliError)) return failed(errorText(error), true);
+    const status = error instanceof HttpAnswerError ? (error.status ?? 0) : 0;
+    const refused =
+      error instanceof RefusedError || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+    return failed(error.message, !refused);
+  }
 }
 
 /**
- * Reads `ask.read` until the Ask is no longer pending, or until `timeoutMs` (null: until kitshn says it expired). The
- * state is `pending` only at the timeout.
+ * Reads `ask.read` until kitshn answers the Ask, or until `timeoutMs` (null: as long as an Ask can stay open). A read
+ * that fails is no answer, so the wait goes on; it ends early only for a refusal, which another read cannot get past.
+ * `pending`: no answer yet, with the `problem` when the last read failed. `aborted`: `signal` ended it.
  */
 export async function pollAsk(
   remote: Remote,
   askId: string,
   timeoutMs: number | null,
   signal?: AbortSignal,
-): Promise<{ readonly state: string; readonly data: unknown }> {
-  const until = timeoutMs === null ? null : Date.now() + timeoutMs;
+): Promise<{ readonly state: string; readonly data: unknown; readonly problem?: string }> {
+  const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
   const sleep = remote.io.sleep ?? wait;
   let interval = POLL_MS;
+  let last: Record<string, unknown> = { askId, state: "pending" };
+  let failing = false;
   for (;;) {
     if (signal?.aborted) return { state: "aborted", data: null };
-    const data = await callData(remote.client, "ask.read", { askId }, signal ? { signal } : {}).catch(
-      (error) => {
-        if (signal?.aborted) return null;
-        // A bounded wait can survive a dropped read. Never retry a refusal or the write here.
-        if (signal && until !== null && Date.now() < until && error instanceof TransientHttpError)
-          return { state: "pending" };
-        throw error;
-      },
-    );
+    const limit = AbortSignal.timeout(Math.min(ASK_READ_MS, Math.max(LAST_READ_MS, until - Date.now())));
+    const read = await readAsk(remote, askId, signal ? AbortSignal.any([signal, limit]) : limit);
     if (signal?.aborted) return { state: "aborted", data: null };
-    const state = isRecord(data) ? text(data["state"]) : "";
-    if (state !== "pending" || (until !== null && Date.now() >= until)) return { state, data };
-    const delay = until === null ? interval : Math.min(interval, Math.max(0, until - Date.now()));
+    const over = Date.now() >= until;
+    if ("data" in read) {
+      last = read.data;
+      failing = false;
+      const state = text(last["state"]);
+      if (state !== "pending" || over) return { state, data: last };
+    } else {
+      if (over || !read.again) return { state: "pending", data: last, problem: read.problem };
+      if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
+      failing = true;
+    }
+    const delay = Math.min(interval, Math.max(0, until - Date.now()));
     interval = Math.min(interval * 2, 10_000);
     if (signal === undefined) {
       await sleep(delay);

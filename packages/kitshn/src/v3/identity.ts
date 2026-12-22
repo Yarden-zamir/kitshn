@@ -2,7 +2,7 @@ import { RequestView, type RequestResponse } from "../../../core/src/request-con
 import { REQUEST_ID } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
-import { fail } from "../cli-error.ts";
+import { RefusedError, fail } from "../cli-error.ts";
 import {
   askLink,
   checkPlan,
@@ -12,7 +12,7 @@ import {
   type Fetch,
 } from "./client.ts";
 import { isRecord, safeText, usage, type CliIo } from "./common.ts";
-import { ACCESS_TOKEN_HEADER, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
+import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
 const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
 
@@ -116,7 +116,24 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (!samePerson(login.person, tokens.identity?.person)) invalid();
     return { login, headers: loginHeaders(pinned.kitshn, login) };
   }
+  /** An Ask read changes nothing, so it goes with a login that the same person renewed. Writes keep the snapshot. */
+  async function renewed(): Promise<Readonly<Record<string, string>> | null> {
+    if (!pinned) return null;
+    const tokens = await loginTokens(store, origin);
+    if (tokens.kitshn === pinned.kitshn && tokens.identity?.handle === pinned.identity?.handle) return null;
+    const email = (each: LoginTokens) => jwtClaims(each.kitshn).email?.toLowerCase();
+    const same = pinned.identity
+      ? samePerson(checkedLogin(origin, pinned.identity).person, tokens.identity?.person)
+      : email(tokens) !== undefined && email(tokens) === email(pinned);
+    if (!same) throw new RefusedError("Another person signed in here. Sign in again as the one who asked.");
+    if (!tokens.identity) return personalHeaders(tokens);
+    const login = checkedLogin(origin, tokens.identity);
+    if (login.expiresAt <= Date.now()) return fail(expiredLoginMessage(origin));
+    return loginHeaders(tokens.kitshn, login);
+  }
   const credentials: Credentials = async (options) => {
+    const newer = options?.askRead && !options.passkey ? await renewed() : null;
+    if (newer) return newer;
     const session = await current();
     if (!session) return personalHeaders(pinned ?? invalid(), options?.passkey);
     if (options?.passkey)

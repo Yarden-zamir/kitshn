@@ -1,6 +1,7 @@
 // WP2.2: the single Cloudflare reconciler (docs/v3/architecture.md section 1.1). It is the sole writer of DNS, tunnel
 // ingress, Worker routes and Access. It diffs the plan against `cf_objects` and makes the fewest calls that close the
 // gap, so a run with nothing to do makes no call and no SQLite write.
+import { isRecord } from "@kitshn/core";
 import {
   PROBLEM_EFFECTS,
   cardTarget,
@@ -205,9 +206,7 @@ export function sameJson(a: unknown, b: unknown): boolean {
 
 const asJson = (value: unknown) => value as Json;
 const field = (body: Json | null, name: string): Json | undefined =>
-  typeof body === "object" && body !== null && !Array.isArray(body)
-    ? (body as Record<string, Json>)[name]
-    : undefined;
+  isRecord(body) ? body[name] : undefined;
 const policyIds = (body: Json | null): string[] => {
   const policies = field(body, "policies");
   return Array.isArray(policies)

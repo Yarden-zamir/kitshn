@@ -15,6 +15,7 @@ import {
   type OpResult,
   type PlaceLive,
   type RoomId,
+  isRecord,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
@@ -62,9 +63,6 @@ export const MAP_SESSION_EXPIRED = "Your session expired. Sign in again to conti
 /** A read or op that Access refused because the session expired. */
 export const isSessionExpired = (error: unknown): boolean =>
   (error instanceof KernelReadError || error instanceof OpTransportError) && error.status === 401;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Merges a reloaded snapshot with live `place.status` events that arrived after the load began, or keeps the

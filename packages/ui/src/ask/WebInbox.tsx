@@ -1,10 +1,10 @@
+import { isRecord } from "@kitshn/core/client";
 import { TemporaryAccess } from "./TemporaryAccess.tsx";
 import { useEffect, useMemo, useState } from "react";
 import type { RequestResponse } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
-import { isRecord } from "../lib/kernel.ts";
 import { identityLogin } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";

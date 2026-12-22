@@ -39,6 +39,7 @@ import {
   type RoomId,
   type Target,
   type Wire,
+  isRecord,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import {
@@ -48,7 +49,7 @@ import {
   type UsageQuotaView,
   type UsageSummary,
 } from "@kitshn/core/usage";
-import { getJson, isRecord } from "../lib/kernel.ts";
+import { getJson } from "../lib/kernel.ts";
 import { plural } from "../lib/format.ts";
 import { fetchWithAuthRedirect } from "../lib/op.ts";
 import type { HealthDiagnostics, WaitingRun } from "../panels/source.ts";

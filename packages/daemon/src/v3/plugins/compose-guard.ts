@@ -8,6 +8,7 @@
 //
 // Pure, apart from `realpathOnDisk`, which reads the disk. The daemon runs the guard on deploy, bundle deploy and
 // rollback (compose-release.ts), and checks the bind and file sources again right before `up`.
+import { isRecord } from "@kitshn/core/client";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Parser, parseAllDocuments, visit } from "yaml";
@@ -101,11 +102,8 @@ const SAFE_BUILD_KEYS = new Set([
 const SAFE_TOP_KEYS = new Set(["name", "services", "volumes", "networks", "secrets", "configs"]);
 
 type Json = Record<string, unknown>;
-const record = (value: unknown): Json =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
+const record = (value: unknown): Json => (isRecord(value) ? value : {});
 const list = (value: unknown): Array<unknown> => (Array.isArray(value) ? value : []);
-const isMapping = (value: unknown): value is Json =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 /** Label names of a map or of a list of `name=value`. */
 const labelNames = (labels: unknown): Array<string> =>
   Array.isArray(labels)
@@ -139,7 +137,7 @@ const shortPaths = (entry: string) => entry.split(":").filter((part) => part.sta
 export function unescapeComposeConfig(value: unknown): unknown {
   if (typeof value === "string") return value.replaceAll("$$", "$");
   if (Array.isArray(value)) return value.map(unescapeComposeConfig);
-  if (isMapping(value))
+  if (isRecord(value))
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unescapeComposeConfig(v)]));
   return value;
 }
@@ -646,7 +644,7 @@ export function rawRisks(text: string): Array<string> {
   } catch (error) {
     throw new Error(`the Compose file is no valid YAML: ${(error as Error).message}`);
   }
-  if (!isMapping(document)) throw new Error("a Compose file must be one YAML mapping");
+  if (!isRecord(document)) throw new Error("a Compose file must be one YAML mapping");
   const services = record(document["services"]);
   // Bun expands merge keys; one that stays is a form that Compose may read differently.
   if ("<<" in document || Object.values(services).some((service) => "<<" in record(service)))

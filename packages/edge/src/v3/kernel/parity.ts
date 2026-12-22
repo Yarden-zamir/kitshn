@@ -9,6 +9,7 @@ import {
   effectiveAudience,
   everyoneViews,
   isIssueMuted,
+  isRecord,
   issueMuteKey,
   opPatternCovers,
   parseIssueMuteKey,
@@ -666,14 +667,7 @@ export interface PushBatch {
 
 /** Whether the run asked for a push at its end: `always` (`notify`), or `on-fail`, which `progress` keeps. */
 const notifyOf = ({ notify, progress }: store.Job): "always" | "on-fail" | "never" =>
-  notify === true
-    ? "always"
-    : typeof progress === "object" &&
-        progress !== null &&
-        !Array.isArray(progress) &&
-        (progress as Readonly<Record<string, unknown>>)["notify"] === "on-fail"
-      ? "on-fail"
-      : "never";
+  notify === true ? "always" : isRecord(progress) && progress["notify"] === "on-fail" ? "on-fail" : "never";
 
 /**
  * Who hears of a Job that `caller` started. An attested agent and a machine have no devices, so the person who joined

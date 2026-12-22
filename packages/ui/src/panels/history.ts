@@ -12,6 +12,7 @@ import {
   type RoomId,
   type Wire,
   type WireId,
+  isRecord,
 } from "@kitshn/core/client";
 import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from "@kitshn/core/history";
 import type { IconName } from "../primitives/Icons.tsx";
@@ -324,12 +325,11 @@ export function fieldChanges(
     const flat = (row: object | null): Record<string, unknown> => {
       if (row === null) return {};
       const { body, ...rest } = row as Record<string, unknown>;
-      const nested =
-        typeof body === "object" && body !== null && !Array.isArray(body)
-          ? Object.fromEntries(Object.entries(body).map(([key, value]) => [`body.${key}`, value]))
-          : body === undefined
-            ? {}
-            : { body };
+      const nested = isRecord(body)
+        ? Object.fromEntries(Object.entries(body).map(([key, value]) => [`body.${key}`, value]))
+        : body === undefined
+          ? {}
+          : { body };
       return { ...rest, ...nested };
     };
     const before = flat(entry.before);

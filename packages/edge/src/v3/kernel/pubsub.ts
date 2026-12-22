@@ -43,6 +43,7 @@ import {
   type RoomId,
   type SubscriptionSpec,
   type Target,
+  isRecord,
 } from "@kitshn/core";
 import { deliveryCause, deliveryExecutionId, jobCause, type ExecutionCause } from "./events.ts";
 import {
@@ -310,10 +311,7 @@ export function keyNameProblem(
   passkey = false,
 ): string | null {
   if (!isEventType(event.type) || BUILT_IN_EVENTS[event.type].namesKey !== true) return null;
-  const key =
-    typeof event.data === "object" && event.data !== null && !Array.isArray(event.data)
-      ? (event.data as Record<string, unknown>)["key"]
-      : undefined;
+  const key = isRecord(event.data) ? event.data["key"] : undefined;
   if (typeof key !== "string") return KEY_NAME_HIDDEN;
   return mayNameKey(graph, owner, cardTarget(event.subject), key, now, passkey) ? null : KEY_NAME_HIDDEN;
 }
