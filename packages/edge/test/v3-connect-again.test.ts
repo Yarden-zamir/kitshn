@@ -340,6 +340,21 @@ describe("Connect again", () => {
     expect(await inDb(object, (sql) => getCard(sql, "mac") === null)).toBe(lost === "card");
   });
 
+  it("ends a code when its maker has less than full control at the trade, and asks Cloudflare for nothing", async () => {
+    for (const less of [{ level: "view" }, { ops: ["machine.join"] }] as const) {
+      const object = await seed();
+      const made = await send(object, "bob", "/op/passkey/machines/join-token", { placeId: "mac" }, true);
+      await inDb(object, (sql) => {
+        deleteWire(sql, "w-bob");
+        putWire(sql, wire("w-bob-less", { who: "bob", targetId: "team", ...less }));
+      });
+      const before = await effects(object);
+      expect((await trade(object, made.body.data?.["token"])).status).toBe(403);
+      expect(await effects(object)).toEqual(before);
+      expect(await machineOf(object)).toMatchObject(old);
+    }
+  });
+
   it("ends a code when its maker loses control while Cloudflare makes the credentials", async () => {
     const object = await seed();
     const made = await send(object, "bob", "/op/passkey/machines/join-token", { placeId: "mac" }, true);
@@ -390,7 +405,9 @@ describe("Connect again", () => {
     const object = await seed();
     const code = await again(object);
     await op(object, "ana", "pause.set", { paused: true });
+    const before = await effects(object);
     expect((await trade(object, code)).status).toBe(423);
+    expect(await effects(object)).toEqual(before);
     expect(codeOf(await op(object, "ana", "machine.join", { placeId: "mac" }))).toBe("paused");
     await op(object, "ana", "pause.set", { paused: false });
     expect((await trade(object, code)).status).toBe(200);
