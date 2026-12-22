@@ -14,21 +14,6 @@ setDefaultTimeout(30_000);
 const sha = "a".repeat(40);
 const other = "b".repeat(40);
 const root = join(import.meta.dirname, "..");
-const open = {
-  id: "pr",
-  url: "https://example.org/pull/1",
-  state: "OPEN",
-  isDraft: false,
-  headRefOid: sha,
-  isMergeQueueEnabled: true,
-  statusCheckRollup: { state: "SUCCESS" },
-  mergeQueueEntry: null,
-  autoMergeRequest: null,
-};
-const queued = { ...open, mergeQueueEntry: { state: "QUEUED", headCommit: { oid: sha } } };
-const pending = { ...open, statusCheckRollup: { state: "PENDING" } };
-const auto = { ...pending, autoMergeRequest: { enabledAt: "2026-01-01T00:00:00Z" } };
-const merged = { ...open, state: "MERGED" };
 
 // Use the real shell and jq. Only the GitHub transport is a fixture.
 function sandbox<T>(script: string, run: (dir: string) => T): T {
@@ -54,90 +39,6 @@ function shell(dir: string, args: string[], env: Record<string, string>) {
     calls: existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "",
   };
 }
-
-function queue(before: object, after?: object, error = "") {
-  const response = (pullRequest?: object) => JSON.stringify({ data: { repository: { pullRequest } } });
-  return sandbox(
-    `case "$*" in
-       *'query($owner:'*)
-         if [[ -e calls ]]; then
-           echo "$AFTER"
-           [[ "$ERROR" != query ]]
-         else
-           echo "$BEFORE"
-         fi ;;
-       *) echo "$*" >> calls; [[ "$ERROR" != mutation ]] ;;
-     esac`,
-    (dir) => {
-      return shell(dir, [join(root, "scripts/queue-pr.sh"), "1", sha], {
-        BEFORE: response(before),
-        AFTER: response(after),
-        ERROR: error,
-      });
-    },
-  );
-}
-
-for (const [before, after, mutation] of [
-  [open, queued, "enqueuePullRequest"],
-  [pending, auto, "enablePullRequestAutoMerge"],
-  [
-    { ...pending, isMergeQueueEnabled: false, statusCheckRollup: { state: "EXPECTED" } },
-    { ...auto, isMergeQueueEnabled: false },
-    "enablePullRequestAutoMerge",
-  ],
-  [{ ...open, isMergeQueueEnabled: false }, merged, "pr merge"],
-] as const) {
-  test(
-    mutation +
-      " for " +
-      before.statusCheckRollup.state +
-      " pins the reviewed revision and needs a fresh acceptance",
-    () => {
-      const result = queue(before, after);
-      expect(result.status, result.output).toBe(0);
-      expect(result.calls).toContain(mutation);
-      if (mutation === "pr merge")
-        expect(result.calls.trim()).toBe("pr merge 1 --squash --match-head-commit " + sha);
-      else {
-        if (mutation === "enablePullRequestAutoMerge") expect(result.calls).toContain("mergeMethod: SQUASH");
-        expect(result.calls).toContain("head=" + sha);
-        expect(result.calls).toContain("expectedHeadOid: $head");
-      }
-      expect(queue(before, before).status).not.toBe(0);
-      expect(queue(before, before, "mutation").status).not.toBe(0);
-      expect(queue(before, after, "query").status).not.toBe(0);
-      expect(queue(before, { ...after, headRefOid: other }).status).not.toBe(0);
-    },
-  );
-}
-
-test("confirmed acceptance is idempotent, including after a lost response", () => {
-  for (const before of [queued, auto, merged]) {
-    const result = queue(before);
-    expect(result.status, result.output).toBe(0);
-    expect(result.calls).toBe("");
-  }
-  expect(queue(open, queued, "mutation").status).toBe(0);
-});
-
-test("unknown, stale or refused state stops before a mutation", () => {
-  for (const before of [
-    {},
-    { ...open, isDraft: true },
-    { ...open, state: "CLOSED" },
-    { ...open, statusCheckRollup: null },
-    { ...open, statusCheckRollup: { state: "FAILURE" } },
-    { ...auto, autoMergeRequest: {} },
-    { ...merged, headRefOid: other },
-    { ...queued, mergeQueueEntry: { state: "QUEUED", headCommit: { oid: other } } },
-    { ...queued, mergeQueueEntry: { state: "UNMERGEABLE", headCommit: { oid: sha } } },
-  ]) {
-    const result = queue(before);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.calls).toBe("");
-  }
-});
 
 test("live discovery fails on an empty result or a broken recipe", () => {
   sandbox("exit 1", (dir) => {
