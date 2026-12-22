@@ -1,7 +1,7 @@
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { mapRequestsWait } from "../lib/map-requests.ts";
-import { identityLogin } from "../lib/op.ts";
+import { checkPlan, identityLogin } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";
 
 import { identityEnabled } from "../lib/identity-enabled.ts";
@@ -111,6 +111,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     redirect: "error",
     signal,
   });
+  checkPlan(result);
   if (result.status === 401 || result.status === 403) throw new Refused();
   check(result.ok && !result.redirected);
   const data: unknown = await result.json();
@@ -128,6 +129,7 @@ export async function passkeyLogin(signal: AbortSignal) {
     redirect: "error",
     signal,
   });
+  checkPlan(ready);
   check(ready.ok && !ready.redirected);
 }
 

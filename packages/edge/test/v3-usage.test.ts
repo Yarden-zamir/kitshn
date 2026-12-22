@@ -241,9 +241,7 @@ describe("free-plan usage", () => {
     const stored = decodeUsage(await storedRow(object))!;
     expect(stored.ops["state.read"]?.[0]).toBe(2);
     await request(object, "ana", "/api/state");
-    const read = await runInDurableObject(stub(object), (instance) =>
-      instance.usageRead(now),
-    );
+    const read = await runInDurableObject(stub(object), (instance) => instance.usageRead(now));
     expect(read.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
   });
 

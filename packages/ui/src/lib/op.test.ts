@@ -48,9 +48,9 @@ it("opts in only marked HTTPS map reads to identity dispatch", async () => {
   ]);
 });
 
-it("only replaces the map for a marked daily limit with a valid UTC reset", () => {
+it("only pauses the map for a marked daily limit with a valid UTC reset", () => {
   const show = vi.fn();
-  onPlanLimit(show);
+  const stop = onPlanLimit(show);
   const check = (status: number, reset: string) =>
     checkPlan(
       new Response(null, {
@@ -65,6 +65,7 @@ it("only replaces the map for a marked daily limit with a valid UTC reset", () =
   expect(show).not.toHaveBeenCalled();
   expect(() => check(503, time)).toThrow(/daily free-plan limit/);
   expect(show).toHaveBeenCalledWith(Date.parse(time));
+  stop();
 });
 
 describe("callOp", () => {

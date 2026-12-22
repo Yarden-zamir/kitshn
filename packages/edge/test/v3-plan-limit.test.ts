@@ -1,6 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it } from "vitest";
+import { REQUEST_HEADER } from "@kitshn/core";
+import { card } from "../src/v3/db/testkit.ts";
+import { getValue, putCard } from "../src/v3/db/store.ts";
 import { DAEMON_TAG } from "../src/v3/kernel/connect.ts";
 import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { dailyLimit, limitResponse } from "../src/v3/plan-limit.ts";
@@ -98,6 +101,39 @@ it("returns the reset when SQL fails inside dispatch on an already running objec
     expect(response.status, await response.text()).toBe(503);
     expect(planReset(response)).not.toBeNull();
   }
+});
+
+it("keeps the unknown receipt when SQL runs out after the handler committed", async () => {
+  stubAccessCerts();
+  const token = await accessToken("admin-aud", { email: "owner@example.com" });
+  const requestId = "after-commit";
+  const send = (name: string, body: object) =>
+    worker.fetch(
+      new Request("https://kit.example.com/op/" + name, {
+        method: "POST",
+        headers: {
+          "cf-access-jwt-assertion": token,
+          "content-type": "application/json",
+          [REQUEST_HEADER]: requestId,
+        },
+        body: JSON.stringify(body),
+      }),
+      settings,
+    );
+  expect((await send("state.read", {})).status).toBe(200);
+  await runInDurableObject(stub(), (_, state) => {
+    putCard(state.storage.sql, card("vault", { capabilities: { values_meta: { allowInPreviews: false } } }));
+    exhaust(state.storage, /^UPDATE command_receipts SET outcome = 'committed'/);
+  });
+  const result = await send("values.set", { cardId: "vault", key: "LIMIT", value: "12", preview: false });
+  expect(result.status, await result.text()).toBe(503);
+  expect(
+    await runInDurableObject(stub(), (_, state) => getValue(state.storage.sql, "vault", "LIMIT")?.value),
+  ).toBe("12");
+  expect(await (await send("command.status", { requestId })).json()).toMatchObject({
+    ok: true,
+    data: { op: "values.set", outcome: "unknown" },
+  });
 });
 
 it("sends a reset on a machine socket that already upgraded", async () => {

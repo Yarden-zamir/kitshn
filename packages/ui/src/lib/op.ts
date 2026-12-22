@@ -47,16 +47,21 @@ export class OpTransportError extends Error {
   }
 }
 
-// The map replaces the entire live tree on exhaustion, including its subscriptions.
+export class PlanLimitError extends OpTransportError {}
+
+// Pause subscriptions without discarding editor state.
 let showLimit: ((reset: number) => void) | undefined;
 export function onPlanLimit(show: (reset: number) => void) {
   showLimit = show;
+  return () => {
+    if (showLimit === show) showLimit = undefined;
+  };
 }
 export function checkPlan(response: Response) {
   const reset = planReset(response);
   if (reset === null) return;
   showLimit?.(reset);
-  throw new OpTransportError(response.status, planMessage(reset));
+  throw new PlanLimitError(response.status, planMessage(reset));
 }
 
 export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
