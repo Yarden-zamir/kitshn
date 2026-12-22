@@ -41,7 +41,7 @@ If a child was interrupted, read its worktree and remote branch before you give 
 
 1. Order the pull requests that are ready. Test the combination on a draft branch `train/<date>` when they touch the same files.
 2. Merge each reviewed head with `pull_request_merge` and `expectedHeadSha`. A stack merges from the bottom and needs `stack: true`. Keep `Co-authored-by` for people who contributed commits.
-3. Wait for the release on `main`. Compare `/deploy/version`, then use each change once as its user.
+3. Wait for the release on `main`. The job `deploy` checks the new version and puts the previous one back if something broke. If it failed at "The new version failed its check", read the reason in the step before it, fix that in a new pull request and never start the run again. If `promote` passed, use each change once as its user.
 4. Close replaced pull requests with thanks and a link. Close the draft branch. Remove finished worktrees after `scripts/prune-worktrees.sh --dry-run`.
 
 ## Operate

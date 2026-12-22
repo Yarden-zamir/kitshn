@@ -1,7 +1,7 @@
 name: kitshn v3
 
-# On main, publish changed inputs as edge-<sha12> and the rolling release "edge" (K-1203).
-# Deploy the published Worker through packages/edge/public/install in the kitshn-edge environment.
+# On main, publish changed inputs as edge-<sha12> and deploy that Worker through packages/edge/public/install in the
+# kitshn-edge environment. Only then move the rolling release "edge", which every other installation takes (K-1203).
 on:
   pull_request:
   push:
@@ -596,9 +596,8 @@ jobs:
           artifact-ids: ${{ needs.build-release.outputs.release || 'missing' }}
           merge-multiple: true
           path: release
-      # K-617: keep versioned releases immutable. Join and update can still need an older
-      # daemon tag. The rolling "edge" release bootstraps new accounts.
-      - name: Publish edge-<version> and the rolling edge release, or pr-<n>-<version>
+      # K-617: keep versioned releases immutable. Join and update can still need an older daemon tag.
+      - name: Publish edge-<version> or pr-<n>-<version>
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -645,7 +644,7 @@ jobs:
               --title "$title" --notes "$notes"
           elif [ -z "$PR" ]; then
             verify_tag "$tag"
-            # A rebuild can differ. Promote only the original bytes, with no fallback to local files.
+            # A rebuild can differ. Deploy only the original bytes, with no fallback to local files.
             gh release download "$tag" --dir ../published -p 'kitshn*' -p release.json -p SHA256SUMS
             cd ../published
             sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
@@ -655,16 +654,6 @@ jobs:
           bundled=$(tar -xOf kitshn-edge.tar.gz ./version)
           test "$bundled" = "$version"
 
-          if gh release view edge >/dev/null 2>&1; then
-            # Editing release metadata leaves the Git tag in place. Refuse a stale rerun before it replaces assets.
-            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$KITSHN_SHA" -F force=false --silent
-            gh release upload edge "${files[@]}" --clobber
-            gh release edit edge --target "$KITSHN_SHA" --notes "$notes"
-          else
-            gh release create edge "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
-              --title "kitshn v3 edge" --notes "$notes"
-          fi
-          verify_tag edge
           cp kitshn-edge.tar.gz ../kitshn-edge.tar.gz
       - id: worker
         if: ${{ !inputs.pr }}
@@ -681,7 +670,7 @@ jobs:
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: [check, publish]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment:
       name: kitshn-edge
       url: ${{ vars.KITSHN_HOST && format('https://{0}', vars.KITSHN_HOST) || '' }}
@@ -695,6 +684,7 @@ jobs:
           artifact-ids: ${{ needs.publish.outputs.worker || 'missing' }}
           merge-multiple: true
       - name: Deploy v3 Worker via bootstrap
+        id: install
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -706,46 +696,114 @@ jobs:
           KITSHN_HOST: ${{ vars.KITSHN_HOST }}
           KITSHN_OLD_HOST: ${{ vars.KITSHN_OLD_HOST }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$KITSHN_HOST" ] || [ -z "$KITSHN_OWNER_EMAILS" ]; then
-            echo "kitshn-edge environment secrets/vars are not set; skipping deploy."
+          if [ -z "$CLOUDFLARE_API_TOKEN$KITSHN_HOST$KITSHN_OWNER_EMAILS" ]; then
+            echo "The kitshn-edge environment holds nothing, so this repository deploys nothing."
             exit 0
           fi
+          # One that is lost must not let edge move without a check.
+          for name in CLOUDFLARE_API_TOKEN KITSHN_HOST KITSHN_OWNER_EMAILS; do
+            if [ -z "${!name}" ]; then echo "The kitshn-edge environment has no $name."; exit 1; fi
+          done
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
           test "$KITSHN_SHA" = "$GITHUB_SHA"
           expected="${KITSHN_SHA:0:12}"
           # Pass credentials only to the command that needs them.
           export -n GH_TOKEN CLOUDFLARE_API_TOKEN KITSHN_OWNER_EMAILS
+          # A second run of an old release must not replace a newer one, which `edge` may not name yet.
+          newest() {
+            local actual newer tags
+            actual=$(GH_TOKEN="$GH_TOKEN" gh api "repos/$GH_REPO/git/ref/tags/edge-$expected" --jq .object.sha)
+            [ "$actual" = "$KITSHN_SHA" ] || return 1
+            newer=$(GH_TOKEN="$GH_TOKEN" gh api --paginate \
+              "repos/$GH_REPO/compare/$KITSHN_SHA...$DEFAULT_BRANCH?per_page=100" --jq '.commits[].sha') || return 1
+            [ -n "$newer" ] || return 0
+            tags=$(GH_TOKEN="$GH_TOKEN" gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/edge-" \
+              --jq '.[].object.sha') || return 1
+            if grep -Fxq "$newer" <<< "$tags"; then
+              echo "A newer commit already has a release. Run that one again."
+              return 1
+            fi
+          }
           for try in 1 2; do
-            # A deploy-only retry skips publication. Check the rolling tag last on every attempt.
-            for tag in "edge-$expected" edge; do
-              actual=$(GH_TOKEN="$GH_TOKEN" gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)
-              test "$actual" = "$KITSHN_SHA"
-            done
-            if CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" KITSHN_OWNER_EMAILS="$KITSHN_OWNER_EMAILS" \
-              KITSHN_BUNDLE="$PWD/kitshn-edge.tar.gz" sh packages/edge/public/install; then
-              break
-            fi
-            if [ "$try" = 2 ]; then
-              exit 1
-            fi
-            sleep 5
+            newest || exit 1
+            code=0
+            CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" KITSHN_OWNER_EMAILS="$KITSHN_OWNER_EMAILS" \
+              KITSHN_BUNDLE="$PWD/kitshn-edge.tar.gz" sh packages/edge/public/install || code=$?
+            case "$code" in
+              0) exit 0 ;;
+              # The new version did not pass its check. The next step says so, and nothing installs it again.
+              3 | 4) echo "check=$code" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            esac
+            if [ "$try" = 1 ]; then sleep 5; fi
           done
-          # The Cloudflare edge serves the new Worker after a short lag, so poll up to 12 x 5 s.
-          daemon_version=$(tar -xOf kitshn-edge.tar.gz ./daemon-version)
-          live=""
-          for try in $(seq 1 12); do
-            live="$(curl -fsS "https://$KITSHN_HOST/deploy/version" || true)"
-            daemon_live="$(curl -fsS "https://$KITSHN_HOST/join/version" || true)"
-            echo "try $try: Worker $live (expected $expected), daemon $daemon_live (expected $daemon_version)"
-            if [ "$live" = "$expected" ] && [ "$daemon_live" = "$daemon_version" ]; then
-              break
-            fi
-            if [ "$try" != 12 ]; then
-              sleep 5
-            fi
-          done
-          test "$live" = "$expected"
-          test "$daemon_live" = "$daemon_version"
+          exit "$code"
+      # A step of its own: edge-retry.yml starts "Deploy v3 Worker" again, and never this.
+      - name: The new version failed its check, so edge stays
+        if: steps.install.outputs.check
+        shell: bash
+        env:
+          CHECK: ${{ steps.install.outputs.check }}
+        run: |
+          case "$CHECK" in
+            3) what="kitshn went back. The previous version runs again." ;;
+            *) what="kitshn did not go back, so look at the version that runs." ;;
+          esac
+          echo "$what The step before this one says what failed. \`edge\` stays, so no other installation gets this version." |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  # Every other installation takes `edge`, so it moves only after this version works in ours. A repository
+  # without any deployment setting, such as a fork, deploys nothing and moves `edge` at once.
+  promote:
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.publish.result == 'success' &&
+      needs.deploy.result == 'success' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [check, publish, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Move edge to this release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KITSHN_SHA: ${{ needs.check.outputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          test "$KITSHN_SHA" = "$GITHUB_SHA"
+          version="${KITSHN_SHA:0:12}"
+          verify_tag() {
+            local actual
+            actual=$(gh api "repos/$GH_REPO/git/ref/tags/$1" --jq .object.sha)
+            test "$actual" = "$KITSHN_SHA"
+          }
+          verify_tag "edge-$version"
+          gh release download "edge-$version" --dir published -p 'kitshn*' -p release.json -p SHA256SUMS
+          cd published
+          test -f kitshn-edge.tar.gz
+          # Never follow paths from the checksum file with a write token.
+          assets=(kitshn* release.json)
+          sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
+          files=("${assets[@]}" SHA256SUMS)
+          bundled=$(tar -xOf kitshn-edge.tar.gz ./version)
+          test "$bundled" = "$version"
+          verify_tag "edge-$version"
+          notes="kitshn v3 release manifest, Worker bundle, daemons and CLI for $KITSHN_SHA."
+          if gh release view edge >/dev/null 2>&1; then
+            # Editing release metadata leaves the Git tag in place. Refuse a stale rerun before it replaces assets.
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$KITSHN_SHA" -F force=false --silent
+            gh release upload edge "${files[@]}" --clobber
+            gh release edit edge --target "$KITSHN_SHA" --notes "$notes"
+          else
+            gh release create edge "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
+              --title "kitshn v3 edge" --notes "$notes"
+          fi
+          verify_tag edge
 
   # The last job of a release. It enters the group of the Mac job, which cancels that job if it still waits or builds.
   # A new try of any release job runs this again, because it needs deploy.

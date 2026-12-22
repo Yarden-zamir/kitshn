@@ -4,10 +4,15 @@
 import {
   roomTarget,
   KITSHN_ROOM_ID,
+  buildGraph,
   cardTarget,
   effectiveAudience,
   everyoneViews,
+  hasFullControl,
   higherLevel,
+  line,
+  showValue,
+  type AskLine,
   type CapabilityKey,
   type CardId,
   type ChangeId,
@@ -26,7 +31,7 @@ import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { approvedWires, lostApprovals, Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
 import type { Broadcast } from "./events.ts";
-import { cardTitle, loadGraph, madeByInvite, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type JoinAnswer, sweep } from "./join.ts";
 import { commit, pauseModeOf } from "./op.ts";
@@ -151,6 +156,54 @@ function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): 
   return only;
 }
 
+/**
+ * What the approver of an invite reads. The caller gets the link and can use it itself, so an invite gives the caller
+ * whatever the device gets. A group can have a harmless name, so full control is said in words.
+ */
+function inviteEffects(
+  graph: Graph,
+  inviter: MemberId,
+  name: string,
+  { identity, set }: DeviceHome,
+  now: number,
+): readonly AskLine[] {
+  const id = crypto.randomUUID() as MemberId;
+  const joined = buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    wires: [...graph.wires.values()],
+    members: [
+      { kind: "leaf", id, name, verifier: "token", externalId: id },
+      ...[...graph.members.values()].map((member) =>
+        member === identity
+          ? { ...identity, leafIds: [...identity.leafIds, id] }
+          : member === set
+            ? { ...set, memberIds: [...set.memberIds, id] }
+            : member,
+      ),
+    ],
+  });
+  const full = effectiveAudience(joined, roomTarget(KITSHN_ROOM_ID), now).grants.some(
+    (grant) => grant.leafId === id && hasFullControl(grant) && grant.asks === null,
+  );
+  const homes = [identity, set].flatMap((home) => (home === null ? [] : [showValue(home.name)]));
+  const joins = [
+    ...(identity === null ? [] : [`counts as ${showValue(identity.name)}`]),
+    ...(set === null ? [] : [`joins ${showValue(set.name)}`]),
+  ];
+  const device = `The device ${showValue(name)}`;
+  return [
+    line.change(
+      full
+        ? `${device} ${joins.join(" and ")}, so it gets full control of kitshn without asking.`
+        : `${device} ${joins.join(", ")} and gets the same access.`,
+    ),
+    // The group can hold its access for an hour, or get more tomorrow.
+    line.change(`Its login lasts one year. What it may do changes with ${homes.join(" and ")}.`),
+    line.change(`${showValue(nameOf(graph, inviter))} gets the link and can use it instead of a device.`),
+  ];
+}
+
 export interface DevicePluginConfig {
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** The admin host for the invite link, or null when kitshn does not know it. */
@@ -212,6 +265,15 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         }),
         level: "control",
         requires: onTopRoom,
+        ask: { text: "add the device {name}" },
+        oneTimeReview(input, _binding, memberId) {
+          const graph = loadGraph(sql);
+          return inviteEffects(graph, memberId, input.name, deviceHome(graph, memberId, input), Date.now());
+        },
+        joins(input, memberId) {
+          const { identity, set } = deviceHome(loadGraph(sql), memberId, input);
+          return [identity, set].flatMap((home) => (home === null ? [] : [home.id]));
+        },
         after: { undo: "call", access: { ms: 365 * 24 * 60 * 60_000 } },
         async run(context, input) {
           if (config.account() === null)
@@ -255,6 +317,9 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         level: "control",
         requires: onTopRoom,
         lowersAccess: true,
+        oneTimeReview: ({ memberId }) => [
+          line.change(`${showValue(nameOf(loadGraph(sql), memberId))} loses its access.`),
+        ],
         after: lost("The token stops for good. The device must pair again."),
         async run(context, input) {
           const graph = loadGraph(sql);

@@ -199,6 +199,8 @@ export interface ConnectConfig {
   readonly release: string;
   /** A Worker update can change policy even when the daemon stays on the same release. */
   readonly workerVersion?: string;
+  /** The id that Cloudflare gave this version of the Worker (`Deployment.id`). */
+  readonly kernel?: string;
   /** K-627: false keeps every daemon on its release: none gets an `update` job. Missing counts as true. */
   readonly upgradeLegacy?: boolean;
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
@@ -443,7 +445,12 @@ export function fitAttachment(plugins: readonly PluginReport[]): readonly Plugin
   return stripPluginExtras(withoutAccepts);
 }
 
-const LastReport = Schema.Struct({ at: Schema.Number, version: Schema.NullOr(Schema.String) });
+const LastReport = Schema.Struct({
+  at: Schema.Number,
+  version: Schema.NullOr(Schema.String),
+  /** The version of the kernel that heard it. */
+  kernel: Schema.optional(Schema.String),
+});
 const decodeLastReports = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, LastReport)),
 );
@@ -455,6 +462,8 @@ interface Attachment {
   readonly generation?: string;
   readonly tunnel?: TunnelReport;
   readonly lastSeen?: number;
+  /** The version of the kernel that heard the report of `lastSeen`. */
+  readonly kernel?: string;
   readonly placeId: CardId;
   readonly challenge: string;
   /**
@@ -738,6 +747,19 @@ export class ConnectBridge {
     return { online: false, version: null, os: null };
   }
 
+  /** How many machines are connected now, and how many are or were connected to this version of the kernel. */
+  machines(): { readonly connected: number; readonly reached: number } {
+    const places = new Set<string>();
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+      const placeId = attachmentOf(socket)?.placeId;
+      if (placeId && this.status(placeId).online) places.add(placeId);
+    }
+    const connected = places.size;
+    for (const [placeId, { kernel }] of Object.entries(this.readReports()))
+      if (kernel !== undefined && kernel === this.config.kernel) places.add(placeId);
+    return { connected, reached: places.size };
+  }
+
   /** The live status snapshot of a connected v3 daemon, matching `place.status` for `/api/state`. */
   live(placeId: CardId): PlaceLive | null {
     const found = this.socketOf(placeId);
@@ -1015,6 +1037,8 @@ export class ConnectBridge {
       });
   }
 
+  private heardBy = () => (this.config.kernel === undefined ? {} : { kernel: this.config.kernel });
+
   private withheld(attachment: Attachment) {
     return machineProjectionMode(this.ctx.storage.sql, attachment.protocol ?? "", Date.now()) === "withhold";
   }
@@ -1045,6 +1069,7 @@ export class ConnectBridge {
         const next = {
           ...attachment,
           lastSeen: now,
+          ...this.heardBy(),
           tunnel: { state: message.sample.state, observedAt: now },
         };
         socket.serializeAttachment(next);
@@ -1056,6 +1081,7 @@ export class ConnectBridge {
         const nextBase = {
           ...attachment,
           lastSeen: Date.now(),
+          ...this.heardBy(),
           ...(message.generation && !attachment.generation ? { generation: message.generation } : {}),
           version: message.version,
           os: message.os,
@@ -1562,7 +1588,11 @@ export class ConnectBridge {
         // Read again: a deleted machine took its entry out of the row.
         this.seen = {
           ...this.readReports(),
-          [attachment.placeId]: { at: attachment.lastSeen, version: attachment.version },
+          [attachment.placeId]: {
+            at: attachment.lastSeen,
+            version: attachment.version,
+            ...(attachment.kernel === undefined ? {} : { kernel: attachment.kernel }),
+          },
         };
         store.putMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY, JSON.stringify(this.seen));
       }

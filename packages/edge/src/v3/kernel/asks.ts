@@ -1180,8 +1180,9 @@ export function reviewKey(
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
     newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
+  // The grants of a target name its people, so they miss a group that holds nobody yet.
   const membership =
-    spec.op === "member.set" || spec.op === "member.delete"
+    spec.op === "member.set" || spec.op === "member.delete" || spec.op === "device.invite"
       ? membershipContext(graph, subjects, now)
       : undefined;
   // A grant only describes combined requirements, so the exact ones go in beside it.

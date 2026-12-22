@@ -1519,6 +1519,8 @@ export function gate(
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     oneTimeReview?: () => readonly AskLine[];
+    /** The op's `joins` for this call. */
+    joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: () => void;
     oneUse?: boolean;
@@ -1728,6 +1730,7 @@ export function gate(
             }
           : {}),
         ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
+        ...(call.joins ? { subjects: call.joins() } : {}),
         personPasskey: needsPerson,
         personAsks,
         pending,
@@ -1918,7 +1921,10 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           after,
-          ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
+          ...(call.op.oneTimeReview
+            ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
+            : {}),
+          ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
           ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
           ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),

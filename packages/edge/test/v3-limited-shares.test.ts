@@ -3,6 +3,7 @@
 // until one of them holds.
 import {
   combinedOperations,
+  DEPLOY_SET_ID,
   identityMapOperations,
   KITSHN_ROOM_ID,
   type MemberId,
@@ -81,6 +82,7 @@ const inputs: Record<string, object> = {
   "accounts.logout": { cardId: "c1", slotId: "a" },
   "deploy.start": { cardId: "c1", key: "app", hostnames: [] },
   "deploy.recipe_save": { source: "acme/shop", inputs: {}, apps: {}, cards: { app: "c1" }, params: {} },
+  "device.invite": { name: "Phone", memberSetId: DEPLOY_SET_ID },
   "identity.set": { enabled: true },
   "pause.set": { paused: false },
 };
