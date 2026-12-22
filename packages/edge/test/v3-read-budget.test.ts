@@ -11,6 +11,7 @@ import {
   POLICY_REFRESH_MS,
 } from "@kitshn/core";
 import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
+import { IDLE_USAGE_MS } from "../src/v3/kernel/usage.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -759,7 +760,11 @@ async function measure(state: DurableObjectState, n: number) {
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
-  const alarms = vi.fn(async () => null);
+  let armed: number | null = null;
+  const alarms = vi.fn(async () => armed);
+  const scheduled = vi.fn(async (at: number) => {
+    armed = at;
+  });
   function start() {
     // A forwarding handle models a new SqlStorage after hibernation, including its WeakMap identity.
     const measured = trackSql(
@@ -771,7 +776,7 @@ async function measure(state: DurableObjectState, n: number) {
       sql: measured.sql,
       transactionSync: original.transactionSync.bind(original),
       getAlarm: alarms,
-      setAlarm: async () => {},
+      setAlarm: scheduled,
     };
     const started: Promise<unknown>[] = [];
     const overrides = {
@@ -814,14 +819,18 @@ async function measure(state: DurableObjectState, n: number) {
     const warm = start();
     await Promise.all(warm.started);
     warm.mark("wake");
+    expect(scheduled).toHaveBeenCalledOnce();
+    expect(armed).not.toBeNull();
     expect(await warm.refresh()).toBe("grants");
     await warm.ack();
     warm.mark("fullPolicy");
     expect(await warm.refresh()).toBe("policy-lease");
     expect(sent).toEqual([{ type: "policy-lease", revision: revision(), expiresAt: now + LEASE_MS }]);
     warm.mark("warmLease");
+    scheduled.mockClear();
     const cold = start();
     await Promise.all(cold.started);
+    expect(scheduled).not.toHaveBeenCalled();
     cold.mark("coldWake");
     expect(await cold.refresh()).toBe("policy-lease");
     cold.mark("coldLease");
@@ -844,6 +853,14 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("matchingAuth");
     cold.app.contentAuth(null);
     cold.mark("libraryAuth");
+    const bridge = (cold.app as unknown as { bridge(): ConnectBridge }).bridge();
+    const graph = loadGraph(state.storage.sql);
+    cold.mark("reloadGraph");
+    sent.length = 0;
+    await bridge.pushGrants(graph, now, true);
+    cold.mark("reconcilePolicy");
+    expect(sent).toEqual([]);
+    cold.mark("reconcileAck");
     const request = async (path: string, input?: unknown, id?: string) => {
       const response = await cold.app.fetch(
         new Request("https://kit.example.com/" + path, {
@@ -900,6 +917,11 @@ async function measure(state: DurableObjectState, n: number) {
       env: { LIMIT: { kind: "value", type: "int", from: "vault" } },
     });
     cold.mark("oldCheck");
+    await request("op/stores.check", {
+      cardId: "app0",
+      env: { LIMIT: { kind: "value", type: "int", from: "vault" } },
+    });
+    cold.mark("repeatCheck");
     expect(await request("api/history")).toHaveProperty("items");
     cold.mark("history");
     alarms.mockClear();
@@ -1011,11 +1033,28 @@ async function measure(state: DurableObjectState, n: number) {
     await restarted.ack();
     expect(await restarted.refresh({ revision: 1 })).toBe("grants");
     await restarted.ack();
-    store.putWire(db, wire("timed", { endsAt: now + POLICY_REFRESH_MS + LEASE_MS + 1 }));
+    // A changed policy must be delivered, even after a wake or a lost acknowledgement.
+    store.putWire(db, wire("changed"));
+    sent.length = 0;
+    const resumed = (restarted.app as unknown as { bridge(): ConnectBridge }).bridge();
+    await resumed.pushGrants(loadGraph(db), now, true);
+    expect(sent[0]?.type).toBe("grants");
+    sent.length = 0;
+    await resumed.pushGrants(loadGraph(db), now, true);
+    expect(sent[0]?.type).toBe("grants");
+    await restarted.ack();
+    const endsAt = now + POLICY_REFRESH_MS + LEASE_MS + 1;
+    store.putWire(db, wire("timed", { endsAt }));
     expect(await restarted.refresh()).toBe("grants");
     await restarted.ack();
     expect(await restarted.refresh()).toBe("grants");
 
+    armed = endsAt + DAY;
+    await Promise.all(start().started);
+    expect(armed).toBe(endsAt);
+    armed = null;
+    await Promise.all(start().started);
+    expect(armed).toBe(endsAt);
     const sweep = trackSql(db);
     const batch = state.storage.transactionSync(() => store.pruneHistory(sweep.sql, now + DAY));
     expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
@@ -1169,6 +1208,22 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
     expect(store.getJob(sql, "held")).not.toBeNull();
   }));
 
+it("only accepts audiences for this host, including adopted Access apps with a path", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (app, state) => {
+    for (const [key, aud] of [
+      ["app:card:APP.Example.com/protected", "yes"],
+      ["app:card:other.example.com/app.example.com", "wrong-host"],
+      ["policy:card:app.example.com", "policy"],
+      ["app::app.example.com", "missing-card"],
+    ] as const)
+      state.storage.sql.exec(
+        "INSERT INTO cf_objects(kind,key,applied) VALUES('cf-access',?,?)",
+        key,
+        JSON.stringify({ aud }),
+      );
+    expect(app.contentAudiences("app.example.com")).toEqual({ login: ["yes"], passkey: [] });
+  }));
+
 it("keeps an aged five-machine installation under the daily SQLite budget", async () => {
   const run = (n: number) =>
     runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
@@ -1204,11 +1259,24 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   for (const key of ["publicSite", "publicFile", "contentAuth", "libraryAuth"])
     expect(costs[key]!.rowsWritten).toBe(0);
   expect(costs.wake!.rowsWritten).toBe(0);
+  expect(costs.coldWake!.rowsWritten).toBe(0);
   expect(costs.coldContent!.rowsRead).toBeLessThanOrEqual(5);
   expect(costs.snapshotContent!.rowsRead).toBeLessThanOrEqual(6);
   for (const key of ["coldSessionHealth", "coldLinkAudit"])
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(2);
   const refreshes = (machines * DAY) / POLICY_REFRESH_MS;
+  const ticks = DAY / IDLE_USAGE_MS;
+  const idle = (metric: "rowsRead" | "rowsWritten") =>
+    refreshes * (costs.coldWake![metric] + costs.coldLease![metric]) +
+    ticks *
+      (costs.alarmFirst![metric] +
+        machines * (costs.reconcilePolicy![metric] + costs.reconcileAck![metric])) +
+    costs.retention![metric] +
+    (metric === "rowsWritten" ? ticks : 0); // One setAlarm per tick.
+  console.log(
+    "Idle SQL",
+    JSON.stringify({ rowsRead: idle("rowsRead"), rowsWritten: idle("rowsWritten"), ticks }),
+  );
   // 21 Dec 2026. Use the individual counts (their sum exceeds the rounded HTTP estimate).
   // Keep the older test's extra edits and reads too. The obsolete tab is a separate incident below.
   const http = {
@@ -1230,9 +1298,12 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   const hostCalls = 22_000;
   const messages = 19_500;
   const alarms = 340;
+  expect(costs.coldWake!.rowsRead).toBeLessThanOrEqual(7);
+  expect(idle("rowsRead")).toBeLessThan(90_000);
+  expect(idle("rowsWritten")).toBeLessThan(600);
   const calls = {
     ...http,
-    wake: 25_000,
+    coldWake: 25_000,
     coldLease: refreshes,
     fullPolicy: 200,
     coldSessionHealth: messages - refreshes - 200,
@@ -1250,7 +1321,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   const day: Required<Omit<UsageTotals, "r2Bytes">> = {
     sqlRowsRead: daily("rowsRead"),
     // Reserve an alarm write per wake, even when an existing alarm wins.
-    sqlRowsWritten: daily("rowsWritten") + calls.wake,
+    sqlRowsWritten: daily("rowsWritten") + calls.coldWake,
     workerRequests,
     doRequests: workerRequests + alarms + Math.ceil(messages / 20),
     doGbSeconds: 480, // observed account duration. workerd does not report billed active time.

@@ -100,6 +100,10 @@ export function hasTable(sql: SqlStorage, name: string): boolean {
   }
 }
 
+/** Connection-local mutation counter, including triggers. Only compare within one awake object. */
+export const totalChanges = (sql: SqlStorage) =>
+  sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
+
 export const getMeta = (sql: SqlStorage, key: string): string | null =>
   first(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray())?.value ?? null;
 

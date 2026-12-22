@@ -96,7 +96,6 @@ import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
 import { meterStorageSql, sampleSql } from "../db/cost.ts";
 import {
   USAGE_META_KEY,
-  USAGE_TICK_MS,
   UsageMeter,
   alertKind,
   alertMessage,
@@ -718,6 +717,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Each statement counts for the request that runs it (usage.ts); in memory only.
     meterStorageSql(ctx.storage);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
+    const before = store.totalChanges(ctx.storage.sql);
     // Startup work uses rows, but adds no billable request and must not schedule its own usage tick.
     this.usage.run(
       "alarm.start",
@@ -738,7 +738,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await Promise.resolve();
       this.tellTabs();
       try {
-        await this.usage.run("alarm.start", null, () => this.scheduleAlarm(null), 0);
+        await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
       } catch (alarmError) {
         console.error("v3 alarm not armed on start", alarmError);
       }
@@ -2262,13 +2262,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The usage tick: folds the counters into the one `meta` row, polls the analytics when they are due, and pushes the
-   * owners each quota tier once a UTC day and each anomaly once in its cooldown. At most every `USAGE_TICK_MS` unless
+   * owners each quota tier once a UTC day and each anomaly once in its cooldown. At most once per active or idle interval unless
    * `force`; it writes the row once. A push leaves its tier or cooldown before it is sent, so it never repeats.
    */
   async usageTickNow(now: number, force = false): Promise<void> {
     const sql = this.ctx.storage.sql;
     const stored = this.storedUsage(sql, now);
-    if (!force && now - stored.flushedAt < USAGE_TICK_MS) {
+    if (!force && now - stored.flushedAt < this.usage.interval) {
       this.usageTickAt = stored.flushedAt;
       return;
     }
@@ -2333,7 +2333,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0,
       this.startedAt,
     );
-    return this.usageTickAt + USAGE_TICK_MS;
+    return this.usageTickAt + this.usage.interval;
   }
 
   /**
@@ -5144,14 +5144,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * K-706: a failed push is logged; the next graph change or reconnect sends the table again. `waitUntil` keeps the
    * object awake until the push ends, so a request that ends first never cuts it off.
    */
-  private pushGrants(snapshot?: Graph): void {
+  private pushGrants(snapshot?: Graph, reconciled = false): void {
     const bridge = this.bridge();
     if (bridge === null) return;
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      bridge.pushGrants(snapshot ?? externalFacts(sql), Date.now()).catch((pushError: unknown) => {
-        console.error("v3 grant push failed", pushError);
-      }),
+      bridge
+        .pushGrants(snapshot ?? externalFacts(sql), Date.now(), reconciled)
+        .catch((pushError: unknown) => {
+          console.error("v3 grant push failed", pushError);
+        }),
     );
   }
 
@@ -5223,6 +5225,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private isDaemon(socket: WebSocket): boolean {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
+  }
+
+  /** Changes plan their own deadlines. A normal wake inherits them, including retry backoff. */
+  private async repairAlarm(before: number) {
+    const { sql } = this.ctx.storage;
+    const key = "alarm_settings";
+    // Binding names only. A rotated secret does not change the schedule.
+    const settings = digest(JSON.stringify([this.deployment()?.version, Object.keys(this.env ?? {}).sort()]));
+    const changed = store.getMeta(sql, key) !== settings;
+    if (!changed && before === store.totalChanges(sql)) {
+      const armed = await this.ctx.storage.getAlarm();
+      if (armed !== null) {
+        const expiry = store.nextWireExpiry(sql);
+        if (expiry === null || expiry >= armed || expiry <= Date.now()) return;
+      }
+    }
+    await this.scheduleAlarm(null);
+    if (changed) store.putMeta(sql, key, settings);
   }
 
   /**
@@ -5357,7 +5377,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (result.settled) settleCapabilitySync(sql, ready);
     else failCapabilitySync(sql, ready, "Cloudflare objects wait for a retry.", result.nextRetryAt);
     // The reconciler may have made Access apps, so daemons get their new `access` push.
-    this.pushGrants();
+    this.pushGrants(undefined, true);
     return result.nextRetryAt;
   }
 

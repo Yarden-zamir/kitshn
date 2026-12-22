@@ -976,9 +976,17 @@ export class ConnectBridge {
 
   private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     if (
-      !["status", "ping", "jobResult", "jobProgress", "result", "job-report", "policy-refresh"].includes(
-        message.type,
-      ) &&
+      // session-health checks the same projection in socketOf below.
+      ![
+        "status",
+        "ping",
+        "jobResult",
+        "jobProgress",
+        "result",
+        "job-report",
+        "policy-refresh",
+        "session-health",
+      ].includes(message.type) &&
       this.withheld(attachment)
     )
       return;
@@ -1507,11 +1515,29 @@ export class ConnectBridge {
    * K-706: pushes the grant table, the Access settings and the reach list of each v3 daemon whose copy changed. Then
    * the Sessions that lost their Wire close (plan section 9), and every Session in a lockdown.
    */
-  async pushGrants(graph: Graph, now: number): Promise<void> {
+  async pushGrants(graph: Graph, now: number, reconciled = false): Promise<void> {
     this.closeSessions(graph, now);
+    // Reconciliation often observes no change. Never extend a deadline here: the
+    // machine still has to request its lease and prove which revision it applied.
+    const epoch = reconciled ? policyEpoch(this.ctx.storage.sql) : null;
     await Promise.all(
       this.ctx.getWebSockets(DAEMON_TAG).map(async (socket) => {
         try {
+          const a = epoch && attachmentOf(socket);
+          if (
+            a &&
+            a.phase === "v3" &&
+            a.policyEpoch === epoch &&
+            a.revision !== undefined &&
+            a.applied === a.revision &&
+            !this.pending.has(socket) &&
+            (a.expiresAt ?? 0) > now &&
+            a.nextTransitionAt === null &&
+            a.policyConfig === this.policyConfig() &&
+            !a.observeAccess &&
+            !a.accessEvidence
+          )
+            return;
           await this.pushTo(socket, graph, now);
         } catch (pushError) {
           // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.

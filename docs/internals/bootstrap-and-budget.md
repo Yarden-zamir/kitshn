@@ -32,7 +32,9 @@ The daily model weights measured calls using the [December incident](https://git
 
 ### Hibernation wakes
 
-A hibernated Durable Object loses every in-memory cache, and the next frame or request pays for the wake. These rules keep a wake near its 19 alarm-planning reads.
+A hibernated Durable Object loses every in-memory cache, and the next frame or request pays for the wake. A normal wake with an alarm already set reads about six rows. A missing alarm, startup writes, a changed release or binding names, or an earlier timed Wire trigger a full scheduling pass. The settings stamp stores a digest of the release and binding names. No secret values enter it.
+
+The idle model charges a cold start for each of five machines renewing every minute. It adds 24 full alarm runs, policy checks for all five machines, one alarm write per run and one full History batch. It covers local SQLite work with no external provider changes. The usage meter plans hourly ticks while quiet, including routine lease renewals. Other activity shortens the interval to 15 minutes on the next scheduling pass. Counters stay in memory between ticks and can be lost when the object hibernates.
 
 - **budget/graph-snapshot** After a wake, the graph loader reads the revision and one snapshot instead of about 900 rows on a five-machine map. The snapshot holds raw rows so the running Worker validates every grant. Its format, schema version, additions stamp and graph revision must match. Graph, trust and schema changes rotate the revision in the same transaction. Ordinary exports omit both cache keys so a restore cannot revive a delegated grant. Snapshots above 1,000,000 characters or failed writes leave the tables as the source for the next wake. See the [snapshot and restore tests](../../packages/edge/test/v3-db.test.ts).
 - **budget/schema-probe** A lookup in `sqlite_master` scans every table, index and trigger. On a normal wake, the installation prepares queries against required tables and uses `EXPLAIN` to check identity triggers without changing them. Only migrations need the catalog scan. See the [schema wake tests](../../packages/edge/test/v3-db.test.ts).
@@ -49,6 +51,8 @@ The [migration](../../packages/edge/src/v3/db/schema.ts) records compatible addi
 ### Machine policy renewal
 
 - **budget/policy-lease** An acknowledged snapshot can renew only while the graph, policy inputs, Worker configuration and socket revision still match. This prevents an unchanged heartbeat from extending revoked access after hibernation. See the [Worker regression test](../../packages/edge/test/v3-read-budget.test.ts) and [daemon expiry tests](../../packages/daemon/src/v3/policy.test.ts).
+
+After reconciliation the Worker still closes revoked Sessions. It can skip resending a current policy only for a machine that acknowledged it, with unchanged policy inputs, no pending work, no timed transitions and no provider evidence to refresh. This check never extends a lease. A new socket receives the current snapshot.
 
 The daemon advertises support on `policy-applied` and includes its applied revision in `policy-refresh`. The Worker checks two metadata rows and replies with `policy-lease` for an unchanged policy. The daemon moves the deadline and renews nftables port rules without replacing tables or acknowledging again. It accepts up to five seconds of clock skew and caps local authority at 120 seconds. A missing or stale revision, an older daemon, a pending capability or revocation, a gateway binding, or a Wire or client deadline within the proposed lease requires a full policy.
 
