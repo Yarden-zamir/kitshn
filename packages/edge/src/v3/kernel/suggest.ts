@@ -245,6 +245,10 @@ export const guestApproverProblem = (graph: Graph, id: string | null) =>
     ? null
     : `The approver ${GUEST_MESSAGE}, so that they can approve.`;
 
+/** `access/signed-in`: whether a deploy may give its new Site to anyone who signs in, so its request says so. */
+export const suggestsSignedIn = (wires: readonly { memberId: string | null; skipped: string | null }[]) =>
+  wires.some((wire) => wire.memberId === KERNEL_SETS.signedIn.id && wire.skipped === null);
+
 /** Why an approved Wire cannot be made in this graph, or null. */
 export const approvedWireProblem = (graph: Graph, wire: ApprovedWire): string | null =>
   recipientProblem(graph, wire.who, wire.asks) ??

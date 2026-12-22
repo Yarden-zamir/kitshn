@@ -1275,11 +1275,15 @@ async function limited(
   );
 }
 
-/** Whether the route of a write limits each caller itself. */
+/** Whether the route of a write limits each caller itself. A limit that the Site turned off counts as none. */
 function limitsItself(site: Site, method: string, path: string): boolean {
-  if (path === NOTIFY_PATH || path.startsWith(HOOK_ROUTE) || path.startsWith("recovery/")) return true;
+  if (path === NOTIFY_PATH) return site.config.notify?.rateLimit !== false;
+  const route = path.replace(/^recovery\/(?=hook\/)/, "");
+  if (route.startsWith(HOOK_ROUTE))
+    return own(site.config.hooks, route.slice(HOOK_ROUTE.length))?.rateLimit !== false;
+  if (path.startsWith("recovery/create/")) return true;
   const name = method === "POST" && path.startsWith("data/") ? path.slice("data/".length) : null;
-  return name !== null && own(site.config.collections, name)?.createRateLimit !== undefined;
+  return name !== null && Boolean(own(site.config.collections, name)?.createRateLimit);
 }
 
 /**
@@ -1300,7 +1304,9 @@ async function limitSignedIn(
   const data = backend();
   if (data === null) return noBackend();
   if (!limitsItself(site, request.method, path)) {
-    const route = path.replace(/^autosave\//, "").split("/", 1)[0];
+    const parts = path.replace(/^autosave\//, "").split("/");
+    // One write with recovery makes several calls, so each step has a bucket of its own.
+    const route = parts[0] === "recovery" ? `recovery:${parts[1]}` : parts[0];
     const refused = await limited(
       data,
       `!signed-in:${route}`,

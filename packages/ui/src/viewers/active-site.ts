@@ -343,7 +343,9 @@ export function accessSummary(graph: Graph, cardId: CardId, now: number): Access
             : "Anyone can view. Anyone who signs in can use it."
           : openCreate
             ? "Anyone can view and submit to open collections. Other changes need sign-in with use."
-            : "Anyone can view. Only signed-in Members with use can interact.",
+            : signedIn === "view"
+              ? "Anyone can view and sign in. Only signed-in Members with use can interact."
+              : "Anyone can view. Only signed-in Members with use can interact.",
       rule: "Everyone: view",
       levels,
       limited,

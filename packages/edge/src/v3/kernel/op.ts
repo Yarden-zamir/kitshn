@@ -223,6 +223,7 @@ import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
 import {
   approvedWireProblem,
+  suggestsSignedIn,
   createsMembers,
   defaultWires,
   guestApproverProblem,
@@ -1085,7 +1086,13 @@ async function run(
               ? { wire: call.input.wireId }
               : {}),
             ...(call.op === "wire.set"
-              ? { wireChange: call.input, beforeAsk: () => checkApprover(graph, call.input.asks) }
+              ? {
+                  wireChange: call.input,
+                  beforeAsk: () => {
+                    checkSignedIn(graph, call.input);
+                    checkApprover(graph, call.input.asks);
+                  },
+                }
               : {}),
             ...(requestedWire ? { requestedWire, oneUse: true } : {}),
             ...(share
@@ -3072,6 +3079,15 @@ async function answer(
   for (const wire of approvedWires ?? []) {
     const problem = approvedWireProblem(graph, wire);
     if (problem !== null) throw new OpFailure("invalid", problem);
+    if (
+      "memberId" in wire.who &&
+      wire.who.memberId === KERNEL_SETS.signedIn.id &&
+      !suggestsSignedIn(spec.deploy?.wires ?? [])
+    )
+      throw new OpFailure(
+        "invalid",
+        `This request does not open the app to ${KERNEL_SETS.signedIn.name}. Add that Wire after the deploy.`,
+      );
     // As `wire.set`: nobody gives more than they hold where the Wire lands.
     const grant = wireGrant(landsIn, wire, now);
     if (!holdsGrant(graph, caller.memberId, caller.passkey, grant, now)) {

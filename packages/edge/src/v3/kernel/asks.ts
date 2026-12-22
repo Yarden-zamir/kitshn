@@ -78,7 +78,7 @@ import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo }
 import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
-import { SuggestedWireView, cardRooms } from "./suggest.ts";
+import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -728,7 +728,10 @@ function deployView(
       ? [...graph.members.values()]
           .filter(
             (member) =>
-              !isOAuth(member) && !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
+              // Its request says who gets in (`SIGNED_IN_LINE`) only when the recipe suggests it.
+              (member.id !== KERNEL_SETS.signedIn.id || suggestsSignedIn(deploy.wires)) &&
+              !isOAuth(member) &&
+              !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
           )
           .map((member) => ({
             id: member.id,

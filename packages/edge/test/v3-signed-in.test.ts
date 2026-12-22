@@ -125,6 +125,21 @@ describe("a Wire to Anyone who signs in", () => {
     expect([await wiresTo(object), await asks(object)]).toEqual([0, 0]);
   });
 
+  it("is refused before an Ask also for a caller who holds the access, or who replaces a Wire", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-agent-use", { who: "agent", level: "use" }));
+      putWire(sql, wire("w-old", { who: "approvers", targetId: "work", level: "view" }));
+    });
+    for (const wireId of [null, "w-old"]) {
+      const bad = { ...grant, ...BAD["a Room"], wireId, who: ANYONE };
+      expect((await op(object, agent, "wire.set", bad)).error, String(wireId)).toMatchObject({
+        code: "invalid",
+      });
+    }
+    expect(await asks(object)).toBe(0);
+  });
+
   it("never approves, and sits in no set", async () => {
     const object = await seed();
     const approver = await op(object, ana, "wire.set", {
@@ -134,6 +149,12 @@ describe("a Wire to Anyone who signs in", () => {
       asks: ANYONE,
     });
     expect(approver.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("cannot approve"),
+    });
+    const guest = { create: { verifier: "person", externalId: "new@example.com" } };
+    const share = await op(object, ana, "wire.share", { ...grant, who: [guest], asks: ANYONE });
+    expect(share.error).toMatchObject({
       code: "invalid",
       message: expect.stringContaining("cannot approve"),
     });
@@ -195,6 +216,34 @@ describe("a Wire to Anyone who signs in", () => {
     expect((await approve(object, asked.askId, { targetScope: "room", opScope: "level" })).ok).toBe(true);
     expect((await deploy(object, "use", "site")).ok).toBe(true);
     expect(await wiresTo(object)).toBe(1);
+
+    // An approver cannot add it by hand to a request that says nothing of it.
+    const plain = await seed();
+    const silent = await op(plain, shop, "deploy.ensure_card", {
+      key: "app",
+      driver: "site",
+      hostnames: [],
+      suggest: { room: "Work", wires: [] },
+    });
+    const added = await approve(plain, silent.askId, {
+      targetScope: "room",
+      opScope: "level",
+      wires: [
+        {
+          who: { memberId: ANYONE },
+          level: "use",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          expiresIn: null,
+        },
+      ],
+    });
+    expect(added.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("after the deploy"),
+    });
+    expect(JSON.stringify(await request(plain, ana, `/api/asks/${silent.askId}`))).not.toContain(ANYONE);
 
     // A suggestion that no Site can hold gives nothing, and the request says no word of it.
     for (const [level, driver] of [
@@ -298,8 +347,13 @@ describe("the sign-in seats", () => {
       };
       await login("Eve@elsewhere.example");
       await login("Ana@example.com");
+      // Parallel requests of one arrival share one count.
+      sql.exec("DELETE FROM meta WHERE key = ?", SEATS_META_KEY);
+      app.account.calls.length = 0;
+      await Promise.all(Array.from({ length: 5 }, () => app["countSeatsNow"](Date.now(), true)));
+      seen.push(app.account.calls.filter((call) => call.includes("/access/users")).length);
       return seen;
     });
-    expect(calls).toEqual([1, 0]);
+    expect(calls).toEqual([1, 0, 1]);
   });
 });

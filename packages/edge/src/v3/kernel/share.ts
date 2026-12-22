@@ -29,6 +29,7 @@ import {
   receivesWire,
   roomTarget,
   showValue,
+  signedInGrantProblem,
   signedInWireProblem,
   SIGNED_IN_LINE,
   targetKey,
@@ -84,6 +85,8 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
   if (share.endsAt !== null && (share.endsAt <= now || !Number.isFinite(new Date(share.endsAt).getTime())))
     return "The share needs an end in the future.";
   if (share.asks !== null && !graph.members.has(share.asks)) return `No Member ${share.asks} to ask.`;
+  const approver = signedInGrantProblem({ ...shareGrant(share), who: null });
+  if (approver !== null) return approver;
   const seen = new Set<string>();
   for (const who of share.who) {
     const problem = recipientProblem(graph, who, share.asks);

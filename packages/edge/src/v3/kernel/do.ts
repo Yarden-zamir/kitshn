@@ -2472,7 +2472,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `access/signed-in`: counts the sign-in seats, and runs the reconciler when that opens or closes the Sites. */
-  private async countSeatsNow(now: number, reconcile: boolean): Promise<void> {
+  private countSeatsNow(now: number, reconcile: boolean): Promise<void> {
+    // One count at a time: requests that arrive while Cloudflare answers wait for that answer.
+    return (this.seatCount ??= this.countSeatsOnce(now, reconcile).finally(() => (this.seatCount = null)));
+  }
+  private seatCount: Promise<void> | null = null;
+
+  private async countSeatsOnce(now: number, reconcile: boolean): Promise<void> {
     const sql = this.ctx.storage.sql;
     const account = this.accountApi();
     if (account === null || !seatsDue(sql, now)) return;

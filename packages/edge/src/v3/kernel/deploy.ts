@@ -58,7 +58,6 @@ import {
   lost,
   line,
   type Aftermath,
-  KERNEL_SETS,
   SIGNED_IN_LINE,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -87,7 +86,15 @@ import {
   saveRecipe,
   RECIPE_KIND,
 } from "./recipes.ts";
-import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
+import {
+  cardRooms,
+  defaultWires,
+  resolveSuggest,
+  suggestsSignedIn,
+  wireGrant,
+  writeRoom,
+  writeWires,
+} from "./suggest.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -970,9 +977,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deploy,
               first: { cardId, placeId: PLACE_EDGE_ID },
               bind,
-              ...(suggestion.wires.some((wire) => wire.memberId === KERNEL_SETS.signedIn.id && !wire.skipped)
-                ? { lines: [SIGNED_IN_LINE] }
-                : {}),
+              ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,

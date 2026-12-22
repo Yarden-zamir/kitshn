@@ -18,7 +18,8 @@ export const SEATS_EVERY_MS = 60_000;
 /** A count this old says nothing: the usage tick makes a new one at least once an hour. */
 export const SEATS_STALE_MS = 3 * 60 * 60_000;
 const PER_PAGE = 1000;
-const MAX_PAGES = 10;
+/** A reconciler run makes 40 calls of its own, and the free plan allows 50 (K-406). */
+const MAX_PAGES = 5;
 
 interface Seats {
   /** The last count that Cloudflare answered, and when. */

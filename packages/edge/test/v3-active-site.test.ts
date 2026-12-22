@@ -4153,6 +4153,28 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     expect(cost * MAX_SIGNED_IN_WRITES_PER_DAY).toBeLessThanOrEqual(25_000);
   });
 
+  it("limits a visitor also where the Site turned its own limit off, and on each recovery step", async () => {
+    await hookToken("app-off");
+    await appCard("app-off");
+    const { host, cardId } = await board("signed-in-off-limits", {
+      collections: { asks: { rules, createRateLimit: false } },
+      uploads: { enabled: true },
+      hooks: { submit: toApp("app-off", { rateLimit: false }) },
+    } as never);
+    await share(cardId);
+    targets(() => new Response("{}"));
+    const routes: Record<string, (who: Who) => Promise<Response>> = {
+      create: (who) => add(host, who),
+      hook: (who) => write(host, "/_kitshn/hook/submit", who, "POST", {}),
+      cleanup: (who) => write(host, `/_kitshn/recovery/cleanup/${"a".repeat(20)}`, who, "DELETE"),
+    };
+    for (const [name, call] of Object.entries(routes)) {
+      for (let i = 0; i < DEFAULT_PUBLIC_RATE_LIMIT.max; i++)
+        expect((await call(eve!)).status, `${name} ${i}`).not.toBe(429);
+      expect((await call(eve!)).status, name).toBe(429);
+    }
+  });
+
   it("takes no webhook call from a login with no Member", async () => {
     const { host, cardId } = await board("signed-in-webhook", {
       kv: true,
