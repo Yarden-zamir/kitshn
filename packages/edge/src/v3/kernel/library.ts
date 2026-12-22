@@ -1,5 +1,5 @@
 import { storageKey } from "../db/cost.ts";
-import { hasTable } from "../db/store.ts";
+import { hasTable, putMeta } from "../db/store.ts";
 import { publishedKey } from "./site-file.ts";
 /** A page or a file in R2 (sections 10 and 11). The card on the map is the resource with the same id. */
 export interface LibraryItem {
@@ -113,6 +113,9 @@ export function libraryUpload(sql: SqlStorage, id: string, host: string | null) 
         sql.exec(
           "ALTER TABLE library ADD COLUMN file_revision INTEGER NOT NULL DEFAULT 0 CHECK (file_revision >= 0)",
         );
+      // The optional library predates the page triggers. A custom hostname must
+      // follow its active slot in the same commit, also after a lost reply.
+      putMeta(sql, "pages_dirty", "1");
       // rowsWritten includes the library_previous index as well as the matching primary key.
       return (
         sql.exec(
