@@ -550,12 +550,15 @@ function run(
       const input = rawInput as EventOpInput<"deliveries.replay">;
       const found = engine.delivery(input.deliveryId);
       const sub = found === null ? null : engine.subscription(found.row.subscription_id);
-      if (found === null || sub === null || !manages(graph, caller, sub, name, now))
+      // A delivery that `deliveries.list` hides is unknown here too.
+      const shows = (passkey: boolean) =>
+        found !== null && showsEvent(graph, caller.memberId, found.view.event, now, passkey);
+      if (found === null || sub === null || !manages(graph, caller, sub, name, now) || !shows(caller.passkey))
         // Only the subscriber replays, and a subscriber needs no passkey here: one helps only with a cancel.
         throw unmanaged(
           graph,
           caller,
-          name === "deliveries.cancel" ? sub : null,
+          name === "deliveries.cancel" && shows(true) ? sub : null,
           name,
           now,
           `delivery ${input.deliveryId}`,

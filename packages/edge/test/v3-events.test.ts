@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   DEFAULT_HANDLER_TIMEOUT_MS,
   KITSHN_ROOM_ID,
@@ -1488,6 +1488,30 @@ describe("subscription versions and executions", () => {
       expect(world.engine.subscription("erin-sub")).not.toBeNull();
       await run("subscriptions.delete", input, true);
       expect(world.engine.subscription("erin-sub")).toBeNull();
+    }));
+
+  it("skips a subscription that this version cannot read, and keeps it with its waiting delivery", () =>
+    withWorld(({ storage, sql, subscribe, publish, rows, isOnline }) => {
+      subscribe({}, "newer");
+      publish({});
+      sql.exec(
+        "UPDATE event_subscriptions SET spec = json_set(spec, '$.on', 'site.imagined') WHERE id = 'newer'",
+      );
+      const other = subscribe({}, "other");
+      const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => logs.mockRestore());
+      const engine = new EventEngine(storage);
+      expect(engine.allSubscriptions().map(({ id }) => id)).toEqual([other]);
+      expect(engine.subscribed("job.ended")).toBe(true);
+      expect(logs.mock.calls).toEqual([[expect.stringContaining("newer")]]);
+      publish({});
+      expect(engine.claim(loadGraph(sql), MAC, NOW, isOnline)?.sub.id).toBe(other);
+      expect(engine.tick(NOW, () => loadGraph(sql))).toMatchObject({ orphaned: 0 });
+      expect(rows().find((row) => row.subscription_id === "newer")).toMatchObject({ state: "pending" });
+      expect(sql.exec("SELECT id FROM event_subscriptions ORDER BY id").toArray()).toEqual([
+        { id: "newer" },
+        { id: "other" },
+      ]);
     }));
 
   it("offers bound code only to a daemon that understands revisions", () =>

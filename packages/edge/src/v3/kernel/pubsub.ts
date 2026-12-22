@@ -256,6 +256,8 @@ export const showsEvent = (
   now: number,
   passkey: boolean,
 ): boolean =>
+  // Only a newer version knows whether an unknown event names something private.
+  isEventType(event.type) &&
   keyNameProblem(graph, member, event, now, passkey) === null &&
   (!namesUpload(event.type) ||
     evaluateRule(
@@ -586,6 +588,8 @@ export type PublishResult = { readonly deliveries: number; readonly skipped: num
  */
 export class EventEngine {
   #byType: Map<EventType, Subscription[]> | null = null;
+  /** The subscriptions that the last load skipped. */
+  readonly #unreadable = new Set<string>();
   readonly #storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** The deliveries that ended since the last `takeEnded`, which their subscribers hear of. */
   #ended: EndedDelivery[] = [];
@@ -637,9 +641,14 @@ export class EventEngine {
     this.#byType = null;
   }
 
+  /**
+   * A newer version may have written a subscription that this one cannot read, such as one on an event that it does not
+   * know. It stays in the table with its waiting deliveries, takes no event, and never stops the others.
+   */
   #subscriptions(): Map<EventType, Subscription[]> {
     if (this.#byType !== null) return this.#byType;
     const byType = new Map<EventType, Subscription[]>(EVENT_TYPES.map((type) => [type, []]));
+    this.#unreadable.clear();
     for (const row of this.#sql.exec<{
       id: string;
       owner: string;
@@ -650,7 +659,14 @@ export class EventEngine {
     }>(
       "SELECT id, owner, spec, version, created_at, updated_at FROM event_subscriptions WHERE retired_at IS NULL ORDER BY created_at, id",
     )) {
-      const spec = decodeSpec(row.spec);
+      let spec: SubscriptionSpec;
+      try {
+        spec = decodeSpec(row.spec);
+      } catch {
+        this.#unreadable.add(row.id);
+        console.error(`v3 subscription ${row.id} skipped: this version cannot read it`);
+        continue;
+      }
       byType.get(spec.on)!.push({
         id: row.id,
         owner: row.owner as MemberId,
@@ -1645,6 +1661,7 @@ export class EventEngine {
       for (const row of waiting) {
         const sub = this.subscription(row.subscription_id);
         if (sub === null) {
+          if (this.#unreadable.has(row.subscription_id)) continue;
           if (this.#end(row, "dead", "The subscription is gone.", now)) orphaned += 1;
           continue;
         }

@@ -170,6 +170,9 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
           file: run.file,
         }),
       };
+      // The fetch and the checkout can take minutes. A run that lost its lease meanwhile never starts with the file.
+      if (run.file !== null && ((await run.heartbeat()) !== "ok" || run.signal.aborted))
+        return { _tag: "retry" };
       const outcome = await (options.child ?? spawnEventRun())(folder, start, env, run);
       // The reason goes to History and the Events panel, so a secret that the callback put in it never does.
       return outcome._tag === "term" ? { ...outcome, reason: scrubSecrets(outcome.reason, masks) } : outcome;

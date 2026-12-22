@@ -555,6 +555,18 @@ describe("who hears of an upload", () => {
       "changeId",
     );
     expect(await names(sub, bob)).toEqual([]);
+    // What the list hides is unknown to the ops on one delivery too.
+    const deliveryId = (await deliveries(sub))[0]!.id;
+    for (const name of ["deliveries.cancel", "deliveries.replay"])
+      expect((await op(name, { deliveryId }, bob)).error, name).toMatchObject({ code: "not-found" });
+    expect(await stored(sub)).toEqual(["pending"]);
+    await made(
+      "site.configure",
+      { cardId: open.cardId, active: { uploads: { enabled: true, read: "view" } } },
+      "changeId",
+    );
+    expect((await op("deliveries.cancel", { deliveryId }, bob)).error).toBeUndefined();
+    expect((await op("deliveries.replay", { deliveryId }, bob)).error).toBeUndefined();
     daemon.socket.close(1000);
   });
 });

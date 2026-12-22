@@ -351,6 +351,37 @@ describe("the file of an event", () => {
     expect(kitshn.left()).toEqual([]);
   });
 
+  it("removes a copy that stayed by itself once nothing holds it, and then stops trying", async () => {
+    const { rmSync } = await import("node:fs");
+    let held = true;
+    let tries = 0;
+    const data = tempFolder();
+    // One copy of a killed daemon, and one of a run that ends while the file is held.
+    mkdirSync(join(data, "event-files", "f-old"), { recursive: true });
+    const kitshn = world([], hello, {
+      data,
+      sweepMs: 20,
+      remove: (folder) => {
+        tries++;
+        if (held) throw Object.assign(new Error("held"), { code: "EBUSY" });
+        rmSync(folder, { recursive: true });
+      },
+    });
+    const signal = new AbortController().signal;
+    const running = (await kitshn.files.take(lease("d1", ""), signal))!;
+    const ended = (await kitshn.files.take(lease("d2", ""), signal))!;
+    await ended.release();
+    expect(kitshn.left()).toHaveLength(3);
+    held = false;
+    await until(() => kitshn.left().length === 1, "the copies to go");
+    expect(readFileSync(running.path, "utf8")).toBe("hello");
+    const before = tries;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(tries).toBe(before);
+    await running.release();
+    expect(kitshn.left()).toEqual([]);
+  });
+
   it("makes a safe name of every name of a visitor", () => {
     expect(
       [

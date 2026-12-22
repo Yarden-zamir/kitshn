@@ -33,11 +33,15 @@ export interface EventFileOptions {
   readonly idleTimeoutMs?: number;
   /** Removes a folder; tests make it fail, as Windows does while a process still holds the file. */
   readonly remove?: (folder: string) => void;
+  /** The wait before a copy that stayed is removed again; `SWEEP_MS` when missing. */
+  readonly sweepMs?: number;
 }
 
 const HEADER_TIMEOUT_MS = 30_000;
 /** On Windows a file goes only after the last process that has it open. */
 const REMOVE_WAITS_MS = [100, 400, 1500] as const;
+/** After these waits a copy that stayed is tried again this often, until it is gone. */
+const SWEEP_MS = 10 * 60_000;
 
 /** The name of the copy: what the visitor called the file, as far as every file system takes it. */
 export function copyName(filename: string): string {
@@ -64,7 +68,14 @@ export function eventFiles(options: EventFileOptions): EventFiles {
       rmSync(folder, { recursive: true, force: true });
     });
 
-  /** Removes what an earlier daemon or a failed removal left. A folder that stays is tried again at the next file. */
+  let next: ReturnType<typeof setTimeout> | undefined;
+  /** Runs only while a copy is left, and never keeps the process alive. */
+  const sweepLater = () => {
+    clearTimeout(next);
+    next = setTimeout(sweep, options.sweepMs ?? SWEEP_MS);
+    next.unref?.();
+  };
+  /** Removes what an earlier daemon or a failed removal left. A folder that stays is tried again later. */
   const sweep = () => {
     let names: string[];
     try {
@@ -78,7 +89,8 @@ export function eventFiles(options: EventFileOptions): EventFiles {
       try {
         remove(folder);
       } catch (error) {
-        log(`a copy of an uploaded file was not removed, the next one tries again: ${reasonOf(error)}`);
+        log(`a copy of an uploaded file was not removed, kitshn tries again later: ${reasonOf(error)}`);
+        sweepLater();
       }
     }
   };
@@ -86,17 +98,21 @@ export function eventFiles(options: EventFileOptions): EventFiles {
   sweep();
 
   const release = async (folder: string) => {
+    let left = false;
     for (const wait of [...REMOVE_WAITS_MS, null]) {
       try {
         remove(folder);
         break;
       } catch (error) {
         if ((error as { code?: unknown }).code === "ENOENT") break;
-        if (wait === null) log(`a copy of an uploaded file was not removed yet: ${reasonOf(error)}`);
-        else await new Promise((resolve) => setTimeout(resolve, wait));
+        if (wait === null) {
+          log(`a copy of an uploaded file was not removed, kitshn tries again later: ${reasonOf(error)}`);
+          left = true;
+        } else await new Promise((resolve) => setTimeout(resolve, wait));
       }
     }
     active.delete(folder);
+    if (left) sweepLater();
   };
 
   async function download(

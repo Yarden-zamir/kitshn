@@ -136,6 +136,13 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       start: { file: { path: "/copy/scan.pdf" } },
       env: { KITSHN_FILE: "/copy/scan.pdf" },
     });
+    // The lease can go during the fetch and the checkout. Only a run with a file asks again.
+    const lost = { ...uploaded, heartbeat: async () => "fenced" as const };
+    expect(await handler({ ...lost, file: "/copy/scan.pdf" })).toEqual({ _tag: "retry" });
+    expect(seen).toHaveLength(2);
+    expect(readdirSync(join(data, "event-runs"))).toEqual([]);
+    expect(await handler(lost)).toEqual({ _tag: "ack" });
+    expect(seen.pop()!.start).not.toHaveProperty("file");
     failure = `the API refused s3cret (${btoa("s3cret")}) in production`;
     expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({
       _tag: "term",
