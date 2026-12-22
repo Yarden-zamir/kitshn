@@ -140,7 +140,7 @@ export class TestKitshnV3 extends KitshnV3 {
 
   private readonly background = new Set<Promise<unknown>>();
 
-  constructor(ctx: DurableObjectState, env: ConstructorParameters<typeof KitshnV3>[1]) {
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     const waitUntil = ctx.waitUntil.bind(ctx);
     ctx.waitUntil = (task) => waitUntil(this.track(task));
