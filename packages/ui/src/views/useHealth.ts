@@ -1,6 +1,6 @@
 // The one Health list of a tab: the count on the Health tab and the view read the same issues, so they always agree.
 // While the view is closed, the owner reads run once and then every hour. The open view follows the live events.
-import type { Graph } from "@kitshn/core/client";
+import type { Graph, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
 import { useLoad, type Load } from "../panels/load.tsx";
 import type { PanelsSource } from "../panels/source.ts";
@@ -20,7 +20,10 @@ export interface HealthReadProps {
   readonly systemTick: number;
 }
 
-const dataOf = <T>(load: Load<T>): T | null => (load.status === "ready" ? load.data : null);
+interface Read<T> {
+  readonly viewer: MemberId | null;
+  readonly data: T | null;
+}
 
 export function useHealth(props: HealthReadProps) {
   const { panels, graph, snapshot, now, open, liveTick, systemTick } = props;
@@ -34,13 +37,16 @@ export function useHealth(props: HealthReadProps) {
       opened: seen.opened + (open && !seen.open ? 1 : 0),
       tick: open ? systemTick : seen.tick,
     });
+  const viewer = snapshot?.viewer ?? null;
   const mutesSource = issueMutesFor(panels);
-  /** A read that runs only while `on`: null stands for "not read". */
+  /** A read that runs only while `on`: null stands for "not read". Its answer belongs to this viewer. */
   const when =
     <T>(on: boolean, read: () => Promise<T>) =>
-    async () =>
-      on ? await read() : null;
-  const key = `${admin} ${snapshot !== null} ${seen.opened} ${Math.floor((now - start) / HOUR)}`;
+    async () => ({ viewer, data: on ? await read() : null });
+  /** What was read for this viewer. The answer for another one goes at once, before the next read lands. */
+  const dataOf = <T>(load: Load<Read<T>>): T | null =>
+    load.status === "ready" && load.data.viewer === viewer ? load.data.data : null;
+  const key = `${viewer} ${admin} ${snapshot !== null} ${seen.opened} ${Math.floor((now - start) / HOUR)}`;
   const { tick } = seen;
   const diagnostics = useLoad(when(admin, panels.diagnostics), key, tick);
   const usage = useLoad(when(admin, panels.usage), key, tick);
@@ -49,10 +55,10 @@ export function useHealth(props: HealthReadProps) {
   const shown = open && snapshot !== null;
   const failures = useLoad(
     when(shown, async () => (await panels.history({ status: "failed", limit: 50, counts: false })).items),
-    `${admin} ${shown}`,
+    `${viewer} ${admin} ${shown}`,
     open ? liveTick : 0,
   );
-  const runs = useLoad(when(shown, panels.waitingRuns), `${admin} ${shown}`, tick);
+  const runs = useLoad(when(shown, panels.waitingRuns), `${viewer} ${admin} ${shown}`, tick);
   const [allowed, setAllowed] = useState<ReadonlySet<string>>(new Set());
 
   const checks = [
@@ -84,7 +90,12 @@ export function useHealth(props: HealthReadProps) {
     mutes: viewerMutes,
     rules: activeRules(viewerMutes, now),
     usage: admin ? dataOf(usage.state) : null,
-    loading: checks.some(([, { state }]) => state.status === "loading"),
+    loading: checks.some(
+      ([, { state }]) =>
+        state.status === "loading" || (state.status === "ready" && state.data.viewer !== viewer),
+    ),
+    /** Cloudflare problems that the Worker left out, less bad than the ones here. */
+    more: admin ? (dataOf(diagnostics.state)?.moreProblems ?? 0) : 0,
     /** The reads that failed: the list may miss issues, and the view says which. */
     gaps: checks.flatMap(([name, { state }]) =>
       state.status === "failed" ? [`${name}: ${state.message}`] : [],

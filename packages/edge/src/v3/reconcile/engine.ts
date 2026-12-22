@@ -136,6 +136,8 @@ const RowError = Schema.fromJsonString(
     since: Schema.optionalKey(Schema.Number),
     effect: Schema.optionalKey(Schema.Literals(PROBLEM_EFFECTS)),
     holder: Schema.optionalKey(AddressHolder),
+    /** Cloudflare says that the object of `applied` is gone. Only for the effect: `applied` still decides each write. */
+    gone: Schema.optionalKey(Schema.Literal(true)),
   }),
 );
 type RowError = typeof RowError.Type;
@@ -163,6 +165,8 @@ interface Row {
   applied: Applied | null;
   error: RowError | null;
   retryAt: number | null;
+  /** See `RowError`. */
+  gone: boolean;
   /** The row needs a write to the store. */
   dirty: boolean;
   /** The row's `applied` is unreadable; the engine leaves its object alone. */
@@ -328,6 +332,7 @@ export async function reconcile({
               },
         error: decodeError(object.error),
         retryAt: object.retryAt,
+        gone: decodeError(object.error)?.gone === true,
         dirty: false,
         broken,
         held: isHeld(kind, object.key),
@@ -347,6 +352,7 @@ export async function reconcile({
         applied: null,
         error: null,
         retryAt: null,
+        gone: false,
         dirty: true,
         broken: false,
         held: false,
@@ -439,6 +445,7 @@ export async function reconcile({
     }
     try {
       await step();
+      row.gone = false;
       if (row.error !== null || row.retryAt !== null) {
         row.error = null;
         row.retryAt = null;
@@ -457,6 +464,7 @@ export async function reconcile({
         ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
         ...began(row),
         ...(error.holder ? { holder: error.holder } : {}),
+        ...(row.gone ? { gone: true as const } : {}),
       };
       row.retryAt =
         error.retry === "resume"
@@ -490,8 +498,7 @@ export async function reconcile({
     } catch (error) {
       if (!(error instanceof CfApiError) || error.status !== 404) throw error;
       if (beforeCreate) throw new OutOfCalls();
-      // The object is gone, also when the create below fails.
-      row.applied = null;
+      row.gone = true;
       return write(null);
     }
   };
@@ -716,24 +723,73 @@ export async function reconcile({
   }
 
   // What a failure does to people follows from what Cloudflare holds now, not from the step that failed.
-  /** Whether what Cloudflare holds leads `host` to a target. null: something decides that kitshn does not hold. */
+  const heldBody = (row: Row): Json | null => (row.gone ? null : (row.applied?.body ?? null));
+  /** The bodies that Cloudflare may hold: two after a write whose answer got lost, for only a refusal proves nothing changed. */
+  const mayHold = (row: Row | undefined): readonly (Json | null)[] => {
+    if (row === undefined) return [null];
+    const held = heldBody(row);
+    if (row.error === null || row.error.refused) return [held];
+    const wanted = row.desired === null ? null : asJson(requestOf(row.desired)?.body ?? null);
+    return sameJson(held, wanted) ? [held] : [held, wanted];
+  };
+  /** The answer that all possible states share. null: they differ, or one is unknown. */
+  const agreed = (answers: readonly (boolean | null)[]): boolean | null =>
+    answers.every((answer) => answer === answers[0]) ? (answers[0] ?? null) : null;
+  /** Whether an application gives visitors the token that a tunnel asks for. A Bypass gives none. */
+  const givesToken = (app: Row): boolean | null =>
+    agreed(
+      mayHold(app).map((body) => {
+        if (body === null) return false;
+        const bypasses = policyIds(body).map((id) => {
+          const policy = ofKind("access_policy").find((row) => row.applied?.id === id);
+          return policy ? agreed(mayHold(policy).map((held) => field(held, "decision") === "bypass")) : null;
+        });
+        if (bypasses.includes(true)) return false;
+        return bypasses.includes(null) ? null : true;
+      }),
+    );
+  /** Whether a tunnel with this ingress lets the visitors of `host` through to its target. */
+  const letsThrough = (tunnel: Row, body: Json | null, host: string): boolean | null => {
+    const ingress = field(body, "ingress");
+    const rules = (Array.isArray(ingress) ? ingress : []).filter((rule) => field(rule, "hostname") === host);
+    const rule = rules.find((each) => field(each, "path") === undefined) ?? rules[0];
+    if (rule === undefined) return false;
+    const access = field(field(rule, "originRequest") ?? null, "access") ?? null;
+    if (field(access, "required") !== true) return true;
+    const tags = field(access, "audTag");
+    const takes = (aud: string) => aud !== "" && Array.isArray(tags) && tags.includes(aud);
+    const app = ofKind("access_app").find(({ applied }) => applied !== null && takes(applied.aud));
+    if (app) return givesToken(app);
+    // No application of kitshn has this audience: another one that the map names gives the token, or nobody does.
+    const check =
+      tunnel.desired?.kind === "tunnel_ingress"
+        ? tunnel.desired.body.ingress.find((each) => each.hostname === host && each.path === undefined)?.check
+        : undefined;
+    if (!check) return null;
+    return "aud" in check ? takes(check.aud) || null : false;
+  };
+  /** Whether a visitor of `host` gets to its target. null: something decides that kitshn does not know. */
   const answers = (host: string): boolean | null => {
     const dns = rows.get(rowId("dns", host));
-    const routed = Boolean(rows.get(rowId("worker_route", host))?.applied);
-    const record = dns?.applied?.body ?? null;
-    if (record === null) {
-      if (!dns?.error) return false;
+    const routed = agreed(mayHold(rows.get(rowId("worker_route", host))).map((body) => body !== null));
+    if (dns?.error && heldBody(dns) === null) {
       // A route also serves an address that another Worker holds. An older kitshn did not store who holds it.
       if (dns.error.holder) return routed || null;
-      return dns.error.since === undefined ? null : false;
+      if (dns.error.since === undefined) return null;
     }
-    if (field(record, "type") === "AAAA") return routed;
-    const content = field(record, "content");
-    const tunnelId = typeof content === "string" ? /^(.+)\.cfargotunnel\.com$/.exec(content)?.[1] : undefined;
-    if (tunnelId === undefined) return true;
-    const tunnel = rows.get(rowId("tunnel_ingress", tunnelId));
-    if (!tunnel || tunnel.held || tunnel.broken) return null;
-    return ingressHosts(tunnel.applied?.body ?? null).includes(host);
+    return agreed(
+      mayHold(dns).map((record) => {
+        if (record === null) return false;
+        if (field(record, "type") === "AAAA") return routed;
+        const content = field(record, "content");
+        const tunnelId =
+          typeof content === "string" ? /^(.+)\.cfargotunnel\.com$/.exec(content)?.[1] : undefined;
+        if (tunnelId === undefined) return true;
+        const tunnel = rows.get(rowId("tunnel_ingress", tunnelId));
+        if (!tunnel || tunnel.held || tunnel.broken) return null;
+        return agreed(mayHold(tunnel).map((body) => letsThrough(tunnel, body, host)));
+      }),
+    );
   };
   const pathEffect = (row: Row): ProblemEffect => {
     const hosts =
@@ -779,7 +835,7 @@ export async function reconcile({
     return worstEffect(
       (row.kind === "access_app" ? [row] : ofKind("access_app").filter(uses)).map((app) => {
         const open = wantsEveryone(app) ? "stale" : "exposed";
-        if (app.applied !== null) return wider(app) ? open : "stale";
+        if (heldBody(app) !== null) return wider(app) ? open : "stale";
         if (app.desired?.kind !== "access_app") return "stale";
         const { domain } = app.desired.body;
         // The application of a path (`/public/op`) guards no page of its own: its host answers without it.

@@ -3,6 +3,7 @@
 // says so.
 import type { Card, CardId, Graph, RoomId } from "@kitshn/core/client";
 import { lazy, Suspense, useState, type ReactNode } from "react";
+import { plural } from "../lib/format.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import type { PluginOpResult } from "../lib/op.ts";
 import { messageOf, when } from "../panels/load.tsx";
@@ -81,6 +82,11 @@ export function HealthView(props: HealthViewProps) {
           {health.loading && <span className="label">Checking…</span>}
           {!snapshot.admin && (
             <span className="muted view-note">Only owners see all machines and Cloudflare.</span>
+          )}
+          {health.more > 0 && (
+            <span className="muted view-note">
+              {plural(health.more, "more Cloudflare problem")} not listed. Fix these first.
+            </span>
           )}
           {hidden > 0 && (
             <Button size="sm" pressed={showIgnored} onClick={() => setShowIgnored((open) => !open)}>
@@ -182,7 +188,15 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
   const card = issue.cardId === null ? undefined : graph.cards.get(issue.cardId);
   const { viewer, admin } = snapshot;
   const who = issue.target === null ? null : responsibilityFor(graph, issue.target, viewer, now, admin);
-  const mine = who === null ? admin : who.viewerCan;
+  // A button that runs one operation follows the grant of that operation, which a share can give alone. `complete`: a
+  // Wire that this map does not show gives nothing here, so the row then names who can.
+  const op = issue.fix.kind in FIX_OP ? FIX_OP[issue.fix.kind as keyof typeof FIX_OP][0] : null;
+  const strict = { ...props.gateOptions, complete: true };
+  const may =
+    op !== null &&
+    card !== undefined &&
+    cardOpGate(graph, viewer, card, "control", op, now, strict).kind !== "deny";
+  const mine = may || (who === null ? admin : who.viewerCan);
   const ignore = (cardId: CardId | null) => void muting(props, [[issue.kind, cardId]], "forever");
   return (
     <Row

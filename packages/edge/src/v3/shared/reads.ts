@@ -291,10 +291,13 @@ const SystemDiagnostics = Schema.Struct({
     wires: Schema.Number,
     pendingAsks: Schema.Number,
   }),
-  /** The count of `cf_objects` rows of each kind, and every row that failed or waits for a retry. */
+  /** The count of `cf_objects` rows of each kind, and the rows that failed or wait for a retry. */
   cloudflare: Schema.Struct({
     counts: Schema.Record(Schema.String, Schema.Number),
+    /** The worst first. */
     problems: Schema.Array(CfObjectView),
+    /** How many more there are than `problems` holds. */
+    moreProblems: Schema.optionalKey(Schema.Number),
   }),
   changes: Schema.Array(ChangeView),
   failedJobs: Schema.Array(JobView),
