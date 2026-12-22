@@ -13,6 +13,7 @@ import {
   higherLevel,
   mapGrants,
   isActive,
+  isGuest,
   isOAuthCardRead,
   targetKey,
   leavesOf,
@@ -521,6 +522,9 @@ export const isConnectedApp = (member: Member | undefined) =>
 /** Only credential issuance assigns an app or proxy token. Place sets are machine selectors. */
 export const canAssignMember = (member: Member) =>
   !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
+
+/** Whom a group or an account may hold, and who may approve: a guest does neither (`access/guest`). */
+export const canJoin = (member: Member) => canAssignMember(member) && !isGuest(member);
 
 export function audienceLeaves(graph: Graph, memberId: MemberId) {
   const leaves = new Set(leavesOf(graph, memberId));

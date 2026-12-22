@@ -2,6 +2,10 @@
 // ordinary invitations and removals. Only legacy maps send direct Wire operations.
 import {
   LEVELS,
+  isAddress,
+  localTimeZone,
+  normalAddress,
+  personAt,
   cardTarget,
   duplicateNames,
   roomTarget,
@@ -20,6 +24,7 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
+import { Address } from "../primitives/Address.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { IllustratedHeader } from "../primitives/IllustratedHeader.tsx";
 import { Requirements } from "./Requirements.tsx";
@@ -32,14 +37,17 @@ import {
 import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
+import { Tag } from "../primitives/Tag.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { wireSetInput } from "./apply.ts";
+import type { ShareInput } from "./GuestShare.tsx";
 import {
   isConnectedApp,
   canAssignMember,
+  canJoin,
   LEVEL_MARK,
   holdsEveryone,
   onTopRoom,
@@ -48,6 +56,8 @@ import {
 import type { Call } from "./source.ts";
 import { useDraftHold } from "../lib/reload.ts";
 
+/** An address that can be whole. One whose domain has no dot is still being typed, so it waits for a tap. */
+const COMPLETE = /@.+\.[^.]{2,}$/;
 const MINUTE = 60_000;
 /** The levels that every form of a Wire offers. */
 export const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
@@ -187,6 +197,7 @@ function MemberChoices({
   label,
   graph,
   icon,
+  guest,
 }: {
   members: readonly Member[];
   selected: MemberId | null;
@@ -195,10 +206,12 @@ function MemberChoices({
   label: string;
   graph?: Graph;
   icon?: (id: MemberId) => IconName;
+  /** Takes an address that none of `members` has. The search then always shows. */
+  guest?: { readonly address: string | null; readonly choose: (address: string | null) => void } | undefined;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(guest?.address ?? "");
   const [limit, setLimit] = useState(PAGE);
-  const crowded = members.length > PAGE;
+  const crowded = members.length > PAGE || guest !== undefined;
   const [collapsed, setCollapsed] = useState<"initial" | "picked" | false>(
     selected !== null ? "initial" : false,
   );
@@ -208,11 +221,32 @@ function MemberChoices({
   };
   const needle = query.trim().toLowerCase();
   const matches = members.filter((m) =>
-    [m.name, m.id, m.kind === "leaf" ? m.verifier : m.kind].some((value) =>
-      value.toLowerCase().includes(needle),
-    ),
+    [
+      m.name,
+      m.id,
+      m.kind === "leaf" ? m.verifier : m.kind,
+      m.kind === "leaf" && m.verifier === "person" ? m.externalId : "",
+    ].some((value) => value.toLowerCase().includes(needle)),
   );
   const current = members.find((m) => m.id === selected);
+  /** Whom a whole address names: a person among `members`, or somebody new. */
+  const named = (text: string) => {
+    const address = normalAddress(text);
+    if (!guest || !isAddress(address)) return null;
+    const id = personAt(members, address);
+    return id === null ? { address } : { id };
+  };
+  const typed = named(query);
+  const unknown = typed?.address ?? null;
+  /** A complete address is chosen as it is typed, and goes with the next letter that makes it another one. */
+  const type = (text: string) => {
+    const next = named(text);
+    if (next?.address && COMPLETE.test(next.address)) guest?.choose(next.address);
+    else if (next?.id) choose(next.id);
+    else if (guest?.address || (typed?.id && typed.id === selected)) guest?.choose(null);
+    setQuery(text);
+    setLimit(PAGE);
+  };
   const duplicates = duplicateNames(members);
   const choice = (m: Member) => (
     <Button
@@ -267,29 +301,40 @@ function MemberChoices({
             type="search"
             autoFocus={!!current}
             label={label}
-            placeholder="Name, type or ID"
+            placeholder={guest ? "dana@example.com" : "Name, type or ID"}
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setLimit(PAGE);
-            }}
+            onChange={(e) => type(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape" && query) {
                 e.stopPropagation();
                 e.preventDefault();
-                setQuery("");
-                setLimit(PAGE);
+                type("");
               }
-              if (e.key === "Enter" && matches.length === 1) {
+              // A whole address never means another person whose address holds it.
+              const match = typed ? typed.id : matches.length === 1 ? matches[0]!.id : undefined;
+              if (e.key === "Enter" && (typed || match)) {
                 e.preventDefault();
-                select(matches[0]!.id);
+                if (match) select(match);
+                else if (unknown) guest?.choose(unknown);
               }
             }}
           />
           <span role="status" className="matrix-note">
-            {matches.length ? matches.length + (matches.length === 1 ? " match" : " matches") : "No matches"}
+            {matches.length
+              ? matches.length + (matches.length === 1 ? " match" : " matches")
+              : unknown
+                ? "New here"
+                : guest
+                  ? "No matches. Type a whole email address to invite somebody new."
+                  : "No matches"}
           </span>
         </div>
+      )}
+      {unknown && (
+        <Button size="sm" pressed={guest?.address === unknown} onClick={() => guest?.choose(unknown)}>
+          <Address address={unknown} />
+          <Tag tone="violet">New guest</Tag>
+        </Button>
       )}
       {current && !needle && !page.includes(current) && choice(current)}
       {page.map(choice)}
@@ -345,6 +390,8 @@ export interface WireEditorProps {
   readonly now: number;
   readonly memberIcon: (id: MemberId) => IconName;
   readonly onSend: (call: Call) => void;
+  /** Reviews an invitation of an address that nobody on the map has. */
+  readonly onShare?: ((share: ShareInput) => void) | undefined;
   readonly onClose: () => void;
   /** Opens the New Member wizard with this target and level, from the end of the Who picker. */
   readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
@@ -354,6 +401,7 @@ export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
   const [selected, setWho] = useState<MemberId | null>(wire?.who ?? null);
   const [personId, setPersonId] = useState("");
+  const [guest, setGuest] = useState<string | null>(null);
   const byId = props.invite && props.identity?.manageTrust && props.identity.partial;
   const who = byId && personId.trim() ? (personId.trim() as MemberId) : selected;
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
@@ -382,7 +430,7 @@ export function WireEditor(props: WireEditorProps) {
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
-  const draft = [selected, personId, level, expiry, deadline, ops, asks, needsPasskey, rows];
+  const draft = [selected, personId, guest, level, expiry, deadline, ops, asks, needsPasskey, rows];
   useDraftHold(draft, props.sent ? draft : undefined);
   const stale =
     props.stale ||
@@ -417,14 +465,42 @@ export function WireEditor(props: WireEditorProps) {
   const memberName = (id: MemberId) => nameOf(graph, id);
   const passkeyOk = who !== null && graph.members.has(who) && passkeyHelps(graph, who);
 
+  /** A guest and their first Wire are one change, which cannot carry requirements of combined approvals. */
+  const guestError =
+    guest && extended && rows.length > 0
+      ? "Invite this person without requirements. Add those to their Wire afterwards."
+      : null;
   const save = () => {
-    if (who === null || invalidEnd || props.canEdit === false || unsafe || error) return;
+    if (
+      (who === null && guest === null) ||
+      guestError ||
+      invalidEnd ||
+      props.canEdit === false ||
+      unsafe ||
+      error
+    )
+      return;
     const at = Date.now();
     if (end !== null && end <= at) {
       setCheckedAt(at);
       return;
     }
     const endsAt = end ?? endsAtOf(expiry, wire?.endsAt ?? null, at);
+    if (guest !== null) {
+      const timeZone = localTimeZone();
+      props.onShare?.({
+        ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
+        who: [{ create: { verifier: "person", externalId: guest } }],
+        level,
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt,
+        ...(timeZone && { timeZone }),
+      });
+      return;
+    }
+    if (who === null) return;
     if (extended) {
       props.onReviewIdentity?.({
         wires: [
@@ -559,14 +635,27 @@ export function WireEditor(props: WireEditorProps) {
               graph={graph}
               members={members}
               selected={who}
+              guest={
+                props.invite && props.onShare
+                  ? {
+                      address: guest,
+                      choose: (address) => {
+                        setWho(null);
+                        setPersonId("");
+                        setGuest(address);
+                      },
+                    }
+                  : undefined
+              }
               choose={(id) => {
                 setPersonId("");
+                setGuest(null);
                 setWho(id);
               }}
-              label={props.invite ? "Find a person" : "Find a Member"}
+              label={props.invite ? "Name or email address" : "Find a Member"}
               icon={props.memberIcon}
             />
-            {byId && (
+            {byId && guest === null && (
               <Field
                 label="Invite by exact person ID"
                 value={personId}
@@ -576,7 +665,7 @@ export function WireEditor(props: WireEditorProps) {
                 }}
               />
             )}
-            {props.onNewMember && (
+            {!props.invite && props.onNewMember && (
               <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
                 + New Member…
               </Button>
@@ -720,7 +809,7 @@ export function WireEditor(props: WireEditorProps) {
               approvers={(selected, choose) => (
                 <MemberChoices
                   members={[...graph.members.values()]
-                    .filter(canAssignMember)
+                    .filter(canJoin)
                     .sort((a, b) => a.name.localeCompare(b.name))}
                   compact
                   icon={props.memberIcon}
@@ -737,7 +826,7 @@ export function WireEditor(props: WireEditorProps) {
               <summary>Operations, approval and passkey</summary>
               <div className="wire-options">
                 <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-                <AsksPicker members={members} asks={asks} onChange={setAsks} />
+                <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
 
                 <Checkbox
                   label="Needs a passkey"
@@ -754,16 +843,18 @@ export function WireEditor(props: WireEditorProps) {
         )}
       </>
 
+      {guestError && <p role="alert">{guestError}</p>}
       <div className="matrix-actions">
         <Button
           size="sm"
           variant="primary"
           disabled={
-            who === null ||
+            (who === null && guest === null) ||
+            !!guestError ||
             invalidEnd ||
             !!error ||
             props.canEdit === false ||
-            (!members.some((m) => m.id === who) && !(byId && !graph.members.has(who)))
+            (who !== null && !members.some((m) => m.id === who) && !(byId && !graph.members.has(who)))
           }
           onClick={save}
         >

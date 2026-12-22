@@ -180,6 +180,11 @@ describe("sentenceOf", () => {
       "you gave sam control on minecraft",
     ],
     [
+      change({ op: "wire.share", summary: "wire.share card:minecraft 1" }),
+      "you shared minecraft with 1 person",
+    ],
+    [ask({ op: "wire.share" }), "claude-laptop wants to share riffle"],
+    [
       change({ cardId: "gone", op: "card.set_tags", summary: "x" }),
       "you changed the tags of a card that is gone",
     ],
