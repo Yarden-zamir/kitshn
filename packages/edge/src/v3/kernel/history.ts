@@ -39,7 +39,7 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { decisionDetails, answersAsk, askState, askTarget, decodeSpec } from "./asks.ts";
+import { decisionDetails, answersAsk, askState, askTarget, decodeSpec, ownRequest } from "./asks.ts";
 import {
   decodePatch,
   hasDependents,
@@ -309,7 +309,7 @@ function linkedAskOf({ sql, graph, viewer, now }: HistoryContext, summary: strin
     ...decisionDetails(graph, ask, spec, viewer, now),
     askId,
     op: spec.op,
-    text: spec.text,
+    text: ownRequest(ask, spec, viewer)?.text ?? spec.text,
     intent: spec.intent,
     callerId: ask.caller,
     callerName: nameOf(graph, ask.caller),
@@ -533,18 +533,20 @@ function askItems(
       if (!includeChanges && !readable) return null;
       const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${ask.id}`);
       if (spec === null) return null;
-      const main = askTarget(spec);
-      const cardId = main?.targetKind === "card" ? main.targetId : null;
-      const roomId = main?.targetKind === "room" ? main.targetId : null;
+      const mine = ownRequest(ask, spec, viewer);
+      const target = mine === null ? askTarget(spec) : undefined;
+      const cardId = target?.targetKind === "card" ? target.targetId : null;
+      const roomId = target?.targetKind === "room" ? target.targetId : null;
+      const text = mine?.text ?? spec.text;
       const callerName = nameOf(graph, ask.caller);
-      const approverName = nameOf(graph, ask.approver);
+      const approverName = mine?.approver ?? nameOf(graph, ask.approver);
       const state = askState(ask, now);
       const canceled = state === "denied" && spec.answer === null;
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,
         canceled ? "canceled" : state,
       ]);
-      if (!inScope(scope, ask.caller, touches, `${spec.op} ${spec.text} ${spec.intent ?? ""} ${callerName}`))
+      if (!inScope(scope, ask.caller, touches, `${spec.op} ${text} ${spec.intent ?? ""} ${callerName}`))
         return null;
       return {
         ...decisionDetails(graph, ask, spec, viewer, now),
@@ -560,12 +562,12 @@ function askItems(
         canceled,
         readable,
         op: spec.op,
-        text: spec.text,
+        text,
         intent: spec.intent,
-        approverId: ask.approver,
+        approverId: mine?.approver ?? ask.approver,
         approverName,
-        answeredBy: spec.answer?.by ?? null,
-        answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
+        answeredBy: spec.answer === null ? null : (mine?.approver ?? spec.answer.by),
+        answeredByName: spec.answer === null ? null : (mine?.approver ?? nameOf(graph, spec.answer.by)),
         requestedDuration: spec.requestedDuration,
         chosenDuration: spec.answer?.duration ?? null,
         expiresAt: ask.expiresAt,

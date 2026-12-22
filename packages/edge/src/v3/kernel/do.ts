@@ -154,13 +154,13 @@ import { activeSiteRevision, fillSite, pendingSiteRoutes, reserveSite } from "./
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import {
   answerableAsks,
+  askAudience,
   answersAsk,
   askState,
   askUrl,
   askView,
   callerAsks,
   sha256Hex,
-  type AskSpec,
 } from "./asks.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
@@ -356,6 +356,9 @@ import {
   type Deployment,
   type IntrospectSource,
 } from "./introspect.ts";
+import { newerRequest } from "./first-deploy.ts";
+import { nextRestart, runRestarts } from "./run-restarts.ts";
+import type { WorkflowRun } from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
@@ -2072,10 +2075,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Reruns a GitHub Actions workflow run after an approved Ask that the run made. null: no GitHub App is configured,
-   * so the run stays failed and its owner reruns it by hand.
+   * The GitHub Actions run that made an Ask, to start it again after the approval. null: no GitHub App is configured,
+   * so the run stays failed and its owner starts it by hand.
    */
-  protected rerunWorkflow(_repoId: string, _runId: string): Promise<void> | null {
+  protected workflowRun(_repoId: string, _runId: string): WorkflowRun | null {
     return null;
   }
 
@@ -2538,22 +2541,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.bridge()?.status(placeId) ?? { online: false, version: null, os: null };
   }
 
-  /** Starts the rerun of the workflow run that an approved Ask waits on. It logs a failure and never throws. */
-  private approvedAsk(spec: AskSpec): void {
-    const run = spec.repoRun;
-    if (run === undefined) return;
-    let rerun: Promise<void> | null;
-    try {
-      rerun = this.rerunWorkflow(run.repoId, run.runId);
-    } catch (rerunError) {
-      console.error(`v3 rerun of ${run.repo} run ${run.runId} failed`, rerunError);
-      return;
-    }
-    if (rerun === null) return;
+  /**
+   * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
+   * never throws, and the page of a request that is open reads it again when the state of its run changes.
+   */
+  private restartRuns(): void {
+    const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      rerun.catch((rerunError: unknown) => {
-        console.error(`v3 rerun of ${run.repo} run ${run.runId} failed`, rerunError);
-      }),
+      runRestarts(sql, {
+        clock: () => Date.now(),
+        paused: () => pauseModeOf(sql) !== "off",
+        workflowRun: ({ repoId, runId }) => this.workflowRun(repoId, runId),
+        changed: (ask) =>
+          this.publish([
+            {
+              event: { type: "graph.changed", changeId: null },
+              to: askAudience(loadGraph(sql), ask, Date.now()),
+            },
+          ]),
+      })
+        .then((served) => (served ? this.scheduleAlarm(null) : undefined))
+        .catch((error: unknown) => console.error("v3 workflow runs not started again", error)),
     );
   }
 
@@ -4898,6 +4906,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(forwardedCaller.oidcEvent === undefined ? {} : { oidcEvent: forwardedCaller.oidcEvent }),
       ...(forwardedCaller.oidcRepoId === undefined ? {} : { oidcRepoId: forwardedCaller.oidcRepoId }),
       ...(forwardedCaller.oidcRunId === undefined ? {} : { oidcRunId: forwardedCaller.oidcRunId }),
+      ...(forwardedCaller.oidcRunAttempt === undefined
+        ? {}
+        : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };
@@ -5077,8 +5088,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (ask.caller !== memberId && !answersAsk(graph, ask, memberId, now))
       )
         return error(404, "not-found", "No such Ask.");
+      const newer = newerRequest(sql, ask);
       return Response.json(
-        askView(ask, graph, now, { viewer: memberId, machineStatus: (id) => this.machineStatus(id) }),
+        askView(ask, graph, now, {
+          viewer: memberId,
+          machineStatus: (id) => this.machineStatus(id),
+          newer:
+            newer !== null && (newer.caller === memberId || answersAsk(graph, newer, memberId, now))
+              ? newer.id
+              : null,
+        }),
       );
     }
     if (path === PLUGINS_PATH) {
@@ -5610,7 +5629,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
-      onApprovedAsk: (spec) => this.approvedAsk(spec),
+      restartsRun: ({ repoId, runId }) => this.workflowRun(repoId, runId) !== null,
+      onRestart: () => {
+        // Before anything waits, so an object that stops now still wakes for it.
+        this.planInBackground(null);
+        this.restartRuns();
+      },
       checkSiteFiles: this.checkSiteFiles,
       restartPages: (id, authorize) => this.restartPages(id, authorize),
       onJobDone: (job) => this.jobDone(job),
@@ -6075,6 +6099,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const prune = this.releaseBucket() === null ? null : nextPrune(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     const goBack = this.goBacks.nextDue();
+    const restart = nextRestart(sql);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
     syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
@@ -6111,6 +6136,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       drop === null || drop > now ? drop : late,
       purge === null || purge > now ? purge : late,
       goBack === null || goBack > now ? goBack : late,
+      restart === null || restart > now ? restart : late,
       pages === null || pages > now ? pages : late,
       prune === null || prune > now ? prune : late,
       due,
@@ -6358,6 +6384,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       // It never throws. A step that waits long goes on by itself, so the other work of the alarm does not wait for it.
       this.ctx.waitUntil(this.goBacks.tick());
+      this.restartRuns();
       try {
         await this.sweepDrops(now);
       } catch (dropError) {

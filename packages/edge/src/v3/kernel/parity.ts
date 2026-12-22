@@ -605,7 +605,7 @@ const PUSH_INTENT_MAX = 80;
  * the call.
  */
 export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushBatch[] {
-  const { intent, text } = decodeSpec(ask.spec);
+  const { intent, text, app } = decodeSpec(ask.spec);
   const call = clip(text, PUSH_CALL_MAX);
   const id = `ask:${ask.id}`;
   const byName = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
@@ -615,7 +615,8 @@ export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: nu
     targets,
     message: {
       id,
-      tag: id,
+      // A newer request for the same app takes the place of the older one, also on a phone.
+      tag: app === undefined ? id : `ask:${app}`,
       title: clip(askTitle(graph, ask, name), PUSH_TITLE_MAX),
       body: clip(
         intent === null ? call : `${call}\nThey say: ${clip(intent, PUSH_INTENT_MAX)}`,

@@ -168,8 +168,10 @@ import {
   askState,
   askUrl,
   decodeSpec,
+  ownRequest,
   encodeSpec,
   markUsed,
+  keepRepoLine,
   recordAnswer,
   requirementsText,
   repoRunOf,
@@ -195,7 +197,8 @@ import {
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
-import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
+import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
+import { oweRestart } from "./run-restarts.ts";
 import {
   cardTitle,
   findLeaf,
@@ -242,7 +245,22 @@ import {
   writeShare,
   type Share,
 } from "./share.ts";
-import { approverAgain, changedAnswer, type FirstDeploy } from "./first-deploy.ts";
+import {
+  APP_EXISTS,
+  appExists,
+  approverAgain,
+  askRefusal,
+  changedAnswer,
+  machinesFor,
+  newAppRefusal,
+  newAppVerdict,
+  newerRun,
+  NO_HOLDS,
+  openRequests,
+  replaceApprovals,
+  type FirstDeploy,
+  type RepoApp,
+} from "./first-deploy.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -285,6 +303,8 @@ export interface Caller {
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   readonly oidcRunId?: string | null;
+  /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
+  readonly oidcRunAttempt?: string | null;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -524,8 +544,10 @@ export interface PluginRun {
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
   /** Called when a Job that an op recorded ended, so the Durable Object can keep the release state of an app. */
   readonly onJobDone?: (job: store.Job) => Promise<void>;
-  /** Called after an Ask is approved so the Durable Object can auto-rerun a waiting GitHub Actions run. */
-  readonly onApprovedAsk?: (spec: AskSpec) => void;
+  /** Whether an approval can start the GitHub Actions run again that asked for it. */
+  readonly restartsRun?: (run: NonNullable<AskSpec["repoRun"]>) => boolean;
+  /** Called after an approval that owes such a restart. */
+  readonly onRestart?: () => void;
   /** The admin host of this kitshn, for the absolute `/ask/<askId>` link of `ask.read`. */
   readonly host?: string | null;
   /** The daemons, stores and SSH CA of the exec ops (exec.ts). Without it, those ops are unknown. */
@@ -1961,6 +1983,7 @@ async function runPlugin(
       ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
       ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
       ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
+      ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
       ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
       ...(caller.cause === undefined ? {} : { cause: caller.cause }),
     },
@@ -2248,7 +2271,10 @@ export function createAsk(
     requirements: readonly Requirement[];
     pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
     placeCriteria?: PlaceCriteria;
-    repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
+    repoRun?: AskSpec["repoRun"];
+    /** The new app of a repository. Its other open requests end when this one comes. */
+    app?: string;
+    newApp?: AskSpec["newApp"];
     run?: ApprovedRun;
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
@@ -2260,8 +2286,8 @@ export function createAsk(
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
-    /** Why the request comes again. It leads, because the approval page folds a long list. */
-    why?: AskLine;
+    /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
+    lead?: readonly AskLine[];
     headline?: string;
     /** The access that the caller of this function computed. null: it cannot tell. */
     gained?: Proposal["gained"] | null;
@@ -2322,12 +2348,14 @@ export function createAsk(
     requestedDuration: caller.ask.requestedDuration,
     ...(ask.placeCriteria === undefined ? {} : { placeCriteria: ask.placeCriteria }),
     ...(ask.repoRun === undefined ? {} : { repoRun: ask.repoRun }),
+    ...(ask.app === undefined ? {} : { app: ask.app }),
+    ...(ask.newApp === undefined ? {} : { newApp: ask.newApp }),
     ...(ask.run === undefined ? {} : { run: ask.run }),
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
   const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
-  const lines = [...(ask.why ? [ask.why] : []), ...proposal.lines, ...(ask.lines ?? [])];
+  const lines = [...(ask.lead ?? []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
@@ -2344,7 +2372,7 @@ export function createAsk(
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const { created, recovery } = storage.transactionSync(() => {
+  const { created, recovery, ended } = storage.transactionSync(() => {
     // An older decision cannot revive if the graph later returns to its old shape.
     storage.sql.exec(
       "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true')) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
@@ -2360,6 +2388,15 @@ export function createAsk(
     );
     const changed = prior && decodeSpec(prior.spec).review !== spec.review;
     command?.requireExactAsk(changed ? undefined : prior?.id);
+    const same = prior && !changed ? prior.id : null;
+    // One open request for each app: the newest, whatever changed in it.
+    const ended =
+      ask.app === undefined ? [] : openRequests(storage.sql, ask.app, now).filter((open) => open.id !== same);
+    for (const { id } of ended)
+      storage.sql.exec(
+        "UPDATE asks SET state='expired', spec=json_set(spec,'$.replaced',json('true')) WHERE id=?",
+        id,
+      );
     if (prior && changed) storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
     const result = store.createAsk(
       storage.sql,
@@ -2375,23 +2412,35 @@ export function createAsk(
       },
       now,
     );
-    if (result.kind !== "capped") {
-      ask.onAsk?.(result.ask.id);
-      caller.siteAction?.action.asked(result.ask.id);
-    }
-    const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
-    return { created: result, recovery };
+    // Inside the transaction, so that no older request ends without a newer one.
+    if (result.kind === "capped")
+      throw new OpFailure(
+        "refused",
+        `You have ${store.PENDING_ASKS_PER_CALLER} pending Asks. Wait for an answer.`,
+      );
+    const earlier = decodeSpec(result.ask.spec).repoRun;
+    // A yes starts the newest run that asks for exactly this.
+    if (ask.app !== undefined && ask.repoRun && earlier && newerRun(ask.repoRun, earlier))
+      storage.sql.exec(
+        "UPDATE asks SET spec=json_set(spec,'$.repoRun',json(?)) WHERE id=?",
+        JSON.stringify(ask.repoRun),
+        result.ask.id,
+      );
+    ask.onAsk?.(result.ask.id);
+    caller.siteAction?.action.asked(result.ask.id);
+    const recovery = command?.associate(result.ask.id);
+    return { created: result, recovery, ended };
   });
-  if (created.kind === "capped")
-    throw new OpFailure(
-      "refused",
-      `You have ${store.PENDING_ASKS_PER_CALLER} pending Asks. Wait for an answer.`,
-    );
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
       ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
+  if (ended.length > 0)
+    events.push({
+      event: { type: "graph.changed", changeId: null },
+      to: [...new Set(ended.flatMap((open) => askAudience(graph, open, now)))],
+    });
   return {
     result: {
       ok: false,
@@ -2462,11 +2511,13 @@ export async function gateDeployEnsure(
     readonly after: Aftermath;
     readonly lines?: readonly AskLine[];
     readonly placeCriteria?: PlaceCriteria;
-    readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
+    readonly repoRun?: AskSpec["repoRun"];
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
     readonly deploy?: AskSpec["deploy"];
     /** The card of a first deploy. When an approver changed an earlier request for it, a Run asks again (#721). */
     readonly first?: FirstDeploy;
+    /** The new app of a trusted repository, which may ask with no Wire at all (`deploys/new-app`). */
+    readonly app?: RepoApp;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -2505,13 +2556,21 @@ export async function gateDeployEnsure(
     ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
     plugin: null,
   };
-  const verdict = askableVerdict(
+  let verdict = askableVerdict(
     graph,
     { caller: memberId, passkey },
     options.requirements,
     options.askable ?? [],
     options.now,
   );
+  const { app } = options;
+  let newApp: AskSpec["newApp"];
+  if (app && verdict.verdict === "refuse" && verdict.reason === "missing") {
+    const asked = newAppVerdict(graph, memberId, options.requirements, options.first?.machines, options.now);
+    if ("refused" in asked) throw new OpFailure("refused", newAppRefusal(asked.refused, options));
+    verdict = { verdict: "ask", pending: asked.pending };
+    newApp = { owner: asked.owner, asked: app.asked, text: app.text };
+  }
   if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const changed = options.first
@@ -2537,6 +2596,8 @@ export async function gateDeployEnsure(
   }
   if (verdict.verdict === "run" && !changed) return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
+  const held = app ? askRefusal(sql, app, newApp?.owner === true, options.now) : null;
+  if (held !== null) throw new OpFailure("refused", held);
   let pending: AskVerdict["pending"];
   if (verdict.verdict === "ask") pending = verdict.pending;
   else {
@@ -2566,7 +2627,9 @@ export async function gateDeployEnsure(
       pending,
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
-      ...(changed ? { why: changed.line } : {}),
+      lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
+      ...(app ? { app: app.key } : {}),
+      ...(newApp ? { newApp, oneUse: true } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
@@ -2650,6 +2713,22 @@ function requesterAsksAgain(full: Graph, ask: store.Ask, spec: AskSpec, now: num
   );
 }
 
+/** The rule of a new app again, on the map of now. */
+function askNewApp(
+  graph: Graph,
+  caller: MemberId,
+  spec: AskSpec,
+  { owner }: NonNullable<AskSpec["newApp"]>,
+  now: number,
+): AskVerdict | Refuse {
+  const full = (spec.deploy?.hostAccess?.length ?? 0) > 0;
+  const machines = machinesFor(graph, { ...spec, full });
+  const asked = newAppVerdict(graph, caller, spec.requirements, machines, now);
+  return "refused" in asked || asked.owner !== owner
+    ? { verdict: "refuse", reason: "not-approver" }
+    : { verdict: "ask", pending: asked.pending };
+}
+
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
@@ -2664,7 +2743,12 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
     now,
     spec.share,
   );
-  const verdict = spec.personAsks && rule.verdict === "run" ? askPerson(graph, spec.requirements, now) : rule;
+  const verdict =
+    spec.personAsks && rule.verdict === "run"
+      ? askPerson(graph, spec.requirements, now)
+      : spec.newApp && rule.verdict === "refuse"
+        ? askNewApp(graph, ask.caller as MemberId, spec, spec.newApp, now)
+        : rule;
   return (
     verdict.verdict === "ask" &&
     verdict.pending.every((p) => p.approvers.includes(ask.approver as MemberId)) &&
@@ -2894,6 +2978,9 @@ async function answer(
       if (outcome.result.ok) plugins.command?.confirm(outcome.result.data);
       return outcome;
     });
+  const asked = store.getAsk(sql, input.askId);
+  if (asked && appExists(graph, asked) && answersAsk(graph, asked, caller.memberId, now))
+    throw new OpFailure("invalid", APP_EXISTS);
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
   const askCaller = ask.caller as MemberId;
@@ -2913,6 +3000,7 @@ async function answer(
         throw new OpFailure("invalid", "The Ask is no longer pending.");
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      keepRepoLine(sql, graph, ask);
       plugins.command?.confirm({});
     });
     return { result: { ok: true, data: {} }, events: [notify("denied")] };
@@ -2928,7 +3016,7 @@ async function answer(
         ? "Approve this version once, or new versions of the page for 24h."
         : "This request needs a one-time approval.",
     );
-  if (spec.personPasskey && !isPerson(graph, caller.memberId))
+  if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
     throw new OpFailure("refused", "Only a person can approve this request.");
   if (spec.personPasskey && !caller.passkey)
     throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
@@ -2936,7 +3024,7 @@ async function answer(
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
     const statusOf = plugins.machineStatus ?? (() => ({ online: false, version: null, os: null }));
-    const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    const matches = fittingPlaces(graph, spec.placeCriteria, statusOf);
     const among = `the machines of ${DEPLOY_SET_NAME} for ${runOnText(spec.placeCriteria.runsOn)}`;
     if (input.choice !== undefined) {
       if (!matches.some((place) => place.id === input.choice))
@@ -2945,7 +3033,10 @@ async function answer(
     } else if (matches.length === 1) {
       chosenPlaceId = matches[0]!.id;
     } else if (matches.length === 0) {
-      throw new OpFailure("invalid", `No machine is one of ${among}. Add one to those sets first.`);
+      throw new OpFailure(
+        "invalid",
+        `No machine is one of ${among}. ${addMachineText(spec.placeCriteria.lan)}`,
+      );
     } else {
       throw new OpFailure(
         "invalid",
@@ -3140,6 +3231,7 @@ async function answer(
         ? "The call is no longer the one that the Ask showed. Submit it for a fresh review."
         : "The effects changed. Submit the call again for a fresh review.",
     );
+  const restarts = spec.repoRun !== undefined && plugins.restartsRun?.(spec.repoRun) === true;
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
   const { recorded, data } = storage.transactionSync(() => {
@@ -3179,6 +3271,9 @@ async function answer(
       ...(approvedWires === undefined ? {} : { wires: [...approvedWires] }),
     };
     recordAnswer(sql, askId, { ...answer, review: reviewKey(graph, ask, spec, now, answer) });
+    keepRepoLine(sql, graph, ask);
+    if (spec.app !== undefined) replaceApprovals(sql, spec.app, askId, now);
+    if (restarts) oweRestart(sql, askId, now);
     if (origins.length)
       commit(
         sql,
@@ -3195,7 +3290,7 @@ async function answer(
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
     return { recorded: answer, data };
   });
-  plugins.onApprovedAsk?.(spec);
+  if (restarts) plugins.onRestart?.();
   const events: Broadcast[] = [notify("approved")];
   if (data.grants) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
   if (run !== undefined) {
@@ -3315,6 +3410,8 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         onApproval: spec.run ? "startJob" : "returnToClient",
       });
     case "denied":
+      if (spec.newApp?.owner && spec.answer !== null)
+        return step(`${NO_HOLDS[0]!.toUpperCase()}${NO_HOLDS.slice(1)}`, { kind: "stop", reason: "denied" });
       return spec.answer === null
         ? step("The caller cancelled this Ask.", { kind: "stop", reason: "cancelled" })
         : step("Denied. Do not retry the same call. Ask the approver what to change.", {
@@ -3322,6 +3419,16 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
             reason: "denied",
           });
     case "expired":
+      if (spec.exists)
+        return step("The app exists now, so nothing asks for it any more. Run the deploy again.", {
+          kind: "stop",
+          reason: "superseded",
+        });
+      if (spec.replaced)
+        return step("A newer request for the same app took the place of this one.", {
+          kind: "stop",
+          reason: "superseded",
+        });
       return step("Expired without an answer. Make the call again to make a new Ask.", {
         kind: "stop",
         reason: "expired",
@@ -3451,20 +3558,23 @@ function readAsk(
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);
   const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
+  const own = ownRequest(ask, spec, caller.memberId);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
     state: askState(ask, now),
     askUrl: askUrl(host, ask.id),
     op: spec.op,
-    text: spec.text,
+    text: own?.text ?? spec.text,
     intent: spec.intent,
     callerName: nameOf(graph, ask.caller),
-    approverName: nameOf(graph, ask.approver),
+    approverName: own?.approver ?? nameOf(graph, ask.approver),
     requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     answer:
-      spec.answer === null ? null : { byName: nameOf(graph, spec.answer.by), duration: spec.answer.duration },
+      spec.answer === null
+        ? null
+        : { byName: own?.approver ?? nameOf(graph, spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
     ...decision,
     review:

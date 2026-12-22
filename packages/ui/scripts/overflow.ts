@@ -92,6 +92,8 @@ const ASKS = [
   "ask-move-many",
   "ask-go-back",
 ];
+/** Answered requests: the first screen shows what happens with the run that waits. */
+const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];
 const REQUESTS = ["request-share", "request-verify"];
 
 /** Opens the card panel of `title`, as capture.ts does. */
@@ -839,6 +841,11 @@ const CHECKS: readonly Check[] = [
     name: `ask-${id}`,
     path: `ask/${id}?demo=1`,
     open: firstScreen,
+  })),
+  ...ANSWERED.map((id): Check => ({
+    name: id,
+    path: `ask/${id}?demo=1`,
+    open: (page) => page.locator(".decision-outcome").waitFor(),
   })),
   ...REQUESTS.map((id): Check => ({ name: id, path: `ask/${id}?demo=1&request=1`, open: firstScreen })),
   {
