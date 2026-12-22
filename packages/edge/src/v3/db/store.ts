@@ -82,6 +82,8 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 /** Stays with the local values table across state restores. */
 export const STORES_REVISION_KEY = "stores_revision";
+/** Last UTC day each source called a built-in operation on this installation. */
+export const OPERATION_USAGE_KEY = "operation_usage";
 /**
  * The free-plan usage row (kernel/usage.ts). It stays with the installation across state restores: another account's
  * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
@@ -1631,6 +1633,7 @@ const LOCAL_META_KEYS = [
   TOKEN_WAITS_KEY,
   LAST_REPORTS_KEY,
   BUCKET_MEASURED_KEY,
+  OPERATION_USAGE_KEY,
   USAGE_META_KEY,
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",

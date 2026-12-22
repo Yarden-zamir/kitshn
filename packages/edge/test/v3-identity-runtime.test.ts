@@ -7,7 +7,7 @@ import { IdentityUnavailable } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import { COMBINED_LIMIT, KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
@@ -346,6 +346,143 @@ scenario(
     expect((await sam.op("state.read", {})).status).toBe(403);
   },
 );
+
+scenario("a review says what a share allows when only combined approvals can check it", async (f) => {
+  const effects = async (requirements: unknown[]) =>
+    ((await f.grant(requirements)).body as { effects: string[] }).effects.filter((effect) =>
+      effect.includes("allows only these changes"),
+    );
+  expect(await effects([approval])).toEqual([]);
+  expect(await effects([approval, verification])).toEqual([]);
+  expect(await effects([second, approval])).toEqual([
+    expect.stringMatching(
+      /^With these requirements, this share allows only these changes: renaming a Room, .* such as a deploy, /,
+    ),
+  ]);
+});
+
+scenario("a review names the approvers and never says all operations on a limited share", async (f) => {
+  // A new member has a UUID, so an id alone says nothing to a person.
+  const body = { name: "Alice" };
+  putMember(f.sql, { kind: "leaf", id: "jo", verifier: "person", externalId: "jo@example.com", body });
+  const line = async (requirements: unknown[]) =>
+    ((await f.grant(requirements)).body as { effects: string[] }).effects.find((e) => e.startsWith("Grant "));
+  expect(await line([approval])).toMatch(
+    / for sam · All operations at this level · permanent · Approval by owner$/,
+  );
+  expect(await line([second, approval])).toMatch(
+    / for sam · Operations limited by its requirements · permanent · Approval by Alice \+ Approval by owner$/,
+  );
+});
+
+scenario("a share with two approvals shares and removes a share, as its review says", async (f) => {
+  putWire(f.sql, { ...owner, id: "second", who: "jo" });
+  const { body } = await f.grant([second, approval]);
+  expect((body as { effects: string[] }).effects).toContainEqual(
+    expect.stringMatching(
+      /^With these requirements, .*, sharing, and removing a share\. kitshn refuses other/,
+    ),
+  );
+  putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
+  // A share names only people whom sam sees. Of the two approvers, the map shows sam only the first.
+  for (const asks of ["owner", "kim"])
+    putWire(f.sql, { ...owner, id: "ask-" + asks, who: "sam", targetKind: "card", targetId: "app", asks });
+  const [sam, jo] = [await f.login("sam"), await f.login("jo")];
+  const wire = {
+    id: crypto.randomUUID(),
+    targetKind: "room",
+    targetId: "garden",
+    who: "kim",
+    level: "use",
+    ops: null,
+    endsAt: null,
+    requirements: [second, approval],
+  };
+  const mine = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
+  const held = (id: string) => f.sql.exec("SELECT 1 FROM wires WHERE id=?", id).toArray().length;
+  for (const [edit, after] of [
+    [wire, 1],
+    // The map shows sam their own share, and not the one of kim.
+    [{ id: mine, delete: true }, 0],
+  ] as const) {
+    const proposal = {
+      viewer: "sam",
+      revision: (await (await sam.post("sharing/snapshot")).json<{ revision: string }>()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [edit],
+    };
+    const review = await (await sam.post("sharing/review", proposal)).json();
+    const commit = async () =>
+      (await sam.post("sharing/commit", review)).json<{ state: string; parent: string }>();
+    const { state, parent } = await commit();
+    expect(state).toBe("pending");
+    for (const person of [f.admin, jo]) {
+      expect(held(edit.id)).toBe(1 - after);
+      expect(
+        (await person.post("respond", { response: await person.action(parent, "approve") })).status,
+      ).toBe(200);
+    }
+    expect(await commit()).toEqual({ state: "committed" });
+    expect(held(edit.id)).toBe(after);
+  }
+});
+
+scenario("a limited owner may still change the default verification time", async (f) => {
+  const browser = await f.login("jo", true);
+  // Any enrolled browser passkey lets an owner plan this change. Nothing signs with it here.
+  f.sql.exec(
+    "INSERT INTO verification_keys SELECT 'key',member,authority,'browser',?,0,0 FROM auth_sessions WHERE member='jo' LIMIT 1",
+    JSON.stringify({ id: "key", publicKey: "key" }),
+  );
+  const change = async (requirements: unknown[]) => {
+    const id = crypto.randomUUID();
+    const scope = { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", ops: null, endsAt: null };
+    const edit = async (wires: unknown[]) => {
+      const proposal = {
+        viewer: "owner",
+        revision: (await f.snapshot()).revision,
+        requestId: crypto.randomUUID(),
+        wires,
+      };
+      const review = await f.admin.post("sharing/review", proposal);
+      expect(review.status).toBe(200);
+      const body = await review.json<{ effects: string[] }>();
+      expect(await (await f.admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
+      return body.effects.some((effect) => effect.includes("changing the default verification time"));
+    };
+    const named = await edit([{ ...scope, id, who: "jo", requirements }]);
+    const { status } = await browser.post("sharing/review", {
+      viewer: "jo",
+      revision: (await f.snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      trust: { defaultAgeMs: 3_600_000, providers: [] },
+    });
+    await edit([{ id, delete: true }]);
+    return [named, status];
+  };
+  const recent = { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 60_000 };
+  expect(await change([recent])).toEqual([true, 200]);
+  expect(await change([approval, recent])).toEqual([false, 409]);
+});
+
+scenario("a review of the default says when it limits the shares that follow it", async (f) => {
+  const browser = await f.login("owner", true);
+  // Any enrolled browser passkey lets the owner plan this change. Nothing signs with it here.
+  f.sql.exec(
+    "INSERT INTO verification_keys SELECT 'key',member,authority,'browser',?,0,0 FROM auth_sessions WHERE member='owner' LIMIT 1",
+    JSON.stringify({ id: "key", publicKey: "key" }),
+  );
+  const { revision } = await f.snapshot();
+  const effects = async (defaultAgeMs: number) => {
+    const trust = { defaultAgeMs, providers: [] };
+    const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), trust };
+    const review = await browser.post("sharing/review", proposal);
+    expect(review.status).toBe(200);
+    return (await review.json<{ effects: string[] }>()).effects;
+  };
+  expect(await effects(3_600_000)).not.toContainEqual(expect.stringContaining(COMBINED_LIMIT));
+  expect(await effects(60_000)).toContainEqual(expect.stringContaining(COMBINED_LIMIT));
+});
 
 scenario(
   "direct control never discloses inherited grants or expands someone else's set",

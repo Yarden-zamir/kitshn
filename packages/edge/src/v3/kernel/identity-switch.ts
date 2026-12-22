@@ -10,6 +10,7 @@ import {
   BY_CALL,
   READS,
   checkK105,
+  COMBINED_LIMIT,
   isActive,
   isMachineCard,
   KITSHN_ROOM_ID,
@@ -264,6 +265,7 @@ function consequences(
   });
   return [
     ...(identityEnabled(sql) ? [] : [line.final(ONE_WAY)]),
+    line.change(COMBINED_LIMIT),
     ...(resumed === 0
       ? []
       : [
