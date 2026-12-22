@@ -47,6 +47,7 @@ import {
   drainSubmissions,
   nextSubmission,
   recordSubmission,
+  recordUploadEvent,
   type EdgeSiteBackend,
   type SiteSubmission,
   type SubmissionReply,
@@ -306,7 +307,9 @@ export class SiteDO extends DurableObject {
     digest: string,
     maxBytes: number,
   ): Promise<UploadCommit> {
-    return this.data.finishUpload(request, upload, digest, maxBytes);
+    return this.announce(upload, (announce) =>
+      this.data.finishUpload(request, upload, digest, maxBytes, announce),
+    );
   }
   async retireUploads(removed: string[]): Promise<string[]> {
     return this.data.retireUploads(removed);
@@ -344,15 +347,33 @@ export class SiteDO extends DurableObject {
     // SQLite-backed storage includes SQL and the alarm in the same transaction. A failed wake rolls back both rows.
     const result = await storage.transaction(async () => {
       const written = this.data.writeRow(write, (row) => recordSubmission(storage.sql, siteId, row, cause));
-      if (!written.ok || written.replayId) return written;
-      const current = await storage.getAlarm();
-      const due = nextSubmission(storage.sql);
-      if (due === null) throw new Error("Missing site submission.");
-      if (current === null || current > due) await storage.setAlarm(due);
+      if (written.ok && !written.replayId) await this.wakeQueue();
       return written;
     });
     if (result.ok && result.row !== null) this.data.rowCreated(result.row, write.guard.read);
     return result;
+  }
+
+  /** Records an upload and its event in one transaction. */
+  private announce<T>(upload: SiteUpload, record: (announce: () => void) => T): Promise<T> {
+    const storage = this.ctx.storage;
+    return storage.transaction(async () => {
+      let announced = false;
+      const result = record(() => {
+        recordUploadEvent(storage.sql, upload);
+        announced = true;
+      });
+      if (announced) await this.wakeQueue();
+      return result;
+    });
+  }
+
+  private async wakeQueue(): Promise<void> {
+    const storage = this.ctx.storage;
+    const current = await storage.getAlarm();
+    const due = nextSubmission(storage.sql);
+    if (due === null) throw new Error("Missing site submission.");
+    if (current === null || current > due) await storage.setAlarm(due);
   }
 
   async runQuery(
@@ -367,7 +388,11 @@ export class SiteDO extends DurableObject {
     maxTotalBytes?: number,
     quota?: string,
   ): Promise<"ok" | "count" | "quota"> {
-    return this.data.recordUpload(upload, maxTotalBytes, quota);
+    return this.announce(upload, (announce) => {
+      const recorded = this.data.recordUpload(upload, maxTotalBytes, quota);
+      if (recorded === "ok") announce();
+      return recorded;
+    });
   }
 
   async getUpload(id: string): Promise<SiteUpload | null> {

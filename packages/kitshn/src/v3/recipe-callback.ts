@@ -68,7 +68,8 @@ try {
   const lookup = recipe?.[CALLBACK];
   const callback = typeof lookup === "function" ? lookup(start.inputs, start.name) : undefined;
   if (typeof callback === "function") {
-    const value = await callback(start.event, { attempt: start.attempt, checkpoint: start.checkpoint, heartbeat });
+    const { attempt, checkpoint, file } = start;
+    const value = await callback(start.event, { attempt, checkpoint, heartbeat, ...(file && { file }) });
     end = { type: "outcome", outcome: value === undefined ? { _tag: "ack" } : value };
   }
 } catch {}

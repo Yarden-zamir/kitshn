@@ -157,6 +157,7 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
         event: lease.event,
         attempt: lease.attempt,
         checkpoint: lease.checkpoint,
+        ...(run.file === null ? {} : { file: { path: run.file } }),
       };
       const base = options.baseEnv === undefined ? recipeChildEnv(daemonEnv()) : await options.baseEnv();
       const env = {
@@ -166,6 +167,7 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
           deliveryId: lease.deliveryId,
           attempt: lease.attempt,
           checkpoint: lease.checkpoint,
+          file: run.file,
         }),
       };
       const outcome = await (options.child ?? spawnEventRun())(folder, start, env, run);

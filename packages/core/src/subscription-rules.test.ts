@@ -38,6 +38,14 @@ describe("{event.<field>} in an op input", () => {
         handler: { kind: "op", op: "files.delete", input: { path: "{event.rowId}" } },
       }),
     ).toEqual([]);
+    const uploaded = (field: string) =>
+      subscriptionShapeProblems({
+        on: "site.uploaded",
+        where: {},
+        handler: { kind: "op", op: "github.dispatch", input: { inputs: { file: `{event.${field}}` } } },
+      });
+    expect(uploaded("uploadId")).toEqual([]);
+    expect(uploaded("filename")).toHaveLength(1);
   });
 
   it("names no free-text field of any event as safe", () => {
@@ -51,6 +59,8 @@ describe("{event.<field>} in an op input", () => {
       "state",
       "kind",
       "bootId",
+      "filename",
+      "contentType",
     ]);
     for (const type of EVENT_TYPES)
       for (const field of eventFields(type))

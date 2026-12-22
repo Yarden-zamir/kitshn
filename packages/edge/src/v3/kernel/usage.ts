@@ -141,7 +141,7 @@ export class UsageMeter {
     const caller =
       op.startsWith("alarm") || op === "site.cron" || op === "site.wake"
         ? "alarm"
-        : ["ws.message", "backup.authorize", "drops", "join"].includes(op)
+        : ["ws.message", "backup.authorize", "drops", "deliveries.file", "join"].includes(op)
           ? "machine"
           : "visitor";
     const tag: UsageTag = { op, caller, card: target?.card ?? null, host: normalHost(target?.host) };

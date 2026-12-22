@@ -64,6 +64,7 @@ import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/b
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
 import { commandHandler, daemonEnv } from "./event-command.ts";
+import { eventFiles } from "./event-file.ts";
 import { recipeRuntime } from "kitshn/recipe-callback";
 import { LocalEvents } from "./events.ts";
 import { AppEvents } from "./app-events.ts";
@@ -970,6 +971,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         log,
       }),
     },
+    files: eventFiles({ data, identity, log }),
     canRunRecipes: () => resolveRecipeRuntime() !== null,
     log,
   });

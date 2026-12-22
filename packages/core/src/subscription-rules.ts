@@ -68,7 +68,7 @@ export interface SubscriptionShape {
 
 /**
  * The bounded scalar/identifier payload fields that `{event.<field>}` in a string of an op input may name. Free-form
- * text such as `headRef`, `author` or `pusher` is refused. Callers must still treat event-supplied identifiers such as
+ * text such as `headRef`, `author`, `pusher` or `filename` is refused. Callers must still treat event-supplied identifiers such as
  * `headSha`, `baseRef` and Active Site `rowId` as untrusted data (for example, never pass an untrusted `headSha` to a
  * workflow that holds repository secrets or pass `rowId` as an unguarded CLI flag).
  */
@@ -83,6 +83,7 @@ export const TEMPLATE_FIELDS: ReadonlySet<string> = new Set([
   "placeId",
   "collection",
   "rowId",
+  "uploadId",
 ]);
 
 const TEMPLATE = /\{event\.([A-Za-z0-9_]+)\}/g;

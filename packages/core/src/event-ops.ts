@@ -249,6 +249,11 @@ export const OutcomeSchema = Schema.Union([
 ]);
 export type Outcome = typeof OutcomeSchema.Type;
 
+/** Where the machine that holds an attempt downloads the file of its event, with its own service token. */
+export const DELIVERY_FILES_PATH = "/connect/deliveries";
+export const deliveryFilePath = (lease: { readonly deliveryId: string; readonly attempt: number }) =>
+  `${DELIVERY_FILES_PATH}/${lease.deliveryId}/${lease.attempt}/file`;
+
 /** A checkpoint that a handler keeps across attempts: one small JSON value. */
 const Checkpoint = Schema.Json.check(
   Schema.makeFilter((value: unknown) => JSON.stringify(value).length <= 16_384, {

@@ -334,6 +334,12 @@ export type EventPayloads = {
     readonly sha: string;
   };
   readonly "site.submitted": { readonly collection: string; readonly rowId: string };
+  readonly "site.uploaded": {
+    readonly uploadId: string;
+    readonly filename: string;
+    readonly contentType: string;
+    readonly sizeBytes: number;
+  };
   readonly "app.event": {
     readonly cardId: string;
     readonly name: string;
@@ -586,10 +592,14 @@ export interface HandlerContext {
    */
   heartbeat(checkpoint?: unknown): Promise<"ok" | "fenced" | "canceled">;
 }
+/** What `site.uploaded` adds: a copy of the file for this attempt. It goes when the run ends, so move it to keep it. */
+export interface FileContext {
+  readonly file: { readonly path: string };
+}
 /** A callback of a recipe, which a machine of `runOn` runs from a checkout of the repo. */
 export type Callback<E extends EventType = EventType> = (
   event: EventEnvelope<E>,
-  context: HandlerContext,
+  context: E extends "site.uploaded" ? HandlerContext & FileContext : HandlerContext,
 ) => Promise<Outcome | void> | Outcome | void;
 
 /** One op that kitshn runs as the subscriber, on the edge, with no machine. */

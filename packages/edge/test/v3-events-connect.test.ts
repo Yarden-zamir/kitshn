@@ -2,89 +2,18 @@ import { runInDurableObject } from "cloudflare:test";
 import { NO_RECIPE_RUNTIME } from "@kitshn/core";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it } from "vitest";
-import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { putCard, putMember } from "../src/v3/db/store.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
-import worker from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
-import { dev, kernel, type OpBody, v3Env } from "./worker.ts";
+import { putCard } from "../src/v3/db/store.ts";
+import { legacyCard } from "../src/v3/db/testkit.ts";
+import { stubAccessCerts } from "./access.ts";
+import { machine, opThrough } from "./machine.ts";
+import { dev, kernel } from "./worker.ts";
 
 /** The `events` push and `deliveries.wake` of `/connect` (protocol 4.3), through the production Worker. */
 
-const HOST = "kit.example.com";
-
 beforeEach(() => stubAccessCerts());
-
-type Message = { type: string; [key: string]: unknown };
-
-/** An op through `send`, which adds who calls. */
-async function opThrough(
-  send: (path: string, init: RequestInit) => Promise<Response>,
-  name: string,
-  input: unknown,
-) {
-  const response = await send(`/op/${name}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(legacyOpInput(name, input)),
-  });
-  return (await response.json()) as OpBody;
-}
 
 /** An op of the owner (the localhost dev identity). */
 const op = (name: string, input: unknown) => opThrough(dev, name, input);
-
-/** A machine with a key and the Access service token `<id>.access`, as a join leaves it. */
-async function machine(id: string) {
-  await dev("/api/state");
-  const key = await newMachineKey();
-  const fingerprint = await fingerprintOf(key.x);
-  await runInDurableObject(kernel(), (_, state) => {
-    const sql = state.storage.sql;
-    putCard(
-      sql,
-      legacyCard({
-        id,
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          name: id,
-          machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
-        },
-      }),
-    );
-    putMember(sql, { id, kind: "leaf", verifier: "place", externalId: id, body: { name: id } });
-  });
-  const send = async (path: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    headers.set("cf-access-jwt-assertion", await accessToken("connect-aud", { common_name: `${id}.access` }));
-    return worker.fetch(new Request(`https://${HOST}${path}`, { ...init, headers }), v3Env);
-  };
-  /** A daemon of this machine that speaks `protocol`. */
-  const daemon = async (protocol: string) => {
-    const response = await send("/connect", { headers: { upgrade: "websocket" } });
-    const socket = response.webSocket!;
-    socket.accept();
-    const messages: Message[] = [];
-    socket.addEventListener("message", (event) => {
-      if (typeof event.data === "string") messages.push(JSON.parse(event.data) as Message);
-    });
-    /** The `count`th message of `type`, once it came. */
-    const until = async (type: string, count = 1) => {
-      const of = () => messages.filter((message) => message.type === type);
-      for (let i = 0; i < 300 && of().length < count; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      return of()[count - 1];
-    };
-    const challenge = await until("challenge");
-    const signature = await signText(key, connectText(HOST, id, String(challenge?.["challenge"])));
-    socket.send(JSON.stringify({ type: "answer", signature, protocol }));
-    expect(await until("accepted")).toBeDefined();
-    return { socket, messages, until };
-  };
-  return { id, op: (name: string, input: unknown) => opThrough(send, name, input), daemon };
-}
 
 const login = (placeId: string, offline: boolean) => ({
   on: "place.login",
