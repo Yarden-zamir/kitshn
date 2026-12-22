@@ -14,7 +14,8 @@
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 4;
+  /* Over the edge of a tile (4, 8 on hover), under the title of a Room (12). LensOverlay clips it off the face of tiles. */
+  z-index: 9;
   width: 1px;
   height: 1px;
   overflow: visible;
@@ -103,12 +104,12 @@
 /* The pill of a focused edge sits on the curve at t = 0.5 and pops in once. */
 .lens-label {
   position: absolute;
-  z-index: 5;
+  z-index: 11;
   translate: -50% -50%;
   /* The world is 0 wide, so a shrink-to-fit pill would wrap to its narrowest word. */
   width: max-content;
   padding: 1px 6px;
-  font: 700 0.66rem/1.35 var(--mono);
+  font: 700 max(0.66rem, var(--text-min)) / 1.35 var(--mono);
   letter-spacing: 0.01em;
   color: var(--ink);
   background: var(--surface);
@@ -144,16 +145,23 @@
 .lens-env-tag {
   position: absolute;
   width: max-content;
-  z-index: 6;
+  z-index: 10;
   translate: -100% 0;
   pointer-events: none;
   box-shadow: var(--shadow-sm);
 }
-/* Overview zoom: no midpoint words and no tile pips, only the lines. */
-.map[data-lod="overview"] .lens-label,
-.map[data-lod="overview"] .lens-pips,
-.map[data-lod="overview"] .lens-host {
+/* Below 60% (rooms.css) the LED of a card says that its env stops a deploy; a Folder has no LED, so its tag turns into one. */
+.map[data-lod~="4"] .lens-label,
+.map[data-lod~="4"] .lens-env-tag:not(.on-folder) {
   display: none;
+}
+.map[data-lod~="4"] .lens-env-tag.on-folder {
+  width: calc(var(--text-min) * 0.7);
+  height: calc(var(--text-min) * 0.7);
+  padding: 0;
+  overflow: hidden;
+  font-size: 0;
+  border-radius: 50%;
 }
 
 /* --- tiles ------------------------------------------------------------------------------------------------ */
@@ -176,7 +184,7 @@
   display: inline-flex;
   gap: 1px;
   padding: 0 3px;
-  font-size: 11px;
+  font-size: var(--text-min);
   line-height: 1.45;
   background: var(--surface);
   border: var(--bw) solid var(--border);
@@ -184,7 +192,7 @@
 }
 .lens-public {
   padding: 0 4px;
-  font: 800 10px/1.45 var(--mono);
+  font: 800 var(--text-min) / 1.45 var(--mono);
   letter-spacing: 0.02em;
   color: #19191b;
   background: var(--green);
@@ -198,7 +206,7 @@
   max-width: 8rem;
   overflow: hidden;
   padding: 0 4px;
-  font: 600 10px/1.45 var(--mono);
+  font: 600 var(--text-min) / 1.45 var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink);

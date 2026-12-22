@@ -125,7 +125,10 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 
 ## 5. Map Rules
 
-Overview replaces tiny card text with lines and keeps Room names and status marks. Hover or focus reveals the name. Phone layouts keep the labels.
+- **Map text shows at 11 px or more on the screen at every zoom.** Set each font size in `.world` as `max(<size>, var(--text-min))`. `rooms/lod.ts` holds the fixed zoom steps. `[data-lod~="3"]` in `rooms.css` applies at step 3 and further out. A tile drops its address first, then its status text, then its tags, and the LED takes the color of the most severe tag. Room titles always stay text. Run `pnpm --filter @kitshn/ui overflow --only map` after a change to a tile: it zooms out over both demo maps and checks text sizes and overlaps.
+- **Never remove Overview mode. The owner decided on it.** Below the zoom of the setting "Overview mode below", names of cards turn into lines. Restyle the lines if that helps. Keep one line for each word, where the word stood, so nothing moves at the threshold. Size the inside of a tile with `--tile-text` and `[data-tile-lod~="N"]`, which stop at the step of the threshold. Keep the name in the accessibility tree and show it on hover and keyboard focus. Phones never run Overview mode.
+- **Keep a pan cheap.** Change the zoom step only when a zoom ends. Avoid a clip (`overflow: hidden`) for each word and a new layer for each tile: each costs time on every frame. Compare two builds with `scripts/map-readable.ts --only timing --against <dist>`.
+- **Placed Rooms stay where a person put them.** Only `Arrange Rooms` moves them, with Undo. Rooms that nobody placed flow at the width that gives the largest Fit.
 
 - **Passive site previews never download:** a locked `SitePreview` frame never gets `allow-downloads`. Only a frame that the viewer unlocked (double-click or `Interact`) gets it. `site-meta` marks a binary or attachment response as not frameable (for a `file` card, from the R2 object type), so the card shows its summary and no frame. **Reason:** a click on a card must never start a file download.
 - **Never draw the `kitshn` top Room on the map:** show its inherited Wires as `via kitshn` chips in the Access Matrix instead.

@@ -354,14 +354,35 @@ function bounds(boxes: readonly Box[]) {
   };
 }
 
-/** The view that shows every box in a viewport of `width × height`, with a margin. */
-export function fitView(boxes: readonly Box[], width: number, height: number, margin = 40): View {
-  if (boxes.length === 0) return { x: margin, y: margin, s: 1 };
+/** Screen pixels between the edge of the viewport and the rooms after a Fit: less on a phone, where width is scarce. */
+const fitMargin = (width: number) => (width <= MOBILE_BREAKPOINT ? 12 : 40);
+/** Screen pixels above the rooms after a Fit: clear of the zoom tools (`.map-tools`), which float over the top right. */
+const FIT_TOP = 56;
+
+/** The zoom that shows every box in a viewport of `width × height`, before any limit. */
+export function fitZoom(
+  boxes: readonly Box[],
+  width: number,
+  height: number,
+  margin = fitMargin(width),
+): number {
   const { left, top, right, bottom } = bounds(boxes);
-  const s = clampZoom(
-    Math.min(1, (width - margin * 2) / (right - left), (height - margin * 2) / (bottom - top)),
-  );
-  return { s, x: (width - (right - left) * s) / 2 - left * s, y: margin - top * s };
+  return Math.min((width - margin * 2) / (right - left), (height - FIT_TOP - margin) / (bottom - top));
+}
+
+/** The view that shows every box in a viewport of `width × height`, with a margin. */
+export function fitView(
+  boxes: readonly Box[],
+  width: number,
+  height: number,
+  margin = fitMargin(width),
+): View {
+  if (boxes.length === 0) return { x: margin, y: margin, s: 1 };
+  const { left, top, right } = bounds(boxes);
+  const s = clampZoom(Math.min(1, fitZoom(boxes, width, height, margin)));
+  // A map that is still wider than the screen starts at its left edge.
+  const free = Math.max(margin, (width - (right - left) * s) / 2);
+  return { s, x: free - left * s, y: FIT_TOP - top * s };
 }
 
 /** Screen pixels of the rooms that a pan keeps in the viewport on each axis, so the map never gets lost. */
