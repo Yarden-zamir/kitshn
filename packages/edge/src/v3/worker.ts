@@ -35,6 +35,7 @@ import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
+import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
 import { hostObjects, siteLevel, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
 import {
@@ -791,14 +792,17 @@ const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 /** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
 const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
-const HOST_TTL_MS = 5_000;
 const HOST_LIMIT = 256;
 
 type SiteContext = Pick<ExecutionContext, "waitUntil">;
 
 /** Keep only plain data after the RPC. A pending lookup belongs to its initiating request, so
  * share it only while waitUntil protects it and recover locally if that request dies anyway. */
-function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
+function hostLookup<T>(
+  now: () => number,
+  keep: (value: T) => boolean,
+  until: (value: T) => number = () => Infinity,
+) {
   type Entry = { expires: number } & ({ value: T } | { pending: Promise<T> | null });
   const hosts = new Map<string, Entry>();
   return async (hostname: string, load: () => Promise<T>, ctx?: SiteContext): Promise<T> => {
@@ -826,7 +830,7 @@ function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
       try {
         const value = await load();
         if (hosts.get(hostname) === entry && keep(value) && now() < expires)
-          hosts.set(hostname, { expires, value });
+          hosts.set(hostname, { expires: Math.min(expires, until(value)), value });
         return value;
       } finally {
         if (hosts.get(hostname) === entry) hosts.delete(hostname);
@@ -841,10 +845,15 @@ function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
   };
 }
 
-export function createSiteCache(now = Date.now, openAssets = () => caches.open("kitshn-site-v1")) {
+export function createSiteCache(now = () => Date.now(), openAssets = () => caches.open("kitshn-site-v1")) {
   return {
     openAssets,
-    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(now, (host) => host.kind !== "broken"),
+    now,
+    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number }>(
+      now,
+      (host) => host.kind !== "broken",
+      (host) => host.endsAt ?? Infinity,
+    ),
     active: hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
       now,
       (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
@@ -1079,10 +1088,25 @@ export async function serveHost(
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
   const host =
     library === null && !active
-      ? await cache.host(url.hostname, () => stub.publicHost(url.hostname), ctx)
+      ? await cache.host(
+          url.hostname,
+          async () =>
+            (await publishedPage(env.BUCKET, url.hostname, cache.now)) ?? stub.publicHost(url.hostname),
+          ctx,
+        )
       : null;
-  if (host?.kind === "public-site" || host?.kind === "public-file")
-    return fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx);
+  if (host?.kind === "public-site" || host?.kind === "public-file") {
+    const response = await fromBucket(
+      request,
+      env,
+      hostObjects(host, url.pathname, true),
+      false,
+      cache.openAssets,
+      ctx,
+    );
+    if (host.endsAt !== undefined && cache.now() >= host.endsAt) return text("This address is private.", 403);
+    return response;
+  }
 
   if (host?.kind === "none") return serveOrigin(request, url.hostname, env);
 

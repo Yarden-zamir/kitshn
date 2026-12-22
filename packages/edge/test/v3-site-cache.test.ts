@@ -85,7 +85,11 @@ async function fixture(openAssets?: () => Promise<Cache>) {
   const site = vi.fn((name: string) => bindings.SITE_DO!.getByName(name));
   const local = {
     ...bindings,
-    BUCKET: { get, head } as unknown as R2Bucket,
+    BUCKET: {
+      get: (key: string, options?: R2GetOptions) =>
+        key.startsWith("kitshn-public/") ? bucket.get(key, options) : get(key, options),
+      head,
+    } as unknown as R2Bucket,
     SITE_DO: { getByName: site } as unknown as NonNullable<V3Env["SITE_DO"]>,
   };
   const rpc = {
@@ -128,7 +132,7 @@ it("keeps a shared RPC alive and retries a failed initiator in the joining reque
   rpc.publicHost.mockReturnValueOnce(failed.promise);
   const owner = request("/");
   const joined = request("/");
-  expect(rpc.publicHost).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(rpc.publicHost).toHaveBeenCalledTimes(1));
   expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
   const rejection = expect(owner).rejects.toThrow("request ended");
   failed.reject(new Error("request ended"));
