@@ -225,7 +225,7 @@ describe("what counts as Fix now", () => {
       {
         when: "later",
         kind: "app_drift",
-        text: "Works, but not yet with its new values of “secrets”.",
+        text: "Still runs with old “secrets”.",
         fix: { kind: "redeploy" },
       },
     ]);

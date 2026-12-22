@@ -315,7 +315,7 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
         when: "later",
         icon: "undo",
         name: cardFace(card).title,
-        text: `Works, but not yet with its new ${stores.length === 0 ? "settings" : `values of ${stores.map((store) => `“${store}”`).join(", ")}`}.`,
+        text: `Still runs with old ${stores.length === 0 ? "settings" : stores.map((store) => `“${store}”`).join(", ")}.`,
         since: drift.since,
         cardId: card.id,
         fix: { kind: "redeploy", cardId: card.id },
