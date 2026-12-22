@@ -23,7 +23,7 @@ const HOT_FILES = [
   "src/panels/SettingsPanel.tsx",
   "src/app/ViewNav.tsx",
   "src/views/ActivityView.tsx",
-  "src/views/ReleasesView.tsx",
+  "src/views/LiveNow.tsx",
   "src/views/HealthView.tsx",
   "src/views/UsageSection.tsx",
   "src/rooms/CardUsage.tsx",

@@ -1,5 +1,7 @@
-/* The rows of Health and Activity (Row.tsx): one bordered list, one line per row. */
+/* The rows of Health, Activity and Settings (Row.tsx): one bordered list, one line per row. */
 .rows {
+  /* The list decides its layout, not the page: a panel on a desktop is as narrow as a phone. */
+  container: rows / inline-size;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -153,14 +155,15 @@ button.row-hit:focus-visible::after {
 }
 .row-facts {
   display: grid;
-  gap: 4px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
   margin: 0;
   font-size: 0.86rem;
 }
 .row-facts > div {
   display: grid;
-  grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
 }
 .row-facts dt {
   max-width: 18rem;
@@ -181,9 +184,23 @@ button.row-hit:focus-visible::after {
   font-size: 1.05rem;
   font-weight: 800;
 }
+.rows-more {
+  margin-top: 8px;
+}
+.row-text code,
+.row-details p code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+}
+/* One row with a button keeps its place free in the others, so the times stay in one column. */
+@container rows (min-width: 681px) {
+  .rows:has(> .row > .row-line > .row-action) > .row > .row-line:not(:has(> .row-action)) {
+    padding-right: calc(7.5rem + 24px);
+  }
+}
 
-/* A phone: the name and the time, up to two lines of words below them, and the button beside both. */
-@media (max-width: 720px) {
+/* A phone or a panel: the name and the time, up to two lines of words below them, and the button beside both. */
+@container rows (max-width: 680px) {
   .row-line {
     gap: 8px;
     padding: 7px 10px;
@@ -192,15 +209,18 @@ button.row-hit:focus-visible::after {
     gap: 10px;
   }
   .row-words {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 0 8px;
     line-height: 1.25;
   }
+  .row-name {
+    flex: 1 0 auto;
+  }
   .row-text {
     display: -webkit-box;
-    grid-row: 2;
-    grid-column: 1 / -1;
+    flex: 1 0 100%;
+    order: 1;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     font-size: 0.95rem;

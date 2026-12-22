@@ -1,5 +1,4 @@
-// `+ New Card`: one card from a preset of capabilities in a chosen Room (`card.create`, no machine). Defaults to
-// Private for owners. A partial map needs an explicit destination.
+// `+` > Something else: one card from a preset of capabilities in a chosen Room (`card.create`, no machine).
 import { CARD_NAME_MAX, type CardId, type Graph, type JsonObject, type RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -7,14 +6,13 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { GateTag } from "./ActionGate.tsx";
-import { kernelCall } from "./apply.ts";
 import { RoomSelect } from "./RoomDirectory.tsx";
 import { cardFace, lookName } from "./face.ts";
-import { kernelGate } from "./impact.ts";
-import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds } from "./model.ts";
+import { PRIVATE_ROOM_ID, publicRoomIds } from "./model.ts";
 import { glyph } from "./CardMark.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
+import { useCardRoom } from "./useCardRoom.ts";
 
 /**
  * The presets of a new card with no machine and no setup, each as the capabilities that it starts with: a UI shortcut,
@@ -78,40 +76,14 @@ export interface NewCardDialogProps {
 }
 
 export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, onClose }: NewCardDialogProps) {
-  const rooms = mapRooms(graph);
+  const { rooms, roomId, setRoomId, gate } = useCardRoom(graph, snapshot, now);
   const picker = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
-  // Default only to a Room with visible authority. Private cannot be chosen implicitly on a partial denial.
-  const gateFor = (targetRoomId: RoomId, complete = true) =>
-    kernelGate(
-      graph,
-      snapshot.viewer,
-      kernelCall({
-        name: "card.create",
-        input: { name: "New card", roomId: targetRoomId, placeId: null, capabilities: {} },
-      }),
-      now,
-      { complete, requireVisibleWire: true, pauseMode: snapshot.pauseMode },
-    );
-
   const [choice, setChoice] = useState<Choice>("vault");
   const [name, setName] = useState("");
-  const [selectedRoom, setSelectedRoom] = useState<RoomId | null>(null);
-  const [defaultRoom] = useState<RoomId>(() => {
-    // Prefer Private whenever the viewer can create there (including behind a passkey or Ask) so an owner never
-    // accidentally drops a new card into a shared Room.
-    if (graph.rooms.has(PRIVATE_ROOM_ID) && gateFor(PRIVATE_ROOM_ID).kind !== "deny") return PRIVATE_ROOM_ID;
-    const room =
-      rooms.find((each) => gateFor(each.id).kind === "allow") ??
-      rooms.find((each) => gateFor(each.id).kind !== "deny");
-    return room?.id ?? PRIVATE_ROOM_ID;
-  });
-
-  const roomId = selectedRoom ?? (snapshot.admin ? defaultRoom : null);
   const title = name.trim();
   const badFileName = choice === "file" && title !== "" && !isValidFileName(title);
-  const gate = roomId === null ? null : gateFor(roomId, snapshot.admin);
   const canPick = !reading && gate !== null && gate.kind !== "deny";
   const ready = canPick && title !== "" && !badFileName;
 
@@ -220,7 +192,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
         />
         <div className="new-card-section">
           <span className="label">Room</span>
-          <RoomSelect rooms={rooms} value={roomId} onChange={setSelectedRoom} disabled={reading} />
+          <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={reading} />
         </div>
         <p className="matrix-note">
           {roomId === PRIVATE_ROOM_ID

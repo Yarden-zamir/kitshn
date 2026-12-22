@@ -1,4 +1,4 @@
-/* The Activity, Releases and Health views (ViewFrame.tsx). Map only: the /ask bundle never loads it. */
+/* The Activity and Health views (ViewFrame.tsx). Map only: the /ask bundle never loads it. */
 .view {
   position: absolute;
   inset: 0;
@@ -65,9 +65,7 @@
   background: var(--coral);
   border-radius: var(--r-tag);
 }
-.view-scope,
-.view-stats,
-.view-gated {
+.view-scope {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -78,195 +76,26 @@
 .view-note {
   font-size: 0.78rem;
 }
-.view-inline-alert {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 4px 2px 8px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  background: var(--tint);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-}
 .view-empty {
   margin: 0;
   padding: 18px;
   font-weight: 600;
 }
 
-/* List and inspector side by side; a phone shows one at a time. */
-.view-split {
-  height: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-}
-.view-list,
-.view-inspector {
-  min-height: 0;
-  overflow: auto;
-}
-.view-inspector {
+/* The lists of a view, one below the other. */
+.view-page,
+.view-days {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 12px;
-  padding: 14px 16px;
-  background: var(--surface);
-  border-left: var(--bw) solid var(--border);
+  gap: 16px;
 }
-.view-inspector-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.btn.view-back {
-  display: none;
-}
-.view-rows {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  margin: 0;
-  padding: 12px 16px;
-  list-style: none;
-}
-.view-day {
-  display: flex;
-  justify-content: space-between;
-  padding: 6px 2px 0;
-  font-size: 0.68rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.view-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-sm);
-}
-.view-row:not(:has(.view-tile)) {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-.view-row.failed {
-  box-shadow:
-    inset 4px 0 0 var(--coral),
-    var(--shadow-sm);
-}
-.view-row.open {
-  background: var(--tint);
-  box-shadow: var(--shadow);
-}
-.view-tile {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  color: var(--ink);
-  background: var(--raised);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-}
-.view-tile .icon {
-  width: 0.95rem;
-  height: 0.95rem;
-}
-.view-tile.tone-info,
-.view-tile.tone-green,
-.view-tile.tone-coral,
-.view-tile.tone-warning,
-.view-tile.tone-violet,
-.view-tile.tone-accent {
-  color: #19191b;
-}
-.view-tile.tone-info {
-  background: var(--info);
-}
-.view-tile.tone-green {
-  background: var(--green);
-}
-.view-tile.tone-coral {
-  background: var(--coral);
-}
-.view-tile.tone-warning {
-  background: var(--warning);
-}
-.view-tile.tone-violet {
-  background: var(--violet);
-}
-.view-tile.tone-accent {
-  background: var(--accent);
-}
-.view-row-main {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-.view-row-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: 0.9rem;
-  font-weight: 700;
-}
-.view-row-name {
-  font-weight: 800;
-}
-.view-row-cause {
-  margin: 0;
-  overflow: hidden;
-  font-size: 0.78rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.view-row-side {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
+.view-page {
+  padding: 14px 18px 22px;
 }
 .view-foot {
   display: flex;
   justify-content: center;
-  padding: 4px 16px 16px;
   font-size: 0.8rem;
-}
-
-/* Recovery and responsibility, above the History detail and on each Health issue. */
-.view-recovery {
-  display: grid;
-  gap: 8px;
-  padding: 10px 12px;
-  background: var(--raised);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-}
-.view-recovery code {
-  font-size: 0.8rem;
-  overflow-wrap: anywhere;
-}
-.view-recovery p,
-.view-standing {
-  margin: 0;
-  font-size: 0.86rem;
-  font-weight: 600;
-}
-.view-recovery-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .view-responsible {
   display: flex;
@@ -277,33 +106,6 @@
 .view-responsible-text {
   font-size: 0.8rem;
   font-weight: 600;
-}
-.view-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.view-detail {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-}
-.view-facts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 14px;
-  margin: 0;
-  font-size: 0.84rem;
-}
-.view-facts dt {
-  font-weight: 700;
-  color: var(--muted);
-}
-.view-facts dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 720px) {
@@ -318,35 +120,22 @@
     width: 1.8rem;
     height: 1.8rem;
   }
+  /* The filter gets its own line below the title; the rest stays beside the title. */
+  .view-toolbar:has(> .seg) {
+    display: contents;
+  }
+  .view-head h1 {
+    flex: 1 1 auto;
+  }
   .view-toolbar .seg {
-    flex-wrap: wrap;
-    width: 100%;
+    flex: 1 1 100%;
+    order: 1;
   }
   .view-toolbar .seg button {
     flex: 1 0 auto;
-    padding-inline: 6px;
+    padding-inline: 4px;
   }
-  .view-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .view-split:not(.has-open) .view-inspector,
-  .view-split.has-open .view-list {
-    display: none;
-  }
-  .view-inspector {
-    border-left: none;
-  }
-  .btn.view-back {
-    display: inline-flex;
-  }
-  .view-rows {
-    padding: 10px;
-  }
-  .view-row {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-  .view-row-side {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
+  .view-page {
+    padding: 10px 12px 18px;
   }
 }

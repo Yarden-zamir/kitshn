@@ -1,10 +1,10 @@
-// The five views of the Rooms app (docs/v3/pillars.md, "Make ordinary tasks ordinary"): each answers one question
+// The four views of the Rooms app (docs/v3/pillars.md, "Make ordinary tasks ordinary"): each answers one question
 // about the same cards, Members and jobs. The Map stays the home; the address keeps the open view (`#activity`), so a
 // link or a reload lands on it.
 import { REQUEST_ID, type AskId, type CardId } from "@kitshn/core/client";
 import type { IconName } from "../primitives/Icons.tsx";
 
-export const VIEW_IDS = ["map", "inbox", "activity", "releases", "health"] as const;
+export const VIEW_IDS = ["map", "inbox", "activity", "health"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
 interface ViewMeta {
@@ -20,12 +20,7 @@ export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
   activity: {
     label: "Activity",
     icon: "clock",
-    question: "What changed? What can I undo?",
-  },
-  releases: {
-    label: "Releases",
-    icon: "commit",
-    question: "Which releases are live?",
+    question: "What changed? What can I undo? Which releases are live?",
   },
   health: {
     label: "Health",
@@ -34,7 +29,7 @@ export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
   },
 };
 
-/** Where a view opens, with an optional card on the map, in Activity or in Releases. */
+/** Where a view opens, with an optional card on the map or in Activity. */
 export interface ViewRoute {
   readonly view: ViewId;
   readonly cardId: CardId | null;
@@ -45,7 +40,7 @@ export const MAP_ROUTE: ViewRoute = { view: "map", cardId: null };
 const isViewId = (value: string): value is ViewId => (VIEW_IDS as readonly string[]).includes(value);
 
 /**
- * The route of an address hash: `#card/riffle`, `#releases/riffle` or `#activity/riffle`. The Inbox opens over the map,
+ * The route of an address hash: `#card/riffle` or `#activity/riffle`. The Inbox opens over the map,
  * so `#inbox` reads as the Inbox with no card. Anything else is the map.
  */
 export function routeOfHash(hash: string): ViewRoute {
@@ -60,8 +55,7 @@ export function routeOfHash(hash: string): ViewRoute {
     return MAP_ROUTE;
   }
   if (name === "card") return REQUEST_ID.test(rest) ? { view: "map", cardId: rest as CardId } : MAP_ROUTE;
-  const takesCard = name === "activity" || name === "releases";
-  return { view: name, cardId: takesCard && rest !== "" ? (rest as CardId) : null };
+  return { view: name, cardId: name === "activity" && rest !== "" ? (rest as CardId) : null };
 }
 
 /** Only an explicit card link scopes the map. */

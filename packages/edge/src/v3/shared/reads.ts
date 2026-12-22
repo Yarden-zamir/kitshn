@@ -78,6 +78,15 @@ const Runtime = Schema.Struct({
   connectedMachines: Schema.Number,
   totalMachines: Schema.Number,
 });
+/** `GET /api/installation`: what Settings says about this installation beyond its flags. */
+export interface InstallationRead {
+  /** The version that runs; null on a Worker that does not know it. */
+  readonly version: string | null;
+  /** The newest published version; null when GitHub did not answer. */
+  readonly newest: string | null;
+  /** Each app of the daily backup with its last good one. `at` null: it has none. Empty: nothing to back up. */
+  readonly backups: readonly { readonly cardId: string; readonly at: number | null }[];
+}
 export const PluginsList = Schema.Struct({
   edgePlugins: Schema.Array(EdgePlugin),
   machines: Schema.Array(MachineInfo),
