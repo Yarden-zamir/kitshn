@@ -682,6 +682,21 @@ describe("over the Worker", () => {
     ]);
   });
 
+  it("Take over names the Worker on both routes, the plain one and the one with a passkey", async () => {
+    const http = worker({
+      "POST /api/addresses/docs.example.com/take-over": {
+        ok: false,
+        error: { code: "passkey", message: "" },
+      },
+      "POST /op/passkey/addresses/docs.example.com/take-over": { ok: true, data: {} },
+    });
+    await source.takeOver("docs.example.com", "docs-old");
+    expect(http.sent).toEqual([
+      { route: "POST /api/addresses/docs.example.com/take-over", body: { worker: "docs-old" } },
+      { route: "POST /op/passkey/addresses/docs.example.com/take-over", body: { worker: "docs-old" } },
+    ]);
+  });
+
   it("Sign out everywhere asks for the passkey when the owner's Wire needs one, and signs out once", async () => {
     const http = worker({
       "GET /api/plugins": pluginsBody,

@@ -179,6 +179,7 @@ export const PARITY_ROOTS = [
   "/api/push",
   "/api/sessions",
   "/api/machines",
+  "/api/addresses",
   "/api/library",
 ] as const;
 

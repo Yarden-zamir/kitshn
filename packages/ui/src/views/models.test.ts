@@ -176,6 +176,10 @@ describe("sentenceOf", () => {
       "you connected My Mac again with a new key",
     ],
     [
+      change({ op: "address.take_over", summary: "address.take_over docs.example.com docs-old" }),
+      "you let kitshn take docs.example.com over from the Worker docs-old",
+    ],
+    [
       change({ op: "wire.set", summary: "wire.set w-mc-sam on card:minecraft" }),
       "you gave sam control on minecraft",
     ],

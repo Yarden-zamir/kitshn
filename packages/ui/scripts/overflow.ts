@@ -517,6 +517,11 @@ const CHECKS: readonly Check[] = [
     await page.getByRole("button", { name: /^Health/ }).click();
     await page.getByRole("region", { name: /^Can wait/ }).waitFor();
   }),
+  map("take-over", async (page) => {
+    await page.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("button", { name: "Take over…" }).click();
+    await page.getByRole("dialog", { name: /^Take over/ }).waitFor();
+  }),
   ...["riffle", "trek-site"].map((card) =>
     map("live-" + card, async (page) => {
       await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();

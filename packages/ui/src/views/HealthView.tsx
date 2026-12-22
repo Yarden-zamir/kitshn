@@ -21,7 +21,7 @@ import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { accountsOf, httpAccounts, type AccountSlot } from "../viewers/AccountsPanel.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import { kindLabel, rulesHiding, type Fix, type Issue } from "./health.ts";
+import { kindLabel, rulesHiding, type Fix, type Issue, type Takeover } from "./health.ts";
 import { Responsible } from "./Responsible.tsx";
 import { responsibilityFor } from "./responsibility.ts";
 import { Facts, Row } from "./Row.tsx";
@@ -53,6 +53,7 @@ const LATER_ROWS = 5;
 /** The dialog that a button of the list opened. */
 type Opened =
   | { readonly kind: "reset-key"; readonly card: Card }
+  | { readonly kind: "take-over"; readonly takeover: Takeover }
   | { readonly kind: "sign-in"; readonly card: Card; readonly slot: AccountSlot };
 
 type ListProps = HealthViewProps & {
@@ -145,6 +146,9 @@ export function HealthView(props: HealthViewProps) {
       </div>
       {opened?.kind === "reset-key" && (
         <ResetKey card={opened.card} graph={graph} panels={panels} onClose={close} />
+      )}
+      {opened?.kind === "take-over" && (
+        <TakeOver takeover={opened.takeover} graph={graph} panels={panels} onClose={close} />
       )}
       {opened?.kind === "sign-in" && (
         <Suspense fallback={null}>
@@ -285,6 +289,8 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
       return open("Settings", props.onOpenSettings);
     case "resume":
       return open("Resume…", props.onResume);
+    case "take-over":
+      return open("Take over…", () => props.onOpen({ kind: "take-over", takeover: fix.takeover }));
     case "activity":
       return open("See why", () => props.onOpenActivity(fix.cardId));
     case "card":
@@ -406,6 +412,65 @@ function ResetKey(props: {
       {problem !== null && (
         <p className="panel-note" role="alert">
           Could not reset the key: {problem}
+        </p>
+      )}
+    </Dialog>
+  );
+}
+
+/** The review before a Worker outside kitshn loses an address: which one, and what visitors notice. */
+function TakeOver(props: {
+  readonly takeover: Takeover;
+  readonly graph: Graph;
+  readonly panels: PanelsSource;
+  readonly onClose: () => void;
+}) {
+  const { takeover, graph, panels, onClose } = props;
+  const { host, worker, works } = takeover;
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const card = graph.cards.get(takeover.cardId);
+  const take = async () => {
+    setSending(true);
+    setProblem(null);
+    try {
+      await panels.takeOver(host, worker);
+      onClose();
+    } catch (error) {
+      setProblem(messageOf(error));
+      setSending(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      busy={sending}
+      onClose={onClose}
+      heading={`Take over ${host}?`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="danger" disabled={sending} onClick={() => void take()}>
+            Take over
+          </Button>
+        </>
+      }
+    >
+      <p>
+        <strong>The Worker {worker} loses this address.</strong> So do its previews. The Worker itself stays.
+      </p>
+      {card && (
+        <div className="row-buttons">
+          <span>{works ? "Visitors still get:" : "Visitors get from then on:"}</span>
+          <CardChip card={card} />
+        </div>
+      )}
+      <p className="muted">
+        The address may fail for a moment while Cloudflare switches it. kitshn cannot give it back.
+      </p>
+      {problem !== null && (
+        <p className="panel-note" role="alert">
+          Could not take it over: {problem}
         </p>
       )}
     </Dialog>

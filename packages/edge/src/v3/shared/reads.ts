@@ -258,6 +258,8 @@ export const CfObjectView = Schema.Struct({
   quietUntil: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   /** The Worker that holds the address in place of kitshn. */
   holder: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** `offer`: an owner may let kitshn take the address over from the holder. `approved`: one did, and it waits. */
+  takeover: Schema.optionalKey(Schema.NullOr(Schema.Literals(["offer", "approved"]))),
 });
 const ChangeView = Schema.Struct({
   id: Schema.String,

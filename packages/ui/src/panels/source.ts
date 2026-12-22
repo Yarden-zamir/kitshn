@@ -179,6 +179,8 @@ export interface PanelsSource {
   readonly machines: () => Promise<readonly Machine[]>;
   /** Forgets the key of a machine and closes its connection; the machine waits for `kitshn rekey <code>`. */
   readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
+  /** Lets kitshn detach the address from this Worker. The next diagnosis says how it went. */
+  readonly takeOver: (host: string, worker: string) => Promise<void>;
   /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
   readonly plugins: () => Promise<PluginsList>;
   /** `GET /api/installation`: the newest version and the last good backups. Admin only. */
@@ -463,15 +465,15 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
 }
 
 /**
- * Sends an owner route that is no op: `machines/<placeId>/reset-key` or `sessions/sign-out-all`. When the Wire on the top
+ * Sends an owner route that is no op, such as `machines/<placeId>/reset-key` or `sessions/sign-out-all`. When the Wire on the top
  * Room needs a passkey, it sends the same route again through the passkey Access app (K-1723).
  */
-async function ownerAct(route: string): Promise<unknown> {
+async function ownerAct(route: string, body?: unknown): Promise<unknown> {
   try {
-    return await act("POST", `/api/${route}`);
+    return await act("POST", `/api/${route}`, body);
   } catch (error) {
     if (!(error instanceof ActRefused) || error.code !== "passkey") throw error;
-    return act("POST", `/op/passkey/${route}`);
+    return act("POST", `/op/passkey/${route}`, body);
   }
 }
 
@@ -511,6 +513,9 @@ export const httpPanelsSource: PanelsSource = {
       os: orNull(str),
       sets: isStrings,
     }),
+  async takeOver(host, worker) {
+    await ownerAct(`addresses/${host}/take-over`, { worker });
+  },
   async resetKey(placeId) {
     const route = `machines/${encodeURIComponent(placeId)}/reset-key`;
     const data = await ownerAct(route);

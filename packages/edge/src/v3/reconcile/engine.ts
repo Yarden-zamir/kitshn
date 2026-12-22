@@ -25,7 +25,12 @@ import {
 } from "./plan.ts";
 
 /** The Worker that holds the address of a DNS record, and whether kitshn takes the address over by itself. */
-const AddressHolder = Schema.Struct({ worker: Schema.String, takeover: Schema.Boolean });
+const AddressHolder = Schema.Struct({
+  worker: Schema.String,
+  takeover: Schema.Boolean,
+  /** kitshn is ready to serve the address, so an owner may let it take the address over (kernel/takeover.ts). */
+  offer: Schema.optionalKey(Schema.Literal(true)),
+});
 type AddressHolder = typeof AddressHolder.Type;
 
 /** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
@@ -55,6 +60,13 @@ export type CfRequest =
   | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody }
   | { readonly kind: "tunnel_ingress"; readonly key: string; readonly body: ResolvedIngressBody };
 
+/** The addresses that owners let kitshn detach from a Worker that it did not make (kernel/takeover.ts). */
+export interface ApprovedTakeovers {
+  approved(hostname: string, script: string): boolean;
+  /** Ends the approval, just before the call that detaches: a lost answer or a later run never detaches again. */
+  spend(hostname: string): void;
+}
+
 /** The Cloudflare API, injected so the engine runs without real calls. Count nested conflict recovery calls too (K-406). */
 export interface CfApiClient {
   /** Read account defaults or live settings through the run budget before an app write. */
@@ -69,6 +81,7 @@ export interface CfApiClient {
       served: () => boolean;
       unclaimed: (script: string) => boolean;
       paused: () => boolean;
+      takeovers: ApprovedTakeovers;
       reservedHosts: ReadonlySet<string>;
     },
   ): Promise<{ readonly id: string; readonly aud: string }>;
@@ -256,6 +269,7 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly scriptOwners?: (script: string) => readonly string[];
+  readonly takeovers?: ApprovedTakeovers;
   readonly pauseMode?: () => PauseMode;
   readonly reservedHosts?: ReadonlySet<string>;
   readonly maxCalls?: number;
@@ -297,6 +311,7 @@ export async function reconcile({
   now,
   reservedHosts = new Set<string>(),
   scriptOwners,
+  takeovers = { approved: () => false, spend: () => {} },
   pauseMode,
   maxCalls = CALLS_PER_RUN,
   maxWithReads = maxCalls,
@@ -458,12 +473,15 @@ export async function reconcile({
       }
       if (!(error instanceof CfApiError)) throw error;
       const attempts = (row.error?.attempts ?? 0) + 1;
+      // No answer says nothing about who holds the address, unless kitshn may have detached it just now.
+      const unheard = isTransient(error.status) && error.retry !== "soon";
+      const holder = error.holder ?? (unheard ? row.error?.holder : undefined);
       row.error = {
         message: error.message,
         attempts,
         ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
         ...began(row),
-        ...(error.holder ? { holder: error.holder } : {}),
+        ...(holder ? { holder } : {}),
         ...(row.gone ? { gone: true as const } : {}),
       };
       row.retryAt =
@@ -489,6 +507,7 @@ export async function reconcile({
           served: () => serves(request),
           unclaimed: (script) => scriptOwners?.(script).length === 0,
           paused: () => pauseMode?.() !== "off",
+          takeovers,
         });
       });
     };
@@ -580,7 +599,7 @@ export async function reconcile({
       return { kind: "tunnel_ingress", key: object.key, body: resolveIngress(object.body).body };
     return object;
   };
-  // Only an applied path to this target counts. A route planned later in this run must wait for the next try.
+  // Only an applied path to this target counts, never one that Cloudflare still has to accept.
   function serves(request: CfRequest) {
     if (request.kind !== "dns") return false;
     const { name, content, zoneId } = request.body;
@@ -601,11 +620,13 @@ export async function reconcile({
         sameJson(resolveIngress(desired.body).body, applied?.body),
     );
   }
+  /** What Cloudflare holds of a row. Nothing, once it said that the object is gone. */
+  const heldBody = (row: Row): Json | null => (row.gone ? null : (row.applied?.body ?? null));
   /** Hostnames that a kitshn Access application guards in Cloudflare. */
   const appliedDomains = () =>
     new Set(
       ofKind("access_app").flatMap((app) => {
-        const body = app.applied?.body ?? null;
+        const body = heldBody(app);
         return isKitshnName(body) ? appHostnames(body) : [];
       }),
     );
@@ -659,7 +680,8 @@ export async function reconcile({
       };
     });
   }
-  for (const kind of ["tunnel_ingress", "dns", "worker_route"] as const) {
+  // The record comes last. Its path is there by then, so one run can also take the address over from another Worker.
+  for (const kind of ["tunnel_ingress", "worker_route", "dns"] as const) {
     const guarded = appliedDomains();
     for (const row of ofKind(kind)) {
       const object = row.desired;
@@ -723,7 +745,6 @@ export async function reconcile({
   }
 
   // What a failure does to people follows from what Cloudflare holds now, not from the step that failed.
-  const heldBody = (row: Row): Json | null => (row.gone ? null : (row.applied?.body ?? null));
   /** The bodies that Cloudflare may hold: two after a write whose answer got lost, for only a refusal proves nothing changed. */
   const mayHold = (row: Row | undefined): readonly (Json | null)[] => {
     if (row === undefined) return [null];
