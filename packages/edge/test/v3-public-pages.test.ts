@@ -414,6 +414,40 @@ it("closes again when the kernel answered a visitor between two changes", async 
   });
 });
 
+it("does not say Closed when the kernel was unloaded after its last public answer", async () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const object = stub();
+  const wake = () =>
+    runInDurableObject(object, async (instance, { storage: { sql } }) => {
+      await instance.alarm();
+      return pageStatus(sql);
+    });
+  await runInDurableObject(object, async (instance, { storage: { sql } }) => {
+    seed(sql);
+    await instance.alarm();
+    const wire = store.recordedWire(sql, "guide")!;
+    store.deleteWire(sql, "guide");
+    await instance.alarm();
+    now += 5000;
+    await instance.alarm();
+    expect(pageStatus(sql)).toEqual([{ host, closed: true }]);
+    store.putWire(sql, wire);
+    expect(instance.publicHost(host).kind).toBe("public-site");
+    now += 500;
+    store.deleteWire(sql, "guide");
+  });
+  await evictDurableObject(object);
+  // A Worker may still repeat the answer that this kernel no longer remembers.
+  expect(await wake()).toEqual([{ host, closed: false }]);
+  now += 5000;
+  expect(await wake()).toEqual([{ host, closed: true }]);
+  // A start alone opens nothing again. Otherwise each closed page would wake the kernel for ever.
+  await evictDurableObject(object);
+  now += 60_000;
+  expect(await wake()).toEqual([]);
+});
+
 it("tries a page once in a run, also when R2 takes longer than the pause", async () => {
   await runInDurableObject(stub(), async (_, { storage }) => {
     vi.spyOn(console, "error").mockImplementation(() => {});

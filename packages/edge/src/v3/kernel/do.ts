@@ -5802,7 +5802,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       pages === null || pages > now ? pages : late,
       prune === null || prune > now ? prune : late,
       due,
-      expiry !== null && (due === null || expiry > now) ? expiry : null,
+      // An owed run also ends an expired Wire. A wake that would do without that run must still see the Wire.
+      expiry !== null && (due === null || expiry > now || late <= now) ? expiry : null,
       offline === null || offline > now ? offline : late,
       pass === null || pass > now ? pass : late,
       passkeyCli === null || passkeyCli > now ? passkeyCli : late,

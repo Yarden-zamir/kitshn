@@ -84,7 +84,10 @@ async function recover(sql: SqlStorage, bucket: Bucket) {
 
 // No await between reading authority and recording the intent, including the first publication.
 // The target never goes back to absent. A delayed create cannot win after a close, even across eviction.
-function plan(sql: SqlStorage, now: number, answered: ReadonlyMap<string, number>) {
+function plan(sql: SqlStorage, now: number, answered: ReadonlyMap<string, number>, started: number) {
+  // After an eviction nobody knows what this kernel answered before a change that no plan has seen yet. So its last
+  // answer counts as given when this object started.
+  const unknown = dirtyPages(sql) ? started : 0;
   const wanted = publicPages(sql, unattendedGraph(sql), now);
   const rows = new Map(
     sql
@@ -98,7 +101,7 @@ function plan(sql: SqlStorage, now: number, answered: ReadonlyMap<string, number
     const page = wanted.get(host);
     const old = rows.get(host);
     if (!page && (old?.state === "draining" || old?.state === "closed")) {
-      const open = (answered.get(host) ?? 0) + HOST_TTL_MS;
+      const open = (answered.get(host) ?? unknown) + HOST_TTL_MS;
       const due = old.due ?? Infinity;
       if (open > now && (old.state === "closed" || due < open))
         sql.exec("UPDATE public_pages SET state='draining',due=? WHERE host=?", open, host);
@@ -168,6 +171,7 @@ async function apply(sql: SqlStorage, bucket: Bucket, host: string, page: Public
 
 export class PageWriter {
   private running: Promise<void> | undefined;
+  private readonly started = Date.now();
   /** When the kernel itself last answered a host as public. A Worker may repeat that answer for `HOST_TTL_MS`. */
   readonly answered = new Map<string, number>();
   sync(storage: DurableObjectStorage, bucket: Bucket, notify: () => void) {
@@ -183,7 +187,7 @@ export class PageWriter {
     // Each step of this run is due again after its end. So a step that fails slowly never repeats without a pause.
     const end = Date.now() + RETRY;
     while (left > 0 && Date.now() < end && (nextPage(sql) ?? Infinity) <= Date.now()) {
-      const { work, changed } = storage.transactionSync(() => plan(sql, Date.now(), this.answered));
+      const { work, changed } = storage.transactionSync(() => plan(sql, Date.now(), this.answered, this.started));
       if (changed) notify();
       const entries = [...work].sort(([, a], [, b]) => Number(!!a.answer) - Number(!!b.answer));
       for (let i = 0; i < entries.length && left > 0 && !dirtyPages(sql); i += 6) {
