@@ -6721,14 +6721,17 @@ describe("parity routes", () => {
     const object = await seed();
     const host = "app.example.com";
     /** The Worker that has the address in Cloudflare, and what the reconciler asked before each try. */
-    const world = { holder: "docs-old" as string | null, status: 409, tries: [] as string[] };
+    const world = { holder: "docs-old" as string | null, status: 409, slow: false, tries: [] as string[] };
     await runInDurableObject(stub(object), (kernel) => {
       const put = kernel.cf.put.bind(kernel.cf);
       kernel.cf.put = async (body, id, login?: unknown, recovery?: Parameters<CfApiClient["put"]>[3]) => {
         if (body.kind !== "dns" || body.key !== host || world.holder === null) return put(body, id);
         const worker = world.holder;
         const { takeovers } = recovery!;
+        // The approval ran out while Cloudflare looked for the Worker.
+        const clock = world.slow && vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
         const approved = takeovers.approved(host, worker);
+        if (clock) clock.mockRestore();
         world.tries.push(`${worker} ${approved}`);
         // As the client does it before it detaches the address. A 500 stands for a failed look at the Worker.
         if (approved && world.status !== 500) {
@@ -6800,8 +6803,15 @@ describe("parity routes", () => {
     expect(await take("ana", { worker: "docs-new" })).toEqual([423, "paused"]);
     await op(object, "ana", "pause.set", { paused: false });
     world.status = 409;
+    world.slow = true;
     expect(await take("ana", { worker: "docs-new" })).toEqual([202, undefined]);
     await tried(5);
+    expect(world.tries.at(-1)).toBe("docs-new false");
+    expect(await seen()).toEqual(["docs-new", "offer"]);
+
+    world.slow = false;
+    expect(await take("ana", { worker: "docs-new" })).toEqual([202, undefined]);
+    await tried(6);
     expect(world.tries.at(-1)).toBe("docs-new true");
     expect(await seen()).toBeUndefined();
     expect(await inDb(object, (sql) => getCfObject(sql, "dns", host))).toMatchObject({ error: null });

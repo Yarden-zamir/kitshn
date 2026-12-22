@@ -78,7 +78,8 @@ export function takeoversFor(sql: SqlStorage, now: number) {
   }
   let ended = false;
   return {
-    approved: (host: string, worker: string) => approvedWorker(sql, host, now) === worker,
+    // The time of this question counts, not that of the run: Cloudflare can take long to say who holds the address.
+    approved: (host: string, worker: string) => approvedWorker(sql, host, Date.now()) === worker,
     spend(host: string) {
       store.deletePluginKv(sql, KIND, host);
       ended = true;

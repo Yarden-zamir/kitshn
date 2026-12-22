@@ -620,11 +620,13 @@ export async function reconcile({
         sameJson(resolveIngress(desired.body).body, applied?.body),
     );
   }
+  /** What Cloudflare holds of a row. Nothing, once it said that the object is gone. */
+  const heldBody = (row: Row): Json | null => (row.gone ? null : (row.applied?.body ?? null));
   /** Hostnames that a kitshn Access application guards in Cloudflare. */
   const appliedDomains = () =>
     new Set(
       ofKind("access_app").flatMap((app) => {
-        const body = app.applied?.body ?? null;
+        const body = heldBody(app);
         return isKitshnName(body) ? appHostnames(body) : [];
       }),
     );
@@ -743,7 +745,6 @@ export async function reconcile({
   }
 
   // What a failure does to people follows from what Cloudflare holds now, not from the step that failed.
-  const heldBody = (row: Row): Json | null => (row.gone ? null : (row.applied?.body ?? null));
   /** The bodies that Cloudflare may hold: two after a write whose answer got lost, for only a refusal proves nothing changed. */
   const mayHold = (row: Row | undefined): readonly (Json | null)[] => {
     if (row === undefined) return [null];
