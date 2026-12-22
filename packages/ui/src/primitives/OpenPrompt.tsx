@@ -22,22 +22,29 @@ export function OpenPrompt({
   readonly show?: (url: URL) => InPlace | null;
   readonly load?: (href: string) => void;
 }) {
-  /** The address that waits, because this page holds unfinished work and no other window can take it. */
+  /** The address that waits, because this page holds unfinished work and no other window takes it. */
   const [waiting, setWaiting] = useState<string | null>(null);
   const [host, setHost] = useState<HTMLElement>(document.body);
-  const onOpen = useEffectEvent((href: string, only: boolean) => {
+  const free = (href: string) => {
     const inPlace = show?.(new URL(href)) ?? null;
-    const free = inPlace ? !inPlace.leaves || !viewHeld() : holdCount() === 0;
-    if (href === window.location.href || free) {
-      setWaiting(null);
-      if (inPlace) inPlace.show();
-      else if (href !== window.location.href) load(href);
-      return true;
-    }
-    if (only) setWaiting(href);
-    return only;
+    return href === window.location.href || (inPlace ? !inPlace.leaves || !viewHeld() : holdCount() === 0);
+  };
+  const isFree = useEffectEvent(free);
+  const onShow = useEffectEvent((href: string) => {
+    if (!free(href)) return setWaiting(href);
+    setWaiting(null);
+    const inPlace = show?.(new URL(href)) ?? null;
+    if (inPlace) inPlace.show();
+    else if (href !== window.location.href) load(href);
   });
-  useEffect(() => watchOpens((href, only) => onOpen(href, only)), []);
+  useEffect(
+    () =>
+      watchOpens(
+        (href) => isFree(href),
+        (href) => onShow(href),
+      ),
+    [],
+  );
 
   // A dialog holds the page while it is open, so the toast moves with each hold that comes or goes.
   const holds = useSyncExternalStore(watchReload, holdCount);
