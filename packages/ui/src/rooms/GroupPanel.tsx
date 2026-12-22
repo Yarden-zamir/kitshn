@@ -356,7 +356,7 @@ export function GroupPanel({
           </ul>
         )}
         <Button size="sm" pressed={adding} aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          ＋ Add a Wire to all
+          <Icon name="plus" /> Add a Wire to all
         </Button>
         {adding && first && (
           <WireEditor

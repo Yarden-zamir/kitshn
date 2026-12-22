@@ -450,7 +450,7 @@ export const kernelOps = {
     }),
     output: Schema.Struct({ icon: Schema.String }),
     description:
-      "Stage a PNG, JPEG or WebP image up to 100 KiB for one card. Pass the returned icon to card.set_data to display it.",
+      "Stage a PNG, JPEG or WebP image up to 100 KB for one card. Pass the returned icon to card.set_data to display it.",
     ask: { secret: ["base64"], text: "stage a {contentType} icon for the card {cardId}" },
     after: BY_CALL,
   }),

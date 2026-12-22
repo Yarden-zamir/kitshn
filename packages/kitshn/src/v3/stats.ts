@@ -1,6 +1,8 @@
 // `kitshn stats`: the CPU, memory and disk of a machine or a Compose app (`place.stats`, `compose.stats`).
 import {
   STATS_WINDOW_NAMES,
+  memoryText,
+  storageText,
   type ComposeSample,
   type PlaceSample,
   type StatsOpOutput,
@@ -10,7 +12,6 @@ import { EXIT, callData, nameWithId, usage, type CliIo } from "./common.ts";
 import type { OpClient } from "./client.ts";
 
 const BARS = "▁▂▃▄▅▆▇█";
-const MIB = 1024 * 1024;
 
 /** A row of block characters, one per sample, scaled to `max` (or to the highest sample). */
 export function sparkline(values: readonly number[], max = Math.max(0, ...values)): string {
@@ -23,8 +24,6 @@ export function sparkline(values: readonly number[], max = Math.max(0, ...values
     .join("");
 }
 
-export const bytesText = (bytes: number) =>
-  bytes >= 1024 * MIB ? `${(bytes / (1024 * MIB)).toFixed(1)} GiB` : `${Math.round(bytes / MIB)} MiB`;
 const pct = (value: number) => `${value.toFixed(1)}%`;
 const peak = (values: readonly number[]) => Math.max(0, ...values);
 const minutes = (ms: number) => (ms >= 3_600_000 ? `${ms / 3_600_000}h` : `${Math.round(ms / 60_000)}m`);
@@ -54,8 +53,8 @@ export function statsLines(
     const last = samples.at(-1);
     lines.push(
       `CPU     ${sparkline(cpu, 100)}  peak ${pct(peak(cpu))} of ${place.cpuCores} cores`,
-      `Memory  ${sparkline(mem, place.memTotalBytes)}  peak ${bytesText(peak(mem))} of ${bytesText(place.memTotalBytes)}`,
-      `Disk    ${last === undefined ? "unknown" : `${bytesText(last.diskUsedBytes)} of ${bytesText(last.diskTotalBytes)}`}`,
+      `Memory  ${sparkline(mem, place.memTotalBytes)}  peak ${memoryText(peak(mem))} of ${memoryText(place.memTotalBytes)}`,
+      `Disk    ${last === undefined ? "unknown" : `${storageText(last.diskUsedBytes)} of ${storageText(last.diskTotalBytes)}`}`,
     );
   } else {
     const app = data as StatsOpOutput<"compose.stats">;
@@ -65,14 +64,14 @@ export function statsLines(
     const cap = app.previewLimits?.effective.memoryBytes ?? samples.at(-1)?.memLimitBytes ?? 0;
     lines.push(
       `CPU     ${sparkline(cpu)}  peak ${pct(peak(cpu))} (100% is one core)`,
-      `Memory  ${sparkline(mem, cap > 0 ? cap : undefined)}  peak ${bytesText(peak(mem))}${cap > 0 ? ` of ${bytesText(cap)}` : ""}`,
+      `Memory  ${sparkline(mem, cap > 0 ? cap : undefined)}  peak ${memoryText(peak(mem))}${cap > 0 ? ` of ${memoryText(cap)}` : ""}`,
       `Health  ${app.health === null ? "healthy" : `${app.health.state}${app.health.service === null ? "" : ` (${app.health.service})`} since ${new Date(app.health.since).toISOString()}`}`,
     );
     if (app.previewLimits !== null) {
       const limits = app.previewLimits;
       const caps = [
         limits.cpus === null ? null : `${limits.cpus} ${limits.cpus === 1 ? "CPU" : "CPUs"}`,
-        limits.memoryBytes === null ? null : bytesText(limits.memoryBytes),
+        limits.memoryBytes === null ? null : memoryText(limits.memoryBytes),
       ].filter((part) => part !== null);
       lines.push(`Preview cap  ${caps.join(" and ")} for all previews of ${limits.group} (${limits.mode})`);
       if (limits.warning !== null) lines.push(`Warning  ${limits.warning}`);

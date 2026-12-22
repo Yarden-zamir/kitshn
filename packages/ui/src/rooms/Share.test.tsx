@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
+import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { IdentitySharing } from "./identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
@@ -14,7 +15,10 @@ import { httpRoomsSource } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
 import type { useRooms } from "./store.ts";
 
-beforeEach(() => sessionStorage.clear());
+beforeEach(() => {
+  sessionStorage.clear();
+  resetReload();
+});
 const now = Date.now();
 const target = onCard("app");
 const direct = wire("direct", target, "bob", { endsAt: now + 3600000 });
@@ -914,4 +918,48 @@ it("lets a gated owner address a known person without a directory", async () => 
   expect(identity.review).toHaveBeenCalledWith(
     expect.objectContaining({ wires: [expect.objectContaining({ who: "known-person" })] }),
   );
+});
+
+// The browser keeps a request that was sent, and the Inbox or the card continues it. So a tap on the notification of
+// its approval may show that in place, and only a load still waits.
+it("lets another view replace a sent change, but not one that is still a draft", async () => {
+  const { open, click } = fixture();
+  const identity = identityFixture();
+  vi.mocked(identity.commit).mockResolvedValue("pending");
+  open(graph, identity);
+  await click(/^bob ends/);
+  await click("USE");
+  await click("Review access");
+  await screen.findByText("Confirm changes");
+  expect(viewHeld()).toBe(true);
+  await click("Confirm changes");
+  await screen.findByText("Check result");
+  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
+});
+
+it("lets another view replace sent verification settings", async () => {
+  const { click } = fixture();
+  const identity = identityFixture();
+  vi.mocked(identity.commit).mockResolvedValue("pending");
+  render(<IdentitySettings identity={identity} />);
+  await click("9 hours");
+  expect(viewHeld()).toBe(true);
+  await click("Review settings");
+  await click("Confirm changes");
+  await screen.findByText("Check result");
+  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
+});
+
+it("lets another view replace a request for approval once the browser keeps it", async () => {
+  const { open, click, runCall } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  await screen.findByText("Request approval");
+  expect(viewHeld()).toBe(true);
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await screen.findByText("Check approval");
+  expect([viewHeld(), holdCount() > 0]).toEqual([false, true]);
 });

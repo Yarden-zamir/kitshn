@@ -22,7 +22,7 @@ import {
 } from "@kitshn/core";
 import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
-import { decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
+import { approvalEnds, decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
 import { graphForProof, nameOf } from "./graph.ts";
 import { askableVerdict } from "./op.ts";
 
@@ -173,7 +173,7 @@ const approvalsOf = (sql: SqlStorage, caller: MemberId, cardId: CardId) =>
 /**
  * The approval that covers this release: the one of the page itself for its first files, or a day approval for new
  * versions. The caller must still ask the same approver, and the approver must still hold everything. A staged release
- * names its approval in `consentId`, so its uploads read that one row. As in `reusable`, a day approval and a release
+ * brings its approval as `consent`, so its uploads read that one row. As in `reusable`, a day approval and a release
  * that already runs on its approval do not lapse with the approver's passkey login. A one-time approval does.
  */
 export function pageConsent(
@@ -186,7 +186,7 @@ export function pageConsent(
     readonly addresses?: readonly string[];
     readonly requirements: readonly Requirement[];
     readonly askable?: readonly Requirement[];
-    readonly consentId?: AskId;
+    readonly consent?: store.Ask | null;
   },
   now: number,
 ): AskId | null {
@@ -200,21 +200,18 @@ export function pageConsent(
   );
   if (verdict.verdict !== "ask") return null;
   const viewers = viewersOf(graph, cardTarget(cardId), now);
-  const covers = (id: AskId) => {
-    const ask = store.getAsk(sql, id);
-    if (ask?.state !== "approved" || ask.caller !== caller.memberId) return false;
+  const covers = (ask: store.Ask | null) => {
+    if (!ask || ask.caller !== caller.memberId || approvalEnds(ask, release.requestId) <= now) return false;
     const spec = decodeSpec(ask.spec);
     const { answer, publish } = spec;
-    if (!answer || publish?.cardId !== cardId || spec.revoked || spec.superseded) return false;
-    const first = spec.op === "card.create" && publish.requestId === release.requestId && ask.expiresAt > now;
-    const day = answer.until !== undefined && now < answer.until;
+    if (!answer || publish?.cardId !== cardId) return false;
     const by = answer.by as MemberId;
+    const day = answer.until !== undefined && now < answer.until;
     const answerGraph =
-      answer.passkey === true && !day && !release.consentId
+      answer.passkey === true && !day && release.consent === undefined
         ? graphForProof(graph, answer.passkeyAt ?? 0, now)
         : graph;
     return (
-      (first || day) &&
       publish.publisher === loginOfMember(graph, caller.memberId) &&
       answer.login === loginOfMember(graph, by) &&
       canonicalJson(publish.addresses) === canonicalJson(release.addresses) &&
@@ -232,8 +229,8 @@ export function pageConsent(
       ).verdict === "run"
     );
   };
-  const candidates = release.consentId ? [release.consentId] : approvalsOf(sql, caller.memberId, cardId);
-  return candidates.find(covers) ?? null;
+  if (release.consent !== undefined) return covers(release.consent) ? (release.consent!.id as AskId) : null;
+  return approvalsOf(sql, caller.memberId, cardId).find((id) => covers(store.getAsk(sql, id))) ?? null;
 }
 
 /** A page card that another page is about to take the address of, until its Ask ends or a day passes. */

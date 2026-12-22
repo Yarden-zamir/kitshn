@@ -3,10 +3,10 @@
  * has their bytes; the Worker gets the manifest of hashes only. The Worker checks it again with `iconType`.
  */
 
-import { CARD_ICON_MAX_BYTES } from "@kitshn/core/client";
+import { CARD_ICON_MAX_BYTES, storageText } from "@kitshn/core/client";
 
-/** K-1113: the largest icon that kitshn keeps. */
-export const ICON_LIMIT = CARD_ICON_MAX_BYTES;
+/** What the icon columns of the database allow since they exist. A new icon has at most `CARD_ICON_MAX_BYTES` (K-1113). */
+export const ICON_LIMIT = 100 * 1024;
 
 export const ICON_TYPES = [
   "image/png",
@@ -215,8 +215,10 @@ export async function pickSiteIcon(
         notes.push(`${candidate.path} from ${candidate.source} is missing.`);
       continue;
     }
-    if (bytes.length > ICON_LIMIT) {
-      notes.push(`${candidate.path} is larger than ${ICON_LIMIT / 1024} KB, the limit of a card icon.`);
+    if (bytes.length > CARD_ICON_MAX_BYTES) {
+      notes.push(
+        `${candidate.path} is larger than ${storageText(CARD_ICON_MAX_BYTES)}, the limit of a card icon.`,
+      );
       continue;
     }
     const type = iconType(bytes);

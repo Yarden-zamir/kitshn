@@ -28,19 +28,16 @@ import {
   type DropInput,
   beamNameProblem,
 } from "../beam.ts";
+import { storageText } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { dropTtlOf } from "./syntax.ts";
 export { dropTtlOf } from "./syntax.ts";
 import { grantOf, machineOf, openSession, sessionRoute, stderrOf, type Remote } from "./remote.ts";
 import { pumpJob, sessionKey } from "./session.ts";
-import { bytesText } from "./stats.ts";
 
-const MIB = 1024 * 1024;
 /** A file at least this large prints a progress line at each tenth. */
-const PROGRESS_BYTES = 16 * MIB;
-
-const sizeText = (bytes: number) => (bytes < MIB ? `${bytes} bytes` : bytesText(bytes));
+const PROGRESS_BYTES = 16 * 1024 * 1024;
 
 async function sha256Of(path: string): Promise<string> {
   const hash = createHash("sha256");
@@ -63,7 +60,7 @@ async function* fileBytes(
     const tenth = Math.floor((sent / size) * 10);
     if (size >= PROGRESS_BYTES && tenth > shown && tenth < 10) {
       shown = tenth;
-      io.err(`kitshn: sent ${tenth * 10}% of ${filename} (${sizeText(sent)} of ${sizeText(size)})`);
+      io.err(`kitshn: sent ${tenth * 10}% of ${filename} (${storageText(sent)} of ${storageText(size)})`);
     }
   }
 }
@@ -125,7 +122,9 @@ export async function send(remote: Remote, path: string, target: string, flags: 
   if (flags.offline) return sendOffline(remote, { local, path, target, filename, size, ttl: flags.ttl });
   if (flags.ttl !== undefined) return usage("--ttl goes with send --offline.");
   if (size > MAX_BEAM_BYTES)
-    return usage(`${path} has ${sizeText(size)}: kitshn send takes at most ${sizeText(MAX_BEAM_BYTES)}.`);
+    return usage(
+      `${path} has ${storageText(size)}: kitshn send takes at most ${storageText(MAX_BEAM_BYTES)}.`,
+    );
   const route = await sessionRoute(remote);
   const machine = await machineOf(remote.client, target);
   if (!machine.connected)
@@ -162,7 +161,9 @@ export async function send(remote: Remote, path: string, target: string, flags: 
       `${machine.name} did not take ${filename}: ${exit.error ?? `the op ended with code ${exit.code}`}.`,
     );
   const result = resultOf(new TextDecoder().decode(Buffer.concat(stdout)), machine.name);
-  io.out(`Sent ${safeText(result.filename)} (${sizeText(size)}) -> ${machine.name}:${safeText(result.path)}`);
+  io.out(
+    `Sent ${safeText(result.filename)} (${storageText(size)}) -> ${machine.name}:${safeText(result.path)}`,
+  );
   return EXIT.ok;
 }
 
@@ -181,7 +182,7 @@ async function sendOffline(
   const { io } = remote;
   if (file.size > MAX_DROP_BYTES)
     return usage(
-      `${file.path} has ${sizeText(file.size)}: send --offline takes at most ${sizeText(MAX_DROP_BYTES)}. Send it live while the machine is online.`,
+      `${file.path} has ${storageText(file.size)}: send --offline takes at most ${storageText(MAX_DROP_BYTES)}. Send it live while the machine is online.`,
     );
   const ttlSeconds = file.ttl === undefined ? DROP_DEFAULT_TTL_SECONDS : dropTtlOf(file.ttl);
   const machine = await machineOf(remote.client, file.target);
@@ -192,12 +193,13 @@ async function sendOffline(
     sha256: await sha256Of(file.local),
     ttlSeconds,
   };
-  if (file.size >= PROGRESS_BYTES) io.err(`kitshn: uploading ${file.filename} (${sizeText(file.size)})...`);
+  if (file.size >= PROGRESS_BYTES)
+    io.err(`kitshn: uploading ${file.filename} (${storageText(file.size)})...`);
   const data = await callData(remote.client, DROP_OP, input, { body: await openAsBlob(file.local) });
   const dropId = isRecord(data) && typeof data["dropId"] === "string" ? data["dropId"] : null;
   if (dropId === null) return fail(`${DROP_OP} answered with no drop id.`);
   io.out(
-    `Queued ${safeText(file.filename)} (${sizeText(file.size)}) for ${machine.name} (expires in ${ttlText(ttlSeconds)}, drop ${safeText(dropId)})`,
+    `Queued ${safeText(file.filename)} (${storageText(file.size)}) for ${machine.name} (expires in ${ttlText(ttlSeconds)}, drop ${safeText(dropId)})`,
   );
   return EXIT.ok;
 }

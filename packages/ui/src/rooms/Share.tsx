@@ -42,7 +42,7 @@ import {
 import { useIdentityReview } from "./IdentityReview.tsx";
 import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
 import "./share.css";
-import { useHold } from "../lib/reload.ts";
+import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
 interface Props {
   identity?: IdentitySharing | undefined;
@@ -267,7 +267,10 @@ export function useSharing(props: Props) {
   const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
   const [review, setReview] = useState<Impact | null>(null);
-  useHold(review !== null || intent !== null);
+  // This tab keeps a request that waits for its approval, so another view loses nothing.
+  const kept = pending !== undefined && savedShares(key).some((r) => r.askId === pending.askId);
+  useHold(review !== null || intent !== null, ASK_HOLD_MS);
+  useHold((review !== null || intent !== null) && !kept);
   const [editor, setEditor] = useState<"invite" | Level | Wire | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -759,6 +762,7 @@ export function useSharing(props: Props) {
                     canonicalJson(lookup.wires.find((w) => w.id === selected.id) ?? null)))
             }
             onReviewIdentity={changes.start}
+            sent={kept || changes.uncertain}
             key={typeof editor === "string" ? editor : editor.id}
             graph={graph}
             target={target}

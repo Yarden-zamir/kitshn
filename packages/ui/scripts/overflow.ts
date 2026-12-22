@@ -340,6 +340,19 @@ function smallText(): string[] {
   return [...found];
 }
 
+/** Runs in the page. The cards and Rooms of a touch screen that show no `⋯`, the only way of a finger to their menu. */
+function noTouchMenu(): string[] {
+  if (!matchMedia("(hover: none)").matches) return [];
+  const shows = (menu: Element | null) => menu?.checkVisibility({ opacityProperty: true }) === true;
+  const cards = [...document.querySelectorAll(".world .tile[data-card]")]
+    .filter((tile) => !shows(tile.nextElementSibling))
+    .map((tile) => tile.getAttribute("data-card"));
+  const rooms = [...document.querySelectorAll(".world .room")]
+    .filter((room) => !shows(room.querySelector('.room-actions [aria-haspopup="menu"]')))
+    .map((room) => `the Room ${room.querySelector(".room-tab")?.textContent}`);
+  return [...cards, ...rooms].map((name) => `${name} shows no ⋯`);
+}
+
 /** Runs in the page. The names in Folder tiles that the title bar covers or that lose a part of their line. */
 function folderLabels(): string[] {
   const found: string[] = [];
@@ -405,7 +418,10 @@ async function linesBelowThreshold(page: Page) {
   if (!phone && !entered) throw new Error("The map never showed the names as lines.");
 }
 
-/** Zooms the map out step by step. Fails when a text is too small to read, or when a part of a tile covers another. */
+/**
+ * Zooms the map out step by step. Fails when a text is too small to read, when a part of a tile covers another, or when
+ * a finger cannot open a menu.
+ */
 async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<string[]>) {
   const out = page.getByRole("button", { name: "Zoom out" });
   await page.locator(".world .tile").first().waitFor();
@@ -421,6 +437,7 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
       ...(await page.evaluate(smallText)),
       ...(await page.evaluate(folderLabels)),
       ...(await page.evaluate(tileOverlaps)),
+      ...(await page.evaluate(noTouchMenu)),
       ...((await also?.(now)) ?? []),
     ];
     if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
