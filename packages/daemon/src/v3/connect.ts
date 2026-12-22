@@ -7,7 +7,7 @@
 //    one means a dead link, such as the half-open socket that a Worker deploy can leave: the daemon drops the socket
 //    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
-import { planMessage, planReset } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, parseReset, planMessage, planReset } from "@kitshn/core/usage";
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
 import type {
   CardHealth,
@@ -1006,6 +1006,14 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
       if (code !== null) deps.log(`The kitshn WebSocket failed (${code}).`);
     });
     ws.addEventListener("close", (event) => {
+      // A connected machine can reach a row limit before the next handshake.
+      if (!done && event.code === PLAN_LIMIT_CLOSE) {
+        const reset = parseReset(event.reason);
+        if (reset !== null) {
+          deps.limited?.(reset);
+          return finish(event.code);
+        }
+      }
       // A WebSocket hides the status of a refused upgrade, so one plain request asks for it.
       finish(event.code, !opened && (deps.refused !== undefined || deps.limited !== undefined));
     });

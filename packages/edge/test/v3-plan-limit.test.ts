@@ -1,27 +1,35 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
-import { planReset } from "@kitshn/core/usage";
+import { afterEach, expect, it } from "vitest";
+import { DAEMON_TAG } from "../src/v3/kernel/connect.ts";
+import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { dailyLimit, limitResponse } from "../src/v3/plan-limit.ts";
-import worker, { type V3Env } from "../src/v3/worker.ts";
+import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
-const message = "Exceeded the daily limit for Durable Objects rows read.";
+const message = "Exceeded allowed rows read in Durable Objects free tier.";
 const now = Date.parse("2026-12-31T23:59:59.500Z");
 
-it("requires explicit daily Durable Object exhaustion", () => {
-  for (const error of [
-    new Error("Error 1101"),
-    new Error("Exceeded the account's spending cap for Durable Objects"),
-    new Error("Durable Object is overloaded. Too many requests queued."),
-    new Error("Daily limit exceeded"),
-    new Error("Daily limit exceeded for D1"),
-    Object.assign(new Error(message), { overloaded: true }),
-    Object.assign(new Error(message), { retryable: true }),
+it("recognizes the four free-tier errors irrespective of transport flags", () => {
+  for (const resource of ["rows read", "rows written", "volume of requests", "duration"])
+    for (const prefix of ["", "Error: ", "SqlError: "]) {
+      const error = new Error(`${prefix}Exceeded allowed ${resource} in Durable Objects free tier.`);
+      expect(dailyLimit(error)).toBe(true);
+      expect(dailyLimit(Object.assign(error, { remote: true, overloaded: true, retryable: true }))).toBe(
+        true,
+      );
+    }
+  for (const text of [
+    "Error 1101",
+    "Exceeded the account's spending cap for Durable Objects.",
+    "Durable Object is overloaded. Too many requests queued.",
+    "Daily limit exceeded",
+    "Exceeded the daily limit for Durable Objects rows read.",
+    "Exceeded allowed rows read in D1 free tier.",
+    "Application said: " + message,
+    message + " Other failure.",
   ])
-    expect(dailyLimit(error)).toBe(false);
-  expect(dailyLimit(Object.assign(new Error(message), { remote: true }))).toBe(true);
-  expect(dailyLimit(new Error("Durable Objects daily rows written quota exceeded"))).toBe(true);
+    expect(dailyLimit(new Error(text))).toBe(false);
 });
 
 it("rounds Retry-After up to the next UTC day, including New Year", async () => {
@@ -33,33 +41,90 @@ it("rounds Retry-After up to the next UTC day, including New Year", async () => 
   });
 });
 
-it("handles an exception crossing the workerd fetch and RPC boundaries without disclosing visitor details", async () => {
-  const settings = env as unknown as V3Env;
-  const stub = settings.KITSHN.getByName("kitshn");
-  await runInDurableObject(stub, (app) => {
-    // Fail before either entry point can read data. Keep the actual workerd transports.
-    Object.defineProperty(app, "usage", {
-      value: {
-        run() {
-          throw new Error(message);
-        },
+const settings = env as unknown as V3Env;
+const stub = () => settings.KITSHN.getByName("kitshn");
+
+let restore: (() => void) | undefined;
+afterEach(async () => {
+  await runInDurableObject(stub(), () => {
+    restore?.();
+    restore = undefined;
+  });
+});
+function exhaust(storage: DurableObjectStorage, matches: RegExp) {
+  const sql = storage.sql;
+  restore = () => {
+    Object.defineProperty(storage, "sql", { value: sql, configurable: true });
+  };
+  Object.defineProperty(storage, "sql", {
+    configurable: true,
+    value: new Proxy(sql, {
+      get(target, key) {
+        if (key !== "exec") return Reflect.get(target, key, target);
+        return (statement: string, ...args: SqlStorageValue[]) => {
+          if (matches.test(statement)) throw new Error("SqlError: " + message);
+          return target.exec(statement, ...args);
+        };
       },
-    });
-  });
-  await expect(stub.fetch("https://kit.example.com/api/state")).rejects.toMatchObject({
-    message,
-    remote: true,
-  });
-  stubAccessCerts();
-  const token = await accessToken("admin-aud", { email: "private-user@example.com" });
-  const api = await worker.fetch(
-    new Request("https://kit.example.com/api/state", {
-      headers: { "cf-access-jwt-assertion": token },
     }),
-    settings,
-  );
-  expect(api.status).toBe(503);
-  expect(planReset(api)).not.toBeNull();
+  });
+}
+
+it("lets SQL exhaustion escape a cold start", async () => {
+  await runInDurableObject(stub(), (_, state) => {
+    exhaust(state.storage, /.*/);
+    expect(() => new ProductionKitshnV3(state, settings)).toThrow(message);
+  });
+});
+
+it("returns the reset when SQL fails inside dispatch on an already running object", async () => {
+  stubAccessCerts();
+  const token = await accessToken("admin-aud", { email: "owner@example.com" });
+  const call = (path: string, body: object) =>
+    worker.fetch(
+      new Request("https://kit.example.com" + path, {
+        method: "POST",
+        headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      settings,
+    );
+  const input = { askId: "missing" };
+  const mcp = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask.read", arguments: input } };
+  expect((await call("/op/ask.read", input)).status).toBe(404);
+  expect((await call("/mcp", mcp)).status).toBe(200);
+  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /SELECT \* FROM asks WHERE id/));
+  for (const response of [await call("/op/ask.read", input), await call("/mcp", mcp)]) {
+    expect(response.status, await response.text()).toBe(503);
+    expect(planReset(response)).not.toBeNull();
+  }
+});
+
+it("sends a reset on a machine socket that already upgraded", async () => {
+  await runInDurableObject(stub(), async (app, state) => {
+    const closes: [number, string][] = [];
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: "4.6.0" }),
+      close: (code: number, reason: string) => closes.push([code, reason]),
+    } as unknown as WebSocket;
+    Object.defineProperty(state, "getTags", { configurable: true, value: () => [DAEMON_TAG] });
+    try {
+      exhaust(state.storage, /.*/);
+      await app.webSocketMessage(
+        socket,
+        JSON.stringify({ type: "session-health", sample: { observedAt: Date.now(), state: "ready" } }),
+      );
+      expect(closes[0]?.[0]).toBe(PLAN_LIMIT_CLOSE);
+      expect(parseReset(closes[0]![1])).toBeGreaterThan(Date.now());
+    } finally {
+      Reflect.deleteProperty(state, "getTags");
+    }
+  });
+});
+
+it("never includes the caller, host, card or raw SQL error on the public notice", async () => {
+  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /.*/));
   const page = await worker.fetch(
     new Request("https://private-host.example.com/private-card", {
       headers: { accept: "text/html" },

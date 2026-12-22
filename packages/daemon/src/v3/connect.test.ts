@@ -881,7 +881,15 @@ describe("connectLoop retry delays", () => {
               stop.abort();
               throw new Error("test complete");
             }
-            queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 })));
+            queueMicrotask(() => {
+              if (attempts === 1) this.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+              else {
+                this.dispatchEvent(new Event("open"));
+                this.dispatchEvent(
+                  new CloseEvent("close", { code: 4429, reason: new Date(reset).toISOString() }),
+                );
+              }
+            });
           }
         },
       );

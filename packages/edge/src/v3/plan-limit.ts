@@ -1,24 +1,24 @@
 import { PLAN_RESET_HEADER } from "@kitshn/core/usage";
 
-// Cloudflare documents overloaded and transient exceptions, but no stable daily-limit code.
-// remote can describe both user and infrastructure exceptions. Never infer a quota from that flag or 1101.
+// A spending cap ends with the billing period. Only these free-tier limits reset daily.
+// The transport can attach remote, overloaded or retryable to the same exception.
 export function dailyLimit(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (("overloaded" in error && error.overloaded) || ("retryable" in error && error.retryable)) return false;
-  const message = error.message.trim();
   return (
-    /^Exceeded (?:the |your )?(?:account's )?daily (?:free plan )?(?:limit|quota) for Durable Objects?(?: (?:SQL )?(?:rows (?:read|written)|requests|duration))?\.?$/i.test(
-      message,
-    ) ||
-    /^Durable Objects? daily (?:(?:SQL )?(?:rows (?:read|written)|requests|duration) )?(?:limit|quota) (?:exceeded|reached)\.?$/i.test(
-      message,
+    error instanceof Error &&
+    /^(?:(?:Sql)?Error: )?Exceeded allowed (?:rows read|rows written|volume of requests|duration) in Durable Objects free tier\.$/.test(
+      error.message,
     )
   );
 }
 
-export function limitResponse(request: Request, now = Date.now()): Response {
+export function nextReset(now: number): Date {
   const reset = new Date(now);
   reset.setUTCHours(24, 0, 0, 0);
+  return reset;
+}
+
+export function limitResponse(request: Request, now = Date.now()): Response {
+  const reset = nextReset(now);
   const resetAt = reset.toISOString();
   const headers = {
     "cache-control": "no-store",

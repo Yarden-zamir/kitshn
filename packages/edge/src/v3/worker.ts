@@ -729,7 +729,8 @@ function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
       if (hit.pending) {
         try {
           return await hit.pending;
-        } catch {
+        } catch (error) {
+          if (dailyLimit(error)) throw error;
           // The owner may never run cleanup. Do not evict a newer lookup or join another failed attempt.
           const current = hosts.get(hostname);
           if (current && current !== hit) return load();

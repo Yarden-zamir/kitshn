@@ -1,3 +1,4 @@
+import { dailyLimit } from "../plan-limit.ts";
 import {
   currentProjection,
   externalFacts,
@@ -1220,6 +1221,7 @@ export class ConnectBridge {
         speaksServiceActions(attachmentOf(socket)?.protocol ?? ""),
       );
     } catch (redeemError) {
+      if (dailyLimit(redeemError)) throw redeemError;
       console.error(`v3 redeem of a Pass on ${placeId} failed`, redeemError);
       result = { ok: false, error: "kitshn could not check the Pass." };
     }

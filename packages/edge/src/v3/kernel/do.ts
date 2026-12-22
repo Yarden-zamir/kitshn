@@ -1,3 +1,5 @@
+import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
+import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
@@ -4230,7 +4232,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const response = answer(outcome);
         response.headers.set("cache-control", "no-store");
         return response;
-      } catch {
+      } catch (cause) {
+        if (dailyLimit(cause)) throw cause;
         return error(403, "refused", "Could not confirm this operation.");
       } finally {
         invalidate(this.ctx, runtime);
@@ -4451,7 +4454,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           const response = publicOp ? anonymousAnswer(outcome) : answer(outcome);
           response.headers.set("cache-control", "no-store");
           return response;
-        } catch {
+        } catch (cause) {
+          if (dailyLimit(cause)) throw cause;
           return error(403, "refused", "Could not confirm this operation.");
         } finally {
           invalidate(this.ctx, automated);
@@ -5565,9 +5569,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async socketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     // Tabs only listen; the auto response answers their pings.
     if (!this.isDaemon(socket)) return;
-    const bridge = this.bridge();
-    if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
-    await bridge.message(socket, data, () => unattendedGraph(this.ctx.storage.sql));
+    try {
+      const bridge = this.bridge();
+      if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
+      await bridge.message(socket, data, () => unattendedGraph(this.ctx.storage.sql));
+    } catch (error) {
+      if (!dailyLimit(error)) throw error;
+      socket.close(PLAN_LIMIT_CLOSE, nextReset(Date.now()).toISOString());
+    }
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {

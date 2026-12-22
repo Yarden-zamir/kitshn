@@ -322,6 +322,7 @@ export function anomaliesToNotify(
 }
 
 /** Machine-readable even on a failed WebSocket upgrade probe. Forwarders may only retain the JSON body. */
+export const PLAN_LIMIT_CLOSE = 4429;
 export const PLAN_RESET_HEADER = "x-kitshn-plan-reset";
 export function planReset(response: Response, body?: unknown): number | null {
   if (response.status !== 503) return null;
@@ -335,6 +336,10 @@ export function planReset(response: Response, body?: unknown): number | null {
     typeof body.resetAt === "string"
       ? body.resetAt
       : null);
+  return parseReset(stamp);
+}
+
+export function parseReset(stamp: string | null): number | null {
   if (!stamp || !/^\d{4}-\d\d-\d\dT00:00:00\.000Z$/.test(stamp)) return null;
   const reset = Date.parse(stamp);
   return Number.isFinite(reset) && new Date(reset).toISOString() === stamp ? reset : null;
