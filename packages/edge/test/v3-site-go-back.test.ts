@@ -749,14 +749,18 @@ describe("an app goes back in time", () => {
     expect(await (await anonymous()).json()).toMatchObject({ rows: [] });
     expect((await goBack(cardId, before)).ok).toBe(true);
     // Before the restore, the Worker may still answer from what it knows. It never shows the data that nobody checked.
+    const leaked: unknown[] = [];
     await vi.waitFor(
       async () => {
         const seen = await anonymous();
-        if (seen.status === 200) expect(((await seen.json()) as { rows: unknown[] }).rows).toEqual([]);
+        if (seen.status === 200) leaked.push(...((await seen.json()) as { rows: unknown[] }).rows);
         expect(checking).toBe(true);
       },
       { timeout: 20_000, interval: 100 },
     );
+    const last = await anonymous();
+    if (last.status === 200) leaked.push(...((await last.json()) as { rows: unknown[] }).rows);
+    expect(leaked).toEqual([]);
     expect((await anonymous()).status).toBe(503);
     expect(await put()).toBe(503);
     settle();
@@ -972,17 +976,16 @@ describe("an app goes back in time", () => {
       await state.storage.sync();
       state.abort("deploy");
     }).catch(() => undefined);
-    expect((await visit(host, "kv/note", email)).status).toBe(503);
-    // The alarm would come when the step is overdue.
-    await runInDurableObject(kernel(), (_, state) => {
-      const [row] = state.storage.sql
-        .exec<{ blob: ArrayBuffer }>(
-          "SELECT blob FROM plugin_kv WHERE plugin_kind = 'site-go-back' AND scope_key = ?",
-          cardId,
-        )
-        .toArray();
-      expect(JSON.parse(new TextDecoder().decode(row!.blob))).toMatchObject({ retryAt: expect.any(Number) });
+    // The alarm comes when the step is overdue. The test does not wait that long.
+    await runInDurableObject(kernel(), (_, { storage: { sql } }) => {
+      const where = "WHERE plugin_kind = 'site-go-back' AND scope_key = ?";
+      const { blob } = sql.exec<{ blob: ArrayBuffer }>(`SELECT blob FROM plugin_kv ${where}`, cardId).one();
+      const record = JSON.parse(new TextDecoder().decode(blob)) as { retryAt: number };
+      expect(record.retryAt).toBeGreaterThan(Date.now());
+      const due = new TextEncoder().encode(JSON.stringify({ ...record, retryAt: Date.now() }));
+      sql.exec(`UPDATE plugin_kv SET blob = ? ${where}`, due.buffer as ArrayBuffer, cardId);
     });
+    expect((await visit(host, "kv/note", email)).status).toBe(503);
     await runInDurableObject(kernel(), async (instance) => {
       await (instance as unknown as { goBacks: { drive(id: string): Promise<void> } }).goBacks.drive(cardId);
     });
