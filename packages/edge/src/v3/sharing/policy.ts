@@ -3,13 +3,12 @@ import {
   type Graph,
   buildWirePolicy,
   canonicalJson,
-  distinctAssignment,
+  checkK105,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isSelfReportedSet,
   normalizeWireRequirements,
-  principalOf,
   supportsVerification,
   targetKey,
   type MemberId,
@@ -23,6 +22,8 @@ import {
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { requireValid, type Sessions } from "../identity/session.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
+import { answerable } from "../kernel/changes.ts";
+import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -41,6 +42,8 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
     pin: Pin,
     check?: { row: Extract<WireRequirement, { kind: "signed-check" }>; wire: PolicyWire },
   ): boolean;
+  /** false: no adapter can answer a signed check here, so clients offer none. */
+  readonly signedChecks?: boolean;
   /** Further restrict the installed adapters to this operation and exact parameters. */
   providers: Source["providers"];
   /** Stage reconciler work, audit and revocation invalidations in this same transaction. */
@@ -101,7 +104,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     return [...graph.leavesOf.get(id)!];
   };
   const leaves = eligible(w.who);
-  const approvals: MemberId[][] = [];
+  const approvals: MemberId[] = [];
   const { settings } = next.source;
   for (const row of normalizeWireRequirements(w)) {
     switch (row.kind) {
@@ -119,11 +122,8 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
         break;
       case "approval":
-        approvals.push(
-          eligible(row.memberId)
-            .filter((id) => id !== EVERYONE_MEMBER_ID)
-            .map((id) => principalOf(graph, id).id),
-        );
+        eligible(row.memberId);
+        approvals.push(row.memberId);
         break;
       case "signed-check":
         requireValid(
@@ -139,7 +139,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
     }
   }
-  requireValid(distinctAssignment(approvals));
+  requireValid(answerable(graph, leaves, approvals));
   return leaves;
 }
 const list = (items: string[]) => items.sort().join(", ") || "none";
@@ -305,6 +305,8 @@ export function prepare(
   const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
   const owners = after.checkK105(now);
   requireValid(owners.ok);
+  // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
+  requireValid(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok);
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = effects(map, proposed, [...targets.values()], affected, now);

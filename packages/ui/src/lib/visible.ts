@@ -21,7 +21,8 @@ export interface VisibleWork {
   readonly cancel: () => void;
 }
 
-export function whenVisible(work: () => void): VisibleWork {
+/** `anyway`: work that a hidden tab does at once too, because somebody waits for it. */
+export function whenVisible(work: () => void, anyway: () => boolean = () => false): VisibleWork {
   let stop: (() => void) | null = null;
   const cancel = () => {
     stop?.();
@@ -29,7 +30,7 @@ export function whenVisible(work: () => void): VisibleWork {
   };
   return {
     run() {
-      if (!tabHidden()) work();
+      if (!tabHidden() || anyway()) work();
       else
         stop ??= onTabVisible(() => {
           cancel();

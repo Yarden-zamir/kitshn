@@ -28,13 +28,13 @@ Choose **Invite someone** for a person who can already sign in. The default is *
 
 After Kitshn confirms a direct grant to a person, choose **Copy invitation** or **Share invitation…** if your device supports sharing. Send the message yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
-For a group, agent or scoped Wire, choose **＋** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
+For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
 - For a new person, [enroll their email first](cards.md#share-with-someone-who-has-never-signed-in).
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
-- To make a Card public, choose **＋** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
+- To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 

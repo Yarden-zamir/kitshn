@@ -6,6 +6,8 @@ import type { AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 
 const MINUTE = 60_000;
+const ONE_WAY =
+  "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
 const SCRIPT = [
   "set -euo pipefail",
   "cd /srv/riffle",
@@ -148,6 +150,31 @@ export function demoKindAsks(now: number): AskView[] {
           ),
         ],
         undo: "history",
+        access: "none",
+      },
+    },
+    {
+      ...base,
+      id: "ask-identity" as AskId,
+      caller: agent,
+      card: null,
+      room: { id: "kitshn" as RoomId, name: "kitshn" },
+      op: "identity.set",
+      oneUse: true,
+      needsPasskey: true,
+      review: "demo-identity",
+      command:
+        "set combined approvals and trusted devices to true, even with the offline machines attic, nas",
+      intent: "You asked for changes to Journal that both you and Dana approve.",
+      decision: {
+        headline: "Turn on combined approvals and trusted devices",
+        lines: [
+          line.final(ONE_WAY),
+          line.change(
+            "These machines may stay offline and keep their current rules until they reconnect: attic, nas.",
+          ),
+        ],
+        undo: { lost: ONE_WAY },
         access: "none",
       },
     },

@@ -12,6 +12,7 @@ import {
   CARD_ICON_COLORS,
   CARD_ICON_TYPES,
   CARD_ICON_SYMBOLS,
+  CARD_NAME_MAX,
   CARD_TAGS,
   EXTERNAL_PREFIX,
   OP_PATTERN,
@@ -175,7 +176,7 @@ const CardIcon = Schema.NullOr(
     ),
   ),
 );
-const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120));
+const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(CARD_NAME_MAX));
 
 /** The windows of an approval; `once` approves the waiting call only. */
 export const ASK_DURATIONS = ["once", "15m", "1h", "24h", "forever"] as const;

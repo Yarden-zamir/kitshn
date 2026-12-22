@@ -18,7 +18,15 @@ import type { ReadAccess } from "./sharing.ts";
 
 type Snapshot = Pick<
   IdentitySharing,
-  "revision" | "viewer" | "methods" | "trust" | "extendedWrites" | "manageTrust" | "partial" | "wires"
+  | "revision"
+  | "viewer"
+  | "methods"
+  | "trust"
+  | "extendedWrites"
+  | "manageTrust"
+  | "partial"
+  | "signedChecks"
+  | "wires"
 >;
 const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 
@@ -73,6 +81,7 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
     extendedWrites,
     manageTrust,
     partial: !map.admin,
+    signedChecks: data.signedChecks !== false,
   };
 }
 

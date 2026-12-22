@@ -11,12 +11,18 @@ import {
   type WireRequirement,
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
-import { PRIVATE_IDENTITY_TABLES, PROJECTION_DRAIN_KEY, SHARING_SYNC_KEY } from "./identity-migration.ts";
+import {
+  IDENTITY_SWITCH_KEY,
+  PRIVATE_IDENTITY_TABLES,
+  PROJECTION_DRAIN_KEY,
+  SHARING_SYNC_KEY,
+} from "./identity-migration.ts";
 import {
   deleteMember,
   putWire,
   deleteMeta,
   identityEnabled,
+  insertExtendedWire,
   policyGraphRows,
   type StoredPolicyWire,
 } from "./store.ts";
@@ -185,23 +191,7 @@ export function changeIdentity(
         putWire(sql, { ...scope, asks: null, needsPasskey: false });
         continue;
       }
-      sql.exec(
-        "INSERT INTO wire_requirements VALUES (?,?,?)",
-        next.id,
-        next.ops === null ? null : JSON.stringify(next.ops),
-        JSON.stringify(rows),
-      );
-      sql.exec(
-        `INSERT INTO wires(id,target_kind,target_id,who,level,ops,needs_passkey,asks,ends_at,requirements_id)
-        VALUES (?,?,?,?,?,'[]',0,NULL,?,?)`,
-        next.id,
-        next.targetKind,
-        next.targetId,
-        next.who,
-        next.level,
-        next.endsAt,
-        next.id,
-      );
+      insertExtendedWire(sql, next, rows);
     }
     if (change.trust) {
       validate(change.trust);
@@ -227,6 +217,7 @@ export function prepareIdentityRestore(
   return storage.transactionSync(() => {
     if (!identityEnabled(sql)) throw new Error("Identity schema required");
     for (const table of PRIVATE_IDENTITY_TABLES) sql.exec("DELETE FROM " + table);
+    deleteMeta(sql, IDENTITY_SWITCH_KEY);
     deleteMeta(sql, PROJECTION_DRAIN_KEY);
     deleteMeta(sql, SHARING_SYNC_KEY);
     sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");

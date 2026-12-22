@@ -1,5 +1,6 @@
 // The UI preferences of this browser: global defaults that each card's display settings can override. They live in
 // `localStorage`, so the Settings panel and the map read and write the same key.
+import { isRecord } from "@kitshn/core/client";
 import { useSyncExternalStore } from "react";
 
 export const PAN_MODES = ["select", "hand"] as const;
@@ -46,8 +47,6 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 /** `writeUiPrefs` fires it, because the `storage` event reaches only the other tabs. */
 const CHANGE_EVENT = "kitshn-ui-prefs";
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
 
 function readRaw(): string | null {

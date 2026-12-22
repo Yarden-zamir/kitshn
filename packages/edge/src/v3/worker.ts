@@ -2,6 +2,7 @@ import { dailyLimit, limitResponse } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
+import { identitySwitchedOn, type Blocker } from "./kernel/identity-switch.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
@@ -67,6 +68,7 @@ import {
   releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
+  LOGOUT_PATH,
   uploadsPrefix,
   type CronSchedule,
   type ShapeChange,
@@ -257,17 +259,26 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
     : [env.KITSHN_HOST];
 }
 
+/** How long a call waits for Cloudflare to confirm the passkey login. */
+const POLICY_WAIT_MS = 3_000;
+
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
-  // The compatible reader release has no production write switch.
+  /** Identity runs only while an owner has it on (`identity.set`). */
   protected installationPolicy(): RuntimePolicy | null {
-    return null;
+    const { sql } = this.ctx.storage;
+    return {
+      enabled: () => identitySwitchedOn(sql),
+      // `operations` already stores the prompts of a changed request; no other installation work belongs to it.
+      stage: () => undefined,
+      // No `allowed`: signed checks need an installed provider for each issuer, and there is none yet.
+      // `runtimeRequests` writes History and the reconciler handoff in the transaction of the change.
+      sharing: { extendedWrites: () => true, changed: () => undefined },
+    };
   }
   private observedPasskey?: AccessPolicy;
-  protected identityActivation(): Activation | null {
-    const runtime = this.installationPolicy();
-    const sql = this.ctx.storage.sql;
-    if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
+  /** The live passkey policy of this installation, or null while a setting that it needs is missing. */
+  private passkeyAccess(): AccessPolicy | null {
     const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
     if (audiences.length !== 1) return null;
     if (!this.observedPasskey) {
@@ -279,7 +290,75 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         audiences[0]!,
       );
     }
-    const policy = this.observedPasskey;
+    return this.observedPasskey;
+  }
+  /** The same conditions as `identityBindings` and `identityActivation`, with the reason of each. */
+  protected override identitySetup() {
+    const { env } = this;
+    return {
+      setup: () => {
+        const admin = audTags(env.ACCESS_ADMIN_AUD);
+        const proof = audTags(env.ACCESS_PASSKEY_AUD);
+        const problems: Blocker[] = [];
+        if (!env.ACCESS_TEAM_DOMAIN || !env.KITSHN_HOST || admin.length !== 1)
+          problems.push({
+            code: "setup",
+            message: "This kitshn needs its host, ACCESS_TEAM_DOMAIN and one ACCESS_ADMIN_AUD.",
+          });
+        if (proof.length !== 1 || proof[0] === admin[0])
+          problems.push({
+            code: "setup",
+            message: "This kitshn needs one ACCESS_PASSKEY_AUD of its own passkey login.",
+          });
+        if (adminHosts(env).length !== 1)
+          problems.push({
+            code: "admin-host",
+            message: "Finish the move to the new admin host and remove KITSHN_OLD_HOST.",
+          });
+        if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
+          problems.push({
+            code: "cloudflare",
+            message: "Turn on the Cloudflare reconciler, which keeps the passkey login correct.",
+          });
+        return problems;
+      },
+      passkeyPolicy: async (): Promise<Blocker | null> => {
+        const policy = this.passkeyAccess();
+        // `setup` names the missing setting.
+        if (policy === null) return null;
+        const waited = new AbortController();
+        try {
+          // A hanging Cloudflare must not hold up the answer of a turn off, which has already happened.
+          await Promise.race([
+            policy.prepare(),
+            scheduler
+              .wait(POLICY_WAIT_MS, { signal: waited.signal })
+              .then(() => Promise.reject(new Error("No answer from Cloudflare"))),
+          ]);
+          return policy.confirmed()
+            ? null
+            : {
+                code: "passkey-policy",
+                message:
+                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again to repair it.",
+              };
+        } catch {
+          return {
+            code: "passkey-policy-unknown",
+            message: "Could not read the passkey login from Cloudflare. Try again in a minute.",
+          };
+        } finally {
+          waited.abort();
+        }
+      },
+    };
+  }
+  protected identityActivation(): Activation | null {
+    const runtime = this.installationPolicy();
+    const sql = this.ctx.storage.sql;
+    if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
+    const policy = this.passkeyAccess();
+    if (policy === null) return null;
     return {
       installation: this.ctx.id.toString(),
       runtime,
@@ -766,7 +845,7 @@ export function createSiteCache(now = Date.now, openAssets = () => caches.open("
   return {
     openAssets,
     host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(now, (host) => host.kind !== "broken"),
-    active: hostLookup<ReturnType<ProductionKitshnV3["activeSite"]>>(
+    active: hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
       now,
       (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
     ),
@@ -1083,7 +1162,12 @@ export async function serveHost(
         },
       });
     }
-    const denied = text("This address is private. Sign in with an account that holds it.", 403);
+    const denied = text(
+      answer.unprovenLogin === true
+        ? `Your passkey login is older than the access rules of this address. Sign out at ${url.origin}${LOGOUT_PATH}, then open it again.`
+        : "This address is private. Sign in with an account that holds it.",
+      403,
+    );
     denied.headers.set("cache-control", "private, no-store");
     return denied;
   }
@@ -1112,6 +1196,8 @@ const ASK_ROUTE = "/ask/";
  */
 export const JOIN_DEVICE_PAGE = "/join/join.html";
 
+const isHtml = (response: Response) => /^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "");
+
 /**
  * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; a GET of
  * `/join/device` gets the device invite page, which reads the code from the fragment; every other path gets its asset,
@@ -1126,12 +1212,32 @@ export async function serveAssets(
   if (assets === undefined) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
   const joinPage = url.pathname === DEVICE_JOIN_PATH && request.method === "GET";
-  const asset =
+  const read = (from: Request) =>
     url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length
-      ? await assets.fetch(new Request(new URL(ASK_PAGE, url), request))
+      ? assets.fetch(new Request(new URL(ASK_PAGE, url), from))
       : joinPage
-        ? await assets.fetch(new Request(new URL(JOIN_DEVICE_PAGE, url), request))
-        : await assets.fetch(request);
+        ? assets.fetch(new Request(new URL(JOIN_DEVICE_PAGE, url), from))
+        : assets.fetch(from);
+  let asset = await read(request);
+  const marks =
+    identityUi !== undefined &&
+    request.method === "GET" &&
+    !/^\/join(?:\/|$)/.test(url.pathname) &&
+    (asset.status === 304
+      ? (request.headers.get("sec-fetch-dest") ?? "document") === "document"
+      : asset.status === 200 && isHtml(asset)) &&
+    // Without an answer the page still loads and works as before. The kernel refuses what needs the marker.
+    (await identityUi().catch((error: unknown) => {
+      console.error("v3 identity marker not readable", error);
+      return false;
+    }));
+  if (marks && asset.status === 304) {
+    // The browser holds this page from before the marker, so it needs the whole page again.
+    const whole = new Request(request);
+    whole.headers.delete("if-none-match");
+    whole.headers.delete("if-modified-since");
+    asset = await read(whole);
+  }
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
@@ -1140,14 +1246,7 @@ export async function serveAssets(
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");
   }
-  if (
-    identityUi &&
-    request.method === "GET" &&
-    asset.status === 200 &&
-    !/^\/join(?:\/|$)/.test(url.pathname) &&
-    /^text\/html(?:;|$)/i.test(framed.headers.get("content-type") ?? "") &&
-    (await identityUi())
-  ) {
+  if (marks && asset.status === 200 && isHtml(asset)) {
     framed.headers.set("cache-control", "no-store");
     framed.headers.delete("etag");
     framed.headers.delete("last-modified");
@@ -1523,6 +1622,6 @@ const routes = {
     if (join !== null) return join;
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return serveAssets(request, env.ASSETS);
+    return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());
   },
 } satisfies ExportedHandler<V3Env>;
