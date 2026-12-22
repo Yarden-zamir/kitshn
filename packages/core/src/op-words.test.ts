@@ -20,6 +20,21 @@ describe("wantWords", () => {
     expect(wantWords("room.move", { ...room, part: true })).toBe("move a Folder to");
   });
 
+  it("does not say that a vault, a second card or a domain is what the operation acts on", () => {
+    const part = { ...card, part: true };
+    expect(wantWords("exec.run", part)).toBe("run a command with the values in");
+    expect(wantWords("action.migrate", part)).toBe("run an Action with the values in");
+    expect(wantWords("site.configure", part)).toBe("use");
+    expect(wantWords("card.set_capability", part)).toBe("use");
+    expect(wantWords("wire.share", room)).toBe("share");
+    expect(wantWords("wire.share", { ...room, part: true })).toBe("add someone to");
+    expect(wantWords("organize.createRoomAndMove", room)).toBe("create a Room in");
+    expect(wantWords("organize.createRoomAndMove", part)).toBe("create a Room with");
+    // Each of these cards is one that the operation acts on.
+    for (const op of ["client.grant", "wire.set", "change.undo", "deploy.recipe_save", "github.link_repo"])
+      expect(wantWords(op, part)).toBe(opWords(op)[0]);
+  });
+
   it("never shows the name of an operation that it does not know", () => {
     expect(wantWords("acme.frobnicate", card)).toBe("change");
     expect(opWords("toString")).toEqual(opWords("acme.frobnicate"));

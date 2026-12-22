@@ -4,7 +4,7 @@
 
 /**
  * What somebody wants to do and what they did, each before the name of a card or a Room. `into`: the same for a target
- * that only takes part, such as the Room or the machine of a deploy.
+ * that only takes part, such as the machine of a deploy or the vault of a command.
  */
 export type OpWords = readonly [want: string, did: string, into?: string];
 
@@ -23,14 +23,14 @@ const LOGS: OpWords = ["read the logs of", "read the logs of"];
 const STATUS: OpWords = ["read the status of", "read the status of"];
 const DATA: OpWords = ["change the data of", "changed the data of"];
 const READ_DATA: OpWords = ["read the data of", "read the data of"];
-const COMMAND: OpWords = ["run a command on", "ran a command on"];
-const ACTION: OpWords = ["run an Action on", "ran an Action on"];
+const COMMAND: OpWords = ["run a command on", "ran a command on", "run a command with the values in"];
+const ACTION: OpWords = ["run an Action on", "ran an Action on", "run an Action with the values in"];
 const JOBS: OpWords = ["read the Jobs of", "read the Jobs of"];
 const FILES: OpWords = ["delete files of", "deleted files of"];
 const SEND: OpWords = ["send a file to", "sent a file to"];
 const CHECK_RUN: OpWords = ["set a check on GitHub for", "set a check on GitHub for"];
 const REPO: OpWords = ["look up a repository through", "looked up a repository through"];
-const PREVIEW: OpWords = ["deploy a preview of", "deployed a preview of"];
+const PREVIEW: OpWords = ["deploy a preview of", "deployed a preview of", "deploy a preview to"];
 const DEVICE: OpWords = ["remove a device from", "removed a device from"];
 
 /** By operation for a request or a change, and by kind for a Job. */
@@ -47,7 +47,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "deploy.redeploy": ["redeploy", "redeployed"],
   "deploy.preview_ensure": PREVIEW,
   "deploy.preview_remove": ["remove the preview of", "removed the preview of"],
-  "deploy.recipe_save": ["save the recipe of", "saved the recipe of"],
+  "deploy.recipe_save": ["save the recipe of", "saved the recipe of", "save the recipe of"],
   "deploy.job_status": JOBS,
   "service.apply": DEPLOY,
   "service.publish": DEPLOY,
@@ -151,22 +151,22 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "proxy.issue_token": ["make a key for", "made a key for"],
   "proxy.revoke_token": ["end a key of", "ended a key of"],
   "proxy.list_tokens": ["list the keys of", "listed the keys of"],
-  "github.link_repo": ["link a repository to", "linked a repository to"],
+  "github.link_repo": ["link a repository to", "linked a repository to", "link a repository to"],
   "github.mint_token": ["get a GitHub key for", "got a GitHub key for"],
   "github.set_check_run": CHECK_RUN,
   "github.dispatch": ["start a workflow of", "started a workflow of"],
   "github.delete_run_logs": ["delete workflow logs of", "deleted workflow logs of"],
   "github.resolve_repo": REPO,
-  "client.grant": ["connect an app to", "connected an app to"],
-  "wire.set": ["change who can use", "changed who can use"],
-  "wire.share": ["share", "shared"],
+  "client.grant": ["connect an app to", "connected an app to", "connect an app to"],
+  "wire.set": ["change who can use", "changed who can use", "change who can use"],
+  "wire.share": ["share", "shared", "add someone to"],
   "wire.delete": ["remove access to", "removed access to"],
   "room.create": ["create a Room in", "created a Room in"],
   "room.rename": ["rename", "renamed"],
   "room.delete": ["delete", "deleted"],
   "room.move": ["move", "moved", "move a Folder to"],
   "room.turn_into_room": ["make a Room of its own from", "made a Room of its own from", "add a Room to"],
-  "organize.createRoomAndMove": ["create a Room with cards from", "created a Room with cards from"],
+  "organize.createRoomAndMove": ["create a Room in", "created a Room in", "create a Room with"],
   "machine.join": ["add a machine to", "added a machine to"],
   "member.set": ["add or change a Member of", "added or changed a Member of"],
   "member.delete": ["remove a Member from", "removed a Member from"],
@@ -175,12 +175,15 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
   "pause.set": ["pause or resume", "paused or resumed"],
-  "change.undo": ["undo a change of", "undid a change of"],
+  "change.undo": ["undo a change of", "undid a change of", "undo a change of"],
   "plugins.list": ["read the plugins of", "read the plugins of"],
   "diagnostics.read": ["look for problems in", "looked for problems in"],
-  "subscriptions.create": ["get notices from", "turned on notices from"],
-  "subscriptions.update": ["change the notices from", "changed the notices from"],
-  "subscriptions.delete": ["stop notices from", "turned off notices from"],
+  "subscriptions.create": ["set up automatic work for events of", "set up automatic work for events of"],
+  "subscriptions.update": [
+    "change the automatic work for events of",
+    "changed the automatic work for events of",
+  ],
+  "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
 };
 
 /** For an operation of an outside plugin: its name never shows. */
@@ -197,9 +200,13 @@ export interface RequestTarget {
   readonly part?: boolean | undefined;
 }
 
+/** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */
+const ON_ROOM = /^(?:card\.create|organize|room|wire)\b/;
+
 /** What a request wants, before the name of its target: `deploy`, or `deploy an app to` for the Room of a new app. */
 export function wantWords(op: string, { kind, part }: RequestTarget): string {
   const [want, , into] = opWords(op);
-  const partial = part === true || (kind === "room" && op !== "card.create" && !op.startsWith("room."));
-  return partial ? (into ?? want) : want;
+  // Without words for its part, "use" is still true: the operation needs that card, and does not act on it.
+  if (part === true) return into ?? "use";
+  return kind === "room" && !ON_ROOM.test(op) ? (into ?? want) : want;
 }
