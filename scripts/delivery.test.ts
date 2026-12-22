@@ -152,6 +152,9 @@ const publish = edge.jobs.publish!;
 const deploy = edge.jobs.deploy!;
 const publishStep = publish.steps.find((step) => step.env?.GH_TOKEN)!;
 const deployStep = deploy.steps.find((step) => step.env?.CLOUDFLARE_API_TOKEN)!;
+const wentBack = deploy.steps.at(-1)!;
+const promote = edge.jobs.promote!;
+const promoteStep = promote.steps[0]!;
 const deliveryEnv = {
   DEFAULT_BRANCH: "trunk",
   GITHUB_REF: "refs/heads/trunk",
@@ -265,13 +268,15 @@ test("the combined revision gets the same offline checks and only publication ca
   expect(Object.keys(workflow("recipe-compat").on).sort()).toEqual(["schedule", "workflow_dispatch"]);
   expect(edge.permissions.contents).toBe("read");
   for (const [name, job] of Object.entries(edge.jobs)) {
-    expect((job.permissions ?? edge.permissions).contents).toBe(name === "publish" ? "write" : "read");
+    expect((job.permissions ?? edge.permissions).contents).toBe(
+      name === "publish" || name === "promote" ? "write" : "read",
+    );
     // Only the Windows builder job may ask for an OIDC token, and no job gets any other permission.
     const extra = Object.keys(job.permissions ?? {}).filter((key) => key !== "contents");
     expect(extra).toEqual(name === "windows-kitshn" ? ["id-token"] : []);
     if (name === "windows-kitshn") expect(job.permissions?.["id-token"]).toBe("write");
     for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
-      expect(name).not.toBe("publish");
+      expect(["publish", "promote"]).not.toContain(name);
       expect(step.with?.["persist-credentials"]).toBe(false);
       if (name === "source") expect(step.with?.ref).toContain("github.sha");
       else if (job.needs?.includes("source")) expect(step.with?.ref).toBe("${{ needs.source.outputs.sha }}");
@@ -831,9 +836,7 @@ test("publication rejects other refs, a different revision and corrupt artifacts
   sandbox(
     `echo "$*" >> "$WORK/calls"
     case "$*" in
-      "release view edge") [[ -n "$EXISTING" ]] ;;
       "release view "*) exit 1 ;;
-      "api --method PATCH "*) [[ "$EXISTING" != stale ]] ;;
       "api "*) echo "$TAG_SHA" ;;
     esac`,
     (dir) => {
@@ -843,7 +846,6 @@ test("publication rejects other refs, a different revision and corrupt artifacts
         return shell(dir, ["-c", publishStep.run!], {
           ...deliveryEnv,
           WORK: dir,
-          EXISTING: "",
           TAG_SHA: sha,
           ...env,
         });
@@ -866,26 +868,20 @@ test("publication rejects other refs, a different revision and corrupt artifacts
       expect(pr.status, pr.output).toBe(0);
       expect(pr.calls).toContain("create pr-1-" + sha.slice(0, 12));
       expect(pr.calls).not.toContain("create edge");
-      expect(pr.calls).not.toContain("PATCH");
       expect(pr.calls).toContain("--target " + sha);
       const release = run({ GITHUB_EVENT_NAME: "push" });
       expect(release.status, release.output).toBe(0);
       expect(release.calls).toContain("create edge-" + sha.slice(0, 12));
-      expect(release.calls).toContain("create edge ");
+      // The other installations get it only after it works in ours.
+      expect(release.calls).not.toMatch(/(create|upload|edit|tags\/)\s?edge(\s|$)/m);
       expect(readFileSync(join(dir, worker))).toEqual(readFileSync(join(dir, "release", worker)));
       expect(run({ TAG_SHA: other }).status).not.toBe(0);
-      const stale = run({ EXISTING: "stale" });
-      expect(stale.status).not.toBe(0);
-      expect(stale.calls).not.toContain("upload edge");
-      const update = run({ EXISTING: "yes" });
-      expect(update.status, update.output).toBe(0);
-      expect(update.calls).toContain("git/refs/tags/edge -f sha=" + sha + " -F force=false");
-      expect(update.calls).toContain("upload edge");
     },
   );
 });
 
-function install(dir: string, env: Record<string, string> = {}) {
+/** Runs the deploy job. `status` is what the installer ends with, one for each try. */
+function install(dir: string, env: Record<string, string> = {}, status: number[] = [0]) {
   mkdirSync(join(dir, "packages/edge/public"), { recursive: true });
   writeFileSync(
     join(dir, "packages/edge/public/install"),
@@ -896,30 +892,25 @@ function install(dir: string, env: Record<string, string> = {}) {
     test "$KITSHN_OWNER_EMAILS" = fixture
     echo install >> calls
     cp "$KITSHN_BUNDLE" installed
-    test -z "$FAIL_INSTALL"
+    set -- ${status.join(" ")}
+    [ "$(grep -cx install calls)" = 1 ] || shift
+    exit "$1"
   `,
   );
-  writeFileSync(
-    join(dir, "curl"),
-    `#!/bin/bash
-case "$2" in
-  */join/version) tar -xOf installed ./daemon-version ;;
-  */deploy/version) tar -xOf installed ./version ;;
-  *) exit 1 ;;
-esac
-`,
-    { mode: 0o755 },
-  );
   writeFileSync(join(dir, "sleep"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
-  return shell(dir, ["-c", deployStep.run!], {
+  const output = join(dir, "output");
+  writeFileSync(output, "");
+  const result = shell(dir, ["-c", deployStep.run!], {
     ...deliveryEnv,
     WORK: dir,
     GH_TOKEN: "read-only",
     CLOUDFLARE_API_TOKEN: "fixture",
     KITSHN_HOST: "fixture.invalid",
     KITSHN_OWNER_EMAILS: "fixture",
+    GITHUB_OUTPUT: output,
     ...env,
   });
+  return { ...result, check: readFileSync(output, "utf8") };
 }
 
 const immutableTransport = `echo "$*" >> "$WORK/calls"
@@ -937,10 +928,11 @@ const immutableTransport = `echo "$*" >> "$WORK/calls"
     "api repos/fixtures/example/git/ref/tags/edge-"*)
       if [[ -e "$WORK/published" && -n "\${AFTER_DOWNLOAD:-}" ]]; then echo "$AFTER_DOWNLOAD"; else echo "$TAG_SHA"; fi ;;
     "api repos/fixtures/example/git/ref/tags/edge "*) echo "$KITSHN_SHA" ;;
+    "api --paginate repos/fixtures/example/compare/"*) ;;
     *) exit 1 ;;
   esac`;
 
-test("the rolling release and deployment use the verified immutable files even after a different rebuild", () => {
+test("the deployment and the rolling release use the verified immutable files even after a different rebuild", () => {
   const upload = publish.steps.find((step) => step.id === "worker")!;
   expect(upload.uses).toStartWith("actions/upload-artifact@");
   expect(upload.with?.path).toBe(worker);
@@ -952,73 +944,159 @@ test("the rolling release and deployment use the verified immutable files even a
       bundle(join(dir, "release"), "rebuild");
       bundle(join(dir, "original"), "original", sha, other);
       mkdirSync(join(dir, "rolling"));
-      const result = shell(dir, ["-c", publishStep.run!], {
-        ...deliveryEnv,
-        WORK: dir,
-        ROLLING: rolling,
-        TAG_SHA: sha,
-      });
+      const env = { ...deliveryEnv, WORK: dir, ROLLING: rolling, TAG_SHA: sha };
+      const result = shell(dir, ["-c", publishStep.run!], env);
       expect(result.status, result.output).toBe(0);
       expect(result.calls).toContain("release download edge-" + sha.slice(0, 12));
-      for (const name of [worker, "kitshn.mjs", "release.json", "SHA256SUMS"])
-        expect(readFileSync(join(dir, "rolling", name))).toEqual(readFileSync(join(dir, "original", name)));
       const deployed = install(dir, { TAG_SHA: sha });
       expect(deployed.status, deployed.output).toBe(0);
       expect(readFileSync(join(dir, "installed"))).toEqual(readFileSync(join(dir, "original", worker)));
+      expect(existsSync(join(dir, "rolling", worker))).toBe(false);
+      // A job of its own starts in an empty folder.
+      rmSync(join(dir, "published"), { recursive: true });
+      const promoted = shell(dir, ["-c", promoteStep.run!], env);
+      expect(promoted.status, promoted.output).toBe(0);
+      for (const name of [worker, "kitshn.mjs", "release.json", "SHA256SUMS"])
+        expect(readFileSync(join(dir, "rolling", name))).toEqual(readFileSync(join(dir, "original", name)));
     });
   }
 });
 
-test("an invalid immutable release stops before any rolling change", () => {
-  for (const fault of ["tag", "moved", "version", "corrupt", "missing"]) {
-    sandbox(immutableTransport, (dir) => {
-      bundle(join(dir, "release"), "rebuild");
-      const original = join(dir, "original");
-      bundle(original, "original", fault === "version" ? other : sha);
-      if (fault === "corrupt") writeFileSync(join(original, "kitshn.mjs"), "tampered");
-      if (fault === "missing") rmSync(join(original, worker));
-      const result = shell(dir, ["-c", publishStep.run!], {
-        ...deliveryEnv,
-        WORK: dir,
-        ROLLING: "yes",
-        TAG_SHA: fault === "tag" ? other : sha,
-        AFTER_DOWNLOAD: fault === "moved" ? other : "",
+test("an invalid immutable release stops before the deployment and before any rolling change", () => {
+  for (const [step, faults] of [
+    [publishStep, ["tag", "moved", "version", "corrupt", "missing"]],
+    [promoteStep, ["tag", "moved", "version", "corrupt", "missing", "ref", "revision"]],
+  ] as const)
+    for (const fault of faults) {
+      sandbox(immutableTransport, (dir) => {
+        bundle(join(dir, step === publishStep ? "release" : "unused"), "rebuild");
+        const original = join(dir, "original");
+        bundle(original, "original", fault === "version" ? other : sha);
+        if (fault === "corrupt") writeFileSync(join(original, "kitshn.mjs"), "tampered");
+        if (fault === "missing") rmSync(join(original, worker));
+        const result = shell(dir, ["-c", step.run!], {
+          ...deliveryEnv,
+          WORK: dir,
+          ROLLING: "yes",
+          TAG_SHA: fault === "tag" ? other : sha,
+          AFTER_DOWNLOAD: fault === "moved" ? other : "",
+          ...(fault === "ref" && { GITHUB_REF: "refs/heads/feature" }),
+          ...(fault === "revision" && { GITHUB_SHA: other }),
+        });
+        expect(result.status, fault).not.toBe(0);
+        expect(result.calls).not.toContain("PATCH");
+        expect(result.calls).not.toContain("release upload");
+        expect(existsSync(join(dir, worker))).toBe(false);
       });
-      expect(result.status, fault).not.toBe(0);
-      expect(result.calls).not.toContain("PATCH");
-      expect(result.calls).not.toContain("release upload");
-      expect(existsSync(join(dir, worker))).toBe(false);
-    });
-  }
+    }
 });
 
-test("deploy-only retries recheck both tags immediately before each installation", () => {
+test("edge moves only after the deployment worked, only forward, and also where nothing deploys", () => {
+  expect(promote.needs).toEqual(["check", "publish", "deploy"]);
+  expect(promote.if).toContain("needs.deploy.result == 'success'");
+  expect(promoteStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
+  // GitHub refuses a tag that would move back.
+  sandbox(
+    immutableTransport.replace('"api --method PATCH "*|', '"api --method PATCH "*) exit 1 ;;\n    '),
+    (dir) => {
+      bundle(join(dir, "original"), "original");
+      const env = { ...deliveryEnv, WORK: dir, ROLLING: "yes", TAG_SHA: sha };
+      const stale = shell(dir, ["-c", promoteStep.run!], env);
+      expect(stale.status).not.toBe(0);
+      expect(stale.calls).toContain("git/refs/tags/edge -f sha=" + sha + " -F force=false");
+      expect(stale.calls).not.toContain("upload edge");
+    },
+  );
+  // A repository without any setting of a deployment, such as a fork. One lost setting is no fork.
+  const none = { CLOUDFLARE_API_TOKEN: "", KITSHN_HOST: "", KITSHN_OWNER_EMAILS: "" };
+  for (const [env, status] of [
+    [none, 0],
+    ...Object.keys(none).map((name) => [{ [name]: "" }, 1] as const),
+    [{ ...none, KITSHN_HOST: "fixture.invalid" }, 1],
+  ] as const)
+    sandbox("exit 1", (dir) => {
+      const skipped = install(dir, env);
+      expect([skipped.status, skipped.calls, skipped.check], JSON.stringify(env)).toEqual([status, "", ""]);
+      expect(skipped.output).toContain(
+        status === 0 ? "this repository deploys nothing" : "The kitshn-edge environment has no ",
+      );
+    });
+});
+
+// What GitHub knows: the commits after this one, and the commits that have a release.
+const history = `
+  test "$GH_TOKEN" = read-only
+  test -z "\${CLOUDFLARE_API_TOKEN:-}\${KITSHN_OWNER_EMAILS:-}"
+  echo "$2" | sed 's/^--paginate$/look/; s/^repos.*/tag/' >> calls
+  case "$*" in
+    "api repos/fixtures/example/git/ref/tags/edge-${sha.slice(0, 12)} --jq .object.sha") echo "$TAG" ;;
+    "api --paginate repos/fixtures/example/compare/${sha}...trunk?per_page=100 --jq .commits[].sha")
+      [[ "$FAULT" != unavailable ]] || exit 1
+      if [[ "$FAULT" != between || -e installed ]]; then echo "$NEWER"; fi ;;
+    "api --paginate repos/fixtures/example/git/matching-refs/tags/edge- --jq .[].object.sha")
+      [[ "$FAULT" != tags ]] || exit 1
+      echo "$KITSHN_SHA"; echo "$RELEASED" ;;
+    *) exit 1 ;;
+  esac`;
+
+test("a late second run of an old release never deploys over a newer one", () => {
   expect(deployStep.env?.GH_TOKEN).toBe("${{ github.token }}");
   expect(deployStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
-  for (const fault of ["version", "rolling", "unavailable", "between attempts"]) {
-    sandbox(
-      `
-      test "$GH_TOKEN" = read-only
-      test -z "\${CLOUDFLARE_API_TOKEN:-}\${KITSHN_OWNER_EMAILS:-}"
-      case "$*" in
-        "api repos/fixtures/example/git/ref/tags/edge-${sha.slice(0, 12)} --jq .object.sha")
-          echo version >> calls
-          if [[ "$FAULT" == version ]]; then echo "$OTHER"; else echo "$KITSHN_SHA"; fi ;;
-        "api repos/fixtures/example/git/ref/tags/edge --jq .object.sha")
-          echo rolling >> calls
-          [[ "$FAULT" != unavailable ]] || exit 1
-          if [[ "$FAULT" == rolling || -e installed ]]; then echo "$OTHER"; else echo "$KITSHN_SHA"; fi ;;
-        *) exit 1 ;;
-      esac`,
-      (dir) => {
-        writeFileSync(join(dir, worker), "candidate");
-        const result = install(dir, { OTHER: other, FAULT: fault, FAIL_INSTALL: "yes" });
-        expect(result.status, fault).not.toBe(0);
-        const calls = fault === "version" ? "version\n" : "version\nrolling\n";
-        expect(result.calls).toBe(fault === "between attempts" ? calls + "install\n" + calls : calls);
-      },
-    );
+  const newer = "c".repeat(40);
+  const run = (env: Record<string, string>, status = [1, 1]) =>
+    sandbox(history, (dir) => {
+      writeFileSync(join(dir, worker), "candidate");
+      const result = install(dir, { TAG: sha, NEWER: "", RELEASED: other, FAULT: "", ...env }, status);
+      return { ...result, installs: result.calls.split("\n").filter((line) => line === "install").length };
+    });
+  // `edge` still names an older release here, because the newer run stopped before it moved the tag.
+  const late = run({ NEWER: other + "\n" + newer });
+  expect([late.status, late.installs], late.output).toEqual([1, 0]);
+  expect(late.output).toContain("A newer commit already has a release.");
+  // Before each try.
+  expect(run({ NEWER: other, FAULT: "between" }).installs).toBe(1);
+  // No answer is no permission.
+  for (const env of [{ TAG: other }, { FAULT: "unavailable" }, { NEWER: newer, FAULT: "tags" }])
+    expect(run(env)).toMatchObject({ status: 1, installs: 0 });
+  // A newer commit without a release stops nothing.
+  expect(run({ NEWER: newer }, [0])).toMatchObject({ status: 0, installs: 1 });
+});
+
+test("a version that failed its check is installed once, and ends in a step that nothing retries", () => {
+  const run = (...status: number[]) =>
+    sandbox(history, (dir) => {
+      writeFileSync(join(dir, worker), "candidate");
+      return install(dir, { TAG: sha, NEWER: "", RELEASED: other, FAULT: "" }, status);
+    });
+  const installs = (calls: string) => calls.split("\n").filter((line) => line === "install").length;
+  for (const [status, tries, end, check] of [
+    [[0], 1, 0, ""],
+    [[3], 1, 0, "check=3\n"],
+    [[4], 1, 0, "check=4\n"],
+    // Something outside kitshn failed.
+    [[1, 0], 2, 0, ""],
+    [[1, 3], 2, 0, "check=3\n"],
+    [[1, 1], 2, 1, ""],
+  ] as const) {
+    const result = run(...status);
+    expect([installs(result.calls), result.status, result.check], result.output).toEqual([tries, end, check]);
   }
+  expect(deployStep.id).toBe("install");
+  expect(wentBack.if).toBe("steps.install.outputs.check");
+  expect(wentBack.env).toEqual({ CHECK: "${{ steps.install.outputs.check }}" });
+  for (const [check, text] of [
+    ["3", "kitshn went back. The previous version runs again."],
+    ["4", "kitshn did not go back, so look at the version that runs."],
+  ] as const)
+    sandbox("exit 1", (dir) => {
+      const said = shell(dir, ["-c", wentBack.run!], {
+        CHECK: check,
+        GITHUB_STEP_SUMMARY: join(dir, "summary"),
+      });
+      expect(said.status).toBe(1);
+      expect(said.output).toContain(text);
+    });
+  expect(wentBack.name).not.toMatch(new RegExp(retryStep.env!.NETWORK!));
 });
 
 test("production guide waits for bootstrap publication while PR previews and cleanup remain independent", () => {
@@ -1124,7 +1202,8 @@ test("a stopped release retries network steps and never a test", () => {
     "Build the arm64 Mac daemon here if no Mac has built it",
     "Build the daemon of this platform (K-601)",
     "Deploy v3 Worker via bootstrap",
-    "Publish edge-<version> and the rolling edge release, or pr-<n>-<version>",
+    "Move edge to this release",
+    "Publish edge-<version> or pr-<n>-<version>",
     "Reuse the original daemon downloads",
     "Run pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
     "Run pnpm install --frozen-lockfile",
@@ -1144,6 +1223,7 @@ describe("the retry of a stopped release", () => {
   const upload = failed("daemon darwin-x64", "Run actions/upload-artifact@v7");
   const gate = failed("kitshn v3 checks", "Require every check");
   const suite = failed("tests", "Run pnpm run test");
+  const deployed = { name: "deploy", conclusion: "success", steps: [] };
   const stoppedMac = { name: "daemon darwin-arm64", conclusion: "cancelled", steps: [] };
   const run = (jobs: object[], head = sha) =>
     sandbox(
@@ -1175,9 +1255,11 @@ describe("the retry of a stopped release", () => {
       expect(result.calls, result.output).toBe("run rerun 7 --failed\n");
       expect(result.output).toContain("daemon darwin-x64 stopped at Run actions/upload-artifact@v7");
     }
+    // The version works here, but the others did not get it yet.
+    expect(run([deployed, failed("promote", promoteStep.name!)]).calls).toBe("run rerun 7 --failed\n");
   });
 
-  test("never retries a test, a cancelled job, a run that deployed or an older commit", () => {
+  test("never retries a test, a cancelled job, a run that released, a version that failed its check or an older commit", () => {
     for (const jobs of [
       [suite, gate],
       [upload, suite, gate],
@@ -1185,7 +1267,8 @@ describe("the retry of a stopped release", () => {
       [failed("daemon linux-x64")],
       [{ ...upload, conclusion: "cancelled" }],
       [stoppedMac],
-      [upload, { name: "deploy", conclusion: "success", steps: [] }],
+      [upload, { name: "promote", conclusion: "success", steps: [] }],
+      [failed("deploy", wentBack.name!)],
     ])
       expect(run(jobs).calls, JSON.stringify(jobs)).toBe("");
     expect(run([upload], other).calls).toBe("");

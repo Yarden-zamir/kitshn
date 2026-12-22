@@ -1,11 +1,12 @@
 // Packs a release bundle that the bootstrap script uploads (K-1203): worker.js, assets/, assets.json with the hash,
-// size and content type of each asset, and the Worker and daemon versions.
+// size and content type of each asset, the Worker and daemon versions, and the oldest reader of its data (schema.ts).
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 import { DAEMON_STAMP } from "../src/v3/daemon-version.ts";
+import { NEEDS_READER } from "../src/v3/db/schema.ts";
 
 const TYPES: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
@@ -76,6 +77,7 @@ export function stampRelease(out: string, tarball: string, version: string, daem
 function archive(out: string, tarball: string, version: string, daemon: string) {
   writeFileSync(join(out, "version"), `${version}\n`);
   writeFileSync(join(out, "daemon-version"), `${daemon}\n`);
+  writeFileSync(join(out, "needs-reader"), `${NEEDS_READER}\n`);
   execFileSync("tar", ["-czf", tarball, "-C", out, "."]);
   const size = (statSync(tarball).size / 1024).toFixed(0);
   console.log(`${relative(process.cwd(), tarball)}: ${size} KiB, version ${version}`);
