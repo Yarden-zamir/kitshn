@@ -1,6 +1,7 @@
 // Builds and checks the graph. A module of its own, apart from model.ts: a browser page that only reads the nouns
 // (the `/ask` page) then loads no graph builder in its entry chunk (packages/ui/bundle-guard.ts).
 import { isPlaceCard } from "./card.ts";
+import { isGuest } from "./guest.ts";
 import {
   EVERYONE_MEMBER_ID,
   GraphError,
@@ -89,6 +90,7 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
       if (member.kind === "set" && !child) missing("member", member.id, "memberIds", ref);
       if (child?.kind === "leaf" && isRestrictedVerifier(child.verifier))
         issues.push({ issue: "oauth-membership", memberId: member.id, leafId: ref });
+      if (isGuest(child)) issues.push({ issue: "guest-membership", memberId: member.id, leafId: ref });
     }
   }
 

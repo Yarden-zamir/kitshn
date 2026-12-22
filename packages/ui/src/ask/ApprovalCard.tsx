@@ -16,6 +16,7 @@ import {
   type Must,
 } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
+import { shareParts } from "./share-parts.tsx";
 import {
   DURATION_ORDER,
   DURATIONS,
@@ -172,6 +173,10 @@ export interface DecisionParts {
   readonly title?: ReactNode;
   readonly pills?: ReactNode;
   readonly musts?: readonly Must[];
+  /** In place of the effects that the Worker lists. */
+  readonly changes?: readonly string[];
+  /** In place of how long the access lasts. */
+  readonly access?: string;
   readonly children?: ReactNode;
   readonly details?: ReactNode;
   readonly detailsLabel?: string;
@@ -215,7 +220,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const [seen, setSeen] = useState({ revision, looks: 0 });
   const changed = status === "pending" && !sent && seen.revision !== revision;
   const open = status === "pending" && !busy && !sent && !changed;
-  const fixed = clientGrant || ask.deploy !== null || (ask.oneUse === true && ask.op === "wire.set");
+  const fixed =
+    clientGrant ||
+    ask.deploy !== null ||
+    (ask.oneUse === true && (ask.op === "wire.set" || ask.op === "wire.share"));
   const grantable = !clientGrant || (ask.oneUse && once && ask.review && ask.decision.lines.length);
 
   const grants = state.status === "approved" && state.wire.kind === "grants" ? state.wire.grants : null;
@@ -326,7 +334,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
       : `You may not approve this on ${place.label}. Pick another machine in Details.`;
   const { openCaller, openTarget } = askLinks(ask, nav);
   const { decision } = ask;
-  const access = accessText(decision.access);
+  const share = shareParts(ask);
+  const level = ask.share?.level ?? ask.level;
+  const access = share?.access ?? accessText(decision.access);
 
   const screen = (parts: DecisionParts) => (
     <Decision
@@ -347,8 +357,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
               {!place.online && " · offline"}
             </Pill>
           )}
-          <Pill icon={ask.level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[ask.level]}>
-            {ask.level}
+          <Pill icon={level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[level]}>
+            {ask.share ? `Can ${level}` : level}
           </Pill>
           {access && (
             <Pill icon="clock" tone="info">
@@ -364,7 +374,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </>
       }
       musts={[...mustsOf(ask), ...(parts.musts ?? [])]}
-      changes={ask.deploy?.transition?.additionalEffects ?? changesOf(decision)}
+      changes={parts.changes ?? ask.deploy?.transition?.additionalEffects ?? changesOf(decision)}
       detailsLabel={parts.detailsLabel ?? "Details"}
       details={
         <>
@@ -495,6 +505,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             onApprove: (part) => onAnswer(approveInput(ask, { ...choice, duration: "once" }, part)),
           })
         : screen({
+            ...share,
             approve: clientGrant ? "Approve access" : `Approve · ${DURATIONS[choice.duration].label}`,
             onApprove: () => onAnswer(approveInput(ask, choice)),
             children: !fixed && !once && status === "pending" && (

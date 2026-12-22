@@ -348,16 +348,16 @@ kitshn stats my-app-prod --window 24h
 
 ~~~text
 kitshn access <card> [--json]
-kitshn access grant <card> <member> --level <level> (--until <time> | --permanent) [flags]
+kitshn access grant <card> <address|member>... --level <level> (--until <time> | --permanent) [flags]
 kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
 
-**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval <s>` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
-- `grant` — create a Wire for one Member
+- `grant` — share a Card with people by email address, or with a Member by ID
 - `edit` — change at least one condition on an existing Wire
 - `revoke` — remove one Wire by its exact ID
 
@@ -365,6 +365,7 @@ kitshn access revoke <wire-id> [--preview] [--json]
 
 ~~~text
 kitshn access groceries
+kitshn access grant menu dana@example.com --level view --until friday
 kitshn access grant groceries alex --level use --until 2099-01-01T12:00Z --op action.search --preview
 kitshn access edit wire-1 --require-passkey --preview
 kitshn access revoke wire-1 --preview

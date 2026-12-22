@@ -70,6 +70,17 @@ export const samples = {
     asks: "bob",
     endsAt: 1_700_000_000_000,
   },
+  "wire.share": {
+    targetKind: "card",
+    targetId: "c1",
+    who: [{ memberId: "alice" }, { create: { verifier: "person", externalId: "dana@example.com" } }],
+    level: "view",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: 1_700_000_000_000,
+    timeZone: "Europe/Amsterdam",
+  },
   "wire.delete": { wireId: "w1" },
   "member.set": {
     memberId: null,

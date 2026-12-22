@@ -156,6 +156,28 @@
   font-size: 0.9rem;
   line-height: 1.35;
 }
+.must ul.whole {
+  gap: 9px;
+  padding: 0;
+  list-style: none;
+}
+.must ul.whole [data-must] {
+  display: block;
+}
+.share-person {
+  display: grid;
+  gap: 3px;
+}
+.share-person .email-address {
+  font-size: 1.05rem;
+}
+.share-person small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
 .must pre {
   margin: 0;
   font-size: 0.8rem;

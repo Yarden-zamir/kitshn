@@ -11,9 +11,13 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type WireId,
 } from "@kitshn/core";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
+import { isEnrollment, type Share } from "./share.ts";
 
 /**
  * The reason to add to a refusal that misses `needs`, or null when the caller's own limited Wires would not cover all of
@@ -25,7 +29,10 @@ export function limitedShare(
   caller: MemberId,
   needs: readonly Requirement[],
   now: number,
+  share?: Share,
 ): string | null {
+  if (share) needs = needs.filter((need) => !isEnrollment(need));
+  if (needs.length === 0) return null;
   const review = reviewGraph(graph);
   if (review === graph || caller === EVERYONE_MEMBER_ID) return null;
   const held = new Set<string>();
@@ -38,6 +45,7 @@ export function limitedShare(
   }
   if (!identitySwitchedOn(sql))
     return "You hold a share here, but it gives no access while combined approvals are off.";
+  if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   if (needs.every((need) => combinedOperations.some((op) => op === need.op)))
     return "You hold a share here, but this call cannot ask for its approvals. Make this change in the map.";
   return heldWireLimit(
@@ -49,4 +57,30 @@ export function limitedShare(
           combinedRequirements(graph, scope.id) ?? normalizeWireRequirements({ asks, needsPasskey }),
       })),
   );
+}
+
+/**
+ * What the holder of a limited Wire can do instead of a refused `wire.share`. An owner with an ordinary Wire always
+ * exists (K-105). The map can ask for the approvals of a Wire for somebody who is already there, but only when the
+ * caller sees each approver that the new Wire must keep.
+ */
+function shareLimit(
+  sql: SqlStorage,
+  caller: MemberId,
+  share: Share,
+  held: readonly WireId[],
+  now: number,
+): string {
+  const map = policyMap(identitySnapshot(sql), caller, now);
+  const visible = new Set(map.visible.members.map((member) => member.id));
+  const inMap =
+    map.canReview(asTarget(share), "wire.set") &&
+    map.sources.some(
+      (wire) =>
+        held.includes(wire.id) &&
+        normalizeWireRequirements(wire).every((row) => row.kind !== "approval" || visible.has(row.memberId)),
+    );
+  if (share.who.some((who) => "create" in who))
+    return `You hold a share here, but it cannot add a person to kitshn. Ask an owner to share this.${inMap ? " In the map you can share it with somebody whom you see there." : ""}`;
+  return `You hold a share here, but this call cannot ask for its approvals. ${inMap ? "Make this change in the map." : "Ask an owner to share this."}`;
 }

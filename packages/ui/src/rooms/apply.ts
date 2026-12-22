@@ -8,6 +8,9 @@ import {
   targetKey,
   type CardId,
   defaultPlaceOf,
+  isGuest,
+  normalAddress,
+  personAt,
   type Graph,
   type K105Result,
   type KernelCall,
@@ -30,8 +33,22 @@ import type { Call, RoomsSnapshot } from "./source.ts";
 export const pauseModeOf = (input: OpInput<"pause.set">): PauseMode =>
   !input.paused ? "off" : input.lockdown === true ? "lockdown" : "pause";
 
+/** `access/guest`: a guest whose last Wire this change ends leaves with it, as in the kernel. */
+function withoutEndedGuests(before: RoomsSnapshot, after: RoomsSnapshot): RoomsSnapshot {
+  const holds = ({ graph }: RoomsSnapshot, id: MemberId) => graph.wires.some((wire) => wire.who === id);
+  const members = after.graph.members.filter(
+    (member) => !isGuest(member) || holds(after, member.id) || !holds(before, member.id),
+  );
+  return members.length === after.graph.members.length
+    ? after
+    : { ...after, graph: { ...after.graph, members } };
+}
+
 /** `newId`: the id of a room or Wire that the call creates. The Worker picks the real one. */
-export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSnapshot {
+export const applyCall = (snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSnapshot =>
+  withoutEndedGuests(snapshot, callEffect(snapshot, call, newId));
+
+function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSnapshot {
   const { graph } = snapshot;
   const withGraph = (patch: Partial<RoomsSnapshot["graph"]>): RoomsSnapshot => ({
     ...snapshot,
@@ -82,6 +99,28 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
           ? graph.wires.map((each) => (each.id === wire.id ? wire : each))
           : [...graph.wires, wire],
       });
+    }
+    case "wire.share": {
+      const { who, timeZone: _, ...fields } = call.input;
+      const guests: Member[] = [];
+      const wires = who.map((recipient, index): Wire => {
+        const id = `${newId}-${index}` as WireId;
+        if ("memberId" in recipient) return { ...fields, id, who: recipient.memberId };
+        const externalId = normalAddress(recipient.create.externalId);
+        const known = personAt(graph.members, externalId);
+        if (known !== null) return { ...fields, id, who: known };
+        const guest = `${newId}-guest-${index}` as MemberId;
+        guests.push({
+          kind: "leaf",
+          id: guest,
+          name: externalId,
+          verifier: "person",
+          externalId,
+          guest: true,
+        });
+        return { ...fields, id, who: guest };
+      });
+      return withGraph({ members: [...graph.members, ...guests], wires: [...graph.wires, ...wires] });
     }
     case "wire.delete":
       return withGraph({ wires: graph.wires.filter((wire) => wire.id !== call.input.wireId) });
@@ -166,10 +205,20 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     case "member.set": {
       const { memberId, ...fields } = call.input;
       const id = memberId ?? (newId as MemberId);
+      // A guest stays one until `guest: false` makes them a full Member.
+      const guest =
+        fields.kind === "leaf" && fields.guest !== false && isGuest(graph.members.find((m) => m.id === id));
       // `serviceTokenId` lives in the kernel only: the graph has no field for it.
       const member: Member =
         fields.kind === "leaf"
-          ? { kind: "leaf", id, name: fields.name, verifier: fields.verifier, externalId: fields.externalId }
+          ? {
+              kind: "leaf",
+              id,
+              name: fields.name,
+              verifier: fields.verifier,
+              externalId: fields.externalId,
+              ...(guest && { guest }),
+            }
           : fields.kind === "identity"
             ? { kind: "identity", id, name: fields.name, leafIds: fields.leafIds }
             : { kind: "set", id, name: fields.name, memberIds: fields.memberIds };

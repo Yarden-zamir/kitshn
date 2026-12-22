@@ -19,6 +19,7 @@ import {
   deleteWire,
   getMeta,
   identityEnabled,
+  leafIdOf,
   putCard,
   putMember,
   putMeta,
@@ -112,7 +113,10 @@ type Answer =
   | { ok: false; error: { code: string; message: string } }
   | { ok: false; askId: string };
 
-async function fixture(state: DurableObjectState) {
+/** `object` is the one that workerd made for this storage. Its settings lack the passkey login, so its alarm, which is due
+ * at once, would end a start before the map under test completes it. */
+async function fixture(object: object, state: DurableObjectState) {
+  Object.assign(object, { alarm: async () => {} });
   const live = stubCloudflare();
   let offset = 0;
   const clock = Date.now.bind(Date);
@@ -230,8 +234,8 @@ const approve = (answer: Answer) => {
 };
 const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
   it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
-      test(await fixture(state)),
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) =>
+      test(await fixture(object, state)),
     ),
   );
 const place = (id: string) => card(id, { capabilities: { place: {} } });
@@ -877,8 +881,8 @@ it.each([
   ["24h", true],
   ["once", false],
 ] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
-  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
-    const f = await fixture(state);
+  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
+    const f = await fixture(object, state);
     await f.turnOn();
     putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
     putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
@@ -1383,4 +1387,57 @@ scenario("a restart between the storage step and the switch finishes the start",
   putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"later"}');
   expect(await f.map.identityUiEnabled()).toBe(false);
   expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "on" } });
+});
+
+// `access/guest`: sharing with an address stays with the ordinary graph, so the switch neither changes it nor opens a
+// way around a combined Wire.
+scenario("shares with a new person the same way, and never on combined control", async (f) => {
+  putRoom(f.sql, { id: "garden", parentRoomId: null, name: "Garden" });
+  putCard(f.sql, card("menu", { roomId: "garden" }));
+  const share = (name: string) => ({
+    targetKind: "card",
+    targetId: "menu",
+    who: [{ create: { verifier: "person", externalId: `${name}@example.com` } }],
+    level: "view",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  });
+  const dana = () => leafIdOf(f.sql, "person", "dana@example.com");
+  expect(await f.op("wire.share", share("dana"), { passkey: false })).toMatchObject({ ok: true });
+  const before = dana()!;
+  await f.op("member.delete", { memberId: before });
+  await f.turnOn();
+
+  // The bot controls everything, but only with two approvals on each use. One approval must not be enough for a share.
+  const bot = () => f.op("wire.share", share("dana"), { person: "bot", passkey: false });
+  const all = { id: "bot-all", targetId: KITSHN_ROOM_ID, level: "control" } as const;
+  f.share(combined(["owner", "sam"], all));
+  expect(await bot()).toMatchObject({ ok: false, error: { code: "refused" } });
+  // With one approver it is an ordinary Wire that asks.
+  f.share(combined(["owner"], all));
+  expect(await bot()).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(dana()).toBeNull();
+
+  const shared = await f.op("wire.share", share("dana"), { passkey: false });
+  expect(shared).toMatchObject({ ok: true });
+  const guest = dana()!;
+  // A combined Wire is a share too: the guest stays for it and leaves with it.
+  f.share(combined(["owner"], { id: "dana-garden", who: guest }));
+  const [wire] = identitySnapshot(f.sql).wires.filter((each) => each.targetId === "menu");
+  f.share({ id: wire!.id, delete: true });
+  expect(dana()).toBe(guest);
+  // The Room takes the last share and the guest with it, and Undo brings all three back.
+  const gone = (await f.op("card.delete", { cardId: "menu" })) as unknown as { ok: boolean };
+  expect(gone.ok).toBe(true);
+  expect(dana()).toBe(guest);
+  const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(dana()).toBeNull();
+  expect(await f.op("change.undo", { changeId: deleted.data.changeId })).toMatchObject({ ok: true });
+  expect(dana()).toBe(guest);
+  f.share({ id: "dana-garden", delete: true });
+  expect(dana()).toBeNull();
 });

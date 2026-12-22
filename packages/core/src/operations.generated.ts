@@ -3374,6 +3374,7 @@ export type AdapterOperations = {
         readonly externalId: string | null;
         readonly memberIds: globalThis.ReadonlyArray<string>;
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;
+        readonly guest?: true;
       }>;
       readonly asksToAnswer: globalThis.ReadonlyArray<{
         readonly effects?: globalThis.ReadonlyArray<string>;

@@ -43,7 +43,7 @@ import { parseGithubRepo } from "./github-repo.ts";
 import { kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
 import { InviteShown } from "./InviteShown.tsx";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
-import { canAssignMember, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
+import { canJoin, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
 import { reachedTargets, signInCandidates } from "./who-model.ts";
@@ -1166,7 +1166,7 @@ function GroupPicker(props: {
     ? signInCandidates(graph, null).map(({ leaf, takenBy }) => ({ member: leaf, takenBy }))
     : [...graph.members.values()]
         // A `place:*` set sits in no other set.
-        .filter((member) => canAssignMember(member))
+        .filter(canJoin)
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((member) => ({ member, takenBy: null }));
   const members = choices.filter(({ member }) =>
@@ -1339,7 +1339,7 @@ function DraftRow(props: {
   const { graph, draft, passkeyOk } = props;
   const label = targetLabel(graph, draft.target);
   const approvers = [...graph.members.values()]
-    .filter((member) => member.id !== EVERYONE_MEMBER_ID && canAssignMember(member))
+    .filter((member) => member.id !== EVERYONE_MEMBER_ID && canJoin(member))
     .sort((a, b) => a.name.localeCompare(b.name));
   const summary = [
     ...(draft.expiry === "permanent" ? [] : [draft.expiry]),

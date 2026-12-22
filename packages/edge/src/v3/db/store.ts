@@ -608,6 +608,42 @@ export const putMember = (sql: SqlStorage, value: Member): void => {
   );
 };
 
+/** Whether a leaf body marks a guest: a person whom sharing created (`access/guest`). */
+export const isGuestBody = (body: Json): boolean =>
+  typeof body === "object" && body !== null && "guest" in body && body.guest === true;
+
+/**
+ * The guests among `losers`, the Members that lost a Wire in this write, who hold none any more. Each costs two rows by
+ * key, so a change that ends no share pays nothing for guests. A guest that a Wire asks for approval stays, because its
+ * row would take that Wire along: only an older version writes such a Wire.
+ */
+export const guestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): string[] =>
+  [...new Set(losers)].filter(
+    (id) =>
+      sql
+        .exec(
+          `SELECT 1 FROM members m WHERE id = ? AND json_extract(body, '$.guest') = 1
+             AND NOT EXISTS (SELECT 1 FROM wires w WHERE w.who = m.id)`,
+          id,
+        )
+        .toArray().length > 0 && !approves(sql, id),
+  );
+
+/**
+ * `access/guest`: removes the guests whose last Wire went, for a write that History does not record. A recorded change
+ * ends with `Writer.dropGuestsWithoutShare`, so that Undo brings them back.
+ */
+export const dropGuestsWithoutShare = (sql: SqlStorage, losers: Iterable<string>): void => {
+  for (const id of guestsWithoutShare(sql, losers)) deleteMember(sql, id);
+};
+
+/** Who holds a Wire on this Card itself. */
+export const holdersOfCard = (sql: SqlStorage, cardId: string): string[] =>
+  sql
+    .exec<{ who: string }>("SELECT who FROM wires WHERE target_kind = 'card' AND target_id = ?", cardId)
+    .toArray()
+    .map((row) => row.who);
+
 /** The id of the leaf that holds `verifier` `externalId` (UNIQUE in the schema), or null. */
 export const leafIdOf = (sql: SqlStorage, verifier: string, externalId: string): string | null =>
   sql
@@ -661,6 +697,27 @@ export const membersOf = (sql: SqlStorage, setId: string): ReadonlyArray<string>
     )
     .toArray()
     .map((row) => row.member_id);
+
+/** The names of the sets and identities that somebody put this Member in. An automated set is none of them. */
+export const setsHolding = (sql: SqlStorage, memberId: string): string[] =>
+  sql
+    .exec<{ id: string }>(
+      "SELECT m.id FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = ? AND m.managed_by IS NULL ORDER BY m.id",
+      memberId,
+    )
+    .toArray()
+    .map(({ id }) => labelOf(getMember(sql, id)!));
+
+/** The name in the body of a Member, or its id. */
+export const labelOf = ({ id, body }: Pick<Member, "id" | "body">): string =>
+  typeof body === "object" && body !== null && "name" in body && typeof body.name === "string"
+    ? body.name
+    : id;
+
+/** Whether some Wire asks this Member itself for approval. */
+export const approves = (sql: SqlStorage, memberId: string): boolean =>
+  sql.exec("SELECT 1 FROM wires WHERE asks = ? LIMIT 1", memberId).toArray().length > 0 ||
+  extendedWires(sql).some((wire) => (wire.approvers as readonly string[]).includes(memberId));
 
 /** The identity that holds the leaf `leafId`, or null. */
 export const identityHolding = (sql: SqlStorage, leafId: string): string | null =>
