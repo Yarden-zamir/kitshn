@@ -240,10 +240,10 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
 
 export const demoRouteProblem = (now: number) =>
   ({
-    kind: "worker-route",
-    key: "docs:docs.example.com",
+    kind: "dns",
+    key: "docs.example.com",
     state: "error",
-    error: "Cloudflare: docs.example.com already belongs to the Worker docs-old (81062).",
+    error: "Worker docs-old holds docs.example.com.",
     attempts: 3,
     retryAt: now + 40 * 60_000,
     cardId: "docs",
@@ -251,6 +251,7 @@ export const demoRouteProblem = (now: number) =>
     since: now - 3 * 60 * 60_000,
     quietUntil: null,
     holder: "docs-old",
+    takeover: "offer",
   }) as const;
 
 export function demoPanelsSource({
@@ -289,6 +290,7 @@ export function demoPanelsSource({
     },
   ];
   let rekeys = 0;
+  let tookOver = false;
   const cards = () => graph().cards;
 
   const placeOf = (cardId: string | null) =>
@@ -371,7 +373,7 @@ export function demoPanelsSource({
       return {
         plugins: await readPlugins(),
         moreProblems: 0,
-        problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
+        problems: !tookOver && cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
       };
     },
     async changes(cardId) {
@@ -449,6 +451,10 @@ export function demoPanelsSource({
             sets: setsOf(graph(), card.id),
           };
         });
+    },
+    async takeOver() {
+      await wait();
+      tookOver = true;
     },
     async resetKey(placeId) {
       await wait();

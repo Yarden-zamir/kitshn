@@ -216,6 +216,8 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
       return ["added the machine ", { name: words.slice(1, -1).join(" ") }];
     case "machine.rekey":
       return ["connected ", { name: words.slice(1, -1).join(" ") }, " again with a new key"];
+    case "address.take_over":
+      return ["took ", { name: words[1]! }, " over from the Worker ", { name: words[2]! }];
     case "machine.reset-key":
       return ["reset the key of ", { name: words.slice(1).join(" ") }];
     case "wire.set": {

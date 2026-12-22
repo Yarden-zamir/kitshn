@@ -439,6 +439,7 @@ import {
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
+import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
 import { lastBackups, newestVersion } from "./installation.ts";
 import type { InstallationRead } from "../shared/reads.ts";
@@ -4360,7 +4361,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path);
+    const takeover = takeoverHost(path);
+    const opCall =
+      path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
@@ -4722,6 +4725,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           invalidate(this.ctx, this.identityRuntime());
         })
       );
+    if (takeover !== null) {
+      if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
+      const refused = topRoomRefusal(
+        graph,
+        memberId,
+        "address.take_over" satisfies RouteOpName,
+        caller.passkey,
+        now,
+      );
+      if (refused !== null) return refused;
+      const sent = Option.flatMap(await readJson(request), Schema.decodeUnknownOption(TakeoverInput));
+      if (Option.isNone(sent)) return error(400, "invalid", "Send { worker } as JSON.");
+      const failure = approveTakeover(this.ctx.storage, takeover, sent.value.worker, memberId, now);
+      if (failure !== null) return failure;
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.reconcileAgain = true;
+      await this.scheduleAlarm(Date.now());
+      return Response.json({ ok: true, data: {} }, { status: 202 });
+    }
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
@@ -5771,6 +5793,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       result = await reconcileCloudflare({
         pending,
         onSiteConfirmed: () =>
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+        onTakeoverSettled: () =>
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
         sql,
         graph,

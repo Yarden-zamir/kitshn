@@ -723,6 +723,7 @@ export const opNames = Object.keys(kernelOps) as OpName[];
  * take their namespaces, so a Wire `ops` entry for a plugin never also grants a route.
  */
 export const routeOpNames = [
+  "address.take_over",
   "change.read",
   "layout.set",
   "machine.read",

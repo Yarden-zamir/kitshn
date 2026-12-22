@@ -25,7 +25,12 @@ import {
 } from "./plan.ts";
 
 /** The Worker that holds the address of a DNS record, and whether kitshn takes the address over by itself. */
-const AddressHolder = Schema.Struct({ worker: Schema.String, takeover: Schema.Boolean });
+const AddressHolder = Schema.Struct({
+  worker: Schema.String,
+  takeover: Schema.Boolean,
+  /** kitshn is ready to serve the address, so an owner may let it take the address over (kernel/takeover.ts). */
+  offer: Schema.optionalKey(Schema.Literal(true)),
+});
 type AddressHolder = typeof AddressHolder.Type;
 
 /** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
@@ -69,6 +74,8 @@ export interface CfApiClient {
       served: () => boolean;
       unclaimed: (script: string) => boolean;
       paused: () => boolean;
+      /** An owner lets this Worker lose this address. */
+      approved: (hostname: string, script: string) => boolean;
       reservedHosts: ReadonlySet<string>;
     },
   ): Promise<{ readonly id: string; readonly aud: string }>;
@@ -256,6 +263,8 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly scriptOwners?: (script: string) => readonly string[];
+  /** Whether an owner lets this Worker lose this address. */
+  readonly approvedTakeover?: (hostname: string, script: string) => boolean;
   readonly pauseMode?: () => PauseMode;
   readonly reservedHosts?: ReadonlySet<string>;
   readonly maxCalls?: number;
@@ -297,6 +306,7 @@ export async function reconcile({
   now,
   reservedHosts = new Set<string>(),
   scriptOwners,
+  approvedTakeover = () => false,
   pauseMode,
   maxCalls = CALLS_PER_RUN,
   maxWithReads = maxCalls,
@@ -458,12 +468,15 @@ export async function reconcile({
       }
       if (!(error instanceof CfApiError)) throw error;
       const attempts = (row.error?.attempts ?? 0) + 1;
+      // No answer says nothing about who holds the address, unless kitshn may have detached it just now.
+      const unheard = isTransient(error.status) && error.retry !== "soon";
+      const holder = error.holder ?? (unheard ? row.error?.holder : undefined);
       row.error = {
         message: error.message,
         attempts,
         ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
         ...began(row),
-        ...(error.holder ? { holder: error.holder } : {}),
+        ...(holder ? { holder } : {}),
         ...(row.gone ? { gone: true as const } : {}),
       };
       row.retryAt =
@@ -489,6 +502,7 @@ export async function reconcile({
           served: () => serves(request),
           unclaimed: (script) => scriptOwners?.(script).length === 0,
           paused: () => pauseMode?.() !== "off",
+          approved: approvedTakeover,
         });
       });
     };

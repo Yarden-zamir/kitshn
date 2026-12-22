@@ -52,7 +52,7 @@ interface View {
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
  * `activity`: the Activity view. `activity-recovery`: its Problems with the failed backfill of riffle open.
  * `deploys`: its Deploys lane with "Live now". `site-release`: the same with trek-site open, and the command that
- * finishes its release. `health`: the Health view of the demo map. `usage`: its Free plan usage area with the top cards and
+ * finishes its release. `health`: the Health view of the demo map. `take-over`: its review before a Worker loses an address. `usage`: its Free plan usage area with the top cards and
  * operations open.
  */
 type Shot =
@@ -119,6 +119,7 @@ type Shot =
   | "inbox"
   | "site-release"
   | "health"
+  | "take-over"
   | "usage";
 const UI_SHOTS = [
   "create",
@@ -169,6 +170,7 @@ const VIEW_SHOTS = [
   "deploys",
   "site-release",
   "health",
+  "take-over",
   "usage",
 ] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
@@ -626,6 +628,12 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
     await nav.getByRole("button", { name: /^Health/ }).click();
     await page.getByRole("region", { name: "Fix now", exact: false }).waitFor();
     await page.getByText("Checking…").first().waitFor({ state: "detached" });
+    return;
+  }
+  if (shot === "take-over") {
+    await nav.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("button", { name: "Take over…" }).click();
+    await page.getByRole("dialog").waitFor();
     return;
   }
   if (shot === "usage") {

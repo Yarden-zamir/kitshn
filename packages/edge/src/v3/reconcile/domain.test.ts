@@ -118,6 +118,81 @@ it.each(["pause", "lockdown"] as const)(
   },
 );
 
+const approvedTakeover = (host: string, service: string) =>
+  host === "site.example.com" && service === "docs-old";
+
+it.each([false, true])(
+  "takes an address from the Worker that an owner approved (tunnel %s)",
+  async (tunnel) => {
+    const { input, calls, error } = await site({ service: "docs-old", tunnel });
+    await reconcile(input);
+    expect(error()?.holder).toEqual({ worker: "docs-old", takeover: false, offer: true });
+    expect(calls).toHaveLength(2);
+    calls.length = 0;
+    const now = T0 + BACKOFF_MAX_MS;
+    expect(await reconcile({ ...input, now, approvedTakeover })).toMatchObject({ calls: 4, settled: true });
+    expect(calls).toEqual([
+      `POST ${records}`,
+      `GET ${domains}?hostname=site.example.com`,
+      `DELETE ${domains}/old`,
+      `POST ${records}`,
+    ]);
+    expect(error()).toBeNull();
+  },
+);
+
+it.each([
+  ["another Worker", { service: "docs-new" }, true],
+  ["another address", { service: "docs-old", host: "docs.example.com" }, true],
+  ["a Worker that a card runs", { service: "docs-old", owned: true }, false],
+  ["an address that kitshn does not serve yet", { service: "docs-old", served: false }, false],
+  ["an address outside kitshn", { service: "docs-old", external: true }, false],
+])("an approval never touches %s", async (_, options, offer) => {
+  const { input, calls, error } = await site(options);
+  await reconcile({ ...input, approvedTakeover });
+  expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+  expect(error()?.holder?.offer ?? false).toBe(offer);
+});
+
+it.each([...reservedHosts])("no approval detaches %s", async (host) => {
+  const { input, calls, error } = await site({ host, service: "docs-old" });
+  await reconcile({ ...input, approvedTakeover: () => true });
+  expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+  expect(error()?.holder?.offer).toBeUndefined();
+});
+
+it("an approved takeover waits while kitshn is paused", async () => {
+  const { input, calls } = await site({ service: "docs-old" });
+  const approved = { ...input, approvedTakeover };
+  expect(await reconcile({ ...approved, pauseMode: () => "pause" })).toMatchObject({ nextRetryAt: null });
+  expect(calls).not.toContain(`DELETE ${domains}/old`);
+  expect(await reconcile({ ...approved, now: T0 + 1 })).toMatchObject({ settled: true });
+});
+
+it.each([
+  ["DELETE", 403, "stale"],
+  ["GET", 500, "stale"],
+  ["initial", 500, "stale"],
+  // The Worker may have lost it already.
+  ["DELETE", 500, "unknown"],
+  ["replacement", 400, "down"],
+] as const)("after a failed takeover (%s %i) the address is %s", async (failure, status, effect) => {
+  const { input, error } = await site({ service: "docs-old", failure, status });
+  const dns = input.desired.find((row) => row.kind === "dns")!;
+  const holder = { worker: "docs-old", takeover: false, offer: true };
+  input.store.put({
+    kind: "dns",
+    key: dns.key,
+    desired: JSON.parse(JSON.stringify(dns.body)),
+    applied: null,
+    error: JSON.stringify({ message: "held", attempts: 1, refused: true, since: T0, holder }),
+    retryAt: T0,
+  });
+  await reconcile({ ...input, approvedTakeover });
+  expect(error()?.holder).toEqual(effect === "stale" ? holder : undefined);
+  expect(error()?.effect).toBe(effect);
+});
+
 it("waits for the Worker route with normal backoff", async () => {
   const { input, calls } = await site({ served: false });
   expect(await reconcile(input)).toMatchObject({ settled: false, nextRetryAt: T0 + BACKOFF_MAX_MS });
