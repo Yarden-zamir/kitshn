@@ -1,13 +1,16 @@
-// The one rule for "this tab has to reload": a newer UI is live, or the login of the tab expired.
+// The one rule for "this tab has to reload": a newer UI is live, the login of the tab expired, or an owner turned
+// combined approvals on or off.
 //
 // A tab reloads itself only when nobody would notice: it is hidden, nobody touched it for `IDLE_MS`, or it came into
 // view a moment ago. Everybody else gets the button of `ReloadPrompt.tsx`. A workflow that would lose something holds
 // the page (`useHold`, `holdPage`), and a held page never reloads itself. Each version gets one automatic reload in a
 // tab, so a stale cache, or two versions that alternate during a deploy, end at the button and never in a loop.
+//
+// After a change of combined approvals only the button reloads. Work that no form holds could still be unfinished.
 import { useEffect, useState } from "react";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
-export type ReloadReason = "version" | "login";
+export type ReloadReason = "version" | "login" | "rules";
 
 interface Need {
   readonly reason: ReloadReason;
@@ -99,7 +102,7 @@ function decide(fresh = false) {
   clearTimeout(idle);
   if (need === null || holds.size > 0) return;
   if (asked) return reloadAnyway();
-  if (tried(need)) return;
+  if (need.reason === "rules" || tried(need)) return;
   // The login page needs a person.
   if (tabHidden() && need.reason === "login") return;
   const wait = tabHidden() ? 0 : quietFor(need.blank);
@@ -112,6 +115,8 @@ function decide(fresh = false) {
 }
 
 function setNeed(next: Need | null, fresh = false) {
+  // Only a new page follows the new rules. A newer version or an expired login must not reload this one by itself.
+  if (need?.reason === "rules") return;
   need = next;
   if (next === null) asked = false;
   decide(fresh);
@@ -162,6 +167,9 @@ export function checkVersionSoon() {
 
 /** The login expired: only a page load can bring the person to the login page. */
 export const loginExpired = (blank: boolean) => setNeed({ reason: "login", id: "login", blank });
+
+/** An owner turned combined approvals on or off after this page loaded, so the Worker refuses its reads. */
+export const rulesChanged = () => setNeed({ reason: "rules", id: "rules", blank: false });
 
 /** The Worker answered with the login of this tab, so a later expiry may reload again. */
 export function loginWorks() {

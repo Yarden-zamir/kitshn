@@ -1,10 +1,11 @@
 // The UI preferences of this browser: global defaults that each card's display settings can override. They live in
 // `localStorage`, so the Settings panel and the map read and write the same key.
+import { isRecord } from "@kitshn/core/client";
 import { useSyncExternalStore } from "react";
 
 export const PAN_MODES = ["select", "hand"] as const;
 export type PanMode = (typeof PAN_MODES)[number];
-/** Zoom level below which the map switches to simplified Overview tiles (`0` = Off). */
+/** Zoom below which the names of cards turn into lines (`0` = Off): Overview mode. */
 export const OVERVIEW_ZOOM_OPTIONS = [0, 0.45, 0.55, 0.65] as const;
 export type OverviewZoom = (typeof OVERVIEW_ZOOM_OPTIONS)[number];
 /** Zoom level at or above which large tiles mount live site iframes (`0` = Always). */
@@ -21,7 +22,7 @@ export interface UiPrefs {
   readonly snapRoomsToGrid: boolean;
   /** What a left drag on empty canvas does when the map opens. */
   readonly defaultPanMode: PanMode;
-  /** Switch tiles and room headers into Overview mode below this zoom factor (`0` = Off). */
+  /** The names of cards turn into lines below this zoom factor (`0` = Off). Phones always show the names. */
   readonly overviewBelow: OverviewZoom;
   /** Mount live `<iframe>` previews only at or above this zoom factor (`0` = Always). */
   readonly livePreviewsAbove: LivePreviewZoom;
@@ -46,8 +47,6 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 /** `writeUiPrefs` fires it, because the `storage` event reaches only the other tabs. */
 const CHANGE_EVENT = "kitshn-ui-prefs";
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
 
 function readRaw(): string | null {

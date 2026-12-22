@@ -2,6 +2,7 @@
 // Wires it starts with. kitshn resolves each part against this graph, the Ask shows every part, and its approver keeps,
 // changes or drops each one. Only a first deploy reads it; after that the map owns placement and access.
 import {
+  EMAIL_PATTERN,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -211,8 +212,7 @@ export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | 
   }
   if ("create" in wire.who) {
     const { verifier, externalId } = wire.who.create;
-    if (verifier === "person" && !/^[^\s@]{1,64}@[^\s@]{1,253}$/.test(externalId))
-      return `${externalId} is no email address.`;
+    if (verifier === "person" && !EMAIL_PATTERN.test(externalId)) return `${externalId} is no email address.`;
     if (verifier === "repo" && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(externalId))
       return `${externalId} is no GitHub repo (owner/name).`;
   }

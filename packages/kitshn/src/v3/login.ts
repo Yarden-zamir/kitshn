@@ -23,6 +23,7 @@ export interface LoginTokens {
 }
 
 export interface LoginStore {
+  /** null: no login. Throws `KeychainUnavailable` when a login can exist but the keychain does not answer. */
   read(origin: string): Promise<LoginTokens | null>;
   /** Stores the tokens and returns where they went, for the message. */
   write(origin: string, tokens: LoginTokens): Promise<string>;
@@ -75,22 +76,61 @@ export function tool(command: string, args: readonly string[], input?: string): 
   });
 }
 
+export type ToolRun = (command: string, args: readonly string[], input?: string) => Promise<Tool>;
+
+/** The tool of a keychain is missing. */
+export class KeychainMissing extends Error {}
+/** The keychain cannot answer now, such as a locked keychain or no running Secret Service. It may hold the item. */
+export class KeychainUnavailable extends CliError {}
+
+export const present = (done: Tool, command: string): Tool => {
+  if (done.code === -1) throw new KeychainMissing(`${command} is missing`);
+  return done;
+};
+export const secretOf = (done: Tool) =>
+  done.code === 0 && done.stdout.trim() !== "" ? done.stdout.trim() : null;
+/** The secret of a lookup, null when `absent` says the item does not exist, else `KeychainUnavailable`. */
+export const lookedUp = (done: Tool, command: string, absent: (done: Tool) => boolean): string | null => {
+  present(done, command);
+  if (done.code !== 0 && !absent(done))
+    throw new KeychainUnavailable(`${command} failed (exit ${done.code})`);
+  return secretOf(done);
+};
+
+/** macOS: exit 44 is errSecItemNotFound; any other failure, such as a locked keychain, is no answer. */
+export const macSecret = async (run: ToolRun, service: string, account: string) =>
+  lookedUp(
+    await run("security", ["find-generic-password", "-s", service, "-a", account, "-w"]),
+    "security",
+    (done) => done.code === 44,
+  );
+
+/** Linux: a missing item exits 1 with nothing on stderr; a Secret Service that does not answer says why. */
+export const secretToolSecret = async (run: ToolRun, service: string, account: string) =>
+  lookedUp(
+    await run("secret-tool", ["lookup", "service", service, "account", account]),
+    "secret-tool",
+    (done) => done.code === 1 && (done.stderr ?? "").trim() === "",
+  );
+
 /** One keychain of the OS: read a token, or replace the tokens of one origin. */
 export interface Keychain {
   readonly name: string;
+  /** null: no such token, or no keychain tool on this computer. Throws `KeychainUnavailable`. */
   get(account: string): Promise<string | null>;
   set(origin: string, tokens: LoginTokens): Promise<boolean>;
 }
 
 const account = (origin: string, name: string) => `${origin}#${name}`;
+const noTool = (error: unknown) => {
+  if (error instanceof KeychainMissing) return null;
+  throw error;
+};
 
 /** macOS: `security`. `-i` reads the commands from stdin, so no token shows in a process list. */
 const macKeychain: Keychain = {
   name: "the macOS keychain",
-  async get(name) {
-    const read = await tool("security", ["find-generic-password", "-s", SERVICE, "-a", name, "-w"]);
-    return read.code === 0 && read.stdout.trim() !== "" ? read.stdout.trim() : null;
-  },
+  get: (name) => macSecret(tool, SERVICE, name).catch(noTool),
   async set(origin, tokens) {
     // Known limit: `security -i` reads lines of at most 4 KiB, so a larger token goes to the file instead.
     if (!NAMES.every((name) => tokens[name] === null || JWT.test(tokens[name]))) return false;
@@ -105,7 +145,10 @@ const macKeychain: Keychain = {
     const added = await tool("security", ["-i"], `${lines.join("\n")}\n`);
     // A delete of a missing item fails; check that each token reads back instead.
     for (const name of NAMES)
-      if (tokens[name] !== null && (await macKeychain.get(account(origin, name))) !== tokens[name])
+      if (
+        tokens[name] !== null &&
+        (await macKeychain.get(account(origin, name)).catch(() => null)) !== tokens[name]
+      )
         return false;
     return added.code !== -1;
   },
@@ -114,10 +157,7 @@ const macKeychain: Keychain = {
 /** Linux: `secret-tool` of libsecret, which needs a running Secret Service (none on a headless server). */
 const secretTool: Keychain = {
   name: "the Secret Service keyring",
-  async get(name) {
-    const read = await tool("secret-tool", ["lookup", "service", SERVICE, "account", name]);
-    return read.code === 0 && read.stdout.trim() !== "" ? read.stdout.trim() : null;
-  },
+  get: (name) => secretToolSecret(tool, SERVICE, name).catch(noTool),
   async set(origin, tokens) {
     for (const name of NAMES) {
       const token = tokens[name];
@@ -237,7 +277,17 @@ export function systemStore(
     async read(origin) {
       const saved = await file.read(origin);
       if (saved?.identity) return saved;
-      const main = keychain === null ? null : await keychain.get(account(origin, "kitshn"));
+      let main: string | null = null;
+      try {
+        if (keychain !== null) main = await keychain.get(account(origin, "kitshn"));
+      } catch (error) {
+        if (!(error instanceof KeychainUnavailable)) throw error;
+        // The keychain can hold a newer login, so only a login that still works stands in for it.
+        if (saved !== null && liveToken(saved.kitshn) !== null) return saved;
+        throw new KeychainUnavailable(
+          `${keychain?.name} does not answer, so kitshn cannot read your login (${error.message}). Unlock it and run the command again, or sign in again:\n  kitshn login`,
+        );
+      }
       const stored = main === null ? null : unpack(main);
       if (
         keychain === null ||

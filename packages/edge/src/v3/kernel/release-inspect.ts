@@ -30,7 +30,12 @@ export function inspectReleases(
   if (caller.cause || caller.preview) return [];
   const graph = loadGraph(sql);
   const result: ReleaseProgress[] = [];
-  function approvalState(id: AskId, fallback: ReleaseProgress["state"]): ReleaseProgress["state"] {
+  /** `accepted`: a release already runs on this approval (`spendApproval`). */
+  function approvalState(
+    id: AskId,
+    fallback: ReleaseProgress["state"],
+    accepted: boolean,
+  ): ReleaseProgress["state"] {
     const ask = getAsk(sql, id);
     if (!ask) return "expired";
     if (ask.state === "denied") return "denied";
@@ -38,7 +43,11 @@ export function inspectReleases(
     if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
     const now = Date.now();
     if (ask.expiresAt <= now) return "expired";
-    if (ask.state === "approved" && !reusable(graph, ask, spec.requirements, now)) return "changed";
+    if (
+      ask.state === "approved" &&
+      !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now, accepted })
+    )
+      return "changed";
     return fallback;
   }
   const member = caller.memberId;
@@ -77,13 +86,16 @@ export function inspectReleases(
           addresses?: string[];
           requirements: Requirement[];
           askable?: Requirement[];
-          cancelled?: boolean;
+          /** `ended`: by the clean-up (site-prune.ts), else by its caller. */
+          cancelled?: boolean | number | "ended";
           roomId: string;
         })
       : null;
     if (
       plan &&
-      (plan.preview !== caller.preview || plan.repoId !== (caller.oidcRepoId ?? null) || plan.cancelled)
+      (plan.preview !== caller.preview ||
+        plan.repoId !== (caller.oidcRepoId ?? null) ||
+        (plan.cancelled && !(plan.cancelled === "ended" && input.requestId)))
     )
       return;
     if (plan?.principal && row && plan.principal !== releasePrincipal(graph, member, row.manifest)) return;
@@ -120,7 +132,9 @@ export function inspectReleases(
     }
     let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
     const askId = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
-    if (row && !row.current && row.state !== "staging" && row.state !== "activating") state = "superseded";
+    if (plan?.cancelled) state = "changed";
+    else if (row && !row.current && row.state !== "staging" && row.state !== "activating")
+      state = "superseded";
     else if (
       row?.current &&
       card &&
@@ -131,8 +145,8 @@ export function inspectReleases(
       state = "changed";
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
-    else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
-    else if (askId && !row?.current) state = approvalState(askId, state);
+    else if (drop && draft && !dropMatches(sql, graph, drop, draft, askKey, card)) state = "changed";
+    else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
     else if (
       cardId &&
       plan?.consentId &&
@@ -141,7 +155,7 @@ export function inspectReleases(
         sql,
         graph,
         { memberId: member, passkey: caller.passkey ?? false },
-        { ...plan, consentId: plan.consentId, cardId, requestId },
+        { ...plan, consent: getAsk(sql, plan.consentId), cardId, requestId },
         Date.now(),
       )
     )
@@ -208,9 +222,14 @@ export function inspectReleases(
       .toArray()[0];
     add(row, drop);
   }
-  const pending = input.requestId == null ? " AND state!='confirmed'" : "";
+  // A listing omits superseded releases. Match site_visible before LIMIT.
+  // Exact receipts can still describe a superseded or expired release.
+  const pending =
+    input.requestId == null
+      ? " AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL"
+      : "";
   for (const row of sql.exec<ReleaseRow>(
-    `SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE ${where}${pending} AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50`,
+    `SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE ${where}${pending} ORDER BY revision DESC LIMIT 50`,
     ...args,
   ))
     add(row, undefined);
@@ -236,7 +255,7 @@ export function inspectReleases(
         cardId: input.cardId,
         requestId: input.requestId,
         revision: null,
-        state: approvalState(ask.id, "deploy"),
+        state: approvalState(ask.id, "deploy", false),
         askId: ask.id,
         source: caller.oidcRepoId ? "workflow" : "client",
         name: graph.cards.get(input.cardId)!.name,

@@ -1,14 +1,8 @@
 // @vitest-environment node
-// The map's copy of the `proxy` plugin (endpoint.ts) against the plugin itself: the method list, the mesh slug rule,
+// The map's copy of the `proxy` plugin (endpoint.ts) against the plugin itself: the mesh slug rule,
 // and that what the editor sends decodes as a `proxy.configure` input.
 import { describe, expect, it } from "vitest";
 import {
-  PROXY_METHODS as EDGE_METHODS,
-  PROXY_CALL_OP as EDGE_PROXY_OP,
-  MAX_FIXED_HEADERS as EDGE_MAX_HEADERS,
-  MAX_AUTH_HEADERS as EDGE_MAX_AUTH,
-  MAX_PROXY_RULES as EDGE_MAX_RULES,
-  MAX_EXPOSE_HEADERS as EDGE_MAX_EXPOSE,
   PROXY_TOKEN_DEFAULT_DAYS as EDGE_DEFAULT_DAYS,
   proxyConfigOf,
   proxyPath as edgeEndpointPath,
@@ -18,12 +12,6 @@ import { MESH_PORT as DAEMON_MESH_PORT } from "../../../daemon/src/v3/mesh.ts";
 import { DEMO_PROXY } from "../rooms/demo-endpoint.ts";
 import {
   DEFAULT_TOKEN_LIFETIME,
-  MAX_AUTH_HEADERS,
-  MAX_EXPOSE_HEADERS,
-  MAX_PROXY_RULES,
-  PROXY_METHODS,
-  PROXY_CALL_OP,
-  MAX_FIXED_HEADERS,
   MESH_PORT,
   endpointOf,
   lifetimeDays,
@@ -40,14 +28,8 @@ const decode = (config: object) =>
   proxyConfigOf(capabilityCard({ id: "p", roomId: "r", capabilities: { proxy: config as never } }));
 
 describe("the map's copy of the endpoint plugin", () => {
-  it("has the plugin's methods, caps, proxy op, route and the daemon's mesh port", () => {
-    expect(PROXY_METHODS).toEqual(EDGE_METHODS);
-    expect(MAX_FIXED_HEADERS).toBe(EDGE_MAX_HEADERS);
-    expect(MAX_AUTH_HEADERS).toBe(EDGE_MAX_AUTH);
-    expect(MAX_PROXY_RULES).toBe(EDGE_MAX_RULES);
-    expect(MAX_EXPOSE_HEADERS).toBe(EDGE_MAX_EXPOSE);
+  it("has the plugin's token lifetime, route and the daemon's mesh port", () => {
     expect(lifetimeDays(DEFAULT_TOKEN_LIFETIME)).toBe(EDGE_DEFAULT_DAYS);
-    expect(PROXY_CALL_OP).toBe(EDGE_PROXY_OP);
     expect(proxyPath("card-1")).toBe(edgeEndpointPath("card-1"));
     expect(MESH_PORT).toBe(DAEMON_MESH_PORT);
   });

@@ -188,6 +188,9 @@ export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<Member
   return new Set([caller, EVERYONE_MEMBER_ID]);
 }
 
+/** The email of a person, as an Access login proves it. */
+export const EMAIL_PATTERN = /^[^\s@]{1,64}@[^\s@]{1,253}$/;
+
 /** Guardrail 1: only a person can prove a passkey. Tokens, repos and places get nothing from a passkey Wire. */
 export const canUsePasskey = (verifier: Verifier) => verifier === "person";
 

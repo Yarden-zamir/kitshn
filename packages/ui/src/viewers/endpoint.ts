@@ -1,58 +1,28 @@
 // The `proxy` capability of a card (packages/edge/src/v3/plugins/proxy.ts): an outside https API that kitshn calls with
 // a secret of the card itself or of the vault of its `uses` link, so no caller ever holds the key. The edge module
-// imports `effect`, so the map keeps its own copy of the config shape, the method list and the slug rule;
+// imports `effect`, so the map keeps its own copy of the config shape and the slug rule;
 // `endpoint.contract.test.ts` checks each against the plugin.
 import {
+  MAX_AUTH_HEADERS,
+  MAX_EXPOSE_HEADERS,
+  MAX_FIXED_HEADERS,
+  MAX_PROXY_RULES,
+  PROXY_METHODS,
   PROXY_TOKEN_MAX_TTL_MS,
   PROXY_TOKEN_PREFIX,
   capabilityConfig,
   cardLook,
+  exposeDenied,
   linksOf,
+  proxyRulePathProblem,
   type Card,
   type CardId,
+  type ProxyMethod,
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
-/** `PROXY_CALL_OP`: the op that a Wire with an op list names to let a caller through the proxy. */
-export const PROXY_CALL_OP = "proxy.call";
 export const ENDPOINT_CONFIGURE_OP = "proxy.configure";
-/** `PROXY_METHODS`: the methods that an endpoint may allow. No list in the config allows all of them. */
-export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type ProxyMethod = (typeof PROXY_METHODS)[number];
-/** `MAX_FIXED_HEADERS`. */
-export const MAX_FIXED_HEADERS = 16;
-/** The most secret headers of one proxy (`auth` as one header or a list of them). */
-export const MAX_AUTH_HEADERS = 4;
-/** The most route rules of one proxy. */
-export const MAX_PROXY_RULES = 32;
-/** The most response headers that a proxy passes on beyond the default ones. */
-export const MAX_EXPOSE_HEADERS = 32;
-/**
- * Response headers that no proxy passes on, however it is configured: they would let an upstream set cookies, redirect,
- * change the security policy of the admin host or take over its caching and reporting.
- */
-export const FORBIDDEN_EXPOSE_HEADERS = [
-  "set-cookie",
-  "set-cookie2",
-  "location",
-  "refresh",
-  "link",
-  "content-security-policy",
-  "content-security-policy-report-only",
-  "strict-transport-security",
-  "clear-site-data",
-  "www-authenticate",
-  "proxy-authenticate",
-  "nel",
-  "report-to",
-  "reporting-endpoints",
-  "alt-svc",
-  "service-worker-allowed",
-  "x-frame-options",
-  "x-content-type-options",
-  "cache-control",
-] as const;
 export const ISSUE_TOKEN_OP = "proxy.issue_token";
 export const LIST_TOKENS_OP = "proxy.list_tokens";
 export const REVOKE_TOKEN_OP = "proxy.revoke_token";
@@ -407,29 +377,12 @@ function baseUrlProblem(text: string): string | undefined {
   return undefined;
 }
 
-/**
- * Why a rule path is no route, or undefined. A rule names an exact path or a segment prefix that ends in `/*`; the
- * Worker matches it against the final upstream path, so a path never holds a query, an encoded slash, `;` or a
- * dot segment.
- */
-export function rulePathProblem(path: string): string | undefined {
-  if (path === "") return "Give a path, such as /v1/messages or /v1/*.";
-  if (!path.startsWith("/")) return `${path} does not start with /.`;
-  if (path.length > 512) return "A path has at most 512 characters.";
-  const exact = path.endsWith("/*") ? path.slice(0, -2) : path;
-  if (exact.includes("*")) return `${path}: only a final /* matches a prefix.`;
-  if (/[?#;\s\\]/.test(exact)) return `${path} holds a query, ;, a space or a backslash.`;
-  if (/%(2f|5c|2e)/i.test(exact)) return `${path} holds an encoded slash or dot.`;
-  if (exact.split("/").some((segment) => segment.startsWith(".")))
-    return `${path} holds a segment that starts with a dot.`;
-  return undefined;
-}
-
 export function rulesProblem(rules: readonly RuleRow[]): string | undefined {
   if (rules.length > MAX_PROXY_RULES) return `At most ${MAX_PROXY_RULES} rules.`;
   for (const rule of rules) {
-    const problem = rulePathProblem(rule.path.trim());
-    if (problem !== undefined) return problem;
+    const path = rule.path.trim();
+    const problem = proxyRulePathProblem(path);
+    if (problem !== null) return path === "" ? problem : `${path}: ${problem}`;
     if (rule.methods.length === 0) return `${rule.path.trim()} allows no method.`;
   }
   const keys = rules.map(
@@ -451,12 +404,7 @@ export function exposeProblem(text: string): string | undefined {
   if (names.length > MAX_EXPOSE_HEADERS) return `At most ${MAX_EXPOSE_HEADERS} response headers.`;
   const bad = names.find((name) => !HEADER_NAME.test(name));
   if (bad !== undefined) return `${bad} is no header name.`;
-  const forbidden = names.find(
-    (name) =>
-      (FORBIDDEN_EXPOSE_HEADERS as readonly string[]).includes(name) ||
-      name.startsWith("access-control-") ||
-      name.startsWith("x-kitshn-"),
-  );
+  const forbidden = names.find(exposeDenied);
   if (forbidden !== undefined)
     return `kitshn never passes on ${forbidden}: it would change the security of this host.`;
   return new Set(names).size === names.length ? undefined : "A response header is named twice.";

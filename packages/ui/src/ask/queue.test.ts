@@ -12,7 +12,6 @@ describe("queueReducer live", () => {
       {
         type: "answered",
         id: ask.id,
-        now: NOW,
         state: {
           status: "approved",
           by: "you",

@@ -3,7 +3,15 @@
 // card holds one. `actions.configure` writes the `actions` key of the card body as a recorded change;
 // `card.create` and `card.set_data` refuse that key, and Undo never restores it (kernel/op.ts). A Compose deploy writes
 // the Actions of its card too, with the same checks (`checkActions`).
-import { capabilityConfig, EVERYONE_MEMBER_ID, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import {
+  capabilityConfig,
+  EVERYONE_MEMBER_ID,
+  type CardId,
+  type Graph,
+  type MemberId,
+  BY_CALL,
+  READS,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { ACTION_TRIGGERS, RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionsOf } from "../kernel/exec.ts";
@@ -72,6 +80,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
         ask: { text: "set the Actions of {card}" },
+        after: BY_CALL,
         async run(context, input) {
           const { memberId, preview } = context.caller;
           // A scheduled run acts as `grantedBy`, so it must name one person or machine.
@@ -120,6 +129,10 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         }),
         output: Schema.Struct({ token: Schema.String, path: Schema.String }),
         ...onCard("control"),
+        after: ({ rotate }) => ({
+          undo: rotate === true ? { lost: "The old token stops for good." } : "call",
+          access: "forever",
+        }),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request run gets no webhook token.");
@@ -160,6 +173,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         output: Schema.Struct({ schedules: Schema.Array(ScheduleViewSchema) }),
         ...onCard("view"),
         read: "rule",
+        after: READS,
         async run(context, input) {
           // As `stores.check`: the runs, Jobs and errors of a card are not for the public, even of a public card.
           if (context.caller.memberId === EVERYONE_MEMBER_ID)

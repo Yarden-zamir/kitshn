@@ -53,6 +53,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "github.mint_token",
   "github.rerun_on_allow",
   "github.set_check_run",
+  "identity.set",
   "jobs.attach",
   "jobs.stop",
   "machine.join",

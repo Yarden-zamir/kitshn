@@ -11,7 +11,7 @@ import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
-import { PLACE_EDGE_ID, capabilityConfig, siteFile, workloadDriver } from "@kitshn/core";
+import { PLACE_EDGE_ID, capabilityConfig, siteFile, workloadDriver, BY_CALL, lost } from "@kitshn/core";
 import {
   CardIdSchema,
   PluginError,
@@ -272,6 +272,10 @@ export function filesPlugin(config: FilesConfig): Plugin {
         }),
         ...publishGate,
         body: "bytes",
+        after: (input) =>
+          "replacement" in input && input.replacement.expectedRevision === 0
+            ? BY_CALL
+            : lost("Undo in History does not bring the replaced file back."),
         async run(context, input) {
           if (context.body === null)
             throw new PluginError("invalid", "A publish needs the file as its body.");
@@ -356,6 +360,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
         output: Schema.Struct({}),
         ...onCard("control"),
         lowersAccess: true,
+        after: lost("Undo in History does not bring a file back."),
         async run(_context, input) {
           if (input.path === null) {
             edgeSite(input.cardId);

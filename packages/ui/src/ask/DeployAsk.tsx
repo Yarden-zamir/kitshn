@@ -4,6 +4,8 @@
 // no Duration strip. A Compose app that asks for host access lists each exact setting (`K-818`), and an app that calls
 // proxies names them, with a public spend risk called out.
 import {
+  EMAIL_PATTERN,
+  isRecord,
   type ApprovedRoom,
   type ApprovedWire,
   type Level,
@@ -18,15 +20,9 @@ import { Tag } from "../primitives/Tag.tsx";
 import { cx } from "../primitives/cx.ts";
 import { selectedPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import { AskDoes, AskSays, CallerDetails } from "./AskParts.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
-import {
-  targetName,
-  type AskView,
-  type DeployPart,
-  type SuggestedWire,
-  type TransitionPart,
-} from "./model.ts";
+import { isOpen, type Must } from "./consequences.ts";
+import type { DeployPart, PlaceChoice, SuggestedWire, TransitionPart } from "./model.ts";
 import "../styles/controls.css";
 import "./deploy-ask.css";
 import { useDraftHold } from "../lib/reload.ts";
@@ -121,16 +117,14 @@ function roomName(deploy: DeployPart, room: RoomPick) {
   return selectedPath(deploy.rooms, room.roomId) ?? deploy.roomName;
 }
 
-/** Light checks before the Worker decodes the new Member: one `@` with text around it, and `owner/name`. */
-const isEmail = (text: string) =>
-  !text.includes(" ") &&
-  text.indexOf("@") > 0 &&
-  text.indexOf("@") === text.lastIndexOf("@") &&
-  !text.endsWith("@");
+/** A light check before the Worker decodes the new Member: `owner/name`. */
 const isRepo = (text: string) => {
   const parts = text.split("/");
   return parts.length === 2 && parts.every((part) => part !== "" && !part.includes(" "));
 };
+
+/** The Wires on the first screen before the rest folds into Details. */
+const GETS_SHOWN = 5;
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
@@ -154,9 +148,6 @@ export interface DeployContainment {
   readonly composeGuard: boolean | null;
 }
 
-const isRecordLike = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 export function containmentOf(deploy: DeployPart): DeployContainment {
   const raw = deploy as unknown as Record<string, unknown>;
   const access = Array.isArray(raw.hostAccess) ? raw.hostAccess : [];
@@ -164,7 +155,7 @@ export function containmentOf(deploy: DeployPart): DeployContainment {
   return {
     hostAccess: access.filter((each): each is string => typeof each === "string" && each !== ""),
     proxies: proxies.flatMap((each): DeployProxy[] =>
-      isRecordLike(each) && typeof each.cardId === "string"
+      isRecord(each) && typeof each.cardId === "string"
         ? [
             {
               cardId: each.cardId,
@@ -226,20 +217,15 @@ export function hostAccessText(setting: string): string {
 }
 
 /** The guard of the picked machine: its own report, else the Ask's, else unknown. */
-function guardOf(ask: AskView, placeLabel: string | null, fallback: boolean | null): boolean | null {
-  const choices = ask.choices ?? [];
-  const picked =
-    choices.find((each) => each.id === ask.chosenPlaceId) ??
-    choices.find((each) => each.label === placeLabel);
-  const reported = (picked as { readonly composeGuard?: unknown } | undefined)?.composeGuard;
-  return typeof reported === "boolean" ? reported : fallback;
-}
+const guardOf = (place: PlaceChoice | null, part: DeployContainment) =>
+  place?.composeGuard ?? part.composeGuard;
 
 /** The host access, machine guard and proxies of a deploy, when the recipe asks for any. */
-function Containment({ ask, deploy, placeLabel }: Pick<DeployAskProps, "ask" | "deploy" | "placeLabel">) {
+function Containment({ deploy, place }: Pick<DeployAskProps, "deploy" | "place">) {
   const part = containmentOf(deploy);
-  const guard = guardOf(ask, placeLabel, part.composeGuard);
-  const unguarded = guard === false || (guard === null && part.hostAccess.length > 0);
+  const guard = guardOf(place, part);
+  const placeLabel = place?.label ?? null;
+  const unguarded = isUnguarded(part, guard);
   if (part.hostAccess.length === 0 && part.proxies.length === 0 && guard !== false) return null;
   return (
     <>
@@ -312,25 +298,27 @@ function Containment({ ask, deploy, placeLabel }: Pick<DeployAskProps, "ask" | "
   );
 }
 
-/** The one line above the bar: where the card goes, on which machine, with how many Wires and new Members. */
-export function deploySummary(
-  ask: AskView,
-  deploy: DeployPart,
-  room: RoomPick,
-  wires: readonly WireDraft[],
-  machine: string | null,
-) {
-  const made = wires.filter(kept);
-  const fresh = made.filter((wire) => wire.memberId === null).length;
+/** The host access and public spending that a deploy brings, which the approver reads before Approve works. */
+function containmentMusts({ deploy, place }: Pick<DeployAskProps, "deploy" | "place">): Must[] {
+  const part = containmentOf(deploy);
+  const unguarded = isUnguarded(part, guardOf(place, part));
+  const spend = part.proxies.filter((proxy) => proxy.publicSpend);
   return [
-    `${ask.card?.name ?? "the card"} → ${room.kind === "create" ? "new Room " : ""}${roomName(deploy, room) || "…"}`,
-    machine,
-    plural(made.length, "Wire"),
-    fresh > 0 ? plural(fresh, "new Member") : null,
-  ]
-    .filter((part) => part !== null)
-    .join(" · ");
+    {
+      title: "Reaches outside its own containers",
+      icon: "machine",
+      tone: "coral",
+      lines: [
+        ...part.hostAccess.map(hostAccessText),
+        ...(unguarded ? ["This machine does not confirm that it checks host access."] : []),
+      ],
+    },
+    isOpen(spend.map((proxy) => `Anyone can already call ${proxy.name} and spend its key.`)),
+  ];
 }
+
+const isUnguarded = (part: DeployContainment, guard: boolean | null) =>
+  guard === false || (guard === null && part.hostAccess.length > 0);
 
 type DeployAskProps = DeployRender;
 
@@ -364,129 +352,51 @@ const DRIVER: Record<TransitionPart["from"], string> = {
 
 /**
  * An existing card that moves from a Worker or a Compose app to a site: one-shot, with the driver and place before and
- * after, what kitshn retires, and the hostnames. The card keeps its Room and Wires, so there is nothing to pick.
+ * after and the hostnames. What it retires and deletes shows in `mustsOf`. The card keeps its Room and Wires, so there
+ * is nothing to pick.
  */
 function MoveAsk({
-  ask,
   deploy,
   transition,
-  open,
-  busy,
-  stamp,
+  screen,
   onApprove,
-  onDeny,
-}: DeployAskProps & {
-  readonly transition: TransitionPart;
-}) {
-  return (
-    <>
-      <div className="ask-body move-review">
-        {stamp}
-        <RecipeProposal deploy={deploy} />
-        <section className="ask-part" aria-label="Move">
-          <div className="deploy-row">
-            <h2>Move {targetName(ask)}</h2>
-            <Tag tone="violet">{ask.level}</Tag>
-            <Tag>Once</Tag>
-          </div>
-          {transition.cardName !== transition.cardId && (
-            <span className="mono muted">{transition.cardId}</span>
-          )}
-          <div className="deploy-move" data-testid="deploy-move">
-            <div>
-              <Tag>
-                <Icon name={transition.from === "compose" ? "stack" : "cloud"} />
-                {DRIVER[transition.from]}
-              </Tag>
-              {transition.fromPlaceName ?? "No place"}
-            </div>
-            <span aria-hidden="true">→</span>
-            <div>
-              <Tag tone="green">
-                <Icon name="globe" />
-                Site
-              </Tag>
-              {transition.toPlaceName}
-            </div>
-          </div>
-          <div className="move-hosts" aria-label="Hostnames">
-            {transition.hostnames.length === 0
-              ? "No hostname"
-              : transition.hostnames.map((host) => (
-                  <a key={host} href={`https://${host}/`} rel="noreferrer" target="_blank">
-                    {host}
-                    <span aria-hidden="true"> ↗</span>
-                  </a>
-                ))}
-          </div>
-        </section>
-        <section className="ask-part move-impact" aria-label="What changes">
-          <div className="deploy-row">
-            <Icon name="check" />
-            <strong>Keep</strong>
-            <Tag>Room · {deploy.roomName}</Tag>
-            <span>Card ID, Wires, keys{transition.from === "compose" && ", volumes"}</span>
-          </div>
-          <div className="deploy-row">
-            <Icon name="box" />
-            <strong>Retire</strong>
-          </div>
-          <span className="mono">{transition.retire}</span>
-          {transition.additionalEffects.length > 0 && (
-            <ul className="ask-effects" aria-label="Additional changes">
-              {transition.additionalEffects.map((effect) => (
-                <li key={effect}>{effect}</li>
+}: DeployAskProps & { readonly transition: TransitionPart }) {
+  return screen({
+    approve: "Approve · Move",
+    onApprove: () => onApprove({ room: { roomId: deploy.roomId }, wires: [] }),
+    children: (
+      <div className="deploy-move" data-testid="deploy-move">
+        <span>
+          <Icon name={transition.from === "compose" ? "stack" : "cloud"} />
+          <strong>{DRIVER[transition.from]}</strong> {transition.fromPlaceName ?? "No place"}
+        </span>
+        <span aria-hidden="true">→</span>
+        <span>
+          <Icon name="globe" />
+          <strong>Site</strong> {transition.toPlaceName}
+        </span>
+        <div className="move-hosts" aria-label="Hostnames">
+          {transition.hostnames.length === 0
+            ? "No hostname"
+            : transition.hostnames.map((host) => (
+                <a key={host} href={`https://${host}/`} rel="noreferrer" target="_blank">
+                  {host}
+                  <span aria-hidden="true"> ↗</span>
+                </a>
               ))}
-            </ul>
-          )}
-        </section>
-        {transition.deletes.length > 0 && (
-          <section className="ask-part move-danger" aria-label="Deletes" data-testid="deploy-deletes">
-            <div className="deploy-row">
-              <Icon name="warn" />
-              <strong>Delete</strong>
-              <Tag tone="coral">cannot be undone</Tag>
-            </div>
-            <ul>
-              {transition.deletes.map((each) => (
-                <li key={each}>{each}</li>
-              ))}
-            </ul>
-          </section>
-        )}
-        <section className="ask-part move-requester" aria-label="Who and where">
-          <div className="deploy-row">
-            <span className="label">Requested by</span>
-            {ask.caller.verifier && <Tag>{ask.caller.verifier}</Tag>}
-            <span className="muted">Approver · {ask.approver}</span>
-          </div>
-          <strong>{ask.caller.name}</strong>
-          <CallerDetails ask={ask} />
-        </section>
-        <AskSays ask={ask} />
-        <details className="move-details">
-          <summary>Command and permissions</summary>
-          <AskDoes ask={ask} />
-        </details>
-      </div>
-      <footer className="ask-bar deploy-bar">
-        <div className="deploy-btns">
-          <Button variant="danger" className="ask-deny" disabled={!open} onClick={onDeny}>
-            Deny
-          </Button>
-          <Button
-            variant="primary"
-            className="ask-approve"
-            disabled={!open}
-            onClick={() => onApprove({ room: { roomId: deploy.roomId }, wires: [] })}
-          >
-            {busy ? "Pending…" : "Approve · Move"}
-            {ask.needsPasskey && <span className="tag plain">🔑 Passkey</span>}
-          </Button>
         </div>
-      </footer>
-    </>
-  );
+      </div>
+    ),
+    details: (
+      <>
+        <p className="deploy-hint">
+          Keeps the Room {deploy.roomName}, the card, its Wires and its keys
+          {transition.from === "compose" && ", and the volumes"}.
+        </p>
+        <RecipeProposal deploy={deploy} />
+      </>
+    ),
+  });
 }
 
 // Only the request projection is authorized here. Stored deployments are unrelated to this pending proposal.
@@ -562,7 +472,7 @@ export default function DeployAsk(props: DeployAskProps) {
 }
 
 function FirstDeployAsk(props: DeployAskProps) {
-  const { ask, deploy, open, busy, intro, stamp, machine, placeLabel, placeOk, onApprove, onDeny } = props;
+  const { ask, deploy, open, machine, place, screen, onApprove } = props;
   const [roomState, setRoom] = useState<RoomPick>(() => defaultRoom(deploy));
   // An answered Ask shows the Room that was approved even if the answer landed while this card was open.
   const room = !open && deploy.approvedRoom !== null ? defaultRoom(deploy) : roomState;
@@ -598,8 +508,12 @@ function FirstDeployAsk(props: DeployAskProps) {
   const pickRoom = deploy.rooms.find((each) => room.kind === "pick" && each.id === room.roomId);
   const roomOk =
     room.kind === "create" ? room.name.trim() !== "" : pickRoom === undefined || pickRoom.canPlace;
-  const approvable = open && roomOk && placeOk;
-  const summary = deploySummary(ask, deploy, room, wires, placeLabel);
+  const making = wires.filter(kept);
+  const isPublic = (wire: WireDraft) =>
+    !wire.needsPasskey && deploy.members.some((each) => each.id === wire.memberId && each.open);
+  // Everyone first: the list on the first screen is short.
+  const shown = [...making].sort((a, b) => Number(isPublic(b)) - Number(isPublic(a)));
+  const openRoom = room.kind === "create" ? deploy.open : pickRoom?.open;
 
   const roomItems = [
     ...(deploy.missingRoom !== null
@@ -680,300 +594,315 @@ function FirstDeployAsk(props: DeployAskProps) {
     (adding.who === "member"
       ? member !== undefined
       : adding.who === "email"
-        ? isEmail(adding.text.trim())
+        ? EMAIL_PATTERN.test(adding.text.trim())
         : isRepo(adding.text.trim()));
 
-  return (
+  const details = (
     <>
-      <div className="ask-body">
-        {intro}
-        {stamp}
-        <RecipeProposal deploy={deploy} />
-        <section className="ask-part deploy-room" aria-label="Room">
-          <div className="deploy-row">
-            <span className="label">Room</span>
-            <MenuButton
-              label="Room of the card"
-              items={roomItems}
-              disabled={!open}
-              aria-label={`Room: ${room.kind === "create" ? `Create new Room ${room.name}` : roomName(deploy, room)}`}
-            >
-              {room.kind === "create" ? `Create new Room “${room.name || "…"}”` : roomName(deploy, room)}
-            </MenuButton>
-          </div>
-          {room.kind === "create" && room.custom === true && (
-            <Field
-              label="Name of the new Room"
-              value={room.name}
-              disabled={!open}
-              onChange={(event) => setRoom({ kind: "create", name: event.target.value, custom: true })}
-            />
-          )}
-          <p className="deploy-hint">
-            {room.kind === "create"
-              ? room.custom !== true && room.name === deploy.missingRoom
-                ? `The deploy will create this Room without Room-wide Wires.`
-                : "The deploy will create the Room and add Wires only on the card."
-              : pickRoom !== undefined && !pickRoom.canPlace
-                ? "You may not place cards in this Room."
-                : deploy.missingRoom !== null
-                  ? `The suggested Room “${deploy.missingRoom}” is not created.`
-                  : "The Room that the recipe suggests."}
-          </p>
-        </section>
-
-        <section className="ask-part" aria-label="Wires">
-          <div className="deploy-row">
-            <span className="label">
-              Wires{" "}
-              <span className="ask-part-note">
-                · {wires.filter(kept).length} of {wires.length} kept
-              </span>
-            </span>
-            <Button
-              size="sm"
-              className="deploy-add"
-              disabled={!open || adding !== null}
-              onClick={() =>
-                setAdding({
-                  who: wireMembers.length > 0 ? "member" : "email",
-                  memberId: null,
-                  text: "",
-                  level: "view",
-                })
-              }
-            >
-              <Icon name="plus" />
-              Add wire
-            </Button>
-          </div>
-          <ul className="deploy-wires" aria-label="Wires of the new card">
-            {wires.map((wire) => (
-              <li
-                key={wire.key}
-                className={cx("deploy-wire", !kept(wire) && "off", wire.skipped !== null && "skipped")}
-              >
-                <label className="toggle deploy-switch">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    className="switch"
-                    checked={wire.on && wire.skipped === null}
-                    disabled={!open || wire.skipped !== null}
-                    aria-label={`Grant ${recipient(wire)} ${wire.level}`}
-                    onChange={(event) => update(wire.key, { on: event.target.checked })}
-                  />
-                </label>
-                <span className="deploy-who">
-                  <Icon name={wire.icon} />
-                  <span className="clip">{wire.label}</span>
-                </span>
-                <span className="deploy-right">
-                  {wire.skipped !== null ? (
-                    <span className="tag warning">skipped</span>
-                  ) : (
-                    <MenuButton
-                      label={`Level for ${recipient(wire)}`}
-                      aria-label={`Level for ${recipient(wire)}: ${wire.level}`}
-                      disabled={!open}
-                      items={LEVELS.map((level) => ({
-                        id: level,
-                        label: level,
-                        onSelect: () => update(wire.key, { level }),
-                      }))}
-                    >
-                      {wire.level}
-                    </MenuButton>
-                  )}
-                  {wire.custom && (
-                    <Button
-                      size="sm"
-                      icon
-                      aria-label={`Remove ${recipient(wire)}`}
-                      disabled={!open}
-                      onClick={() => setWires((current) => current.filter((each) => each.key !== wire.key))}
-                    >
-                      <Icon name="x" />
-                    </Button>
-                  )}
-                </span>
-                {(distinguish(wire.memberId) ||
-                  wire.skipped !== null ||
-                  wire.ops !== null ||
-                  wire.needsPasskey ||
-                  wire.expiresIn !== null ||
-                  wire.asks !== null ||
-                  wire.create !== null ||
-                  wire.custom) && (
-                  <span className="deploy-sub">
-                    {distinguish(wire.memberId) && <code className="deploy-member-id">{wire.memberId}</code>}
-                    {wire.skipped !== null && (
-                      <span className="deploy-why">{wire.skipped}: kitshn cannot make this Wire.</span>
-                    )}
-                    {wire.ops !== null && <span className="chip-tag">ops {wire.ops.join(", ")}</span>}
-                    {wire.needsPasskey && (
-                      <span className="chip-tag">
-                        <Icon name="key" />
-                        passkey
-                      </span>
-                    )}
-                    {wire.expiresIn !== null && (
-                      <span className="chip-tag">ends {wire.expiresIn} after creation</span>
-                    )}
-                    {wire.asks !== null && (
-                      <span className="chip-tag">
-                        asks {deploy.wires.find((each) => each.asks === wire.asks)?.asksName ?? wire.asks}
-                      </span>
-                    )}
-                    {wire.custom && <span className="tag accent">yours</span>}
-                    {wire.create !== null && wire.skipped === null && (
-                      <Button
-                        size="sm"
-                        pressed={wire.createMember}
-                        disabled={!open || !wire.on}
-                        onClick={() => update(wire.key, { createMember: !wire.createMember })}
-                      >
-                        {wire.createMember ? "✓ Create Member" : "+ Create Member"}
-                      </Button>
-                    )}
-                    {wire.create !== null && wire.skipped === null && !wire.createMember && (
-                      <span className="deploy-why">No Member, so this Wire is dropped.</span>
-                    )}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {adding !== null && (
-            <div className="deploy-adding" role="group" aria-label="New Wire">
-              <Choice
-                label="Who"
-                value={adding.who}
-                options={
-                  wireMembers.length > 0
-                    ? (["member", "email", "repo"] as const)
-                    : (["email", "repo"] as const)
-                }
-                onChange={(who) => setAdding({ ...adding, who, memberId: null, text: "" })}
-              />
-              {adding.who === "member" ? (
-                <>
-                  <MenuButton
-                    label="Member"
-                    items={wireMembers.map((member) => ({
-                      id: member.id,
-                      label: member.name,
-                      hint:
-                        (member.verifier ?? (member.kind === "identity" ? "account" : "set")) +
-                        (distinguish(member.id) ? " · " + member.id : ""),
-                      onSelect: () => setAdding({ ...adding, memberId: member.id }),
-                    }))}
-                  >
-                    {member?.name ?? "Pick a Member"}
-                  </MenuButton>
-                  {distinguish(adding.memberId) && (
-                    <code className="deploy-member-id">{adding.memberId}</code>
-                  )}
-                </>
-              ) : (
-                <Field
-                  label={
-                    adding.who === "email"
-                      ? "Email (a new person Member)"
-                      : "Repo owner/name (a new repo Member)"
-                  }
-                  placeholder={adding.who === "email" ? "alice@example.com" : "owner/repo"}
-                  value={adding.text}
-                  onChange={(event) => setAdding({ ...adding, text: event.target.value })}
-                />
-              )}
-              <Choice
-                label="Level"
-                value={adding.level}
-                options={LEVELS}
-                onChange={(level) => setAdding({ ...adding, level })}
-              />
-              <div className="deploy-row">
-                <Button size="sm" variant="primary" disabled={!addReady} onClick={addWire}>
-                  Add Wire
-                </Button>
-                <Button size="sm" onClick={() => setAdding(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </div>
-          )}
-          {ask.state.status === "pending" && (
-            <div className="ask-effects" role="group" aria-label="Access after the change">
-              <span className="label">Access after the change</span>
-              <div>{ask.caller.name} · permanent control</div>
-              {(room.kind === "create" ? deploy.inherited : pickRoom?.inherited)?.map((line) => (
-                <div key={line}>Inherited · {line}</div>
-              ))}
-              {wires.filter(kept).map((wire) => (
-                <div key={wire.key}>
-                  {wire.memberId === "everyone" && wire.level !== "view" ? (
-                    <strong className="everyone-danger">
-                      Anyone on the internet gets {wire.level.toUpperCase()}
-                    </strong>
-                  ) : (
-                    <>
-                      <strong>{wire.label}</strong>
-                      {distinguish(wire.memberId) && (
-                        <code className="deploy-member-id"> · {wire.memberId}</code>
-                      )}{" "}
-                      · {wire.level}
-                    </>
-                  )}{" "}
-                  {wire.ops?.join(", ")} {wire.needsPasskey && "· passkey"}{" "}
-                  {wire.asks && "· asks " + wire.asks} · {wire.expiresIn ?? "permanent"}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {machine}
-
-        <Containment ask={ask} deploy={deploy} placeLabel={props.placeLabel} />
-
-        {deploy.envSummary.length > 0 && (
-          <section className="ask-part deploy-env" aria-label="Env">
-            <span className="label">Env</span>
-            <span className="deploy-env-keys">
-              {deploy.envSummary.map((key) => (
-                <span key={key.key} className={cx("chip-tag mono", key.optional && "optional")}>
-                  {key.key}
-                  {key.optional && "?"}
-                </span>
-              ))}
-            </span>
-            <span className="deploy-hint">The deploy needs these keys from the stores.</span>
-          </section>
-        )}
-      </div>
-
-      <footer className="ask-bar deploy-bar">
-        {open && (
-          <p className="deploy-sum" aria-live="polite" data-testid="deploy-summary">
-            {summary}
-          </p>
-        )}
-        <div className="deploy-btns">
-          <Button variant="danger" className="ask-deny" disabled={!open} onClick={onDeny}>
-            Deny
-          </Button>
-          <Button
-            variant="primary"
-            className="ask-approve"
-            disabled={!approvable}
-            onClick={() => onApprove({ room: approvedRoom(room), wires: approvedWires(wires) })}
+      <section className="ask-part deploy-room" aria-label="Room">
+        <div className="deploy-row">
+          <span className="label">Room</span>
+          <MenuButton
+            label="Room of the card"
+            items={roomItems}
+            disabled={!open}
+            aria-label={`Room: ${room.kind === "create" ? `Create new Room ${room.name}` : roomName(deploy, room)}`}
           >
-            {busy ? "Pending…" : "Approve · Create"}
-            {ask.needsPasskey && <span className="tag plain">🔑 Passkey</span>}
+            {room.kind === "create" ? `Create new Room “${room.name || "…"}”` : roomName(deploy, room)}
+          </MenuButton>
+        </div>
+        {room.kind === "create" && room.custom === true && (
+          <Field
+            label="Name of the new Room"
+            value={room.name}
+            disabled={!open}
+            onChange={(event) => setRoom({ kind: "create", name: event.target.value, custom: true })}
+          />
+        )}
+        <p className="deploy-hint">
+          {room.kind === "create"
+            ? room.custom !== true && room.name === deploy.missingRoom
+              ? `The deploy will create this Room without Room-wide Wires.`
+              : "The deploy will create the Room and add Wires only on the card."
+            : pickRoom !== undefined && !pickRoom.canPlace
+              ? "You may not place cards in this Room."
+              : deploy.missingRoom !== null
+                ? `The suggested Room “${deploy.missingRoom}” is not created.`
+                : "The Room that the recipe suggests."}
+        </p>
+      </section>
+
+      <section className="ask-part" aria-label="Wires">
+        <div className="deploy-row">
+          <span className="label">
+            Wires{" "}
+            <span className="ask-part-note">
+              · {wires.filter(kept).length} of {wires.length} kept
+            </span>
+          </span>
+          <Button
+            size="sm"
+            className="deploy-add"
+            disabled={!open || adding !== null}
+            onClick={() =>
+              setAdding({
+                who: wireMembers.length > 0 ? "member" : "email",
+                memberId: null,
+                text: "",
+                level: "view",
+              })
+            }
+          >
+            <Icon name="plus" />
+            Add wire
           </Button>
         </div>
-      </footer>
+        <ul className="deploy-wires" aria-label="Wires of the new card">
+          {wires.map((wire) => (
+            <li
+              key={wire.key}
+              className={cx("deploy-wire", !kept(wire) && "off", wire.skipped !== null && "skipped")}
+            >
+              <label className="toggle deploy-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="switch"
+                  checked={wire.on && wire.skipped === null}
+                  disabled={!open || wire.skipped !== null}
+                  aria-label={`Grant ${recipient(wire)} ${wire.level}`}
+                  onChange={(event) => update(wire.key, { on: event.target.checked })}
+                />
+              </label>
+              <span className="deploy-who">
+                <Icon name={wire.icon} />
+                <span className="clip">{wire.label}</span>
+              </span>
+              <span className="deploy-right">
+                {wire.skipped !== null ? (
+                  <span className="tag warning">skipped</span>
+                ) : (
+                  <MenuButton
+                    label={`Level for ${recipient(wire)}`}
+                    aria-label={`Level for ${recipient(wire)}: ${wire.level}`}
+                    disabled={!open}
+                    items={LEVELS.map((level) => ({
+                      id: level,
+                      label: level,
+                      onSelect: () => update(wire.key, { level }),
+                    }))}
+                  >
+                    {wire.level}
+                  </MenuButton>
+                )}
+                {wire.custom && (
+                  <Button
+                    size="sm"
+                    icon
+                    aria-label={`Remove ${recipient(wire)}`}
+                    disabled={!open}
+                    onClick={() => setWires((current) => current.filter((each) => each.key !== wire.key))}
+                  >
+                    <Icon name="x" />
+                  </Button>
+                )}
+              </span>
+              {(distinguish(wire.memberId) ||
+                wire.skipped !== null ||
+                wire.ops !== null ||
+                wire.needsPasskey ||
+                wire.expiresIn !== null ||
+                wire.asks !== null ||
+                wire.create !== null ||
+                wire.custom) && (
+                <span className="deploy-sub">
+                  {distinguish(wire.memberId) && <code className="deploy-member-id">{wire.memberId}</code>}
+                  {wire.skipped !== null && (
+                    <span className="deploy-why">{wire.skipped}: kitshn cannot make this Wire.</span>
+                  )}
+                  {wire.ops !== null && <span className="chip-tag">ops {wire.ops.join(", ")}</span>}
+                  {wire.needsPasskey && (
+                    <span className="chip-tag">
+                      <Icon name="key" />
+                      passkey
+                    </span>
+                  )}
+                  {wire.expiresIn !== null && (
+                    <span className="chip-tag">ends {wire.expiresIn} after creation</span>
+                  )}
+                  {wire.asks !== null && (
+                    <span className="chip-tag">
+                      asks {deploy.wires.find((each) => each.asks === wire.asks)?.asksName ?? wire.asks}
+                    </span>
+                  )}
+                  {wire.custom && <span className="tag accent">yours</span>}
+                  {wire.create !== null && wire.skipped === null && (
+                    <Button
+                      size="sm"
+                      pressed={wire.createMember}
+                      disabled={!open || !wire.on}
+                      onClick={() => update(wire.key, { createMember: !wire.createMember })}
+                    >
+                      {wire.createMember ? "✓ Create Member" : "+ Create Member"}
+                    </Button>
+                  )}
+                  {wire.create !== null && wire.skipped === null && !wire.createMember && (
+                    <span className="deploy-why">No Member, so this Wire is dropped.</span>
+                  )}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+        {adding !== null && (
+          <div className="deploy-adding" role="group" aria-label="New Wire">
+            <Choice
+              label="Who"
+              value={adding.who}
+              options={
+                wireMembers.length > 0 ? (["member", "email", "repo"] as const) : (["email", "repo"] as const)
+              }
+              onChange={(who) => setAdding({ ...adding, who, memberId: null, text: "" })}
+            />
+            {adding.who === "member" ? (
+              <>
+                <MenuButton
+                  label="Member"
+                  items={wireMembers.map((member) => ({
+                    id: member.id,
+                    label: member.name,
+                    hint:
+                      (member.verifier ?? (member.kind === "identity" ? "account" : "set")) +
+                      (distinguish(member.id) ? " · " + member.id : ""),
+                    onSelect: () => setAdding({ ...adding, memberId: member.id }),
+                  }))}
+                >
+                  {member?.name ?? "Pick a Member"}
+                </MenuButton>
+                {distinguish(adding.memberId) && <code className="deploy-member-id">{adding.memberId}</code>}
+              </>
+            ) : (
+              <Field
+                label={
+                  adding.who === "email"
+                    ? "Email (a new person Member)"
+                    : "Repo owner/name (a new repo Member)"
+                }
+                placeholder={adding.who === "email" ? "alice@example.com" : "owner/repo"}
+                value={adding.text}
+                onChange={(event) => setAdding({ ...adding, text: event.target.value })}
+              />
+            )}
+            <Choice
+              label="Level"
+              value={adding.level}
+              options={LEVELS}
+              onChange={(level) => setAdding({ ...adding, level })}
+            />
+            <div className="deploy-row">
+              <Button size="sm" variant="primary" disabled={!addReady} onClick={addWire}>
+                Add Wire
+              </Button>
+              <Button size="sm" onClick={() => setAdding(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+        {ask.state.status === "pending" && (
+          <div className="ask-effects" role="group" aria-label="Access after the change">
+            <span className="label">Access after the change</span>
+            <div>{ask.caller.name} · permanent control</div>
+            {(room.kind === "create" ? deploy.inherited : pickRoom?.inherited)?.map((line) => (
+              <div key={line}>Inherited · {line}</div>
+            ))}
+            {wires.filter(kept).map((wire) => (
+              <div key={wire.key}>
+                {isPublic(wire) && wire.level !== "view" ? (
+                  <strong className="everyone-danger">
+                    Anyone on the internet gets {wire.level.toUpperCase()}
+                  </strong>
+                ) : (
+                  <>
+                    <strong>{wire.label}</strong>
+                    {distinguish(wire.memberId) && (
+                      <code className="deploy-member-id"> · {wire.memberId}</code>
+                    )}{" "}
+                    · {wire.level}
+                  </>
+                )}{" "}
+                {wire.ops?.join(", ")} {wire.needsPasskey && "· passkey"} {wire.asks && "· asks " + wire.asks}{" "}
+                · {wire.expiresIn ?? "permanent"}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {machine}
+
+      <Containment deploy={deploy} place={place} />
+
+      {deploy.envSummary.length > 0 && (
+        <section className="ask-part deploy-env" aria-label="Env">
+          <span className="label">Env</span>
+          <span className="deploy-env-keys">
+            {deploy.envSummary.map((key) => (
+              <span key={key.key} className={cx("chip-tag mono", key.optional && "optional")}>
+                {key.key}
+                {key.optional && "?"}
+              </span>
+            ))}
+          </span>
+          <span className="deploy-hint">The deploy needs these keys from the stores.</span>
+        </section>
+      )}
+      <RecipeProposal deploy={deploy} />
     </>
   );
+
+  return screen({
+    title: (
+      <>
+        Create {ask.card?.name ?? "the app"} in {room.kind === "create" && "the new Room "}
+        {roomName(deploy, room) || "…"}
+      </>
+    ),
+    musts: [
+      isOpen([
+        ...making
+          .filter(isPublic)
+          .map((wire) =>
+            wire.level === "view"
+              ? "Anyone on the internet can open the app."
+              : `Anyone on the internet gets ${wire.level.toUpperCase()}`,
+          ),
+        ...(openRoom ? [`Anyone on the internet can open what is in ${roomName(deploy, room)}.`] : []),
+      ]),
+      ...containmentMusts({ deploy, place }),
+    ],
+    children: shown.length > 0 && (
+      <ul className="deploy-gets" aria-label="Who gets access">
+        {shown.slice(0, GETS_SHOWN).map((wire) => (
+          <li key={wire.key}>
+            <Icon name={wire.icon} />
+            <strong>{wire.label}</strong>
+            <Tag tone={isPublic(wire) ? "coral" : "violet"}>{wire.level}</Tag>
+            {wire.expiresIn !== null && <Tag tone="info">for {wire.expiresIn}</Tag>}
+            {wire.memberId === null && <Tag tone="green">new Member</Tag>}
+          </li>
+        ))}
+        {shown.length > GETS_SHOWN && <li>{shown.length - GETS_SHOWN} more in Details</li>}
+      </ul>
+    ),
+    detailsLabel: "Change it or see details",
+    details,
+    blocked: roomOk
+      ? null
+      : room.kind === "create"
+        ? "Name the new Room in Details."
+        : "You may not place cards in this Room. Pick another one in Details.",
+    approve: "Approve · Create",
+    onApprove: () => onApprove({ room: approvedRoom(room), wires: approvedWires(wires) }),
+  });
 }

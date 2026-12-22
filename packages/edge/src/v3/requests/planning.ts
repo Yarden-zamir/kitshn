@@ -22,7 +22,14 @@ import {
   type WireRequirement,
 } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
-import { affectedTargets, fingerprint, reviewKey, type AskSpec } from "../kernel/asks.ts";
+import {
+  affectedTargets,
+  decisionOf,
+  fingerprint,
+  reviewKey,
+  type AskSpec,
+  type Classified,
+} from "../kernel/asks.ts";
 import { reviewMember } from "../kernel/graph.ts";
 import type { Caller } from "../kernel/op.ts";
 import type { CheckTrust } from "../plugins/signed-check.ts";
@@ -49,7 +56,7 @@ export type Source = {
 };
 export class LegacyApproval extends Error {}
 export type Operation = {
-  spec: AskSpec;
+  spec: AskSpec & Classified;
   target: string;
   completion: FrozenAsk["completion"];
   floors: NonNullable<PolicyCall["floors"]>;
@@ -266,7 +273,8 @@ export function index(source: Source, trustVersion: string) {
       paths,
       scopeDigest,
       text: spec.text,
-      effects: spec.effects ?? [],
+      effects: spec.effects,
+      decision: decisionOf(spec),
     };
     const evaluate = (
       answers: ReadonlyMap<MemberId, MemberId>,

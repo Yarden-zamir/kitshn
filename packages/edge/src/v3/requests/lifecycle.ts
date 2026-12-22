@@ -138,7 +138,7 @@ export class Requests {
       }));
       const attempt = login && rows.some(verifies) ? this.attempt(login) : null;
       // Project explicitly. Kernel calls and credentials often carry additional private fields.
-      const { id, target, expiresAt, op, text, effects, scopeDigest, paths, completion } = ask;
+      const { id, target, expiresAt, op, text, effects, decision, scopeDigest, paths, completion } = ask;
       const frozen: FrozenAsk = {
         id,
         target,
@@ -146,6 +146,7 @@ export class Requests {
         op,
         text,
         effects,
+        ...(decision ? { decision } : {}),
         scopeDigest,
         paths,
         completion,
@@ -350,6 +351,7 @@ export class Requests {
         target: review.target,
         text: review.text,
         effects: review.effects,
+        ...(review.decision ? { decision: review.decision } : {}),
         expiresAt: review.expiresAt,
         state: state(snapshot),
         rows: review.rows.map((row) => {

@@ -4,13 +4,15 @@ import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
-import type { AskTemplate } from "./ask.ts";
+import { BY_CALL, BY_HISTORY, type After, type AskTemplate } from "./ask.ts";
+import { rulesOf } from "./capability-rules.ts";
 import { ASK_STATES, LEVELS, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
   CARD_ICON_COLORS,
   CARD_ICON_TYPES,
   CARD_ICON_SYMBOLS,
+  CARD_NAME_MAX,
   CARD_TAGS,
   EXTERNAL_PREFIX,
   OP_PATTERN,
@@ -174,13 +176,13 @@ const CardIcon = Schema.NullOr(
     ),
   ),
 );
-const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120));
+const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(CARD_NAME_MAX));
 
 /** The windows of an approval; `once` approves the waiting call only. */
 export const ASK_DURATIONS = ["once", "15m", "1h", "24h", "forever"] as const;
 export type AskDuration = (typeof ASK_DURATIONS)[number];
 
-export interface OpDef<I extends Schema.Top, O extends Schema.Top> {
+interface OpBase<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
   /** What the op does, for agents: the MCP `tools/list` shows it. One or two short sentences. */
@@ -190,9 +192,18 @@ export interface OpDef<I extends Schema.Top, O extends Schema.Top> {
    * Every other kernel op writes.
    */
   readonly read?: "caller";
-  /** What the approver reads when the call makes an Ask (`renderAsk`). An op that never makes an Ask has none. */
-  readonly ask?: AskTemplate;
 }
+/** What the approver reads when the call makes an Ask (`renderAsk`), and what an approval leaves behind. */
+interface Askable<I extends Schema.Top> {
+  readonly ask: AskTemplate;
+  readonly after: After<I["Type"]>;
+}
+/** An op that never makes an Ask has neither. */
+interface NeverAsks {
+  readonly ask?: undefined;
+  readonly after?: undefined;
+}
+export type OpDef<I extends Schema.Top, O extends Schema.Top> = OpBase<I, O> & (Askable<I> | NeverAsks);
 
 export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<I, O>): OpDef<I, O> => def;
 
@@ -349,6 +360,10 @@ export const kernelOps = {
     description:
       "Confirm the exact selection from client.preview. A routed Ask commits the grant on approval.",
     ask: { text: "grant {op} on {cardIds} for {duration}" },
+    after: ({ duration }) => ({
+      undo: "call",
+      access: duration === "forever" ? "forever" : { ms: parseInt(duration) * 86_400_000 },
+    }),
   }),
   "client.revoke": defineOp({
     input: Schema.Struct({ connectionId: ConnectionId, cardId: Schema.NullOr(CardId) }),
@@ -370,12 +385,14 @@ export const kernelOps = {
     ask: {
       text: "create {name} in {parentRoomId} and move {cards} with Wires {wires} and promote {promoteWireIds}",
     },
+    after: { undo: "history", access: "graph" },
   }),
   "card.move": defineOp({
     input: Schema.Struct({ cardId: CardId, toRoomId: RoomId }),
     output: Changed,
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
+    after: { undo: "history", access: "graph" },
   }),
   "routes.configure": defineOp({
     input: Schema.Struct({
@@ -390,6 +407,7 @@ export const kernelOps = {
     ask: {
       text: "replace all routes for {cardId} on gateway {gatewayId} with {routes}. Anyone can connect while the app is public.[ If disconnected, keep serving until public access expires, possibly indefinitely. Revocation must wait for reconnection.{serveOffline}]",
     },
+    after: ({ routes }) => (routes.length > 0 ? { undo: "call", access: "forever" } : BY_CALL),
   }),
   "card.set_place": defineOp({
     input: Schema.Struct({ cardId: CardId, placeId: CardId }),
@@ -397,6 +415,7 @@ export const kernelOps = {
     description:
       "Set the configured place before deployment or restore a recorded deployment place. Requires control on the Card and the place. This does not transfer a release or its data.",
     ask: { text: "set the configured place of {cardId} to {placeId}" },
+    after: BY_HISTORY,
   }),
   "card.create": defineOp({
     input: Schema.Struct({
@@ -414,12 +433,14 @@ export const kernelOps = {
       secret: ["capabilities"],
       text: "create the card {name} with {capabilities} in the Room {roomId} on the machine {placeId}",
     },
+    after: { undo: "history", access: "graph" },
   }),
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),
     output: Changed,
     description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
     ask: { text: "delete the card {cardId}" },
+    after: BY_HISTORY,
   }),
   "card.stage_icon": defineOp({
     input: Schema.Struct({
@@ -431,6 +452,7 @@ export const kernelOps = {
     description:
       "Stage a PNG, JPEG or WebP image up to 100 KiB for one card. Pass the returned icon to card.set_data to display it.",
     ask: { secret: ["base64"], text: "stage a {contentType} icon for the card {cardId}" },
+    after: BY_CALL,
   }),
   "card.set_data": defineOp({
     input: Schema.Struct({
@@ -449,6 +471,7 @@ export const kernelOps = {
     output: Changed,
     description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, cap:<capability> to follow a supplied icon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
+    after: BY_HISTORY,
   }),
   "card.set_capability": defineOp({
     input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema, config: CapabilityConfig }),
@@ -456,12 +479,16 @@ export const kernelOps = {
     description:
       "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
+    after: ({ capability }) =>
+      isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
   }),
   "card.remove_capability": defineOp({
     input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema }),
     output: Changed,
     description: "Remove a capability from a card. Another capability that needs it blocks the removal.",
     ask: { text: "remove the {capability} capability of the card {cardId}" },
+    after: ({ capability }) =>
+      isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
   }),
   "card.set_tags": defineOp({
     input: Schema.Struct({
@@ -471,36 +498,42 @@ export const kernelOps = {
     output: Changed,
     description: "Set the tags of a card (disabled, archived). Tags never change who reaches the card.",
     ask: { text: "set the tags of the card {cardId} to {tags}" },
+    after: BY_HISTORY,
   }),
   "room.rename": defineOp({
     input: Schema.Struct({ roomId: RoomId, name: Name }),
     output: Changed,
     description: "Rename a Room or Folder.",
     ask: { text: "rename the Room {roomId} to {name}" },
+    after: BY_HISTORY,
   }),
   "room.delete": defineOp({
     input: Schema.Struct({ roomId: RoomId }),
     output: Changed,
     description: "Delete an empty Room or Folder and its Wires. Move its cards and Folders out first.",
     ask: { text: "delete the Room {roomId}" },
+    after: BY_HISTORY,
   }),
   "room.create": defineOp({
     input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId) }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
     ask: { text: "create the Room {name} in {parentRoomId}" },
+    after: { undo: "history", access: "graph" },
   }),
   "room.move": defineOp({
     input: Schema.Struct({ roomId: RoomId, toParentRoomId: RoomId }),
     output: Changed,
     description: "Move a Folder into another top-level Room.",
     ask: { text: "move the Folder {roomId} into the Room {toParentRoomId}" },
+    after: { undo: "history", access: "graph" },
   }),
   "room.turn_into_room": defineOp({
     input: Schema.Struct({ roomId: RoomId }),
     output: Changed,
     description: "Turn a Folder into a top-level Room.",
     ask: { text: "turn the Folder {roomId} into a top-level Room" },
+    after: { undo: "history", access: "graph" },
   }),
   "wire.set": defineOp({
     input: Schema.Union([
@@ -513,12 +546,14 @@ export const kernelOps = {
     ask: {
       text: "give {who} {level} on the {targetKind} {targetId}: ops {ops}, asks {asks}, passkey {needsPasskey}, until {endsAt} (Wire {wireId})",
     },
+    after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
   "wire.delete": defineOp({
     input: Schema.Struct({ wireId: WireId }),
     output: Changed,
     description: "Delete a Wire, which removes the access that it gives.",
     ask: { text: "delete the Wire {wireId}" },
+    after: BY_HISTORY,
   }),
   "member.set": defineOp({
     input: Schema.Union([
@@ -548,6 +583,7 @@ export const kernelOps = {
     description:
       "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
     ask: { text: "{change}[ {memberId}] named {name}" },
+    after: { undo: "history", access: "graph" },
   }),
   "member.delete": defineOp({
     input: Schema.Struct({ memberId: MemberId }),
@@ -555,6 +591,7 @@ export const kernelOps = {
     description:
       "Delete a person, repo, identity or set Member, its Wires and its place in identities and Member sets. Revoke a token with device.revoke. The everyone Member, an automated set, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
     ask: { text: "delete the Member {memberId}" },
+    after: BY_HISTORY,
   }),
   "place.set_ingress": defineOp({
     input: Schema.Struct({ placeId: CardId, ingress: Schema.Literals(PLACE_INGRESSES) }),
@@ -562,6 +599,7 @@ export const kernelOps = {
     description:
       "Set how traffic reaches the cards of a machine: tunnel (Cloudflare DNS, Tunnel and Access) or lan (no Cloudflare object; a card stays on loopback and the mesh until a view Wire of everyone opens its lanPort on the LAN).",
     ask: { text: "set the ingress of the machine {placeId} to {ingress}" },
+    after: BY_CALL,
   }),
   "place.set_mesh": defineOp({
     input: Schema.Struct({ placeId: CardId, mesh: Schema.Literals(PLACE_MESH_MODES) }),
@@ -569,6 +607,7 @@ export const kernelOps = {
     description:
       "Set whether the machine's loopback mesh listener is on (loopback) or off. Local KITSHN_MESH_PORT=off always overrides to off.",
     ask: { text: "set the loopback mesh of the machine {placeId} to {mesh}" },
+    after: BY_CALL,
   }),
   "machine.join": defineOp({
     input: Schema.Struct({ name: Schema.optionalKey(Name), roomId: Schema.optionalKey(RoomId) }),
@@ -577,6 +616,7 @@ export const kernelOps = {
     description:
       "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`.",
     ask: { text: "add a new machine[ named {name}][ to the Room {roomId}]" },
+    after: { undo: "call", access: "forever" },
   }),
   "ask.answer": defineOp({
     input: Schema.Union([
@@ -637,6 +677,7 @@ export const kernelOps = {
     output: Changed,
     description: "Undo one change of the History, if nothing later touched the same rows.",
     ask: { text: "undo the change {changeId}" },
+    after: { undo: "history", access: "graph" },
   }),
   "pause.set": defineOp({
     input: Schema.Struct({ paused: Schema.Boolean, lockdown: Schema.optionalKey(Schema.Boolean) }),
@@ -644,6 +685,7 @@ export const kernelOps = {
     description:
       "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504).",
     ask: { text: "set the pause to {paused}" },
+    after: BY_CALL,
   }),
 };
 

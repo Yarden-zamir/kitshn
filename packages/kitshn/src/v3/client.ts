@@ -5,6 +5,7 @@ import {
   REQUEST_HEADER,
   REQUEST_ID,
   hasCommandReceipt,
+  isRecord,
   requestIdOf,
   recoverCommand,
   type OpError,
@@ -99,9 +100,6 @@ export const opPath = (name: string, passkey = false, oidc = false) =>
 /** The mobile Approval page of an Ask (`/ask/<askId>`). */
 export const askLink = (server: string, askId: string) =>
   new URL(`/ask/${encodeURIComponent(askId)}`, server).href;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Checks the outer shape only. The Worker owns the output schema, so `data` passes as is. */
 function toAnswer(value: unknown): OpAnswer | null {

@@ -6,8 +6,8 @@ import { EXIT, runCli } from "./cli.ts";
 import type { OpClient } from "./client.ts";
 import type { CliIo } from "./common.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+import { KeychainUnavailable, type ToolRun } from "./login.ts";
 import {
-  KeychainUnavailable,
   dpapiKeychain,
   macKeychain,
   memoryKeychain,
@@ -16,7 +16,6 @@ import {
   refreshVaultCache,
   secretToolKeychain,
   vaultCacheDir,
-  type ToolRun,
 } from "./vault-cache.ts";
 
 const STATE = run({

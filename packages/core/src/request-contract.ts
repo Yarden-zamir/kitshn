@@ -22,6 +22,23 @@ export const RequestState = Schema.Literals([
 ]);
 export type RequestState = typeof RequestState.Type;
 
+export const LineKindSchema = Schema.Literals(["change", "public", "final"]);
+/** `AskDecision` of ask.ts on the wire. */
+export const DecisionSchema = Schema.Struct({
+  headline: Schema.NullOr(Schema.String),
+  lines: Schema.Array(Schema.Struct({ text: Schema.String, kind: LineKindSchema })),
+  undo: Schema.NullOr(
+    Schema.Union([Schema.Literals(["history", "call", "nothing"]), Schema.Struct({ lost: Schema.String })]),
+  ),
+  access: Schema.NullOr(
+    Schema.Union([
+      Schema.Literals(["none", "forever"]),
+      Schema.Struct({ until: Schema.Number }),
+      Schema.Struct({ ms: Schema.Number }),
+    ]),
+  ),
+});
+
 export const RequestView = Schema.Struct({
   id: Schema.String,
   installation: Schema.String,
@@ -31,6 +48,8 @@ export const RequestView = Schema.Struct({
   target: Schema.String,
   text: Schema.String,
   effects: Schema.Array(Schema.String),
+  /** Missing from an older installation: nothing in it says what an approval leaves behind. */
+  decision: Schema.optionalKey(DecisionSchema),
   expiresAt: Schema.Number,
   state: RequestState,
   rows: Schema.Array(

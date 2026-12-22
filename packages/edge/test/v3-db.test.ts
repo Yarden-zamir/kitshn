@@ -16,7 +16,7 @@ import {
   type ConsentContext,
 } from "../src/v3/oauth/pending.ts";
 import type { ConsentRequest } from "../src/v3/oauth/authorization.ts";
-import type { MemberId } from "@kitshn/core/client";
+import type { MemberId, WireId } from "@kitshn/core/client";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
@@ -34,16 +34,18 @@ import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
 import { hasDailyBackupCards, restorePoints } from "../src/v3/kernel/backup.ts";
 import { placements } from "../src/v3/kernel/workload-placement.ts";
 import { buildWirePolicy } from "@kitshn/core/client";
-import { loadGraph, toRoom, toMember, toCard } from "../src/v3/kernel/graph.ts";
+import { loadGraph, omittedWires, toRoom, toMember, toCard } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import {
+  ADDITIONS,
   IDENTITY_SCHEMA_VERSION,
   TABLES,
   V3_BASE_SCHEMA_VERSION,
   V3_SCHEMA_VERSION,
+  additionsStamp,
   migrateV3,
 } from "../src/v3/db/schema.ts";
 import {
@@ -78,7 +80,8 @@ import {
   putWire,
   recentChanges,
   stateRows,
-  wiresOn,
+  graphRows,
+  rawGraphRows,
 } from "../src/v3/db/store.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 import { card as fixture } from "../src/v3/db/testkit.ts";
@@ -403,14 +406,52 @@ it("runs the Worker's Wire and capability checks on snapshot hits", () =>
     for (const [from, to, error] of [
       ['"level":"use"', '"level":"unsupported"', "unexpected value"],
       ['"capability":"workload"', '"capability":"unknown"', "bad capability"],
-      ['"requirements_id":null', '"requirements_id":"grant"', "Extended Wire requires policy reader"],
-      [/"defaultAge":\d+/, '"defaultAge":0', "Changed verification default requires policy reader"],
+      ['"requirements_id":null', '"requirements_id":"grant"', "Incomplete extended Wire"],
     ] as const) {
       const changed = snapshot.replace(from, to);
       expect(changed).not.toBe(snapshot);
       store.putMeta(sql, "graph_snapshot", changed);
       expect(() => wokenGraph(sql, storage)).toThrow(error);
     }
+    // The ordinary kernel cannot enforce another verification window, so the Wire grants nothing.
+    store.putMeta(sql, "graph_snapshot", snapshot.replace(/"defaultAge":\d+/, '"defaultAge":0'));
+    expect(wokenGraph(sql, storage).graph.wires.has("grant" as WireId)).toBe(false);
+  }));
+
+it("reads combined requirements from a snapshot hit as it does from the rows", () =>
+  withDb((sql, storage) => {
+    migrateV3(storage, "activate-identity");
+    putRoom(sql, room("team"));
+    for (const id of ["ana", "bob"])
+      putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id, body: {} });
+    const extended = (id: string, approvers: string[]) => ({
+      id,
+      targetKind: "room" as const,
+      targetId: "team",
+      who: "bob",
+      level: "use" as const,
+      ops: null,
+      endsAt: null,
+      requirements: approvers.map((memberId) => ({
+        kind: "approval" as const,
+        memberId: memberId as MemberId,
+      })),
+    });
+    const { revision } = identitySnapshot(sql);
+    changeIdentity(
+      storage,
+      { revision, wires: [extended("one", ["ana"]), extended("both", ["ana", "bob"])] },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+    const read = (graph: ReturnType<typeof loadGraph>) => ({
+      wires: [...graph.wires.values()],
+      omitted: omittedWires(graph),
+    });
+    const rows = read(loadGraph(sql));
+    const woken = wokenGraph(sql, storage);
+    expect(woken.rows).toBe(2);
+    expect(read(woken.graph)).toEqual(rows);
+    expect(rows).toMatchObject({ wires: [{ id: "one", asks: "ana" }], omitted: 1 });
   }));
 
 it("serves fresh rows when SQLite refuses a snapshot write and retries on the next wake", () =>
@@ -668,6 +709,59 @@ describe("migrateV3", () => {
       expect(() => wake(sql, storage)).toThrow("incomplete");
     }));
 
+  it("gives every other list of additions another stamp", () => {
+    const [first, second, ...rest] = ADDITIONS;
+    const at = ADDITIONS.findIndex((each) => typeof each === "object" && "run" in each);
+    const nested = ADDITIONS[at] as { when: string; run: readonly string[] };
+    const lists = [
+      ADDITIONS,
+      [...ADDITIONS, "CREATE INDEX IF NOT EXISTS one_more ON cards(name)"],
+      ADDITIONS.slice(1),
+      [second!, first!, ...rest],
+      [TABLES.site_drops + " ", second!, ...rest],
+      ADDITIONS.with(at, { ...nested, run: [...nested.run, "DROP INDEX IF EXISTS gone"] }),
+    ];
+    expect(new Set(lists.map(additionsStamp)).size).toBe(lists.length);
+    expect(additionsStamp([...ADDITIONS])).toBe(additionsStamp(ADDITIONS));
+  });
+
+  it("changes a current store only through the additions that make its stamp", () =>
+    withDb((sql, storage) => {
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      const listed = new Set(
+        ADDITIONS.flatMap((each) => (typeof each === "string" ? each : "run" in each ? each.run : each.sql)),
+      );
+      const { statements } = wake(sql, storage);
+      const writes = statements.filter((statement) => !/^\s*(SELECT|PRAGMA|EXPLAIN)\b/i.test(statement));
+      expect(writes.length).toBeGreaterThan(50);
+      // A statement here runs in `migrateV3` beside `ADDITIONS`, so no stamp would tell older stores to run it.
+      expect(writes.filter((statement) => !listed.has(statement))).toEqual([
+        expect.stringMatching(/^CREATE TABLE IF NOT EXISTS meta/),
+        "INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)",
+      ]);
+    }));
+
+  it.each(["sql-budget-5", "sql-budget-6", "sql-budget-7", additionsStamp(ADDITIONS.slice(1)), null])(
+    "runs the additions once on a store with the stamp %s",
+    (stamp) =>
+      withDb((sql, storage) => {
+        const indexes = ["site_card", "asks_page", "cf_access_host"];
+        for (const index of indexes) sql.exec("DROP INDEX " + index);
+        sql.exec("CREATE INDEX caller_releases ON site_releases(caller,revision DESC)");
+        sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+        if (stamp !== null) store.putMeta(sql, "v3_additions", stamp);
+        expect(wake(sql, storage).cost.rowsWritten).toBeGreaterThan(0);
+        expect(getMeta(sql, "v3_additions")).toBe(additionsStamp(ADDITIONS));
+        const names = sql
+          .exec("SELECT name FROM sqlite_master WHERE type='index'")
+          .toArray()
+          .map((row) => row.name);
+        expect(names).toEqual(expect.arrayContaining(indexes));
+        expect(names).not.toContain("caller_releases");
+        for (let again = 0; again < 2; again++) expect(wake(sql, storage).cost.rowsWritten).toBe(0);
+      }),
+  );
+
   it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
     withDb((sql, storage) => {
       sql.exec("DELETE FROM meta WHERE key='v3_additions'");
@@ -825,7 +919,7 @@ describe("migrateV3", () => {
           .toArray()
           .map((row) => row["id"]),
       ).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID, "team"]);
-      expect(wiresOn(sql, "room", KITSHN_ROOM_ID)).toEqual([]);
+      expect(graphRows(rawGraphRows(sql)).wires.filter((w) => w.targetId === KITSHN_ROOM_ID)).toEqual([]);
     }));
 
   it("takes a version 2 store with rows in the live shape to version 3, once", () =>
@@ -1683,7 +1777,9 @@ describe("foreign keys", () => {
       putWire(sql, wire("w-bob", { who: "bob" }));
       deleteMember(sql, "ana");
       deleteMember(sql, "phone");
-      expect(wiresOn(sql, "room", "team").map((w) => w.id)).toEqual(["w-bob"]);
+      expect(graphRows(rawGraphRows(sql)).wires.flatMap((w) => (w.targetId === "team" ? w.id : []))).toEqual([
+        "w-bob",
+      ]);
       expect(sql.exec("SELECT * FROM member_edges").toArray()).toEqual([]);
     }));
 
@@ -2780,12 +2876,12 @@ describe("Identity reader and activation", () => {
       expect(snapshot.revision).toBe(revision);
       expect(snapshot.wires).toContainEqual(owner);
       expect(snapshot.trust).toMatchObject(trust);
-      expect(() => loadGraph(sql)).toThrow("policy reader");
-      expect(() => getWire(sql, "ordinary")).toThrow("policy reader");
-      expect(() => getWire(sql, "owner")).toThrow("policy reader");
-      expect(() => wiresOn(sql, "room", KITSHN_ROOM_ID)).toThrow("policy reader");
+      // The other method and the shorter window leave no Wire that the ordinary kernel can enforce.
+      expect(loadGraph(sql).wires.size).toBe(0);
+      expect(omittedWires(loadGraph(sql))).toBe(snapshot.wires.length);
+      expect(getWire(sql, "owner")).toBeNull();
       expect(() => putWire(sql, wire("owner", { targetId: KITSHN_ROOM_ID }))).toThrow("revision");
-      expect(() => store.deleteWire(sql, "owner")).toThrow("policy reader");
+      expect(() => store.deleteWire(sql, "owner")).toThrow("revision");
       expect(identitySnapshot(sql)).toEqual(snapshot);
     });
   });

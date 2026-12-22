@@ -4,7 +4,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { expect, it } from "vitest";
-import type { PolicyWire, RequestAction, WireRequirement } from "@kitshn/core";
+import { READS, line, type PolicyWire, type RequestAction, type WireRequirement } from "@kitshn/core";
+import { classified } from "../src/v3/kernel/asks.ts";
 import { M, identity, leaf, onCard, set, wire, world } from "../../core/src/testkit.ts";
 import { identitySchema } from "../src/v3/db/identity-schema.ts";
 import { REQUEST_SCHEMA } from "../src/v3/db/request-schema.ts";
@@ -82,7 +83,7 @@ async function fixture(storage: DurableObjectStorage) {
       op: call.op,
       text: "Read app",
       requirements: [{ ...app, level: "view", op: call.op }],
-      effects: ["Read revision 1"],
+      ...classified([line.change("Read revision 1")], READS),
       pending: [],
       usedAt: null,
       answer: null,

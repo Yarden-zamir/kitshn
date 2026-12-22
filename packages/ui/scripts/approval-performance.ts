@@ -158,7 +158,7 @@ try {
       await page.screenshot({ path: process.env["ASK_CAPTURE"] + "/" + key + ".png", fullPage: true });
     const cold = { key, bytes, requests: requests + sockets, sockets, ...metrics };
     await page.getByRole("button", { name: /Approve/ }).click();
-    await page.getByText("APPROVED", { exact: true }).first().waitFor({ timeout: 12000 });
+    await page.getByRole("status").filter({ hasText: "APPROVED" }).waitFor({ timeout: 12000 });
     const completeMs = await page.evaluate(() => Math.round(performance.now()));
     if (process.env["ASK_CAPTURE"])
       await page.screenshot({

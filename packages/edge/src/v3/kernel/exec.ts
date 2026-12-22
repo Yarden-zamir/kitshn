@@ -13,6 +13,7 @@ import {
   workloadDriver,
   WAIT_OUTPUT_MAX_BYTES,
   WAIT_TIMEOUT_MS,
+  actionAfter,
   actionAsk,
   actionOp,
   actionOpInput,
@@ -39,6 +40,7 @@ import {
   type Requirement,
   machinePlace,
   PLACE_EDGE_ID,
+  afterOf,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -56,6 +58,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
+import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
@@ -142,14 +145,6 @@ export const isExecOp = (name: string) =>
 const invalid = (message: string) => new OpFailure("invalid", message);
 const offline = (placeId: CardId) =>
   new OpFailure("offline", `The machine ${placeId} is offline, or its daemon is older than Sessions.`);
-
-const decodeOr = <T>(decode: () => T): T => {
-  try {
-    return decode();
-  } catch (error) {
-    throw invalid(error instanceof Error ? error.message : String(error));
-  }
-};
 
 const isRecord = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -482,6 +477,7 @@ export async function runExec(
         text: plan.text,
         hash,
         requirements: plan.requirements,
+        after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
         ...(run === undefined ? {} : { run }),
       },
       paused,

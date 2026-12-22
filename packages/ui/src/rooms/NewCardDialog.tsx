@@ -1,6 +1,6 @@
 // `+ New Card`: one card from a preset of capabilities in a chosen Room (`card.create`, no machine). Defaults to
 // Private for owners. A partial map needs an explicit destination.
-import type { CardId, Graph, JsonObject, RoomId } from "@kitshn/core/client";
+import { CARD_NAME_MAX, type CardId, type Graph, type JsonObject, type RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -32,7 +32,6 @@ const PRESETS = {
 } as const satisfies Record<string, (title: string) => Record<string, JsonObject>>;
 type Choice = keyof typeof PRESETS;
 const PRESET_LOOKS = Object.keys(PRESETS) as Choice[];
-const MAX_NAME = 80;
 const FORM_ID = "new-card-form";
 
 /** Matches `isRelativePath` of packages/edge/src/v3/plugins/files.ts so a new File card accepts uploads. */
@@ -212,7 +211,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
           label="Name"
           value={name}
           disabled={reading}
-          maxLength={MAX_NAME}
+          maxLength={CARD_NAME_MAX}
           autoFocus
           onChange={(event) => setName(event.target.value)}
           error={

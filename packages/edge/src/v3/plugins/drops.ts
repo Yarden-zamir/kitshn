@@ -2,7 +2,7 @@
 // `_drops/<placeId>/<dropId>`, never under `files/`, so a files card's publish or delete never reaches it. Only the
 // daemon of that machine pulls it (`/connect/drops` of worker.ts) and acks it after the file is in its inbox. It is its
 // own op beside the daemon's `beam.send`, so a Wire of `ops: ["beam.send"]` beams to a live machine and never writes R2.
-import { EVERYONE_MEMBER_ID, isMachineCard, type CardId, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, isMachineCard, type CardId, type MemberId, lost } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   DROP_DEFAULT_TTL_SECONDS,
@@ -122,6 +122,7 @@ export function dropOfflineOp(
     ...onCard("use"),
     body: "bytes",
     ask: { text: "queue the offline file {filename} ({size} bytes) for {card}" },
+    after: lost("Undo in History does not take the file back."),
     async run(context, input): Promise<DropResult> {
       const { caller, now } = context;
       if (caller.memberId === EVERYONE_MEMBER_ID)

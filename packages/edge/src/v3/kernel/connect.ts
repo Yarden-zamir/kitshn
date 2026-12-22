@@ -62,6 +62,8 @@ import {
   type PlaceLive,
   type PlaceMeshMode,
   type UidCheckMode,
+  UNSTATED,
+  afterOf,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -72,6 +74,7 @@ import {
   isRelease,
   speaksDrops,
   speaksEvents,
+  speaksIdentityProjection,
   speaksPolicy,
   speaksContainment,
   speaksServiceActions,
@@ -741,6 +744,16 @@ export class ConnectBridge {
   /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
   connected(placeId: CardId): boolean {
     return this.socketOf(placeId) !== null;
+  }
+
+  /** Whether the connected daemon takes the rules of combined requirements; null without one that has a key. `report` hides this, since it shows a withheld daemon as legacy. */
+  speaksIdentity(placeId: CardId): boolean | null {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const a = attachmentOf(socket);
+      if (socket.readyState === WebSocket.OPEN && a && (a.phase === "v3" || a.phase === "legacy"))
+        return a.phase === "v3" && speaksIdentityProjection(a.protocol ?? "");
+    }
+    return null;
   }
 
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */
@@ -2168,6 +2181,11 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
+      // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
+      after: () =>
+        !plugin.external && Object.hasOwn(machineOps, name)
+          ? afterOf<never>(machineOps[name as keyof typeof machineOps].after, rawInput as never)
+          : UNSTATED,
     };
     const { job: _job, lowersAccess: _lowersAccess, ...sessionBase } = base;
     // Capability 6: an external plugin that declares a recipe schema gets only a `config` that fits it on deploy.

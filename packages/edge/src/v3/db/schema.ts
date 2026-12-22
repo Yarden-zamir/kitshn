@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   ACTIVE_JOB_STATES,
   ASK_STATES,
@@ -883,15 +884,12 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
   throw new Error("Identity migration must follow schema 20");
 export const V3_VERSION_KEY = "v3_schema_version";
 
-// Separate from the minimum reader version. Advance this stamp with each compatible addition.
-const ADDITIONS = "sql-budget-6";
-
 // Reuse the schema checks from this wake only for the revision observed with them.
 // Graph writes and changes to either schema stamp invalidate that observation together.
 const wakeSchemas = new WeakMap<SqlStorage, { revision: string; version: number }>();
 export function wakeGraphSchema(sql: SqlStorage, revision: string) {
   const wake = wakeSchemas.get(storageKey(sql));
-  return wake?.revision === revision ? { version: String(wake.version), additions: ADDITIONS } : null;
+  return wake?.revision === revision ? { version: String(wake.version), additions: ADDITIONS_STAMP } : null;
 }
 
 function checkIdentitySchema(sql: SqlStorage) {
@@ -930,28 +928,26 @@ const domain = `substr(${app},instr(${app},':')+1)`;
 export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${domain},1,instr(${domain}||'/','/')-1)) END`;
 export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
 
-function installBudgetIndexes(sql: SqlStorage) {
-  for (const index of [
-    "pending_releases ON site_releases(caller,revision DESC) WHERE state!='confirmed'",
-    `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
-    `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
-    "jobs_card_created ON jobs(card_id,created_at DESC)",
-    "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
-    `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
-    `jobs_placement ON jobs(card_id,COALESCE(ended_at,created_at)) WHERE ${PLACEMENT_JOBS}`,
-    "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",
-    "passes_job ON passes(job_id)",
-    // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).
-    "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
-    "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
-  ])
-    sql.exec("CREATE INDEX IF NOT EXISTS " + index);
-}
+const BUDGET_INDEXES = [
+  `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
+  `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
+  "jobs_card_created ON jobs(card_id,created_at DESC)",
+  "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
+  `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
+  `jobs_placement ON jobs(card_id,COALESCE(ended_at,created_at)) WHERE ${PLACEMENT_JOBS}`,
+  "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",
+  "passes_job ON passes(job_id)",
+  // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).
+  "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
+  // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
+  "site_card ON site_releases(card_id)",
+  "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
+].map((index) => "CREATE INDEX IF NOT EXISTS " + index);
 
 // A random epoch, like graph_revision, cannot be reused after a rollback. Watch both sides of
 // updates so moving a row out of a protected scope invalidates the old projection too.
-function installPolicyEpoch(sql: SqlStorage) {
-  sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('policy_epoch',hex(randomblob(16)))");
+function policyEpoch(): string[] {
+  const statements = ["INSERT OR REPLACE INTO meta(key,value) VALUES ('policy_epoch',hex(randomblob(16)))"];
   const filters = {
     cf_objects: "",
     gateway_routes: "",
@@ -968,11 +964,165 @@ function installPolicyEpoch(sql: SqlStorage) {
       const when = filter
         ? "WHEN " + sides.map((side) => "(" + filter.replaceAll("row.", side + ".") + ")").join(" OR ")
         : "";
-      if (table === "meta") sql.exec(`DROP TRIGGER IF EXISTS policy_meta_${action}`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS policy_${table}_${action} AFTER ${action} ON ${table}
+      if (table === "meta") statements.push(`DROP TRIGGER IF EXISTS policy_meta_${action}`);
+      statements.push(`CREATE TRIGGER IF NOT EXISTS policy_${table}_${action} AFTER ${action} ON ${table}
         ${when} BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'; END`);
     }
   }
+  return statements;
+}
+
+const newClient = `json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')`;
+const ownLan = (card: string) =>
+  `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'
+    AND json_extract(w.config,'$.ingress') IS 'lan')`;
+
+/** SQL as data, so that the stamp covers all of it: a statement, one that binds a time from now, or some with a condition. */
+export type Addition =
+  | string
+  | { readonly sql: string; readonly inMs: number }
+  | { readonly when: string; readonly run: readonly string[] };
+
+/**
+ * Compatible changes outside the numbered versions, in order. They all run again whenever this list changes, so each
+ * one must be safe to repeat. `IF NOT EXISTS` keeps an object that has the name already: to change one, give it a new
+ * name or drop it first.
+ */
+export const ADDITIONS: readonly Addition[] = [
+  TABLES.site_drops,
+  TABLES.site_file_publications,
+  "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
+  // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
+  "DROP INDEX IF EXISTS caller_releases",
+  ...Object.values(OAUTH_TABLES),
+  ...OAUTH_INDEXES,
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
+    WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
+    BEGIN ${fail("OAuth Members cannot join sets or identities")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS members_no_oauth_conversion BEFORE UPDATE OF verifier, external_id ON members
+    WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
+      AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
+    BEGIN ${fail("OAuth Members cannot change identity")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_proxy_token BEFORE INSERT ON member_edges
+    WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'proxy_token'
+    BEGIN ${fail("Proxy token Members cannot join sets or identities")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS members_no_proxy_token_conversion BEFORE UPDATE OF verifier, external_id ON members
+    WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
+      AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
+    BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
+  // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
+  // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
+  {
+    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities' AND instr(sql,'''accounts''')=0`,
+    run: [
+      cardCapabilitiesTable("card_capabilities_next"),
+      `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
+       SELECT card_id, capability, version, config, granted_by FROM card_capabilities`,
+      // This guard on cards references the table being rebuilt. It comes back below, after the rename.
+      "DROP TRIGGER IF EXISTS workload_lan_move_edge",
+      "DROP TABLE card_capabilities",
+      "ALTER TABLE card_capabilities_next RENAME TO card_capabilities",
+      "CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)",
+      ...PLACE_EDGE_CAPABILITY_TRIGGERS,
+      ...["INSERT", "UPDATE", "DELETE"].map(
+        (
+          action,
+        ) => `CREATE TRIGGER IF NOT EXISTS graph_card_capabilities_${action} AFTER ${action} ON card_capabilities
+         BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+      ),
+    ],
+  },
+  // Approval is independent of card state. Copy and Undo can never recreate it.
+  TABLES.gateway_routes,
+  // Earlier preview databases have route cleanup triggers without review invalidation.
+  // Replace them once, in the same transaction that installs the new guards.
+  {
+    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='gateway_review_delete')",
+    run: ["routes_move", "routes_preview", "routes_DELETE", "routes_UPDATE"].map(
+      (name) => `DROP TRIGGER IF EXISTS ${name}`,
+    ),
+  },
+  `CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
+    BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`,
+  `CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
+    WHEN OLD.place_id IS NOT NEW.place_id BEGIN
+      DELETE FROM gateway_routes WHERE card_id=OLD.id;
+      DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`,
+  `CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
+    WHEN NEW.relation='preview_of' BEGIN
+      DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
+      DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`,
+  `CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
+      WHEN OLD.capability IN ('workload','place')
+      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
+  // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes. A new
+  // client, or a gateway that leaves LAN ingress, drops every binding. `routeSource` still checks each delivery.
+  "DROP TRIGGER IF EXISTS routes_UPDATE",
+  `CREATE TRIGGER IF NOT EXISTS routes_workload_config AFTER UPDATE OF config ON card_capabilities
+      WHEN OLD.capability='workload'
+        AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
+          OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
+      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
+  `CREATE TRIGGER IF NOT EXISTS routes_place_config AFTER UPDATE OF config ON card_capabilities
+      WHEN OLD.capability='place' AND ((json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan') OR ${newClient})
+      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
+        OR (place_id=OLD.card_id AND (${newClient} OR NOT EXISTS (SELECT 1 FROM card_capabilities w
+          WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
+            AND json_extract(w.config,'$.ingress') IS 'lan')));
+      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
+  // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
+  ...["INSERT", "UPDATE OF config"].map(
+    (
+      action,
+    ) => `CREATE TRIGGER IF NOT EXISTS workload_lan_version_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
+      WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress')='lan'
+      BEGIN UPDATE meta SET value='${WORKLOAD_LAN_VERSION}' WHERE key='${V3_VERSION_KEY}' AND CAST(value AS INTEGER)<${WORKLOAD_LAN_VERSION}; END`,
+  ),
+  `CREATE TRIGGER IF NOT EXISTS workload_lan_remove BEFORE DELETE ON card_capabilities
+      WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress')='lan'
+        AND EXISTS (SELECT 1 FROM cards WHERE id=OLD.card_id)
+      BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS workload_lan_kept BEFORE UPDATE OF config ON card_capabilities
+      WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress') IS 'lan'
+        AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
+      BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`,
+  ...["INSERT", "UPDATE OF config"].map(
+    (
+      action,
+    ) => `CREATE TRIGGER IF NOT EXISTS workload_lan_not_edge_${action.split(" ")[0]} BEFORE ${action} ON card_capabilities
+      WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress') IS 'lan'
+        AND (SELECT place_id FROM cards WHERE id=NEW.card_id) IS '${PLACE_EDGE_ID}'
+      BEGIN ${fail("a LAN workload runs only on a machine")}; END`,
+  ),
+  `CREATE TRIGGER IF NOT EXISTS workload_lan_move_edge BEFORE UPDATE OF place_id ON cards
+      WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
+      BEGIN ${fail("a LAN workload runs only on a machine")}; END`,
+  { sql: "INSERT OR IGNORE INTO meta(key,value) VALUES ('history_retention_due',?)", inMs: 86_400_000 },
+  ...BUDGET_INDEXES,
+  ...policyEpoch(),
+  // The first pass removes the versions that piled up while kitshn kept them all (kernel/site-prune.ts).
+  `INSERT OR IGNORE INTO plugin_kv(plugin_kind,scope_key,blob)
+    SELECT 'site-prune', card_id, CAST('0' AS BLOB) FROM site_releases GROUP BY card_id`,
+  // ALTER TABLE does not fire graph row triggers. Invalidate both caches on a schema change.
+  ...["INSERT", "UPDATE", "DELETE"].map(
+    (action) => `CREATE TRIGGER IF NOT EXISTS graph_schema_${action} AFTER ${action} ON meta
+      WHEN ${action === "DELETE" ? "OLD" : "NEW"}.key IN ('${V3_VERSION_KEY}','v3_additions')
+      BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+  ),
+];
+
+/** The stamp of a list of additions. It follows from the list, so no two lists share one and nobody has to raise it. */
+export const additionsStamp = (additions: readonly Addition[]) =>
+  "additions-" + createHash("sha256").update(JSON.stringify(additions)).digest("hex").slice(0, 32);
+const ADDITIONS_STAMP = additionsStamp(ADDITIONS);
+
+function add(sql: SqlStorage, addition: Addition) {
+  if (typeof addition === "string") sql.exec(addition);
+  else if ("sql" in addition) sql.exec(addition.sql, String(Date.now() + addition.inMs));
+  else if (sql.exec(addition.when).toArray().length)
+    for (const statement of addition.run) sql.exec(statement);
 }
 
 /**
@@ -1009,7 +1159,7 @@ export function migrateV3(
         "SELECT value, (SELECT value FROM meta WHERE key='graph_revision') AS revision FROM meta WHERE key='v3_additions'",
       )
       .toArray();
-    if (stamp?.value === ADDITIONS) {
+    if (stamp?.value === ADDITIONS_STAMP) {
       wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
       return from;
     }
@@ -1023,102 +1173,7 @@ export function migrateV3(
       }
     // These additions are safe for the previous Worker until the first per-workload LAN opt-in.
     if (target === V3_SCHEMA_VERSION) {
-      sql.exec(TABLES.site_drops);
-      sql.exec(TABLES.site_file_publications);
-      sql.exec(
-        "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
-      );
-      // Exact receipts use UNIQUE(caller,card_id,request_id). Only pending work needs a listing index.
-      sql.exec("DROP INDEX IF EXISTS caller_releases");
-      for (const statement of Object.values(OAUTH_TABLES)) sql.exec(statement);
-      for (const statement of OAUTH_INDEXES) sql.exec(statement);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
-        WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
-        BEGIN ${fail("OAuth Members cannot join sets or identities")}; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS members_no_oauth_conversion BEFORE UPDATE OF verifier, external_id ON members
-        WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
-          AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
-        BEGIN ${fail("OAuth Members cannot change identity")}; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_proxy_token BEFORE INSERT ON member_edges
-        WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'proxy_token'
-        BEGIN ${fail("Proxy token Members cannot join sets or identities")}; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS members_no_proxy_token_conversion BEFORE UPDATE OF verifier, external_id ON members
-        WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
-          AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
-        BEGIN ${fail("Proxy token Members cannot change identity")}; END`);
-      // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
-      // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
-      const [capTable] = sql
-        .exec<{ sql: string }>(
-          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'card_capabilities'",
-        )
-        .toArray();
-      if (capTable !== undefined && !capTable.sql.includes("'accounts'")) {
-        sql.exec(cardCapabilitiesTable("card_capabilities_next"));
-        sql.exec(
-          `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
-           SELECT card_id, capability, version, config, granted_by FROM card_capabilities`,
-        );
-        // This guard on cards references the table being rebuilt. Reinstall it below after the rename.
-        sql.exec("DROP TRIGGER IF EXISTS workload_lan_move_edge");
-        sql.exec("DROP TABLE card_capabilities");
-        sql.exec("ALTER TABLE card_capabilities_next RENAME TO card_capabilities");
-        sql.exec("CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)");
-        for (const trigger of PLACE_EDGE_CAPABILITY_TRIGGERS) sql.exec(trigger);
-        for (const action of ["INSERT", "UPDATE", "DELETE"] as const) {
-          sql.exec(
-            `CREATE TRIGGER IF NOT EXISTS graph_card_capabilities_${action} AFTER ${action} ON card_capabilities
-             BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
-          );
-        }
-      }
-      // Approval is independent of card state. Copy and Undo can never recreate it.
-      sql.exec(TABLES.gateway_routes);
-      // Earlier preview databases have route cleanup triggers without review invalidation.
-      // Replace them once, in the same transaction that installs the new guards.
-      if (
-        !sql
-          .exec("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='gateway_review_delete'")
-          .toArray().length
-      ) {
-        for (const name of ["routes_move", "routes_preview", "routes_DELETE", "routes_UPDATE"])
-          sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
-      }
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
-        BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
-        WHEN OLD.place_id IS NOT NEW.place_id BEGIN
-          DELETE FROM gateway_routes WHERE card_id=OLD.id;
-          DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
-        WHEN NEW.relation='preview_of' BEGIN
-          DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
-          DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
-          WHEN OLD.capability IN ('workload','place')
-          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
-          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
-      // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes. A new
-      // client, or a gateway that leaves LAN ingress, drops every binding. `routeSource` still checks each delivery.
-      sql.exec("DROP TRIGGER IF EXISTS routes_UPDATE");
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_workload_config AFTER UPDATE OF config ON card_capabilities
-          WHEN OLD.capability='workload'
-            AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
-              OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
-          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
-          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
-      const newClient = `json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')`;
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_place_config AFTER UPDATE OF config ON card_capabilities
-          WHEN OLD.capability='place' AND ((json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan') OR ${newClient})
-          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
-            OR (place_id=OLD.card_id AND (${newClient} OR NOT EXISTS (SELECT 1 FROM card_capabilities w
-              WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
-                AND json_extract(w.config,'$.ingress') IS 'lan')));
-          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
-      // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
-      const ownLan = (card: string) =>
-        `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'
-          AND json_extract(w.config,'$.ingress') IS 'lan')`;
+      // Nothing else may change the schema here: `ADDITIONS` makes the stamp, and a test compares the two.
       // Preserve rollback on installations that never opted in. The first opt-in advances
       // the version in the Card transaction. Never lower it on deletion or a later restart.
       if (
@@ -1131,40 +1186,8 @@ export function migrateV3(
           .toArray().length
       )
         installed = V3_BASE_SCHEMA_VERSION;
-      for (const action of ["INSERT", "UPDATE OF config"])
-        sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_version_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
-          WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress')='lan'
-          BEGIN UPDATE meta SET value='${WORKLOAD_LAN_VERSION}' WHERE key='${V3_VERSION_KEY}' AND CAST(value AS INTEGER)<${WORKLOAD_LAN_VERSION}; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_remove BEFORE DELETE ON card_capabilities
-          WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress')='lan'
-            AND EXISTS (SELECT 1 FROM cards WHERE id=OLD.card_id)
-          BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_kept BEFORE UPDATE OF config ON card_capabilities
-          WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress') IS 'lan'
-            AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
-          BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`);
-      for (const action of ["INSERT", "UPDATE OF config"])
-        sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_not_edge_${action.split(" ")[0]} BEFORE ${action} ON card_capabilities
-          WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress') IS 'lan'
-            AND (SELECT place_id FROM cards WHERE id=NEW.card_id) IS '${PLACE_EDGE_ID}'
-          BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
-      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_move_edge BEFORE UPDATE OF place_id ON cards
-          WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
-          BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
-      sql.exec(
-        "INSERT OR IGNORE INTO meta(key,value) VALUES ('history_retention_due',?)",
-        String(Date.now() + 86_400_000),
-      );
-      installBudgetIndexes(sql);
-      installPolicyEpoch(sql);
-      // ALTER TABLE does not fire graph row triggers. Invalidate both caches on a schema change.
-      for (const action of ["INSERT", "UPDATE", "DELETE"]) {
-        const side = action === "DELETE" ? "OLD" : "NEW";
-        sql.exec(`CREATE TRIGGER IF NOT EXISTS graph_schema_${action} AFTER ${action} ON meta
-          WHEN ${side}.key IN ('${V3_VERSION_KEY}','v3_additions')
-          BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`);
-      }
-      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS);
+      for (const addition of ADDITIONS) add(sql, addition);
+      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS_STAMP);
     }
     if (!active && requested === "activate-identity") {
       for (const statement of identityMigration) sql.exec(statement);

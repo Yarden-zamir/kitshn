@@ -3,13 +3,12 @@ import {
   type Graph,
   buildWirePolicy,
   canonicalJson,
-  distinctAssignment,
+  checkK105,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isSelfReportedSet,
   normalizeWireRequirements,
-  principalOf,
   supportsVerification,
   targetKey,
   type MemberId,
@@ -17,10 +16,14 @@ import {
   type Target,
   type VerificationMethod,
   type WireRequirement,
+  line,
+  type AskLine,
 } from "@kitshn/core";
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { requireValid, type Sessions } from "../identity/session.ts";
-import { fingerprint } from "../kernel/asks.ts";
+import { classified, fingerprint } from "../kernel/asks.ts";
+import { answerable } from "../kernel/changes.ts";
+import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -39,6 +42,8 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
     pin: Pin,
     check?: { row: Extract<WireRequirement, { kind: "signed-check" }>; wire: PolicyWire },
   ): boolean;
+  /** false: no adapter can answer a signed check here, so clients offer none. */
+  readonly signedChecks?: boolean;
   /** Further restrict the installed adapters to this operation and exact parameters. */
   providers: Source["providers"];
   /** Stage reconciler work, audit and revocation invalidations in this same transaction. */
@@ -99,7 +104,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     return [...graph.leavesOf.get(id)!];
   };
   const leaves = eligible(w.who);
-  const approvals: MemberId[][] = [];
+  const approvals: MemberId[] = [];
   const { settings } = next.source;
   for (const row of normalizeWireRequirements(w)) {
     switch (row.kind) {
@@ -117,11 +122,8 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
         break;
       case "approval":
-        approvals.push(
-          eligible(row.memberId)
-            .filter((id) => id !== EVERYONE_MEMBER_ID)
-            .map((id) => principalOf(graph, id).id),
-        );
+        eligible(row.memberId);
+        approvals.push(row.memberId);
         break;
       case "signed-check":
         requireValid(
@@ -137,7 +139,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
     }
   }
-  requireValid(distinctAssignment(approvals));
+  requireValid(answerable(graph, leaves, approvals));
   return leaves;
 }
 const list = (items: string[]) => items.sort().join(", ") || "none";
@@ -170,7 +172,7 @@ function effects(
   affected: Set<string>,
   now: number,
 ) {
-  const result: string[] = [];
+  const result: AskLine[] = [];
   for (const target of impactTargets(before.display, targets, null)) {
     const key = targetKey(target);
     const prior = effectiveAudience(before.display, target, now).grants;
@@ -182,16 +184,21 @@ function effects(
       const paths = (grants: typeof prior) =>
         list(grants.filter((g) => g.leafId === id).map((g) => g.source.wireId + " (" + g.level + ")"));
       const person = id === EVERYONE_MEMBER_ID ? "Public" : id;
-      result.push(`${key} · ${person} · access paths ${paths(prior)} → ${paths(next)}`);
+      const opens =
+        id === EVERYONE_MEMBER_ID && next.some((g) => g.leafId === id) && !prior.some((g) => g.leafId === id);
+      result.push(
+        line[opens ? "open" : "change"](`${key} · ${person} · access paths ${paths(prior)} → ${paths(next)}`),
+      );
     }
     const a = routes(before.projection, target, now),
       b = routes(after.projection, target, now);
     for (const [name, value] of Object.entries(b))
       if (a[name as keyof typeof a] !== value)
-        result.push(key + " · " + name + " · " + a[name as keyof typeof a] + " → " + value);
+        result.push(line.change(key + " · " + name + " · " + a[name as keyof typeof a] + " → " + value));
   }
   for (const [id, reason] of after.projection.omitted)
-    if (affected.has(id)) result.push(id + " · external routes omit this grant (" + reason + ")");
+    if (affected.has(id))
+      result.push(line.change(id + " · external routes omit this grant (" + reason + ")"));
   return result;
 }
 
@@ -216,7 +223,8 @@ export function prepare(
   const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
   const affected = new Set<string>();
-  const labels: string[] = [];
+  const lines: AskLine[] = [];
+  const say = (...texts: string[]) => lines.push(...texts.map(line.change));
   const add = (w: PolicyWire) => {
     targets.set(targetKey(w), asTarget(w));
     affected.add(w.id);
@@ -235,7 +243,7 @@ export function prepare(
       prior.defaultAgeMs !== trust.defaultAgeMs ||
         canonicalJson(prior.providers) !== canonicalJson(providers),
     );
-    labels.push(
+    say(
       "Verification default " + prior.defaultAgeMs + " → " + p.trust.defaultAgeMs + " ms",
       map.admin
         ? "Replace trust and invalidate evidence and outstanding reviews bound to the old trust version."
@@ -244,9 +252,7 @@ export function prepare(
     for (const pin of [...prior.providers, ...providers]) {
       const was = prior.providers.includes(pin);
       if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
-        labels.push(
-          [(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "),
-        );
+        say([(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "));
     }
     for (const w of input.wires)
       if (
@@ -264,9 +270,9 @@ export function prepare(
       if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
         requireValid(!wire);
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
-          labels.push("Revoke the remaining " + holder.verifier + " credential for " + old.who);
+          lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      labels.push("Remove " + describe(old));
+      say("Remove " + describe(old));
     }
     if (wire) {
       requireValid(wire.endsAt === null || wire.endsAt > now);
@@ -286,7 +292,7 @@ export function prepare(
         !input.wires.some(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other)),
       );
       add(wire);
-      labels.push("Grant " + describe(wire));
+      say("Grant " + describe(wire));
     }
   }
   const remaining = snapshot.wires.filter((w) => w.id !== change?.id);
@@ -299,11 +305,15 @@ export function prepare(
   const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
   const owners = after.checkK105(now);
   requireValid(owners.ok);
+  // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
+  requireValid(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok);
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = effects(map, proposed, [...targets.values()], affected, now);
-  if (map.admin) labels.push(...impact, "Viable owners · " + owners.owners.join(", "));
-  else labels.push("Some access paths and external routes are hidden. Other grants may still apply.");
+  if (wire && leaves.includes(EVERYONE_MEMBER_ID) && normalizeWireRequirements(wire).length === 0)
+    lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
+  if (map.admin) lines.push(...impact, line.change("Viable owners · " + owners.owners.join(", ")));
+  else say("Some access paths and external routes are hidden. Other grants may still apply.");
   const requirements = p.trust
     ? [{ ...onTopRoom(op), op: null }]
     : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
@@ -312,7 +322,11 @@ export function prepare(
     spec: {
       op,
       text: op + " · " + target,
-      effects: labels,
+      // Settings holds no Undo for these. Another change sets them back.
+      ...classified(lines, {
+        undo: "call",
+        access: !wire ? "none" : wire.endsAt === null ? "forever" : { until: wire.endsAt },
+      }),
       requirements,
       pending: [],
       usedAt: null,
@@ -330,8 +344,8 @@ export function prepare(
     revision: fingerprint(reviewOwner, [
       snapshot.trust.revision,
       s.auth.trustVersion(),
-      labels,
-      impact,
+      lines.map((each) => each.text),
+      impact.map((each) => each.text),
       owners.owners,
       leaves.map((id) => [id, after.source.settings.methods(id)]),
     ]),

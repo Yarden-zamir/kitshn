@@ -21,7 +21,7 @@ import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { BY_CALL, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -925,6 +925,7 @@ describe("Asks", () => {
                 ({ targetKind: "card", targetId: id as CardId, level: "control", op: "card.move" }) as const,
             ),
           ],
+          after: { undo: "history", access: "graph" },
         } as const;
         const now = Date.now();
         const gated = gate(storage, graph, caller, call, false, now);
@@ -1649,18 +1650,30 @@ describe("wire.set grant cap", () => {
     const grant = { ...proposal, who: "crew" };
     const askId = (await op(object, "agent", "wire.set", grant)).body.askId!;
     expect(await viewGrant(object, "ana", askId)).toMatchObject({
-      publicWire: true,
+      decision: {
+        lines: expect.arrayContaining([
+          { text: expect.stringContaining("Anyone on the internet"), kind: "public" },
+        ]),
+        undo: "history",
+        access: "forever",
+      },
       effects: expect.arrayContaining([
         expect.stringContaining("Anyone on the internet"),
         expect.stringContaining("Current recipients (1)"),
       ]),
     });
-    expect(await viewGrant(object, "agent", askId)).toMatchObject({ effects: [], review: null });
+    expect(await viewGrant(object, "agent", askId)).toMatchObject({
+      effects: [],
+      review: null,
+      decision: { headline: null, lines: [], access: null },
+    });
     await inDb(object, (sql) => addMemberEdge(sql, "crew", "bob"));
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const keyed = (await op(object, "agent", "wire.set", { ...grant, needsPasskey: true })).body.askId!;
     const view = await viewGrant(object, "ana", keyed);
-    expect(view).not.toHaveProperty("publicWire", true);
+    expect(view).not.toMatchObject({
+      decision: { lines: expect.arrayContaining([expect.objectContaining({ kind: "public" })]) },
+    });
     expect(view).toMatchObject({
       effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
     });
@@ -3092,6 +3105,7 @@ describe("raw upload approval boundary", () => {
             op: name,
             text,
             hash,
+            after: BY_CALL,
             requirements,
             pending: [{ requirement, approvers: ["ana" as MemberId] }],
           },
@@ -3233,6 +3247,10 @@ describe("ordinary file first publication", () => {
           expect.stringContaining(replacement.sha256),
         ]),
       );
+      expect(read?.decision).toMatchObject({
+        lines: expect.arrayContaining([{ text: "Everyone can view this file.", kind: "public" }]),
+        undo: "call",
+      });
       expect((await approve(object, answer.askId)).body.ok).toBe(true);
     };
     await ask();
@@ -5087,6 +5105,7 @@ describe("demo seed and /api/state", () => {
         "siteMeta",
         "siteReleases",
         "reservedSites",
+        "canSwitchIdentity",
         "siteStorageBound",
         "uiLayout",
         "wires",
@@ -7307,6 +7326,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "plugins",
       "state",
       "diagnostics",
+      "identity",
       "deploy",
       "release",
       "device",
@@ -7315,6 +7335,10 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "clipboard",
       "actions",
       "backup",
+    ]);
+    expect(byName.get("identity")?.ops).toEqual([
+      { name: "identity.status", level: "view", mode: "call" },
+      { name: "identity.set", level: "control", mode: "call" },
     ]);
     expect(byName.get("proxy")).toMatchObject({
       enabled: true,
@@ -8052,6 +8076,15 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(ask).toBeDefined();
     const review = JSON.stringify(await askOf(object, "ana", ask));
     for (const text of ["demo.example.org", "4242", "reconnection"]) expect(review).toContain(text);
+    expect(await askOf(object, "ana", ask)).toMatchObject({
+      decision: {
+        lines: expect.arrayContaining([
+          { text: "Anyone can connect while the app is public.", kind: "public" },
+          { text: expect.stringContaining("can outlast revocation"), kind: "final" },
+        ]),
+        access: "forever",
+      },
+    });
     expect((await op(object, "ana", "ask.answer", { ...approve(ask), duration: "forever" })).body.ok).toBe(
       false,
     );
@@ -8381,6 +8414,15 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob" })),
     );
     expect((await op(object, "bob", "deploy.ensure_card", optIn)).body.ok).toBe(false);
+    // With a way to ask, the approver reads that no Undo closes it.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-box", { targetKind: "card", targetId: "m-a", who: "bob", asks: "ana" })),
+    );
+    const asked = await op(object, "bob", "deploy.ensure_card", optIn);
+    expect((await askOf(object, "ana", asked.body.askId)).decision).toMatchObject({
+      undo: { lost: expect.stringContaining("Undo cannot remove LAN ingress") },
+      access: "none",
+    });
     // A pull request run never changes it.
     const preview = { ...people.agent, preview: true, oidcPr: 3 };
     expect((await op(object, preview, "deploy.ensure_card", optIn)).body.error?.code).toBe("refused");
@@ -11086,6 +11128,52 @@ describe("external app consent", () => {
       (await op(object, initiatorId as Who, "client.review", { connectionId })).body.data;
     return { object, ref, connectionId, plugin, proposal, propose, grant, review, table };
   }
+  it("connects no client on a passkey login that a combined Wire no longer takes", async () => {
+    const { object, propose, grant, review, table } = await setup("bob");
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      deleteWire(storage.sql, "delegate");
+      migrateV3(storage, "activate-identity");
+      changeIdentity(
+        storage,
+        {
+          revision: identitySnapshot(storage.sql).revision,
+          wires: [
+            {
+              id: "combined",
+              targetKind: "room",
+              targetId: "team",
+              who: "bob",
+              level: "control",
+              ops: null,
+              endsAt: null,
+              requirements: [
+                { kind: "approval", memberId: "ana" as MemberId },
+                { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 },
+              ],
+            },
+          ],
+        },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+    });
+    await propose();
+    await grant({}, true);
+    const askId = (await review())!.askId as string;
+    const provedAt = (ago: number) =>
+      inDb(object, (sql) => {
+        sql.exec(
+          "UPDATE asks SET spec=json_set(spec,'$.callerPasskeyAt',?) WHERE id=?",
+          Date.now() - ago,
+          askId,
+        );
+      });
+    await provedAt(11 * 60_000);
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.error?.code).toBe("refused");
+    expect(await table("a")).toEqual([]);
+    await provedAt(9 * 60_000);
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
+    expect(await table("a")).toHaveLength(2);
+  });
   it("binds the visitor and return host, grants only selected destinations, and withdraws one or all during Pause", async () => {
     const { object, ref, connectionId, plugin, proposal, propose, grant, review, table } = await setup();
     expect((await plugin("client.propose", { ...proposal, returnHost: "other.example.com" })).ok).toBe(false);

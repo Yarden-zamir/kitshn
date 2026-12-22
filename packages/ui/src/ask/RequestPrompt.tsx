@@ -1,21 +1,39 @@
 import type { RequestAction, RequestResponse, RequestView } from "@kitshn/core/client";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Portrait } from "../primitives/Portrait.tsx";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { accessText, changesOf, decisionOf, undoable, warningsOf } from "./consequences.ts";
+import { Decision, Pill } from "./Decision.tsx";
 import { countdown } from "./model.ts";
 import "./request.css";
 
 export interface RequestPromptProps {
   readonly request: RequestView;
-  readonly tray?: boolean;
-  readonly verification?: { field: ReactNode; ready: boolean } | undefined;
   /** The authenticated host revalidates the review and handles challenges, including device code matching. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
+  /** What the host needs before it can verify, such as a matching code. */
+  readonly verification?: { readonly field: ReactNode; readonly ready: boolean } | undefined;
+  /** It follows another screen: its buttons rest first. */
+  readonly arriving?: boolean;
+  /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
+  readonly onLookAgain?: (() => void) | undefined;
+  readonly next?: { readonly count: number; readonly go: () => void } | null;
 }
 
-const labels = { approve: "Approve once", deny: "Deny request", verify: "Verify", attest: "Sign check" };
+const labels: Record<RequestAction, string> = {
+  approve: "Approve once",
+  deny: "Deny",
+  verify: "Verify",
+  attest: "Sign check",
+};
+/** What the operations that people meet most do to the target. Details name the operation itself. */
+const verbs: Partial<Record<string, string>> = {
+  "compose.deploy": "Deploy",
+  "release.deploy": "Deploy",
+  "wire.delete": "Change access to",
+  "wire.set": "Change access to",
+};
 const outcomes = {
   ready: "Requirements met. Waiting for the caller.",
   consumed: "Request used. Check the result on the original device.",
@@ -31,8 +49,9 @@ const actions: Record<RequestView["rows"][number]["kind"], readonly RequestActio
 };
 
 // Keep direction changes and invisible controls out of identifiers and caller-supplied copy.
+const plain = (value: string) => value.replace(/[\p{Bidi_Control}\p{Cc}]/gu, (c) => (c === "\n" ? c : "�"));
 export function RequestText({ value }: { readonly value: string }) {
-  return <bdi>{value.replace(/[\p{Bidi_Control}\p{Cc}]/gu, (c) => (c === "\n" ? c : "�"))}</bdi>;
+  return <bdi>{plain(value)}</bdi>;
 }
 
 export function validThrough(request: RequestView) {
@@ -53,16 +72,39 @@ export function useRequestClock() {
   return now;
 }
 
-/** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
-export function RequestPrompt(props: RequestPromptProps) {
-  return <Review key={JSON.stringify(props.request)} {...props} />;
+/** What the request does, in a few words. */
+export function RequestTitle({ request }: { readonly request: RequestView }) {
+  return (
+    <>
+      {verbs[request.op] ?? (
+        <>
+          <RequestText value={request.op} /> on
+        </>
+      )}{" "}
+      <RequestText value={request.target} />
+    </>
+  );
 }
 
-function Review({ request, tray, verification, onRespond, onClose }: RequestPromptProps) {
+/** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
+export function RequestPrompt(props: RequestPromptProps) {
+  // Another version, and another look at it, starts from the top: nothing counts as read, and the buttons rest.
+  const changed = props.onLookAgain !== undefined;
+  return (
+    <Review
+      key={JSON.stringify([changed, props.request])}
+      {...props}
+      arriving={props.arriving === true || changed}
+    />
+  );
+}
+
+function Review(props: RequestPromptProps) {
+  const { request, onRespond, onClose, verification, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const locked = useRef(false);
-  const outcome =
+  const ended =
     request.state !== "pending"
       ? outcomes[request.state]
       : now >= request.expiresAt
@@ -84,117 +126,168 @@ function Review({ request, tray, verification, onRespond, onClose }: RequestProm
     }
   }
 
+  const sent = decisionOf(request);
+  const decision = { ...sent, lines: sent.lines.map((line) => ({ ...line, text: plain(line.text) })) };
+  const access = accessText(decision.access);
+  const rows = request.rows.map((row) => ({
+    ...row,
+    expired: row.validUntil !== null && row.validUntil <= now,
+    choices:
+      !ended && !row.answered && row.nonce
+        ? actions[row.kind].filter((action) => row.actions.includes(action))
+        : [],
+  }));
+  const approvals = rows.filter((row) => row.kind === "approval");
+  const verifies = rows.some((row) => row.choices.includes("verify"));
+  const text = ended ?? (submission === "sent" ? "Response sent. Waiting for an update." : null);
+  const leave = next ? (
+    <Button variant="primary" onClick={next.go}>
+      Next ({next.count})
+    </Button>
+  ) : (
+    <Button onClick={onClose}>Close</Button>
+  );
   return (
-    <article className="request-review" aria-label="Request details">
-      <header>
-        <span className="label">Installation</span>
-        <Button size="sm" onClick={onClose}>
-          Close
-        </Button>
-        <strong className="mono">
-          <RequestText value={request.installation} />
-        </strong>
-      </header>
-      <div>
-        {tray ? <Portrait id={request.caller} size={34} /> : <span className="label">Requested by</span>}
-        <div>
-          <strong>
-            <RequestText value={request.caller} />
-          </strong>
-          {request.originDevice && (
+    <Decision
+      arriving={arriving === true}
+      who={{
+        id: request.caller,
+        name: <RequestText value={request.caller} />,
+        ...(request.originDevice && {
+          from: (
             <>
-              {" "}
-              from <RequestText value={request.originDevice} />
+              asks from <RequestText value={request.originDevice} />
             </>
+          ),
+        }),
+      }}
+      onClose={text ? undefined : onClose}
+      title={
+        sent.headline === null ? <RequestTitle request={request} /> : <RequestText value={sent.headline} />
+      }
+      pills={
+        <>
+          <Pill icon="card">
+            <RequestText value={request.target} />
+          </Pill>
+          {access && (
+            <Pill icon="clock" tone="info">
+              {access}
+            </Pill>
           )}
-        </div>
-      </div>
-      <section>
-        <h2>
-          <RequestText value={request.op} /> on <RequestText value={request.target} />
-          {tray && "?"}
-        </h2>
-        {request.effects.length > 0 && (
-          <ul>
-            {request.effects.map((effect, i) => (
-              <li key={i}>
-                <RequestText value={effect} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <div>
-        <span className="label">Caller’s command</span>
-        <div className="request-command mono">
-          <RequestText value={request.text} />
-        </div>
-      </div>
-      {outcome ? (
-        <strong role="status">{outcome}</strong>
-      ) : (
-        <div className="request-line">
-          <strong>Requirements</strong>
-          <span className="mono">Expires in {countdown(request.expiresAt - now)}</span>
-        </div>
-      )}
-      {request.rows.map((row) => {
-        const nonce = row.nonce;
-        const choices =
-          !outcome && request.state === "pending" && !row.answered && nonce
-            ? actions[row.kind].filter((action) => row.actions.includes(action))
-            : [];
-        const expired = row.validUntil !== null && row.validUntil <= now;
-        return (
-          <section key={row.id} className="request-row">
-            <div className="request-line">
-              <span className="label">{row.kind === "signed-check" ? "Signed check" : row.kind}</span>
-              <Tag tone={expired ? "stone" : row.answered ? "green" : "plain"}>
-                {expired
-                  ? "Expired"
-                  : row.answered
-                    ? "Met"
-                    : outcome
-                      ? "Unmet"
-                      : choices.length
-                        ? "Your turn"
-                        : "Waiting"}
-              </Tag>
-            </div>
-            <div>
-              <RequestText value={row.label} />
-            </div>
-            {row.answered && !expired && row.validUntil !== null && !outcome && (
-              <small>Valid for {countdown(row.validUntil - now)}</small>
-            )}
-            {choices.includes("verify") && (
-              <small>
-                Only verify a request you started. Check the code on the originating device when prompted.
-              </small>
-            )}
-            {choices.includes("verify") && submission !== "sent" && verification?.field}
-            {nonce && choices.length > 0 && submission !== "sent" && (
-              <div className="request-actions">
-                {choices.map((action) => (
-                  <Button
-                    key={action}
-                    variant={action === "deny" ? "default" : "primary"}
-                    disabled={submission === "busy" || (action === "verify" && verification?.ready === false)}
-                    onClick={() => void respond({ requestId: request.id, rowId: row.id, nonce, action })}
-                  >
-                    {labels[action]}
+          {undoable(decision) && (
+            <Pill icon="undo" tone="green">
+              Can be undone
+            </Pill>
+          )}
+          {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
+          {!ended && request.expiresAt - now < 10 * 60_000 && (
+            <Pill icon="clock" tone="warning">
+              {countdown(request.expiresAt - now)} left to decide
+            </Pill>
+          )}
+        </>
+      }
+      musts={[
+        ...warningsOf(decision),
+        {
+          title: "Exactly this",
+          icon: "command",
+          tone: "plain",
+          lines: sent.headline === null ? [plain(request.text)] : [],
+          mono: true,
+        },
+      ]}
+      changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
+      counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
+      progress={{
+        done: approvals.filter((row) => row.answered && !row.expired).length,
+        total: approvals.length,
+      }}
+      notice={
+        submission === "failed" && (
+          <div role="alert">Response unconfirmed. Check the details before trying again.</div>
+        )
+      }
+      outcome={
+        text
+          ? { key: text, content: <strong>{text}</strong>, actions: leave }
+          : onLookAgain
+            ? {
+                key: "changed",
+                content: <strong>This request changed. Look at it again before you decide.</strong>,
+                actions: (
+                  <Button variant="primary" onClick={onLookAgain}>
+                    Look again
                   </Button>
-                ))}
-              </div>
-            )}
-          </section>
-        );
-      })}
-      {!outcome && submission === "busy" && <div role="status">Checking your response…</div>}
-      {!outcome && submission === "sent" && <div role="status">Response sent. Waiting for an update.</div>}
-      {!outcome && submission === "failed" && (
-        <div role="alert">Response unconfirmed. Check the details before trying again.</div>
+                ),
+              }
+            : submission === "busy"
+              ? { key: "busy", content: "Checking your response…" }
+              : null
+      }
+      field={verifies && verification?.field}
+      actions={rows.flatMap((row) =>
+        row.choices.map((action) => ({
+          label: labels[action],
+          variant: action === "deny" ? ("danger" as const) : ("primary" as const),
+          needsReading: action !== "deny",
+          disabled: action === "verify" && verification?.ready === false,
+          run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
+        })),
       )}
-    </article>
+      details={
+        <>
+          <section className="ask-part" aria-label="Requirements">
+            <div className="request-line">
+              <span className="label">Requirements</span>
+              {!ended && <span className="mono">Expires in {countdown(request.expiresAt - now)}</span>}
+            </div>
+            {rows.map((row) => (
+              <div key={row.id} className="request-line">
+                <RequestText value={row.label} />
+                <Tag tone={row.expired ? "stone" : row.answered ? "green" : "plain"}>
+                  {row.expired
+                    ? "Expired"
+                    : row.answered
+                      ? "Met"
+                      : ended
+                        ? "Unmet"
+                        : row.choices.length
+                          ? "Your turn"
+                          : "Waiting"}
+                </Tag>
+                {row.answered && !row.expired && row.validUntil !== null && !ended && (
+                  <small>Valid for {countdown(row.validUntil - now)}</small>
+                )}
+              </div>
+            ))}
+          </section>
+          <section className="ask-part" aria-label="Command">
+            <div className="request-line">
+              <span className="label">Caller’s command</span>
+              <span className="mono">
+                <RequestText value={request.op} />
+              </span>
+            </div>
+            <div className="ask-cmd mono">
+              <RequestText value={request.text} />
+            </div>
+          </section>
+          <div className="request-line">
+            <span className="label">Installation</span>
+            <strong className="mono">
+              <RequestText value={request.installation} />
+            </strong>
+          </div>
+        </>
+      }
+    >
+      {verifies && (
+        <p className="decision-note">
+          Only verify a request you started. Check the code on the originating device when prompted.
+        </p>
+      )}
+    </Decision>
   );
 }

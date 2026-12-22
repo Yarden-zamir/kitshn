@@ -16,7 +16,7 @@ import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/p
 import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
 import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
-import { migrateV3, RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
+import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
@@ -1033,9 +1033,9 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("coldLease");
     const content = () =>
       cold.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null);
-    expect(content().kind).toBe("objects");
+    expect((await content()).kind).toBe("objects");
     cold.mark("coldContent");
-    expect(content().kind).toBe("objects");
+    expect((await content()).kind).toBe("objects");
     cold.mark("content");
     expect(cold.app.publicHost("site0.example.com").kind).toBe("public-file");
     cold.mark("publicFile");
@@ -1301,7 +1301,8 @@ async function measure(state: DurableObjectState, n: number) {
     await Promise.all(graphWake.started);
     graphWake.mark("probeWake");
     expect(
-      graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null).kind,
+      (await graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null))
+        .kind,
     ).toBe("objects");
     graphWake.mark("snapshotContent");
     store.putMeta(db, "pause_mode", "off");
@@ -1468,21 +1469,6 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
     expect(store.getJob(sql, "held")).not.toBeNull();
   }));
 
-it("installs the Access host index on databases that already have the release Ask index", () =>
-  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
-    const db = state.storage.sql;
-    db.exec("DROP INDEX cf_access_host");
-    db.exec("UPDATE meta SET value='sql-budget-5' WHERE key='v3_additions'");
-    migrateV3(state.storage);
-    expect(
-      db
-        .exec(
-          "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('asks_release','cf_access_host') ORDER BY name",
-        )
-        .toArray(),
-    ).toEqual([{ name: "asks_release" }, { name: "cf_access_host" }]);
-  }));
-
 it("only accepts audiences for this host, including adopted Access apps with a path", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (app, state) => {
     for (const [key, aud] of [
@@ -1632,9 +1618,12 @@ it("uses partial indexes for service recovery, placements, active History and As
         .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + query)
         .toArray()
         .map((row) => row.detail);
+    expect(
+      plan(
+        "SELECT revision FROM site_releases WHERE caller='owner' AND card_id='site1' AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
+      ).join(" "),
+    ).toContain("site_visible");
     const queries = {
-      pending_releases:
-        "SELECT revision FROM site_releases WHERE caller='owner' AND card_id='site1' AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
       asks_release:
         "SELECT id FROM asks WHERE caller='owner' AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')='ref' ORDER BY created_at DESC LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,

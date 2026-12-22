@@ -34,12 +34,14 @@ import {
   isPlaceCard,
   workloadDriver,
   machinePlace,
+  READS,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { accountsConfigOf } from "../plugins/accounts.ts";
 import { markUsed, requirementsText } from "./asks.ts";
 import { askBinding } from "@kitshn/core";
+import { decodeOr } from "./decode.ts";
 import { loadGraph } from "./graph.ts";
 import { OpFailure, gate, pauseModeOf, type Caller, type OpOutcome, type PluginRun } from "./op.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
@@ -103,14 +105,6 @@ export function deploysSince(
     .map((row) => ({ jobId: row.id, at: row.created_at, endedAt: row.ended_at, state: row.state }));
 }
 
-const decodeOr = <T>(decode: () => T): T => {
-  try {
-    return decode();
-  } catch (error) {
-    throw invalid(error instanceof Error ? error.message : String(error));
-  }
-};
-
 /** Runs `compose.stats` or `place.stats`: `view` on the card, under the same rule, passkey and Asks as every op. */
 export async function runStats(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
@@ -135,7 +129,14 @@ export async function runStats(
   const card = statsCard(graph, input.cardId);
   // A read runs during a Pause too, and writes nothing unless an approval of an Ask is used.
   const paused = pauseModeOf(sql) !== "off";
-  const gated = gate(storage, graph, caller, { op: name, text, hash, requirements }, paused, now);
+  const gated = gate(
+    storage,
+    graph,
+    caller,
+    { op: name, text, hash, requirements, after: READS },
+    paused,
+    now,
+  );
   if (gated.kind === "ask") return gated.outcome;
   const placeId = statsPlace(name, card);
   if (gated.approval !== null) {

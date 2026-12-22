@@ -149,7 +149,7 @@ describe("read-only Wire preview", () => {
       ],
     });
     if (first.kind !== "direct" || second.kind !== "direct") throw Error("expected direct grants");
-    expect(proposedEffects(graph, spec, 100)).toEqual([
+    expect(proposedEffects(graph, spec, 100).lines.map((line) => line.text)).toEqual([
       ...first.effects,
       "Approval permits one creation of this Wire.",
     ]);

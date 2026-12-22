@@ -1,7 +1,7 @@
-// The request for a page, from the real kernel to the real screen and back. A fixture once left out a field that the
-// kernel sends, and nobody could choose "New versions for a day".
+// Requests from the real kernel to the real screen and back. A fixture once left out a field that the kernel sends, and
+// nobody could choose "New versions for a day".
 import { Database } from "bun:sqlite";
-import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type AskId, type MemberId } from "@kitshn/core";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { expect, it, vi } from "vitest";
@@ -33,7 +33,8 @@ function memoryStorage() {
   return { sql: { exec }, transactionSync } as unknown as Parameters<typeof runOp>[0];
 }
 
-it("lets the approver allow new versions for a day", async () => {
+/** A kernel where `agent` asks `ana` for everything in the Room Team, and Ana's screen. */
+function world() {
   const storage = memoryStorage();
   migrateV3(storage);
   const { sql } = storage;
@@ -65,6 +66,22 @@ it("lets the approver allow new versions for a day", async () => {
     const plugins = { askKey: new Uint8Array(32), registry: createRegistry([]), body: null, publish() {} };
     return (await runOp(storage, caller, name, input, Date.now(), plugins)).result;
   };
+  const ask = async (name: string, input: unknown) => {
+    const asked = await op("agent", name, input);
+    if (!("askId" in asked)) throw new Error("Expected an Ask: " + JSON.stringify(asked));
+    return asked.askId;
+  };
+  const onAnswer = vi.fn();
+  const show = (askId: AskId) => {
+    const view = askView(getAsk(sql, askId)!, loadGraph(sql), Date.now(), { viewer: "ana" as MemberId });
+    const ask = toAskView(decodeAsk(JSON.parse(JSON.stringify({ ...view, byYou: true }))));
+    const props = { position: 0, total: 1, now: Date.now(), busy: false, onRevoke: () => {}, onGo: () => {} };
+    return render(createElement(ApprovalCard, { ask, onAnswer, ...props }));
+  };
+  return { sql, wire, op, ask, show, onAnswer };
+}
+
+function pageInput() {
   const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
   const siteDrop = {
     requestId: crypto.randomUUID(),
@@ -73,40 +90,77 @@ it("lets the approver allow new versions for a day", async () => {
     files,
   };
   const workload = { driver: "site", hostname: null, name: "report" };
-  const asked = await op("agent", "card.create", {
+  return {
     name: "report",
     roomId: "team",
     placeId: null,
     capabilities: { workload },
     siteDrop,
-  });
-  if (!("askId" in asked)) throw new Error("Expected an Ask: " + JSON.stringify(asked));
-
-  const read = () => {
-    const viewer = "ana" as MemberId;
-    const view = askView(getAsk(sql, asked.askId)!, loadGraph(sql), Date.now(), { viewer });
-    return toAskView(decodeAsk(JSON.parse(JSON.stringify({ ...view, byYou: true }))));
   };
-  const onAnswer = vi.fn();
-  const show = () =>
-    createElement(ApprovalCard, {
-      ask: read(),
-      position: 0,
-      total: 1,
-      now: Date.now(),
-      busy: false,
-      onAnswer,
-      onRevoke: () => {},
-      onGo: () => {},
-    });
-  const { unmount } = render(show());
+}
+
+it("lets the approver allow new versions for a day", async () => {
+  const { op, ask, show, onAnswer } = world();
+  const askId = await ask("card.create", pageInput());
+  const { unmount } = show(askId);
   fireEvent.click(screen.getByRole("button", { name: "New versions for a day" }));
   fireEvent.click(screen.getByRole("button", { name: /^Approve/ }));
   const [input] = onAnswer.mock.calls[0]!;
-  expect(input).toMatchObject({ askId: asked.askId, answer: "approve", duration: "24h" });
+  expect(input).toMatchObject({ askId, answer: "approve", duration: "24h" });
   expect(await op("ana", "ask.answer", input)).toMatchObject({ ok: true });
   unmount();
-  render(show());
+  show(askId);
   expect(screen.getByText(/^New versions allowed/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Revoke now" })).toBeTruthy();
+});
+
+const open = () => screen.queryByRole("region", { name: "Open to the internet" })?.textContent ?? "";
+const pill = (text: string) => screen.queryByText(text, { selector: ".pill span" }) !== null;
+
+it("says that a page in an open Room opens to the internet", async () => {
+  const { sql, wire, ask, show } = world();
+  putWire(sql, { ...wire, id: "open", targetId: "team", who: "everyone", level: "view", asks: null });
+  show(await ask("card.create", pageInput()));
+  expect(open()).toContain("Anyone on the internet can open it.");
+  expect(pill("Access forever")).toBe(true);
+});
+
+it("says what the edit of a Wire gives, also when the approval does not end with it", async () => {
+  const { sql, wire, ask, show } = world();
+  putMember(sql, { id: "bob", kind: "leaf", verifier: "person", externalId: "bob@example.com", body: {} });
+  putWire(sql, { ...wire, id: "kept", targetId: "team", who: "bob", level: "view", asks: null });
+  // The agent holds this access already, so the approval counts for the call and names no new Wire.
+  putWire(sql, { ...wire, id: "own", targetId: "team", who: "agent", level: "use", asks: null });
+  const { id: wireId, ...grant } = { ...wire, id: "kept", targetId: "team", who: "everyone", level: "use" };
+  show(await ask("wire.set", { ...grant, wireId, asks: null }));
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+    "Everyone gains full use on Team permanently.",
+  );
+  expect(open()).toContain("Anyone on the internet receives this access.");
+  expect(pill("Access forever") && pill("Can be undone")).toBe(true);
+});
+
+it("says that a group opens its Wires to the internet when Everyone joins it", async () => {
+  const { sql, wire, ask, show } = world();
+  putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+  putWire(sql, { ...wire, id: "crew-access", targetId: "team", who: "crew", level: "view", asks: null });
+  putWire(sql, {
+    ...wire,
+    id: "edit",
+    targetId: KITSHN_ROOM_ID,
+    who: "agent",
+    ops: ["member.set"],
+    asks: "ana",
+  });
+  show(await ask("member.set", { memberId: "crew", kind: "set", name: "crew", memberIds: ["everyone"] }));
+  expect(open()).toMatch(/everyone everyone gains view on Team/);
+  expect(pill("Access forever")).toBe(true);
+});
+
+it("names no access for a change that gives none", async () => {
+  const { sql, ask, show } = world();
+  putRoom(sql, { id: "box", parentRoomId: "team", name: "Box" });
+  show(await ask("room.rename", { roomId: "box", name: "Chest" }));
+  expect(screen.queryByText(/^Access/, { selector: ".pill span" })).toBeNull();
+  expect(pill("Can be undone")).toBe(true);
 });

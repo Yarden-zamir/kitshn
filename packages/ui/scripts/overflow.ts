@@ -4,7 +4,9 @@
 //   pnpm --filter @kitshn/ui overflow [--port <n>] [--only <check>,…] [--out <dir>] [--themes light,dark]
 //
 // It runs the `?demo=1` UI from one static build with longer Member, repo and host names than the demo has,
-// opens every view and fails with the elements that stick out. With --out it also saves a PNG of every view.
+// opens every view and fails with the elements that stick out. It also proves that every kind of request shows its
+// buttons and every consequence that cannot be undone on the first screen (`firstScreen`). With --out it also saves a
+// PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,12 +74,21 @@ const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-l
 const ASKS = [
   "ask-deploy",
   "ask-prune",
+  "ask-page",
   "ask-secret",
   "ask-move-docs",
   "ask-first-deploy",
   "ask-first-deploy-sites",
   "ask-move-to-site",
+  "ask-wire",
+  "ask-client",
+  "ask-job",
+  "ask-member",
+  "ask-identity",
+  "ask-delete-secret",
+  "ask-move-many",
 ];
+const REQUESTS = ["request-share", "request-verify"];
 
 /** Opens the card panel of `title`, as capture.ts does. */
 async function openCard(page: Page, title: string) {
@@ -129,6 +140,73 @@ async function inWindow(page: Page, selector: string) {
     box.y + box.height > size.height + 0.5
   )
     throw new Error(`${selector} passes the window: ${JSON.stringify(box)}`);
+}
+
+/**
+ * Fails unless the open request shows its buttons and every line that must be read with no scrolling, at 390×844 on a
+ * phone and 1280×800 on a desktop. Lines that cannot fit must say so and hold Approve until all of them were on screen.
+ */
+async function firstScreen(page: Page) {
+  if (page.viewportSize()!.width > 1000) await page.setViewportSize({ width: 1280, height: 800 });
+  const buttons = page.locator(".decision-actions button");
+  await buttons.first().waitFor();
+  // Buttons that follow another screen rest before they work.
+  await page.waitForFunction(
+    () => !document.querySelector(".decision-actions button")!.matches(":disabled, :disabled *"),
+  );
+  const look = () =>
+    page.evaluate(() => {
+      const all = (selector: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>(selector)].filter((el) => el.checkVisibility());
+      const shows = (el: Element) => {
+        const box = el.getBoundingClientRect();
+        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight && at !== null && el.contains(at);
+      };
+      const body = document.querySelector(".decision-body")!.getBoundingClientRect();
+      const text = (el: Element) => (el.textContent ?? "").trim().slice(0, 60);
+      const approve = [
+        ...document.querySelectorAll<HTMLButtonElement>(".decision-actions .btn.primary"),
+      ].find((el) => /^(Approve|Verify|Sign)/.test(text(el)));
+      return {
+        hiddenButtons: all(".decision-actions button")
+          .filter((el) => !shows(el))
+          .map(text),
+        hiddenLines: all(".must > :first-child, .must li, .must pre")
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            return box.top < body.top - 1 || box.bottom > Math.min(body.bottom, innerHeight) + 1;
+          })
+          .map(text),
+        approve: approve ? (approve.disabled ? "off" : "on") : "none",
+        cutReason: all(".decision-why, .decision-why > bdi").some(
+          (el) => el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight),
+        ),
+        says: all(".decision-unread").some(shows),
+      };
+    });
+  // Approve is off until the first measurement. Then it works or the screen says what to read. A decided one has none.
+  let now = await look();
+  for (let wait = 0; wait < 30 && now.approve === "off" && !now.says; wait += 1) {
+    await page.waitForTimeout(50);
+    now = await look();
+  }
+  if (now.hiddenButtons.length > 0)
+    throw new Error(`buttons off the first screen: ${now.hiddenButtons.join(", ")}`);
+  if (now.cutReason) throw new Error("the reason of the caller is cut away");
+  if (now.hiddenLines.length === 0) return;
+  if (now.approve === "on" || !now.says)
+    throw new Error(`not on the first screen, and Approve does not wait: ${now.hiddenLines.join("; ")}`);
+  if (now.approve === "none") return;
+  // The review of a deploy can load after the first paint and starts at its top, so press for as long as it asks.
+  const more = page.getByRole("button", { name: "Read on" });
+  for (let step = 0; (await look()).approve === "off"; step += 1) {
+    if (step > 60) throw new Error("Approve stays off after all lines were read");
+    if (await more.isVisible()) await more.click();
+    await page.waitForTimeout(100);
+  }
+  if ((await look()).hiddenButtons.length > 0) throw new Error("the buttons moved while reading");
+  await page.locator(".decision-body").evaluate((body) => body.scrollTo(0, 0));
 }
 
 /** Opens the lens popover from the Eye button of the topbar on a base lens. */
@@ -184,20 +262,30 @@ function tileOverlaps(): string[] {
   const found: string[] = [];
   for (const tile of document.querySelectorAll(".world .tile.s1x1, .world .tile.s2x1, .world .tile.s3x1")) {
     const edge = tile.getBoundingClientRect();
-    const inner = {
-      top: edge.top + tile.clientTop,
-      bottom: edge.top + tile.clientTop + tile.clientHeight,
-    };
+    const scale = edge.height / (tile as HTMLElement).offsetHeight;
+    const top = edge.top + tile.clientTop * scale;
+    const inner = { top, bottom: top + tile.clientHeight * scale };
     for (const el of tile.querySelectorAll(PARTS)) {
       const r = el.getBoundingClientRect();
+      if (el instanceof HTMLElement && el.matches(".tile-name")) {
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        const part = el.clientHeight % line;
+        if (part > 2 && line - part > 2) found.push(`${name(el)} cuts a line of text in half`);
+        const words = [...el.querySelectorAll<HTMLElement>(".word")].filter(
+          (word) => getComputedStyle(word).display !== "inline",
+        );
+        if (words.some((word) => (word.textContent ?? "").length > 4 && word.offsetWidth < line * 1.5))
+          found.push(`${name(el)} has no room for 4 letters`);
+      }
+      // A tag that dropped out of its row is clipped as a whole.
+      const seen = shown(el, tile);
       if (
-        el instanceof HTMLElement &&
-        el.matches(".tile-name") &&
-        getComputedStyle(el).color !== "rgba(0, 0, 0, 0)" &&
-        el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight)
+        seen !== null &&
+        !el.matches(".tile-name, .tile-sub, .tile-job, .tile-drift") &&
+        seen.right - seen.left < r.width - 1
       )
-        found.push(`${name(el)} clips its first line`);
-      if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
+        found.push(`${tile.getAttribute("data-card")}: ${name(el)} is cut`);
+      if (seen !== null && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
         found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
     }
     const parts = [...tile.querySelectorAll(PARTS)].flatMap((el) => {
@@ -207,6 +295,13 @@ function tileOverlaps(): string[] {
     for (const [i, a] of parts.entries())
       for (const b of parts.slice(i + 1)) {
         if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        // The dot of a card in a Folder tile sits on the corner of its icon.
+        if (
+          a.el.closest(".folder-slot") !== null &&
+          a.el.parentElement === b.el.parentElement &&
+          b.el.matches(".dot")
+        )
+          continue;
         const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
         const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
         if (w > 0.5 && h > 0.5)
@@ -224,10 +319,131 @@ async function tilesApart(page: Page) {
   if (found.length > 0) throw new Error(`tile parts overlap: ${found.join("; ")}`);
 }
 
+/**
+ * Runs in the page. The text of the map that shows smaller than 11px on the screen. The world is scaled, so the size of
+ * a font is not the size that a person sees. A name that shows as a line is no text.
+ */
+function smallText(): string[] {
+  const world = document.querySelector<HTMLElement>(".world")!;
+  const scale = new DOMMatrix(getComputedStyle(world).transform).a;
+  const asLine = (el: Element) =>
+    getComputedStyle(el).getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)";
+  const found = new Set<string>();
+  const walker = document.createTreeWalker(world, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const el = node.parentElement!;
+    if (node.textContent?.trim() === "" || el.closest(".sr-only") || !el.checkVisibility() || asLine(el))
+      continue;
+    const size = Number.parseFloat(getComputedStyle(el).fontSize) * scale;
+    if (size > 0 && size < 10.9) found.add(`.${[...el.classList].join(".")} shows at ${size.toFixed(1)}px`);
+  }
+  return [...found];
+}
+
+/** Runs in the page. The names in Folder tiles that the title bar covers or that lose a part of their line. */
+function folderLabels(): string[] {
+  const found: string[] = [];
+  for (const label of document.querySelectorAll<HTMLElement>(".world .folder-slot-name")) {
+    // Far out a label is a line with no text.
+    if (getComputedStyle(label).getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)") continue;
+    const bar = label.closest(".tile")!.querySelector(".tile-titlebar")!;
+    if (
+      label.clientHeight < Math.floor(Number.parseFloat(getComputedStyle(label).lineHeight)) ||
+      label.getBoundingClientRect().bottom > bar.getBoundingClientRect().top + 0.5
+    )
+      found.push(`the Folder tile clips ${label.textContent}`);
+  }
+  return found;
+}
+
+/**
+ * Runs in the page. The parts of the tiles that move when the names turn into lines. Folder tiles are left out: a name in
+ * them that does not fit is cut at a letter as text, and at the edge as a line.
+ */
+function movedByLines(): string[] {
+  const map = document.querySelector<HTMLElement>(".map")!;
+  const parts = [
+    ...document.querySelectorAll<HTMLElement>(
+      ".world .tile:not(.folder) :is(.tile-icon, .art-icon, .word, .dot)",
+    ),
+  ];
+  const places = () => parts.map((el) => el.getBoundingClientRect());
+  const lines = places();
+  map.removeAttribute("data-overview");
+  const text = places();
+  map.setAttribute("data-overview", "");
+  return parts.flatMap((el, i) =>
+    (["left", "top", "width", "height"] as const).some(
+      (side) => Math.abs(lines[i]![side] - text[i]![side]) > 0.1,
+    )
+      ? [`${el.className} "${el.textContent}" moves when names turn into lines`]
+      : [],
+  );
+}
+
+/** Sets "Overview mode below", as a reload of the page reads it. */
+async function overviewBelow(page: Page, zoom: number) {
+  await page.evaluate(
+    (below) => localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ overviewBelow: below })),
+    zoom,
+  );
+  await page.reload();
+}
+
+/** Names show as lines below 65% on a desktop and never on a phone, and the tiles keep their layout at the threshold. */
+async function linesBelowThreshold(page: Page) {
+  const phone = page.viewportSize()!.width < 700;
+  const map = page.locator(".map");
+  let entered = false;
+  await readableAtEveryZoom(page, async (zoom) => {
+    const lines = (await map.getAttribute("data-overview")) !== null;
+    if (lines !== (!phone && zoom < 65)) return [`names ${lines ? "are" : "are not"} lines`];
+    if (!lines || entered) return [];
+    entered = true;
+    return page.evaluate(movedByLines);
+  });
+  if (!phone && !entered) throw new Error("The map never showed the names as lines.");
+}
+
+/** Zooms the map out step by step. Fails when a text is too small to read, or when a part of a tile covers another. */
+async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<string[]>) {
+  const out = page.getByRole("button", { name: "Zoom out" });
+  await page.locator(".world .tile").first().waitFor();
+  const zoom = async () => Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
+  while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
+  const settled = async () => {
+    await page.locator(".world:not(.glide)").waitFor({ state: "attached" });
+    await page.waitForTimeout(250);
+  };
+  await settled();
+  for (let last = Infinity, now = await zoom(); now < last; last = now, now = await zoom()) {
+    const found = [
+      ...(await page.evaluate(smallText)),
+      ...(await page.evaluate(folderLabels)),
+      ...(await page.evaluate(tileOverlaps)),
+      ...((await also?.(now)) ?? []),
+    ];
+    if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
+    await out.click();
+    await settled();
+  }
+}
+
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
   map("map", tilesApart),
+  ...["1", "large"].flatMap((demo): Check[] => [
+    { name: `map-overview-${demo}`, path: `?demo=${demo}`, open: linesBelowThreshold },
+    {
+      name: `map-zoom-${demo}`,
+      path: `?demo=${demo}`,
+      async open(page) {
+        await overviewBelow(page, 0);
+        await readableAtEveryZoom(page);
+      },
+    },
+  ]),
   map("folder-preview", async (page) => {
     await page.evaluate(() => {
       localStorage.setItem(
@@ -241,26 +457,40 @@ const CHECKS: readonly Check[] = [
     } finally {
       await page.evaluate(() => localStorage.removeItem("kitshn-layout-demo"));
     }
-    const folder = page.locator('.world [data-folder="previews"].s3x1');
-    await folder.focus();
-    // Focus restores the full labels even in Overview. The title bar must leave a whole line for each.
-    await folder.evaluate((tile) => {
-      const bottom = tile.querySelector(".tile-titlebar")!.getBoundingClientRect().top;
-      for (const label of tile.querySelectorAll<HTMLElement>(".folder-slot-name")) {
-        if (
-          label.clientHeight < Math.round(parseFloat(getComputedStyle(label).lineHeight)) ||
-          label.getBoundingClientRect().bottom > bottom
-        )
-          throw new Error(`Folder preview clips ${label.textContent}`);
-      }
-    });
+    await readableAtEveryZoom(page);
   }),
   map("palette", async (page) => {
     await page.getByRole("button", { name: "Search cards" }).click();
     await page.getByRole("button", { name: "Commands" }).click();
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
   }),
-  map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
+  // Every request of the Inbox, one after the other.
+  map("inbox", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    const next = page.getByRole("button", { name: "Next ask" });
+    for (;;) {
+      const title = await page.locator(".decision-title").textContent();
+      await firstScreen(page).catch((error: Error) => {
+        throw new Error(`${title}: ${error.message}`);
+      });
+      if (await next.isDisabled()) break;
+      const place = await page.locator(".ask-count").textContent();
+      await next.click();
+      await page.waitForFunction((was) => document.querySelector(".ask-count")?.textContent !== was, place);
+    }
+  }),
+  // The Inbox with approvals and requests of the account.
+  map("inbox-account", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("button", { name: /^Change access to Journal/ }).click();
+    await firstScreen(page);
+  }),
+  map("pending-move", async (page) => {
+    await page.getByRole("button", { name: /^docs waits to move into Home lab/ }).press("Enter");
+    await page.getByRole("dialog", { name: "Pending move" }).waitFor();
+    await firstScreen(page);
+  }),
   map("activity", async (page) => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
     await page.getByRole("list", { name: "Activity" }).getByRole("listitem").first().waitFor();
@@ -432,11 +662,13 @@ const CHECKS: readonly Check[] = [
   // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
   map("lens-marks-placement", async (page) => {
     await openLens(page, "Placement");
-    await tilesApart(page);
+    await page.keyboard.press("Escape");
+    await readableAtEveryZoom(page);
   }),
   map("lens-marks-access", async (page) => {
     await openLens(page, "Access");
-    await tilesApart(page);
+    await page.keyboard.press("Escape");
+    await readableAtEveryZoom(page);
   }),
   map("lens-marks-access-member", async (page) => {
     const menu = await openLens(page, "Access");
@@ -527,12 +759,13 @@ const CHECKS: readonly Check[] = [
   ...ASKS.map((id): Check => ({
     name: `ask-${id}`,
     path: `ask/${id}?demo=1`,
-    open: (page) => page.getByText(/^ASK \d+ OF \d+$/).waitFor(),
+    open: firstScreen,
   })),
+  ...REQUESTS.map((id): Check => ({ name: id, path: `ask/${id}?demo=1&request=1`, open: firstScreen })),
   {
     name: "ask-move-details",
     path: "ask/ask-move-to-site?demo=1",
-    open: (page) => page.getByText("Command and permissions").click(),
+    open: (page) => page.getByText("Details", { exact: true }).click(),
   },
   {
     name: "join",
@@ -571,7 +804,7 @@ function measure(): string[] {
   for (const box of document.querySelectorAll(BOXES)) {
     const rect = box.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
-    // The padding edge: a full-bleed bar (`.ask-bar`) may sit in the padding of its box.
+    // The padding edge: a full-bleed bar may sit in the padding of its box.
     const limit = Math.min(rect.left + box.clientLeft + box.clientWidth, window.innerWidth);
     const wide = box.scrollWidth > box.clientWidth + 1;
     const offscreen = rect.right > window.innerWidth + 0.5;

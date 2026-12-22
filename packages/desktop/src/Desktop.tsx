@@ -154,14 +154,8 @@ function Connection({
     return () => clearTimeout(timer);
   }, [account.expiresAt, snapshot, run]);
   useEffect(() => {
-    // Keep the account and origin in view when opening a prompt lower down the inbox.
-    if (
-      review &&
-      connection.current &&
-      (review.rows.some((r) => r.actions.includes("verify")) ||
-        connection.current.getBoundingClientRect().top > 250)
-    )
-      connection.current.scrollIntoView({ block: "start" });
+    // The account, its origin and the whole decision share the window.
+    if (review) connection.current?.scrollIntoView({ block: "start" });
     if (!review) setCode("");
   }, [review]);
   const pending = snapshot ? visible(snapshot, Date.now()) : [];
@@ -198,7 +192,6 @@ function Connection({
         <div className="review">
           {Prompt && (
             <Prompt
-              tray
               request={review}
               verification={
                 snapshot?.bound

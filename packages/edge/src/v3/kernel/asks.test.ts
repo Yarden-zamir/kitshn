@@ -1,0 +1,236 @@
+import { describe, expect, it } from "vitest";
+import {
+  afterOf,
+  buildGraph,
+  execOps,
+  kernelOps,
+  type Aftermath,
+  type OpInput,
+  type Requirement,
+  type Wire,
+} from "@kitshn/core";
+import { M, W, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
+import { machineContracts } from "../plugins/machine-contracts.ts";
+import { accountsPlugin } from "../plugins/accounts.ts";
+import { actionsPlugin } from "../plugins/actions.ts";
+import { cfAppPlugin } from "../plugins/cf-app.ts";
+import { clipboardPlugin } from "../plugins/clipboard.ts";
+import { callOp, type Plugin } from "../plugins/contract.ts";
+import { filesPlugin } from "../plugins/files.ts";
+import { githubPlugin } from "../plugins/github.ts";
+import { proxyPlugin } from "../plugins/proxy.ts";
+import { createRegistry } from "../plugins/registry.ts";
+import { sitePlugin } from "../plugins/site.ts";
+import { valuesPlugins } from "../plugins/stores.ts";
+import { accessOf, classified, decisionOf, proposedEffects, type AskSpec } from "./asks.ts";
+import { devicePlugin } from "./devices.ts";
+
+const NOW = 100;
+const owner = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
+const specOf = (
+  op: string,
+  requirements: readonly Requirement[] = [],
+  more: Partial<AskSpec> = {},
+): AskSpec => ({
+  op,
+  text: op,
+  requirements,
+  pending: [],
+  usedAt: null,
+  intent: null,
+  requestedDuration: "once",
+  answer: null,
+  ...more,
+});
+const need = (target: ReturnType<typeof onCard>, op: string): Requirement => ({
+  ...target,
+  level: "control",
+  op,
+});
+const grant = (
+  changes: Partial<Pick<Wire, "who" | "needsPasskey">> & { wireId?: Wire["id"] } = {},
+): OpInput<"wire.set"> => ({
+  ...onCard("first"),
+  wireId: null,
+  who: M("bob"),
+  level: "use",
+  ops: null,
+  asks: null,
+  endsAt: null,
+  needsPasskey: false,
+  ...changes,
+});
+const graphOf = (...wires: Wire[]) =>
+  buildGraph(
+    world([owner, ...wires], {
+      cards: [card("first", "work"), card("second", "private")],
+      members: [set("nested", "everyone"), set("crew", "nested")],
+    }),
+  );
+const kinds = (lines: readonly { text: string; kind: string }[], kind: string) =>
+  lines.filter((line) => line.kind === kind).map((line) => line.text);
+
+describe("the kind of each effect line", () => {
+  it.each(["everyone", "crew"])("says that an edited Wire of %s opens to the internet", (who) => {
+    const graph = graphOf(wire("kept", onCard("first"), "bob"));
+    const spec = specOf("wire.set", [need(onCard("first"), "wire.set")], { wire: "kept" });
+    // No `requestedWire`: the approval counts for the call, not for one new Wire.
+    const { headline, lines } = proposedEffects(graph, spec, NOW, grant({ wireId: W("kept"), who: M(who) }));
+    expect(headline).toBe(`${who} gains full use on first permanently.`);
+    expect(kinds(lines, "public")).toEqual([
+      "This Wire includes Everyone. Anyone on the internet receives this access.",
+    ]);
+    expect(lines).toContainEqual({ text: "Replace bob · view on first", kind: "change" });
+  });
+  it("keeps a Wire of Everyone that asks for a passkey closed", () => {
+    const { lines } = proposedEffects(
+      graphOf(),
+      specOf("wire.set"),
+      NOW,
+      grant({ who: M("everyone"), needsPasskey: true }),
+    );
+    expect(kinds(lines, "public")).toEqual([]);
+  });
+
+  const open = wire("open", onRoom("work"), "everyone");
+  it("says that a card opens when the Room that it moves to is open", () => {
+    const spec = specOf("card.move", [
+      need(onCard("second"), "card.move"),
+      need(onRoom("work"), "card.move"),
+    ]);
+    const { lines, gained } = proposedEffects(graphOf(open), spec, NOW);
+    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone gains view/)]);
+    expect(accessOf(gained)).toBe("forever");
+  });
+  it("says that a new card in an open Room opens", () => {
+    const spec = specOf("card.create", [need(onRoom("work"), "card.create")]);
+    expect(kinds(proposedEffects(graphOf(open), spec, NOW).lines, "public")).toEqual([
+      expect.stringMatching(/^everyone inherits view/),
+    ]);
+  });
+  it("names no new access when a card moves between Rooms with the same access", () => {
+    const graph = buildGraph(
+      world([owner, wire("a", onRoom("work"), "bob"), wire("b", onRoom("home"), "bob")], {
+        cards: [card("first", "work")],
+      }),
+    );
+    const spec = specOf("card.move", [need(onCard("first"), "card.move"), need(onRoom("home"), "card.move")]);
+    const { lines, gained } = proposedEffects(graph, spec, NOW);
+    expect(gained).toEqual([]);
+    expect(accessOf(gained)).toBe("none");
+    expect(kinds(lines, "public")).toEqual([]);
+  });
+  it("reads the longest end of the access that a move gives", () => {
+    const until = (id: string, who: string, endsAt: number) => wire(id, onRoom("home"), who, { endsAt });
+    const spec = specOf("card.move", [need(onCard("first"), "card.move"), need(onRoom("home"), "card.move")]);
+    const { gained } = proposedEffects(graphOf(until("a", "bob", 200), until("b", "ci", 300)), spec, NOW);
+    expect(accessOf(gained)).toEqual({ until: 300 });
+  });
+  it("gives no access with a Wire that goes", () => {
+    const spec = specOf("wire.delete", [need(onRoom("work"), "wire.delete")], { wire: "open" });
+    const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW);
+    expect(headline).toBe("Remove everyone · view on work");
+    expect(accessOf(gained)).toBe("none");
+    expect(kinds(lines, "public")).toEqual([]);
+  });
+  it("says that the data of a Site goes after its time in History", () => {
+    const spec = specOf("card.delete", [need(onCard("first"), "card.delete")]);
+    expect(kinds(proposedEffects(graphOf(), spec, NOW).lines, "final")).toEqual([
+      "Undo restores this Site for 7 days. Then its data goes for good.",
+    ]);
+  });
+});
+
+describe("a request that nobody classified", () => {
+  it("counts each line as final, and leaves undo and access unknown", () => {
+    expect(decisionOf({ effects: ["Move the card"] })).toEqual({
+      headline: null,
+      lines: [{ text: "Move the card", kind: "final" }],
+      undo: null,
+      access: null,
+    });
+  });
+  it("stores nothing for what the op does not state", () => {
+    expect(classified([], { undo: null, access: null })).toEqual({ effects: [], kinds: [] });
+  });
+});
+
+describe("what each operation leaves behind", () => {
+  const inert = {} as never;
+  const registry = createRegistry([
+    accountsPlugin(inert),
+    actionsPlugin(inert),
+    cfAppPlugin(inert),
+    clipboardPlugin(inert),
+    devicePlugin({ storage: {} } as never),
+    filesPlugin({ drops: {} } as never),
+    githubPlugin({ verify: { ownerIds: ["1"], audiences: ["web"] } } as never),
+    proxyPlugin(inert),
+    sitePlugin(inert),
+    ...valuesPlugins({ apps: {} } as never),
+  ] as Plugin[]);
+  const ops: Record<string, { readonly after?: unknown }> = {
+    ...kernelOps,
+    ...execOps,
+    ...machineContracts,
+    ...Object.fromEntries([...registry.ops].map(([name, { op }]) => [name, op])),
+  };
+  const after = (name: string, input: unknown): Aftermath =>
+    afterOf(ops[name]!.after as Aftermath, input as never);
+
+  // The type of the kernel ops ties `after` to `ask`, so only the ops of the plugins and machines need a walk.
+  it("is stated by every operation that can ask", () => {
+    const silent = Object.entries(ops).filter(
+      ([name, op]) =>
+        !(name in kernelOps) &&
+        op.after === undefined &&
+        !("read" in op && op.read === "caller") &&
+        !("gate" in op && op.gate === "handler"),
+    );
+    expect(silent.map(([name]) => name)).toEqual([]);
+  });
+  it("cannot be forgotten in a new plugin operation", () => {
+    // @ts-expect-error `after` is missing
+    callOp({
+      input: undefined as never,
+      output: undefined as never,
+      description: "",
+      level: "use",
+      requires: () => [],
+      run: async () => ({}) as never,
+    });
+  });
+
+  it.each([
+    ["site.import", {}],
+    ["site.rows_mutate", { action: "delete" }],
+    ["clipboard.read", { clear: true }],
+    ["accounts.logout", {}],
+    ["secrets.set", {}],
+    ["cf-app.teardown", {}],
+  ])("%s cannot be undone", (name, input) => {
+    expect(after(name, input).undo).toMatchObject({ lost: expect.stringMatching(/\.$/) });
+  });
+  it("leaves a harmless variant of the same operation harmless", () => {
+    expect(after("clipboard.read", { clear: false })).toEqual({ undo: "nothing", access: "none" });
+    expect(after("site.rows_mutate", { action: "insert" }).undo).toBe("call");
+  });
+
+  const DAY = 86_400_000;
+  it.each([
+    ["proxy.issue_token", { expiresInDays: 30 }, { ms: 30 * DAY }],
+    ["device.invite", {}, { ms: 365 * DAY }],
+    ["machine.join", {}, "forever"],
+    ["member.set", {}, "graph"],
+    ["card.create", {}, "graph"],
+    ["actions.webhook_token", {}, "forever"],
+    ["routes.configure", { routes: [{}] }, "forever"],
+    ["routes.configure", { routes: [] }, "none"],
+    ["wire.set", { endsAt: null }, "forever"],
+    ["wire.set", { endsAt: 200 }, { until: 200 }],
+    ["wire.delete", {}, "none"],
+    ["client.grant", { duration: "7d" }, { ms: 7 * DAY }],
+  ])("%s %j states its access", (name, input, access) => {
+    expect(after(name, input).access).toEqual(access);
+  });
+});
