@@ -273,14 +273,15 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
   return [...away, ...legacy];
 }
 
-const APP_TEXT: Readonly<Record<CardProblem, string>> = {
+/** What a sick app does, in words. */
+export const APP_TEXT: Readonly<Record<CardProblem, string>> = {
   "oom-killed": "Ran out of memory and stopped.",
   "crash-loop": "Keeps crashing.",
   stopped: "Stopped.",
   unhealthy: "Runs, but fails its health check.",
   restarting: "Starting again.",
 };
-const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "stopped"];
+export const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "stopped"];
 
 function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
   const sick = Object.entries(input.cardHealth).flatMap(([id, health]): Issue[] => {

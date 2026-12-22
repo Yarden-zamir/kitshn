@@ -1,4 +1,4 @@
-// The switch between the five views. On a wide screen it sits in the topbar; on a phone it takes its own row at the
+// The switch between the four views. On a wide screen it sits in the topbar; on a phone it takes its own row at the
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
 import { Icon } from "../primitives/Icons.tsx";
 import { cx } from "../primitives/cx.ts";

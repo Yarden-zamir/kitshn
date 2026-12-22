@@ -1,5 +1,5 @@
 import type { HistoryResponse } from "@kitshn/core/history";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -53,6 +53,9 @@ async function openView(hash: string) {
   };
 }
 
+/** The number on the Needs attention lane. */
+const failed = (count: number) => screen.queryByRole("button", { name: `Needs attention ${count}` });
+
 const advance = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -74,9 +77,9 @@ it("groups job transitions but still renders slow Activity replies during a sust
   const latest = Promise.withResolvers<HistoryResponse>();
   history.mockReturnValueOnce(latest.promise);
   await act(async () => slow.resolve({ ...page, counts: { running: 1, failed: 1 } }));
-  expect(screen.getByText("1 failed")).toBeTruthy();
+  expect(failed(1)).toBeTruthy();
   await act(async () => latest.resolve({ ...page, counts: { running: 0, failed: 2 } }));
-  expect(screen.getByText("2 failed")).toBeTruthy();
+  expect(failed(2)).toBeTruthy();
   expect(history).toHaveBeenCalledTimes(3);
 });
 
@@ -89,30 +92,9 @@ it("bypasses a stuck read and ignores its late reply", async () => {
   history.mockResolvedValue({ ...page, counts: { running: 0, failed: 2 } });
   await push(job("failed"));
   await advance(11_000);
-  expect(screen.getByText("2 failed")).toBeTruthy();
+  expect(failed(2)).toBeTruthy();
   await act(async () => stuck.resolve({ ...page, counts: { running: 1, failed: 0 } }));
-  expect(screen.getByText("2 failed")).toBeTruthy();
-});
-
-it("refreshes the deploy list once for a burst and only reads jobs for the affected app", async () => {
-  const { history, page, push, jobs } = await openView("releases/riffle");
-  expect(history).toHaveBeenCalledExactlyOnceWith({ category: "deploys", limit: 120, counts: false });
-  const detail = within(screen.getByRole("region", { name: "Release detail" }));
-  history.mockResolvedValue({ ...page, counts: null });
-  for (const state of ["queued", "running", "running", "failed"]) await push(job(state, "docs"));
-  await advance(500);
-  expect(history).toHaveBeenCalledTimes(2);
-  expect(jobs).toHaveBeenCalledTimes(1);
-  expect(detail.getByText("Open the waiting Ask")).toBeTruthy();
-  await push(job("running"));
-  await push(job("failed"));
-  await advance(500);
-  expect(jobs).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  expect(history).toHaveBeenCalledTimes(4);
-  expect(jobs).toHaveBeenCalledTimes(3);
-  await advance(500);
-  expect(history).toHaveBeenCalledTimes(4);
+  expect(failed(2)).toBeTruthy();
 });
 
 it("keeps Inbox and access changes immediate while Health batches job events", async () => {
@@ -143,7 +125,7 @@ it("clears Activity immediately when a partial map loses a card", async () => {
   load.mockResolvedValue(partial);
   history.mockResolvedValue({ ...page, includeChanges: false, counts: { running: 1, failed: 3 } });
   await push({ type: "graph.changed", changeId: null });
-  expect(screen.getByText("3 failed")).toBeTruthy();
+  expect(failed(3)).toBeTruthy();
   const next = Promise.withResolvers<HistoryResponse>();
   history.mockReturnValueOnce(next.promise);
   load.mockResolvedValue({
@@ -151,12 +133,12 @@ it("clears Activity immediately when a partial map loses a card", async () => {
     graph: { ...partial.graph, cards: partial.graph.cards.filter((card) => card.id !== "docs") },
   });
   await push({ type: "graph.changed", changeId: null });
-  expect(screen.queryByText("3 failed")).toBeNull();
+  expect(failed(3)).toBeNull();
   expect(screen.getByText("Loading activity…")).toBeTruthy();
   await act(async () =>
     next.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
   );
-  expect(screen.getByText("0 failed")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Needs attention" })).toBeTruthy();
 });
 
 it("drops old Activity results when change.read is withdrawn without hiding any cards", async () => {
@@ -176,15 +158,15 @@ it("drops old Activity results when change.read is withdrawn without hiding any 
   history.mockReturnValueOnce(fresh.promise);
   await push({ type: "graph.changed", changeId: null });
   await act(async () => held.resolve({ ...page, counts: { running: 0, failed: 7 } }));
-  expect(screen.queryByText("7 failed")).toBeNull();
+  expect(failed(7)).toBeNull();
   expect(history).toHaveBeenCalledTimes(3);
   await act(async () =>
     fresh.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
   );
-  expect(screen.getByText("0 failed")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Needs attention" })).toBeTruthy();
 });
 
-it.each(["activity", "health", "releases/riffle"])(
+it.each(["activity", "health", "activity/riffle"])(
   "reads nothing for 100 changes while the tab is hidden, and once when it returns (%s)",
   async (hash) => {
     const { history, diagnostics, jobs, inbox, load, push } = await openView(hash);
@@ -217,7 +199,7 @@ it.each(["activity", "health", "releases/riffle"])(
 it.each([
   ["activity", ["history"]],
   ["health", ["history", "diagnostics"]],
-  ["releases/riffle", ["history", "jobs"]],
+  ["activity/riffle", ["history"]],
 ] as const)(
   "reads everything once after the socket dropped, when the tab is visible (%s)",
   async (hash, views) => {

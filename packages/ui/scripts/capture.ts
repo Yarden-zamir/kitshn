@@ -50,9 +50,9 @@ interface View {
  * peer links, popover shut, with the machine pi under the pointer (its Room arrow to Home lab). `lens-access`: the
  * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
- * `activity`: the Activity view with the failed backfill of riffle in the inspector, its recovery and who can fix it.
- * `activity-recovery`: its Needs attention lane. `releases`: the Releases view with riffle open, its drift and release
- * history. `health`: the Health view of the demo map. `usage`: its Free plan usage area with the top cards and
+ * `activity`: the Activity view. `activity-recovery`: its Needs attention lane with the failed backfill of riffle open.
+ * `deploys`: its Deploys lane with "Live now". `site-release`: the same with trek-site open, and the command that
+ * finishes its release. `health`: the Health view of the demo map. `usage`: its Free plan usage area with the top cards and
  * operations open.
  */
 type Shot =
@@ -113,7 +113,7 @@ type Shot =
   | "key-details"
   | "activity"
   | "activity-recovery"
-  | "releases"
+  | "deploys"
   | "inbox"
   | "site-release"
   | "health"
@@ -163,7 +163,7 @@ const VIEW_SHOTS = [
   "inbox",
   "activity",
   "activity-recovery",
-  "releases",
+  "deploys",
   "site-release",
   "health",
   "usage",
@@ -616,12 +616,6 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
       .waitFor();
     return;
   }
-  if (shot === "site-release") {
-    await nav.getByRole("button", { name: "Releases" }).click();
-    await page.getByRole("button", { name: "Releases of trek-site" }).click();
-    await page.getByRole("button", { name: "Copy recovery command" }).waitFor();
-    return;
-  }
   if (shot === "health") {
     await nav.getByRole("button", { name: /^Health/ }).click();
     await page.getByRole("region", { name: "Fix now", exact: false }).waitFor();
@@ -636,24 +630,23 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
     await area.evaluate((element) => element.scrollIntoView({ block: "start" }));
     return;
   }
-  if (shot === "releases") {
-    await nav.getByRole("button", { name: "Releases" }).click();
-    await page.getByRole("button", { name: "Releases of riffle" }).click();
-    await page.getByRole("region", { name: "Release detail" }).getByText("Active release").waitFor();
-    return;
-  }
   await nav.getByRole("button", { name: "Activity" }).click();
-  const list = page.getByRole("list", { name: "Activity" });
+  const list = page.getByRole("region", { name: "Activity", exact: true }).last();
   await list.getByRole("listitem").first().waitFor();
+  if (shot === "activity") return;
   if (shot === "activity-recovery") {
     await page.getByRole("button", { name: /^Needs attention/ }).click();
-    await page.locator('.view-list[aria-busy="false"]').waitFor();
-    await list.getByRole("listitem").first().waitFor();
+    await page.locator('.view-page[aria-busy="false"]').waitFor();
+    await list.getByRole("button", { name: /manage\.py backfill/ }).click();
+    await page.getByLabel("Entry detail").waitFor();
     return;
   }
-  const failed = list.locator(".view-row.failed").first();
-  await failed.getByRole("button", { name: /^Inspect/ }).click();
-  await page.getByRole("region", { name: "Recovery" }).waitFor();
+  await page.getByRole("button", { name: "Deploys", exact: true }).click();
+  const live = page.getByRole("region", { name: "Live now" });
+  await live.getByRole("listitem").first().waitFor();
+  if (shot === "deploys") return;
+  await live.getByRole("button", { name: /^trek-site/ }).click();
+  await page.getByRole("button", { name: "Copy the command" }).waitFor();
 }
 
 async function shoot(page: Page, shot: Shot) {
