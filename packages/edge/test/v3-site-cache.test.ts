@@ -253,6 +253,9 @@ it("keeps redirect, raw path, navigation and asset rules separate", async () => 
   expect(redirect.headers.get("location")).toBe("/new/path");
   const nav = { headers: { accept: "text/html" } };
   expect(await (await request("/profile", nav)).text()).toBe("shell");
+  // A chat that makes a preview of a shared link takes any type, and curl names none at all.
+  for (const headers of [{ accept: "*/*" }, {}])
+    expect(await (await request("/profile", { headers })).text()).toBe("shell");
   await flush();
   get.mockClear();
   expect(await (await request("/profile", { headers: { "sec-fetch-mode": "navigate" } })).text()).toBe(

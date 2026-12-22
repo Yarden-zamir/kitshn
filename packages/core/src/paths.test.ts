@@ -33,6 +33,17 @@ it("requires document navigation and keeps reserved and asset paths out of the f
   ).toBe(true);
   expect(visit("user", { "sec-fetch-dest": "script" })).toBe(false);
   expect(visit("user", { accept: "*/*, text/html;q=0" })).toBe(false);
+  expect(visit("user", { accept: "text/html;q=0.0, */*;q=0.1" })).toBe(false);
+  expect(visit("user", { accept: "image/png, application/json" })).toBe(false);
+  expect(visit("user", { accept: "*/*;q=0" })).toBe(false);
+  // A preview of a shared link, a monitor and curl take any type, and send no fetch metadata.
+  for (const accept of ["*/*", "", "*/*;q=0.8", "text/*", "image/*, */*;q=0.5"]) {
+    expect(visit("user", { accept }), accept).toBe(true);
+    for (const path of ["api/items", "assets/chunk", "a.png", "_kitshn/unknown"])
+      expect(visit(path, { accept }), path).toBe(false);
+    expect(visit("user", { accept, "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" })).toBe(false);
+  }
+  expect(siteNavigation({ url: "https://site.test/user", method: "GET", headers: new Headers() })).toBe(true);
   expect(visit("user", {}, "POST")).toBe(false);
   expect(validFallback("app/__spa-fallback.html")).toBe(true);
   for (const bad of [
