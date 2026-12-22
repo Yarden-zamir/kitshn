@@ -784,6 +784,7 @@ type WakeOptions = { backup?: boolean; analytics?: boolean; reconcile?: boolean 
 function alarmTest(
   run: (fixture: {
     wake: (settings?: WakeOptions) => Promise<AlarmInstallation>;
+    state: DurableObjectState;
     sql: SqlStorage;
     armed: () => number | null;
     set: ReturnType<typeof vi.fn<(at: number) => Promise<void>>>;
@@ -850,6 +851,7 @@ function alarmTest(
     try {
       await run({
         wake,
+        state,
         sql,
         armed: () => armed,
         set,
@@ -959,6 +961,27 @@ it("schedules the active tick during the first mutation of a cold object", () =>
     );
     expect(result.status).toBe(200);
     expect(armed()).toBe(Date.now() + USAGE_TICK_MS);
+  }));
+
+it("keeps the hourly tick while only machines renew their policy", () =>
+  alarmTest(async ({ wake, armed, advance, state }) => {
+    const { socket, sent, revision } = socketFixture();
+    vi.spyOn(state, "getTags").mockReturnValue([DAEMON_TAG, placeTag("m0")]);
+    vi.spyOn(state, "getWebSockets").mockImplementation((tag) =>
+      tag === DAEMON_TAG || tag === placeTag("m0") ? [socket] : [],
+    );
+    const message = (app: AlarmInstallation, data: object) =>
+      app.webSocketMessage(socket, JSON.stringify({ revision: revision(), ...data }));
+    const due = Date.now() + IDLE_USAGE_MS;
+    const app = await wake({ analytics: true });
+    await message(app, { type: "policy-refresh" });
+    await message(app, { type: "policy-applied", supportsLeaseExtend: true });
+    advance(POLICY_REFRESH_MS);
+    const cold = await wake({ analytics: true });
+    await message(cold, { type: "policy-refresh" });
+    expect(sent.at(-1)?.type).toBe("policy-lease");
+    await cold.alarm();
+    expect(armed()).toBe(due);
   }));
 
 it("polls analytics when an active tick wakes a hibernated object", () =>
@@ -1643,11 +1666,15 @@ it("uses partial indexes for service recovery, placements, active History and As
         .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + query)
         .toArray()
         .map((row) => row.detail);
-    expect(
-      plan(
-        "SELECT revision FROM site_releases WHERE caller='owner' AND card_id='site1' AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
-      ).join(" "),
-    ).toContain("site_visible");
+    for (const listing of [
+      "site_releases WHERE caller='owner' AND card_id='site1'",
+      "site_releases INDEXED BY site_visible WHERE caller='owner'",
+    ])
+      expect(
+        plan(
+          `SELECT revision FROM ${listing} AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50`,
+        ).join(" "),
+      ).toContain("site_visible");
     const queries = {
       cf_retry: "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
       asks_release:

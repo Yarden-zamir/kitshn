@@ -5523,6 +5523,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.dropBucket() !== null,
         this.releaseBucket() !== null,
         this.usageAnalytics() !== null,
+        this.identityBindings() !== null,
         config !== null,
         this.zones(),
       ]),
