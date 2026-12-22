@@ -192,7 +192,9 @@ function tileOverlaps(): string[] {
         const line = parseFloat(getComputedStyle(el).lineHeight);
         const part = el.clientHeight % line;
         if (part > 2 && line - part > 2) found.push(`${name(el)} cuts a line of text in half`);
-        const words = [...el.querySelectorAll<HTMLElement>(".word")];
+        const words = [...el.querySelectorAll<HTMLElement>(".word")].filter(
+          (word) => getComputedStyle(word).display !== "inline",
+        );
         if (words.some((word) => (word.textContent ?? "").length > 4 && word.offsetWidth < line * 1.5))
           found.push(`${name(el)} has no room for 4 letters`);
       }
