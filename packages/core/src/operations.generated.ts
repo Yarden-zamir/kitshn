@@ -772,6 +772,11 @@ export type AdapterOperations = {
             readonly error: string | null;
             readonly attempts: number;
             readonly retryAt: number | null;
+            readonly cardId?: string | null;
+            readonly effect?: "exposed" | "down" | "unknown" | "stale" | null;
+            readonly since?: number | null;
+            readonly quietUntil?: number | null;
+            readonly holder?: string | null;
           }>;
           readonly machine: {
             readonly checkAllowed?: boolean;
@@ -918,6 +923,11 @@ export type AdapterOperations = {
               readonly error: string | null;
               readonly attempts: number;
               readonly retryAt: number | null;
+              readonly cardId?: string | null;
+              readonly effect?: "exposed" | "down" | "unknown" | "stale" | null;
+              readonly since?: number | null;
+              readonly quietUntil?: number | null;
+              readonly holder?: string | null;
             }>;
           };
           readonly changes: globalThis.ReadonlyArray<{

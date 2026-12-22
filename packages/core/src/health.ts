@@ -36,6 +36,14 @@ export interface CardHealth {
 export const ISSUE_SEVERITIES = ["critical", "warning"] as const;
 export type IssueSeverity = (typeof ISSUE_SEVERITIES)[number];
 
+/**
+ * What a problem of a Cloudflare object does to people, set by the reconciler, worst first. `exposed`: more people get
+ * in than the map says. `down`: a page does not answer. `unknown`: kitshn did not check. `stale`: the last working
+ * state is still in place.
+ */
+export const PROBLEM_EFFECTS = ["exposed", "down", "unknown", "stale"] as const;
+export type ProblemEffect = (typeof PROBLEM_EFFECTS)[number];
+
 /** Built-in Health issue kinds, shared across core, Worker (`notify_mutes`), daemon and Health UI. */
 export const BUILT_IN_ISSUE_KINDS = [
   "machine_offline",

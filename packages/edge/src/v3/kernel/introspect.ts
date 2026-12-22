@@ -1,4 +1,4 @@
-import { decodeError } from "../reconcile/engine.ts";
+import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
@@ -69,7 +69,7 @@ import type { Registry } from "../plugins/registry.ts";
 import { answerableAsks, answersAsk, grantOrigin, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
-import { daemonTunnels } from "./hosts.ts";
+import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
@@ -623,8 +623,10 @@ function readAccess(
 
 // ── diagnostics.read ────────────────────────────────────────────────────────
 
-const cfView = (row: store.CfObject): typeof CfObjectView.Type => {
+const cfView = (row: store.CfObject, cardId: string | null): typeof CfObjectView.Type => {
   const error = decodeError(row.error);
+  // Before the first run of this version no effect is stored. An unknown effect on access counts as exposed.
+  const unknown = row.kind.includes("access") ? "exposed" : "unknown";
   return {
     kind: row.kind,
     key: row.key,
@@ -639,6 +641,11 @@ const cfView = (row: store.CfObject): typeof CfObjectView.Type => {
     error: error?.message ?? null,
     attempts: error?.attempts ?? 0,
     retryAt: row.retryAt,
+    cardId,
+    effect: error === null ? null : (error.effect ?? unknown),
+    since: error?.since ?? null,
+    quietUntil: error === null ? null : quietUntil(error, row.retryAt),
+    holder: error?.holder?.worker ?? null,
   };
 };
 
@@ -700,7 +707,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
         hostnames.has(key),
     )
     .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
-    .map(cfView);
+    .map((row) => cfView(row, card.id));
   const full = controls(scope, cardTarget(card.id));
   const placeId = machinePlace(card);
   const place = placeId === null ? undefined : graph.cards.get(placeId);
@@ -740,6 +747,16 @@ const DAY = 24 * 60 * 60 * 1000;
 export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
   const counts: Record<string, number> = {};
+  let hosts: ReadonlyMap<string, CardId> | undefined;
+  /** An Access object names its card in its key, a record or route its host. A tunnel belongs to a machine. */
+  const cardOf = ({ kind, key, desired }: store.CfObject): string | null => {
+    const named = key.replace(/^app:/, "").split(":")[0]!;
+    if (graph.cards.has(named as CardId)) return named;
+    const host = kind === "tunnel_ingress" ? ingressHosts(desired)[0] : key;
+    const card = (hosts ??= claimedHostnames(sql, graph)).get(host?.toLowerCase() ?? "");
+    if (card === undefined) return null;
+    return kind === "tunnel_ingress" ? (graph.cards.get(card)?.placeId ?? null) : card;
+  };
   for (const row of sql.exec<{ kind: string; n: number }>(
     "SELECT kind, count(*) AS n FROM cf_objects GROUP BY kind",
   ))
@@ -764,7 +781,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
         )
         .toArray()
         .flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? [])
-        .map(cfView),
+        .map((row) => cfView(row, cardOf(row))),
     },
     changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
     failedJobs: jobViews(

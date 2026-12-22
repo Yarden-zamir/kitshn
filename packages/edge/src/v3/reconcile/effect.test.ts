@@ -1,0 +1,184 @@
+// What a failed Cloudflare object does to people. The engine states it at the end of a run, so these tests fail one
+// call and read the effect that the row keeps.
+import { describe, expect, it } from "vitest";
+import {
+  BACKOFF_BASE_MS,
+  BACKOFF_MAX_MS,
+  CfApiError,
+  decodeError,
+  quietUntil,
+  reconcile,
+  type CfApiClient,
+  type CfRequest,
+} from "./engine.ts";
+import { exposure, FakeCloudflare, MemoryStore, plan, T0, wire, world, type Call } from "./testkit.ts";
+
+const HOST = "site.example.com";
+const r2 = exposure({ kind: "r2" }, HOST);
+const isPut = (kind: string) => (call: Call) => call.op === "put" && call.kind === kind;
+
+function setup() {
+  const store = new MemoryStore();
+  const cloudflare = new FakeCloudflare();
+  let now = T0;
+  const errorOf = (kind: string) =>
+    store.list(kind).flatMap((row) => decodeError(row.error) ?? [])[0] ?? null;
+  return {
+    store,
+    cloudflare,
+    errorOf,
+    effectOf: (kind: string) => errorOf(kind)?.effect,
+    run: (desired: ReturnType<typeof plan>["objects"], client: CfApiClient = cloudflare, later = 0) => {
+      now += later;
+      return reconcile({ desired, store, client, now });
+    },
+  };
+}
+const publicSite = plan(world([], { publicSite: true }), [r2]).objects;
+const shared = (...members: string[]) =>
+  plan(world(members.map((id) => wire(id, { card: "site" }, id))), [r2]).objects;
+
+describe("addresses", () => {
+  it.each(["dns", "worker_route"])("is down while the %s of a new page is missing", async (kind) => {
+    const { cloudflare, effectOf, run } = setup();
+    cloudflare.fail(isPut(kind), 403);
+    await run(publicSite);
+    expect(effectOf(kind)).toBe("down");
+  });
+
+  it("keeps the last working state when a page that works changes its Worker", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(
+      plan(world([], { publicSite: true }), [exposure({ kind: "worker", script: "old" }, HOST)]).objects,
+    );
+    cloudflare.fail(isPut("worker_route"), 403);
+    await run(publicSite);
+    expect(effectOf("worker_route")).toBe("stale");
+  });
+
+  it("is down when a tunnel never got the rule of the page", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    cloudflare.fail(isPut("tunnel_ingress"), 403);
+    await run(plan(world([], { publicSite: true }), [exposure()]).objects);
+    expect(effectOf("tunnel_ingress")).toBe("down");
+  });
+
+  it("is exposed while an address that must go still answers", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(publicSite);
+    cloudflare.fail((call) => call.op === "remove", 403);
+    await run([]);
+    expect(effectOf("dns")).toBe("exposed");
+    expect(effectOf("worker_route")).toBe("exposed");
+  });
+});
+
+describe("access", () => {
+  it("is exposed while a person who lost access can still get in", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(shared("alice", "bob"));
+    cloudflare.fail(isPut("access_policy"), 500);
+    await run(shared("alice"));
+    expect(effectOf("access_policy")).toBe("exposed");
+  });
+
+  it("keeps the last working state while a new person waits for access", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(shared("alice"));
+    cloudflare.fail(isPut("access_policy"), 500);
+    await run(shared("alice", "bob"));
+    expect(effectOf("access_policy")).toBe("stale");
+  });
+
+  it("is exposed while a page that became private is still public", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(publicSite);
+    cloudflare.fail(isPut("access_policy"), 403);
+    await run(shared("alice"));
+    expect(effectOf("access_policy")).toBe("exposed");
+  });
+
+  it("is exposed while old sessions stay open", async () => {
+    const { cloudflare, effectOf, run } = setup();
+    await run(shared("alice", "bob"));
+    cloudflare.fail((call) => call.op === "revoke", 500);
+    await run(shared("alice"));
+    expect(effectOf("access_app")).toBe("exposed");
+  });
+
+  it("is down when a new page never got its guard, and exposed when the guard of a live page is gone", async () => {
+    const fresh = setup();
+    fresh.cloudflare.fail(isPut("access_app"), 403);
+    await fresh.run(publicSite);
+    expect(fresh.effectOf("access_app")).toBe("down");
+
+    const live = setup();
+    await live.run(shared("alice"));
+    // Somebody deleted the application in Cloudflare, and the new one is refused.
+    live.cloudflare.fail((call) => isPut("access_app")(call) && call.op === "put" && call.id !== null, 404);
+    live.cloudflare.fail(isPut("access_app"), 403);
+    const longer = shared("alice").map((object) =>
+      object.kind === "access_app" ? { ...object, body: { ...object.body, session_duration: "1h" } } : object,
+    );
+    await live.run(longer);
+    expect(live.effectOf("access_app")).toBe("exposed");
+  });
+});
+
+describe("the time of a failure", () => {
+  it("keeps its start over retries, stays quiet while they may help, and ends with the cause", async () => {
+    const { cloudflare, errorOf, run, store } = setup();
+    cloudflare.fail(isPut("dns"), 500);
+    await run(publicSite);
+    const first = errorOf("dns")!;
+    expect(first.since).toBe(T0);
+    expect(quietUntil(first, T0 + BACKOFF_BASE_MS)).toBe(T0 + 5 * 60_000);
+    await run(publicSite, cloudflare, BACKOFF_BASE_MS);
+    expect(errorOf("dns")).toMatchObject({ since: T0, attempts: 2 });
+    cloudflare.heal();
+    await run(publicSite, cloudflare, BACKOFF_MAX_MS);
+    expect(errorOf("dns")).toBeNull();
+    // Nothing changed, so another run writes nothing.
+    const { writes } = store;
+    await run(publicSite);
+    expect(store.writes).toBe(writes);
+  });
+
+  it("speaks at once about a refusal and about access", async () => {
+    const { cloudflare, errorOf, run } = setup();
+    cloudflare.fail(isPut("dns"), 403);
+    await run(publicSite);
+    expect(quietUntil(errorOf("dns")!, T0 + 1)).toBeNull();
+    expect(quietUntil({ message: "", attempts: 1, since: T0, effect: "exposed" }, T0 + 1)).toBeNull();
+  });
+});
+
+describe("an address that another Worker holds", () => {
+  const held = (takeover: boolean): CfApiClient =>
+    Object.assign(new FakeCloudflare(), {
+      put: async (request: CfRequest, id: string | null) => {
+        if (request.kind === "dns")
+          throw new CfApiError(409, "Worker old holds it.", "normal", { worker: "old", takeover });
+        return new FakeCloudflare().put(request, id);
+      },
+    });
+
+  it("works through the route of the page", async () => {
+    const { errorOf, run } = setup();
+    await run(publicSite, held(false));
+    expect(errorOf("dns")).toMatchObject({ effect: "stale", holder: { worker: "old" } });
+    expect(quietUntil(errorOf("dns")!, T0 + BACKOFF_MAX_MS)).toBeNull();
+  });
+
+  it("stays quiet while kitshn takes the address over by itself", async () => {
+    const { errorOf, run } = setup();
+    await run(publicSite, held(true));
+    expect(quietUntil(errorOf("dns")!, T0 + BACKOFF_MAX_MS)).toBeGreaterThan(T0 + BACKOFF_MAX_MS);
+  });
+
+  it("is not checked when no route of kitshn serves it", async () => {
+    const { effectOf, run } = setup();
+    await run(plan(world([], { publicSite: true }), [exposure()]).objects, held(false));
+    expect(effectOf("dns")).toBe("unknown");
+  });
+});
