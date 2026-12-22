@@ -94,7 +94,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
-import { sampleSql } from "../db/cost.ts";
+import { sampleSql, storageKey } from "../db/cost.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import {
   SESSION_HOST_PREFIX,
@@ -1534,10 +1534,13 @@ export class ConnectBridge {
             (a.expiresAt ?? 0) > now &&
             a.nextTransitionAt === null &&
             a.policyConfig === this.policyConfig() &&
-            !a.observeAccess &&
             !a.accessEvidence
-          )
+          ) {
+            // A plain audience can acquire new path rules even without a database change.
+            // Refresh as on a lease renewal. A changed observation publishes a full policy.
+            if (a.observeAccess) this.machineAccess?.refresh(now);
             return;
+          }
           await this.pushTo(socket, graph, now);
         } catch (pushError) {
           // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.
@@ -2743,16 +2746,9 @@ const textField = (body: unknown, key: string) => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 
-/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
-export function cardAccess(
-  sql: SqlStorage,
-  graph: Graph,
-  placeId: CardId,
-  now: number,
-  proofs?: MachineAccess,
-  projection = currentProjection(sql),
-): CardAccess[] {
-  const rows = sql
+// A cold refresh and a push to several machines can each need these rows more than once.
+function readAccessRows(sql: SqlStorage) {
+  return sql
     .exec<{
       kind: string;
       key: string;
@@ -2774,6 +2770,32 @@ export function cardAccess(
       ACCESS_KIND,
     )
     .toArray();
+}
+
+const accessByStorage = new WeakMap<SqlStorage, { epoch: string; rows: ReturnType<typeof readAccessRows> }>();
+
+// Only reuse the local rows. Re-evaluate the graph, provider evidence and deadlines on every build.
+// All cf_objects writes, including a change to an unrelated app with a duplicate AUD, rotate policy_epoch.
+function accessRows(sql: SqlStorage) {
+  const key = storageKey(sql);
+  const epoch = store.getMeta(sql, "policy_epoch");
+  const cached = accessByStorage.get(key);
+  if (cached && epoch === cached.epoch) return cached.rows;
+  const rows = readAccessRows(sql);
+  if (epoch !== null) accessByStorage.set(key, { epoch, rows });
+  return rows;
+}
+
+/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
+export function cardAccess(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  now: number,
+  proofs?: MachineAccess,
+  projection = currentProjection(sql),
+): CardAccess[] {
+  const rows = accessRows(sql);
   const cards: CardAccess[] = [];
   let cutoff: number | undefined;
   for (const card of graph.cards.values()) {

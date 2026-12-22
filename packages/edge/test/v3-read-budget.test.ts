@@ -861,6 +861,21 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("reconcilePolicy");
     expect(sent).toEqual([]);
     cold.mark("reconcileAck");
+    // Login checks still force a full policy. The cold path reads the Access apps once and
+    // the next rebuild reuses just the database rows, never the verdict.
+    expect(await cold.refresh({ checkAccess: true })).toBe("grants");
+    await cold.ack();
+    cold.mark("coldFull");
+    expect(await cold.refresh({ checkAccess: true })).toBe("grants");
+    await cold.ack();
+    cold.mark("warmFull");
+    expect(costs.coldFull!.rowsRead).toBeLessThan(170);
+    expect(costs.warmFull!.rowsRead).toBeLessThan(50);
+    db.exec("UPDATE cf_objects SET error='retry' WHERE key='app1:app1.example.com'");
+    expect(await cold.refresh()).toBe("grants");
+    await cold.ack();
+    cold.mark("changedFull");
+    expect(costs.changedFull!.rowsRead).toBeGreaterThanOrEqual(119);
     const request = async (path: string, input?: unknown, id?: string) => {
       const response = await cold.app.fetch(
         new Request("https://kit.example.com/" + path, {
