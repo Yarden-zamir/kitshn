@@ -466,7 +466,7 @@ export const kernelOps = {
       "Create a card in a Room, optionally on a machine (placeId), with capabilities such as a workload or values_meta (a vault). An empty capabilities object makes a plain card.",
     ask: {
       secret: ["capabilities"],
-      text: "create the card {name} with {capabilities} in the Room {roomId} on the machine {placeId}",
+      text: "create the card {name} with {capabilities} in the Room {roomId}[ on the machine {placeId}]",
     },
     after: { undo: "history", access: "graph" },
   }),
@@ -553,7 +553,7 @@ export const kernelOps = {
     input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId) }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
-    ask: { text: "create the Room {name} in {parentRoomId}" },
+    ask: { text: "create the Room {name}[ in {parentRoomId}]" },
     after: { undo: "history", access: "graph" },
   }),
   "room.move": defineOp({

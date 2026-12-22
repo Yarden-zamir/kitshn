@@ -96,6 +96,12 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       runOn: "t3-studio" as MemberId,
       handler: { kind: "command", run: '~/bin/sort-files "$KITSHN_FILE"' },
     }),
+    subscription("sub-signup", {
+      on: "site.submitted",
+      where: { subject: "trek-site" as CardId },
+      runOn: "pi-agent" as MemberId,
+      handler: { kind: "command", run: "~/bin/print-badge" },
+    }),
   ];
   let seq = 0;
   const delivery = (
@@ -216,6 +222,15 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       placeId: "studio" as CardId,
       error: "exit 1",
     }),
+    delivery(
+      "sub-signup",
+      "site.submitted",
+      "trek-site",
+      0,
+      "pending",
+      { error: "It waits because every machine is offline. It starts when one is back." },
+      { collection: "signups", rowId: "row-18" },
+    ),
     delivery(
       "sub-upload",
       "site.uploaded",

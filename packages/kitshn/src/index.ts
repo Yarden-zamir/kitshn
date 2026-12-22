@@ -637,7 +637,10 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly retry?: { readonly maxAttempts?: number };
   /** When a machine drops its run: wait for it (default), let another machine take it, or fail. */
   readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
-  /** When every machine of `runOn` is offline: `true` keeps one run for later, else the event is skipped. */
+  /**
+   * When every machine of `runOn` is offline: `true` keeps one run for later, of the newest event, else the event is
+   * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`.
+   */
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */
   readonly startTimeout?: Duration;

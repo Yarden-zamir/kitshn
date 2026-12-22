@@ -30,6 +30,7 @@ import {
   specProblem,
   subscriberProblem,
   triggerUntil,
+  waitsForMachine,
 } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK, opHandlerOutcome, runEventOp, subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import { NO_ASK_MESSAGE } from "../src/v3/kernel/op.ts";
@@ -1105,6 +1106,444 @@ describe("the review fixes of the engine", () => {
       const swept2 = world.engine.tick(NOW + LEASE_MS + 3, () => loadGraph(world.sql));
       expect(swept2.orphaned).toBe(1);
       expect(world.rows().find((row) => row["event_id"] === "u1")).toMatchObject({ state: "dead" });
+    }));
+});
+
+describe("a run about one item waits for its machine", () => {
+  const row = (id: string): Partial<EventEnvelope> => ({
+    id,
+    type: "site.submitted",
+    data: { collection: "orders", rowId: id },
+  });
+  const items = (spec: object = {}) => ({ on: "site.submitted", ...spec });
+  const states = (world: World, sub: string) =>
+    world
+      .rows()
+      .filter((each) => each.subscription_id === sub)
+      .map((each) => [each["event_id"], each["state"]]);
+  const drain = (world: World, now: number) => {
+    const ran: unknown[] = [];
+    for (let leased = claim(world, MAC, now); leased !== null; leased = claim(world, MAC, now)) {
+      ran.push(leased.row.event_id);
+      world.engine.complete(MAC, leaseOf(leased), { _tag: "ack" }, now);
+    }
+    return ran;
+  };
+
+  it("keeps one run for each item, oldest first, unless catchUp is false", () =>
+    withWorld((world) => {
+      world.subscribe(items(), "default");
+      world.subscribe(items({ catchUp: true }), "catch");
+      world.subscribe(items({ catchUp: false }), "skip");
+      world.online.clear();
+      // More than the pages of one claim, and written in no order of their ids.
+      const ids = Array.from({ length: 70 }, (_, i) => `r${(i * 37) % 70}`);
+      ids.forEach((id, i) => world.publish(row(id), NOW + i));
+      expect(states(world, "skip")).toEqual([]);
+      world.engine.deleteSubscription("catch", NOW + 100);
+      expect(states(world, "catch")).toHaveLength(70);
+      // A long time later the machine is back.
+      const later = NOW + 40 * 86_400_000;
+      expect(world.engine.tick(later, () => loadGraph(world.sql))).toMatchObject({ dropped: 0, orphaned: 0 });
+      world.online.add(MAC);
+      expect([...world.engine.wakePlaces(later, () => loadGraph(world.sql))]).toEqual([MAC]);
+      expect(drain(world, later)).toEqual(ids);
+    }));
+
+  it("runs each of many items that came in the same millisecond once", () =>
+    withWorld((world) => {
+      world.subscribe(items());
+      world.online.clear();
+      const ids = Array.from({ length: 70 }, (_, i) => `r${i}`);
+      for (const id of ids) world.publish(row(id));
+      world.online.add(MAC);
+      const ran = drain(world, NOW + 1);
+      expect(ran).toHaveLength(ids.length);
+      expect(new Set(ran)).toEqual(new Set(ids));
+    }));
+
+  it("walks past a busy key to the next one, over runs of the same millisecond", () =>
+    withWorld((world) => {
+      world.subscribe(items({ concurrency: { mode: "queue", limit: 1, key: "collection" } }));
+      const of = (id: string, collection: string) => ({ ...row(id), data: { collection, rowId: id } });
+      world.publish(of("busy", "a"), NOW - 1);
+      expect(claim(world, MAC)?.row.event_id).toBe("busy");
+      for (let i = 0; i < 70; i++) world.publish(of(`a${i}`, "a"));
+      for (let i = 0; i < 5; i++) world.publish(of(`b${i}`, `b${i}`));
+      const ran = Array.from({ length: 5 }, () => claim(world, MAC)?.row.event_id);
+      expect(new Set(ran)).toEqual(new Set(["b0", "b1", "b2", "b3", "b4"]));
+      expect(claim(world, MAC)).toBeNull();
+    }));
+
+  it("merges the backlogs of two subscriptions by age", () =>
+    withWorld((world) => {
+      world.subscribe(items(), "b");
+      world.subscribe(items({ where: { subject: "app", match: { collection: "other" } } }), "a");
+      world.online.clear();
+      const ids = Array.from({ length: 30 }, (_, i) => `r${i}`);
+      ids.forEach((id, i) =>
+        world.publish(
+          { ...row(id), data: { collection: i % 3 === 0 ? "other" : "orders", rowId: id } },
+          NOW + i,
+        ),
+      );
+      world.engine.deleteSubscription("b", NOW + 50);
+      world.subscribe(items({ where: { subject: "app", match: { collection: "orders" } } }), "c");
+      ids.forEach((id, i) =>
+        world.publish(
+          { ...row(`${id}-2`), data: { collection: i % 2 ? "other" : "orders", rowId: id } },
+          NOW + 100 + i,
+        ),
+      );
+      world.online.add(MAC);
+      expect(drain(world, NOW + 1000)).toEqual([
+        ...ids.filter((_, i) => i % 3 === 0),
+        ...ids.map((id) => `${id}-2`),
+      ]);
+    }));
+
+  it("counts startTimeout, debounce, throttle and concurrency as for every run", () =>
+    withWorld((world) => {
+      world.subscribe(items({ startTimeout: 60_000 }), "timeout");
+      world.subscribe(items({ debounce: { period: 5000 } }), "debounce");
+      world.subscribe(items({ throttle: { limit: 2, period: 60_000 } }), "throttle");
+      world.subscribe(items({ concurrency: { mode: "drop", limit: 1 } }), "drop");
+      world.subscribe(items({ concurrency: { mode: "cancel-previous" } }), "previous");
+      world.subscribe(items({ concurrency: { mode: "queue", limit: 2 } }), "queue");
+      world.online.clear();
+      ["a", "b", "c"].forEach((id, i) => world.publish(row(id), NOW + i));
+      expect(states(world, "debounce")).toEqual([
+        ["a", "dropped"],
+        ["b", "dropped"],
+        ["c", "pending"],
+      ]);
+      expect(states(world, "throttle")).toEqual([
+        ["a", "pending"],
+        ["b", "pending"],
+      ]);
+      expect(states(world, "drop")).toEqual([["a", "pending"]]);
+      expect(states(world, "previous")).toEqual([
+        ["a", "canceled"],
+        ["b", "canceled"],
+        ["c", "pending"],
+      ]);
+      expect(world.engine.nextDue(NOW + 10_000)).toBe(NOW + 60_000);
+      expect(world.engine.tick(NOW + 60_001, () => loadGraph(world.sql)).dropped).toBe(2);
+      expect(states(world, "timeout")).toEqual([
+        ["a", "dropped"],
+        ["b", "dropped"],
+        ["c", "pending"],
+      ]);
+      world.online.add(MAC);
+      for (const id of ["timeout", "debounce", "throttle", "drop", "previous"])
+        world.engine.deleteSubscription(id, NOW + 60_002);
+      const first = claim(world, MAC, NOW + 60_003)!;
+      expect(claim(world, MAC, NOW + 60_003)?.row.event_id).toBe("b");
+      expect(claim(world, MAC, NOW + 60_003)).toBeNull();
+      world.engine.complete(MAC, leaseOf(first), { _tag: "ack" }, NOW + 60_004);
+      expect(claim(world, MAC, NOW + 60_004)?.row.event_id).toBe("c");
+    }));
+
+  it("runs an all-offline fallback at once, and ends the waiting runs of a subscriber who lost the machine", () =>
+    withWorld((world) => {
+      const fallback = { when: "all-offline", op: "files.delete", input: { cardId: "app", path: null } };
+      world.subscribe(items({ fallback }), "fallback");
+      world.subscribe(items(), "waits");
+      world.online.clear();
+      world.publish(row("a"));
+      world.publish(row("b"), NOW + 1);
+      expect(claim(world, PLACE_EDGE_ID, NOW + 1)?.row).toMatchObject({
+        subscription_id: "fallback",
+        event_id: "a",
+      });
+      world.sql.exec("DELETE FROM wires WHERE id = 'w-ana'");
+      world.sql.exec(
+        `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+         VALUES ('w-app', 'card', 'app', 'ana', 'control', NULL, 0, NULL, NULL)`,
+      );
+      expect(world.engine.tick(NOW + 1, () => loadGraph(world.sql)).orphaned).toBe(2);
+      expect(states(world, "waits")).toEqual([
+        ["a", "dead"],
+        ["b", "dead"],
+      ]);
+      expect(world.engine.nextDue(NOW + 1)).toBe(NOW + 1 + LEASE_MS);
+    }));
+
+  it("ends each waiting run of a subscriber who lost the event, on a machine or in kitshn", () =>
+    withWorld((world) => {
+      const op = { kind: "op", op: "files.delete", input: { cardId: "app", path: null } };
+      world.subscribe(items(), "machine");
+      world.subscribe(items({ runOn: undefined, handler: op, debounce: { period: 60_000 } }), "op");
+      world.online.clear();
+      world.publish(row("a"));
+      world.sql.exec("DELETE FROM wires WHERE id = 'w-ana'");
+      world.sql.exec(
+        `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+         VALUES ('w-mac', 'card', 'mac', 'ana', 'control', NULL, 0, NULL, NULL)`,
+      );
+      expect(world.engine.tick(NOW + 1, () => loadGraph(world.sql)).orphaned).toBe(2);
+      expect(world.rows().map((each) => each["state"])).toEqual(["dead", "dead"]);
+    }));
+
+  it("says why a due run waits, unless the run has a reason of its own", () =>
+    withWorld((world) => {
+      const id = world.subscribe(items({ onLost: "wait-for-place" }));
+      world.publish(row("lost"));
+      claim(world, MAC);
+      const later = NOW + LEASE_MS;
+      world.engine.tick(later, () => loadGraph(world.sql));
+      world.online.clear();
+      world.publish(row("new"), later);
+      const reasons = (now: number) =>
+        Object.fromEntries(
+          world.engine
+            .deliveries([id], { limit: 10 })
+            .map((each) => [
+              each.event.id,
+              waitsForMachine(
+                loadGraph(world.sql),
+                world.engine.subscription(id)!,
+                each,
+                now,
+                world.isOnline,
+                world.isOnline,
+              ),
+            ]),
+        );
+      expect(reasons(later)).toEqual({
+        lost: null,
+        new: expect.stringContaining("every machine is offline"),
+      });
+      // Not due yet, or a machine is back: nothing to say.
+      expect(reasons(later - 1)).toEqual({ lost: null, new: null });
+      world.online.add(MAC);
+      expect(reasons(later)).toEqual({ lost: null, new: null });
+    }));
+
+  it("names the machine of a run that one machine holds, while another one is online", () =>
+    withWorld((world) => {
+      const id = world.subscribe(items({ runOn: ["mac", "pi"] }));
+      world.publish(row("snoozed"));
+      world.engine.complete(MAC, leaseOf(claim(world, MAC)!), { _tag: "snooze", delay: 10_000 }, NOW);
+      const reason = () =>
+        waitsForMachine(
+          loadGraph(world.sql),
+          world.engine.subscription(id)!,
+          world.engine.deliveries([id], { limit: 1 })[0]!,
+          NOW + 10_000,
+          world.isOnline,
+          world.isOnline,
+        );
+      expect(reason()).toBeNull();
+      world.online.delete(MAC);
+      expect(reason()).toBe("It waits because its machine is offline. It starts when that machine is back.");
+    }));
+
+  it("ends the runs of a machine that is gone, also behind a long backlog", () =>
+    withWorld((world) => {
+      world.subscribe(items({ runOn: ["mac", "pi"], concurrency: { mode: "queue", limit: 5 } }), "s");
+      world.online.delete(MAC);
+      world.publish(row("held"));
+      claim(world, PI);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      world.online.clear();
+      for (let i = 0; i < 250; i++) world.publish(row(`r${i}`), NOW - 1000 + i);
+      world.sql.exec("DELETE FROM cards WHERE id = 'pi'");
+      expect(world.engine.tick(NOW + LEASE_MS + 1, () => loadGraph(world.sql)).orphaned).toBe(1);
+      expect(world.rows().find((each) => each["event_id"] === "held")).toMatchObject({
+        state: "dead",
+        error: expect.stringContaining("is gone"),
+      });
+    }));
+
+  /** What SQLite does for `body`, on an engine that knows its subscriptions already. */
+  const watch = (world: World, body: (engine: EventEngine) => unknown) => {
+    const queries: { query: string; bindings: SqlStorageValue[] }[] = [];
+    const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+    const sql = new Proxy(world.sql, {
+      get: (target, key) =>
+        key === "exec"
+          ? (query: string, ...bindings: SqlStorageValue[]) => {
+              const cursor = target.exec(query, ...bindings);
+              cursors.push(cursor);
+              queries.push({ query, bindings });
+              return cursor;
+            }
+          : (Reflect.get(target, key) as unknown),
+    });
+    const { storage } = world;
+    const engine = new EventEngine({ sql, transactionSync: (run) => storage.transactionSync(run) });
+    engine.allSubscriptions();
+    cursors.length = 0;
+    queries.length = 0;
+    body(engine);
+    return {
+      read: cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0),
+      plans: queries
+        .filter(({ query }) => /^\s*(SELECT|UPDATE)/.test(query))
+        .flatMap(({ query, bindings }) =>
+          world.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...bindings).toArray(),
+        )
+        .map(({ detail }) => detail),
+    };
+  };
+  const rowsRead = (world: World, body: (engine: EventEngine) => unknown) => watch(world, body).read;
+
+  it("costs with 1,000 waiting files what it costs with one", () =>
+    withWorld((world) => {
+      world.subscribe(items({ concurrency: { mode: "queue" } }), "s");
+      world.subscribe(
+        items({ runOn: ["mac", "pi"], where: { subject: "app", match: { collection: "x" } } }),
+        "both",
+      );
+      world.online.clear();
+      const later = NOW + 5000;
+      const cost = () => {
+        const graph = loadGraph(world.sql);
+        return {
+          alarm: rowsRead(world, (engine) => engine.tick(later, () => graph)),
+          nextDue: rowsRead(world, (engine) => engine.nextDue(later)),
+          wake: rowsRead(world, (engine) => engine.wakePlaces(later, () => graph)),
+          otherMachine: rowsRead(world, (engine) => engine.claim(graph, PI, later, (place) => place === PI)),
+        };
+      };
+      world.publish(row("first"));
+      const one = cost();
+      for (let i = 0; i < 999; i++) world.publish(row(`r${i}`), NOW + i);
+      expect(cost()).toEqual(one);
+      for (const [step, rows] of Object.entries(one)) expect(rows, step).toBeLessThan(25);
+      // The machine is back and holds the only room of the queue: the next claims skip the backlog.
+      world.online.add(MAC);
+      const graph = loadGraph(world.sql);
+      const read = () => rowsRead(world, (engine) => engine.claim(graph, MAC, later, world.isOnline));
+      expect(read()).toBeLessThan(40);
+      expect(world.rows().filter((each) => each["state"] === "leased")).toHaveLength(1);
+      expect(read()).toBeLessThan(40);
+    }));
+
+  const keyed: Record<string, readonly [spec: object, index: string]> = {
+    "concurrency drop": [
+      { concurrency: { mode: "drop", limit: 1, key: "rowId" } },
+      "deliveries_concurrency (subscription_id=? AND concurrency_key=?)",
+    ],
+    "concurrency cancel-previous": [
+      { concurrency: { mode: "cancel-previous", key: "rowId" } },
+      "deliveries_concurrency (subscription_id=? AND concurrency_key=?)",
+    ],
+    debounce: [
+      { debounce: { period: 1000, key: "rowId" } },
+      "deliveries_debounce (subscription_id=? AND debounce_key=?)",
+    ],
+    throttle: [
+      { throttle: { limit: 3, period: 86_400_000, key: "rowId" } },
+      "deliveries_throttle (subscription_id=? AND throttle_key=? AND subscription_version=? AND created_at>?)",
+    ],
+  };
+  for (const [name, [spec, index]] of Object.entries(keyed))
+    it(`costs one more event the same behind 1,000 waiting files with a keyed ${name}`, () =>
+      withWorld((world) => {
+        world.subscribe(items(spec), "s");
+        world.online.clear();
+        const send = (id: string, rowId: string, now: number) =>
+          watch(world, (engine) =>
+            engine.publish(
+              loadGraph(world.sql),
+              {
+                id,
+                source: "kitshn",
+                type: "site.submitted",
+                v: 1,
+                subject: "app" as CardId,
+                time: now,
+                seq: 0,
+                causationId: null,
+                depth: 0,
+                data: { collection: "orders", rowId },
+              },
+              now,
+              world.isOnline,
+            ),
+          );
+        world.publish(row("first"));
+        const other = send("other-1", "other-1", NOW + 1);
+        const same = send("same-1", "first", NOW + 1);
+        for (let i = 0; i < 1000; i++) world.publish(row(`r${i}`), NOW + 2 + i);
+        const later = NOW + 2000;
+        expect(send("other-2", "other-2", later).read).toBe(other.read);
+        expect(send("same-2", "r7", later).read).toBe(same.read);
+        expect(same.read).toBeLessThan(25);
+        expect(
+          same.plans.some((plan) => plan.includes(index)),
+          same.plans.join("\n"),
+        ).toBe(true);
+      }));
+
+  it("reads no more runs than its limit for a throttle that is full", () =>
+    withWorld((world) => {
+      world.subscribe(items({ throttle: { limit: 100, period: 86_400_000 } }), "s");
+      world.online.clear();
+      for (let i = 0; i < 300; i++) world.publish(row(`r${i}`), NOW + i);
+      expect(world.rows()).toHaveLength(100);
+      const read = rowsRead(world, (engine) =>
+        engine.publish(
+          loadGraph(world.sql),
+          { ...JSON.parse(world.rows()[0]!["event"] as string), id: "more" } as EventEnvelope,
+          NOW + 400,
+          world.isOnline,
+        ),
+      );
+      expect(read).toBeLessThan(110);
+    }));
+
+  it("looks past 100 runs of a busy key, and then leaves that subscription for the others", () =>
+    withWorld((world) => {
+      world.subscribe(items({ concurrency: { mode: "queue", limit: 1, key: "collection" } }), "keyed");
+      const of = (id: string, collection: string) => ({ ...row(id), data: { collection, rowId: id } });
+      for (let i = 0; i < 1000; i++) world.publish(of(`a${i}`, "a"), NOW + i);
+      expect(claim(world, MAC, NOW + 2000)?.row.event_id).toBe("a0");
+      const graph = loadGraph(world.sql);
+      const read = rowsRead(world, (engine) =>
+        expect(engine.claim(graph, MAC, NOW + 2000, world.isOnline)).toBeNull(),
+      );
+      expect(read).toBeLessThan(200);
+      world.subscribe(items({ where: { subject: "app", match: { collection: "b" } } }), "other");
+      world.publish(of("b", "b"), NOW + 1500);
+      expect(claim(world, MAC, NOW + 2000)?.sub.id).toBe("other");
+    }));
+
+  it("adds its keys and indexes to a store of the version before", () =>
+    withWorld(({ storage, sql }) => {
+      const names = () =>
+        sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'deliveries' AND name LIKE 'deliveries_%' ORDER BY name",
+          )
+          .toArray()
+          .map(({ name }) => name);
+      const now = names();
+      for (const name of ["queue", "concurrency", "debounce", "throttle", "start_by"])
+        sql.exec(`DROP INDEX deliveries_${name}`);
+      sql.exec("ALTER TABLE deliveries DROP COLUMN debounce_key");
+      sql.exec("ALTER TABLE deliveries DROP COLUMN throttle_key");
+      sql.exec(
+        "CREATE INDEX deliveries_subscription ON deliveries (subscription_id, state, concurrency_key)",
+      );
+      sql.exec("DELETE FROM meta WHERE key = 'v3_additions'");
+      migrateV3(storage);
+      expect(names()).toEqual(now);
+      expect(now).not.toContain("deliveries_subscription");
+      expect(sql.exec("SELECT debounce_key, throttle_key FROM deliveries").toArray()).toEqual([]);
+    }));
+
+  it("costs another machine nothing for the backlog of the one that goes first", () =>
+    withWorld((world) => {
+      world.subscribe(items({ runOn: ["mac", "pi"] }), "s");
+      for (let i = 0; i < 300; i++) world.publish(row(`r${i}`), NOW + i);
+      const graph = loadGraph(world.sql);
+      const read = rowsRead(world, (engine) =>
+        expect(engine.claim(graph, PI, NOW + 5000, world.isOnline)).toBeNull(),
+      );
+      expect(read).toBeLessThan(40);
     }));
 });
 

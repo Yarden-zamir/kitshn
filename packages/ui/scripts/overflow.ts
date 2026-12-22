@@ -82,6 +82,7 @@ const ASKS = [
   "ask-first-deploy-sites",
   "ask-move-to-site",
   "ask-wire",
+  "ask-room",
   "ask-client",
   "ask-job",
   "ask-member",

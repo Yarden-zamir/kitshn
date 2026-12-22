@@ -55,7 +55,7 @@ import {
   subjectTarget,
   subscriberProblem,
   uploadSubscriptionProblem,
-  waitsForUpdate,
+  waitsForMachine,
   type IsOnline,
   type Subscription,
 } from "./pubsub.ts";
@@ -540,7 +540,7 @@ function run(
           .map((delivery) => {
             const sub = engine.subscription(delivery.subscriptionId);
             const waits =
-              sub === null ? null : waitsForUpdate(graph, sub, delivery, now, isOnline, takesFiles);
+              sub === null ? null : waitsForMachine(graph, sub, delivery, now, isOnline, takesFiles);
             return waits === null ? delivery : { ...delivery, error: waits };
           }),
       });
