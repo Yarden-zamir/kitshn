@@ -1,7 +1,6 @@
 // The recipe contracts of the Worker: typed env checks and values (`stores.check`, `stores.env`, `stores.consumers`,
 // `stores.set_bindings`), stored compiled recipes (`deploy.recipe_*`), and the `suggest` of a first deploy.
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { KERNEL_NAMESPACES, KITSHN_ROOM_ID, PLACE_EDGE_ID, REQUEST_HEADER } from "@kitshn/core";
 import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "@kitshn/core/plugin-names";
 import { describe, expect, it } from "vitest";
@@ -20,10 +19,9 @@ import { EVERYONE_IDENTITY } from "../src/v3/kernel/router.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { RECIPE_CARD_KIND, recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
+import { inDb, stub, testEnv } from "./kernel.ts";
 import { card, legacyCard } from "../src/v3/db/testkit.ts";
-
-const testEnv = env as unknown as TestEnv;
 
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
 const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
@@ -44,10 +42,6 @@ const wire = (id: string, fields: Partial<Wire>): Wire => ({
   endsAt: null,
   ...fields,
 });
-
-const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
-const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
-  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 interface Answer {
   ok: boolean;

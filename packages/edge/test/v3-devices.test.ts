@@ -1,5 +1,4 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
@@ -15,15 +14,11 @@ import {
 } from "../src/v3/db/store.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS } from "../src/v3/kernel/devices.ts";
 import { sha256Hex } from "../src/v3/kernel/parity.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
+import { inDb, stub, testEnv } from "./kernel.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** K-1601, K-1617: device invites, the public `POST /join/device`, `GET /device/machines` and `device.revoke`. */
-
-const testEnv = env as unknown as TestEnv;
-const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
-const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
-  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 type Identity = { verifier: string; externalId: string };
 const ana: Identity = { verifier: "person", externalId: "ana@example.com" };

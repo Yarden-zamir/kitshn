@@ -293,10 +293,6 @@ details summary {
   background: var(--raised);
   border-radius: var(--square);
 }
-.see-note {
-  font-size: 0.78rem;
-  color: var(--muted);
-}
 .see-btn {
   justify-self: start;
   padding: 0 0.6rem;

@@ -2,7 +2,7 @@
 // who can open it. A day approval covers new versions for the same people, and ends with Revoke and Lockdown.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
+import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
@@ -22,31 +22,15 @@ import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
 import { nextPrune, pruneSites } from "../src/v3/kernel/site-prune.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import type { UsageSummary } from "@kitshn/core/usage";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
+import { inDb, stub, testEnv, wire } from "./kernel.ts";
 
-const testEnv = env as unknown as TestEnv;
 type Identity = { verifier: string; externalId: string };
 const ana = { verifier: "person", externalId: "ana@example.com" };
 const cleo = { verifier: "person", externalId: "cleo@example.com" };
 const agent = { verifier: "token", externalId: "thread-1" };
 const second = { verifier: "token", externalId: "thread-2" };
 const HOST = "report.example.com";
-
-const wire = (id: string, fields: Partial<Wire>): Wire => ({
-  id,
-  targetKind: "room",
-  targetId: KITSHN_ROOM_ID,
-  who: "ana",
-  level: "control",
-  ops: null,
-  needsPasskey: false,
-  asks: null,
-  endsAt: null,
-  ...fields,
-});
-const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
-const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
-  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 async function op(object: string, who: Identity, name: string, input: unknown, body?: string) {
   const response = await worker.fetch(
