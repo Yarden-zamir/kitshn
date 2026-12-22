@@ -214,15 +214,20 @@ describe("free-plan usage", () => {
         await sqlScope.run(scope, () => instance.usageTickNow(now, true));
         return scope.cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0);
       });
+    // A fixed noon: ticks ahead of the real clock reach the next UTC day after 23:30, and its counters start at zero.
+    const noon = Date.parse("2026-12-21T12:00:00Z");
     // The first tick inserts the row and its primary key; every later tick updates one row.
-    expect(await written(Date.now())).toBeLessThanOrEqual(2);
+    expect(await written(noon)).toBeLessThanOrEqual(2);
     await request(object, "ana", "/api/state");
-    expect(await written(Date.now() + USAGE_TICK_MS)).toBe(1);
-    expect(await written(Date.now() + 2 * USAGE_TICK_MS)).toBe(1);
+    expect(await written(noon + USAGE_TICK_MS)).toBe(1);
+    expect(await written(noon + 2 * USAGE_TICK_MS)).toBe(1);
     const stored = decodeUsage(await storedRow(object))!;
     expect(stored.ops["state.read"]?.[0]).toBe(2);
     await request(object, "ana", "/api/state");
-    expect((await usage(object)).body.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
+    const read = await runInDurableObject(stub(object), (instance) =>
+      instance.usageRead(noon + 2 * USAGE_TICK_MS),
+    );
+    expect(read.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
   });
 
   it("pushes each tier once a UTC day: 80% normal, 90% and 100% high, and again the next day", async () => {
