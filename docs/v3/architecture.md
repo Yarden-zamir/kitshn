@@ -151,7 +151,7 @@ The [event engine](../internals/events.md) stops new leases at 50,000 row writes
 
 The [app](../../packages/ui/src/app/App.tsx) owns gestures, navigation and previews. The URL preserves the view, for example `#releases/<cardId>`. The map stays mounted and inert behind other views. Below 65% zoom by default, desktop cards show lines in place of small text. Hover, focus or zoom in to read a name. Phone layouts keep labels.
 
-Map shows resources and access. Inbox collects decisions. Activity explains cause and recovery. Releases separates reported revisions and drift from deploy attempts. Health highlights faults and exposed access. The views identify people with full control. A restricted graph can hide some of them. Each action still passes the kernel gate.
+Map shows resources and access. Inbox collects decisions. Activity explains cause and recovery. Releases separates reported revisions and drift from deploy attempts. Health sorts problems by their effect on people. The reconciler states that effect for each failed Cloudflare object, and `diagnostics.read` carries it, so a client never derives it from an error text. The views identify people with full control. A restricted graph can hide some of them. Each action still passes the kernel gate.
 
 The full map includes an index of recipe cards for viewers with unrestricted control. The UI skips environment checks that have no stored recipe. Other viewers keep the per-card permission checks.
 

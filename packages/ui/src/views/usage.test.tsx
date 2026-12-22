@@ -63,6 +63,12 @@ describe("UsageSection", () => {
     expect(within(quotaItem("R2 storage")).getByText("0.00 GB / 10.00 GB")).toBeTruthy();
   });
 
+  it("never turns storage coral, since passing the free 10 GB stops nothing", () => {
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    expect(within(quotaItem("R2 storage")).getByText("97.9%")).toBeTruthy();
+    expect(quotaItem("R2 storage").className).toBe("usage-quota warning");
+  });
+
   it("marks each amount that only kitshn counted, and explains the mark once", () => {
     render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
     expect(within(quotaItem("SQL rows read today")).getByText(/^≥ /)).toBeTruthy();
