@@ -1,3 +1,5 @@
+import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
+import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
@@ -750,11 +752,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Each statement counts for the request that runs it (usage.ts); in memory only.
     meterStorageSql(ctx.storage);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
-    sampleSql(ctx.storage.sql, "wake", (sql) => {
-      migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) });
-      recoverServiceCalls(sql, Date.now());
-      syncZoneCards(sql, this.effectiveZones());
-    });
+    // Startup work uses rows, but adds no billable request and must not schedule its own usage tick.
+    this.usage.run(
+      "alarm.start",
+      null,
+      () =>
+        sampleSql(ctx.storage.sql, "wake", (sql) => {
+          migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) });
+          recoverServiceCalls(sql, Date.now());
+          syncZoneCards(sql, this.effectiveZones());
+        }),
+      0,
+    );
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
@@ -763,7 +772,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await Promise.resolve();
       this.tellTabs();
       try {
-        await this.scheduleAlarm(null);
+        await this.usage.run("alarm.start", null, () => this.scheduleAlarm(null), 0);
       } catch (alarmError) {
         console.error("v3 alarm not armed on start", alarmError);
       }
@@ -2310,7 +2319,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   usageRead(now: number) {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
-    const pending = onlyCards(this.usage.peek(), (id) => graph.cards.has(id as CardId));
+    const pending = onlyCards(this.usage.peek(now), (id) => graph.cards.has(id as CardId));
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 ? claimedHostnames(sql, graph) : new Map();
     return usageSummary(
@@ -2338,7 +2347,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Set first, so a tick that fails waits a whole tick and never spins the alarm.
     this.usageTickAt = now;
     const graph = loadGraph(sql);
-    const pending = onlyCards(this.usage.take(), (id) => graph.cards.has(id as CardId));
+    const pending = onlyCards(this.usage.take(now), (id) => graph.cards.has(id as CardId));
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
       config !== null && analyticsDue(stored, now)
@@ -4156,6 +4165,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
     const url = new URL(request.url);
+    // Browser metadata only groups usage. It never grants access.
+    tag.caller =
+      forwarded.value.verifier === "everyone"
+        ? "visitor"
+        : url.pathname === "/connect" || forwarded.value.verifier === "place"
+          ? "machine"
+          : request.headers.has("sec-fetch-site") || request.headers.has("origin") || url.pathname === "/ws"
+            ? "browser"
+            : "cli";
     if (identityPath(url.pathname)) {
       const runtime = this.identityRuntime();
       if (!runtime) return error(404, "not-found", "Identity is unavailable.");
@@ -4356,7 +4374,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const response = answer(outcome);
         response.headers.set("cache-control", "no-store");
         return response;
-      } catch {
+      } catch (cause) {
+        if (dailyLimit(cause)) throw cause;
         return error(403, "refused", "Could not confirm this operation.");
       } finally {
         invalidate(this.ctx, runtime);
@@ -4592,7 +4611,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           const response = publicOp ? anonymousAnswer(outcome) : answer(outcome);
           response.headers.set("cache-control", "no-store");
           return response;
-        } catch {
+        } catch (cause) {
+          if (dailyLimit(cause)) throw cause;
           return error(403, "refused", "Could not confirm this operation.");
         } finally {
           invalidate(this.ctx, automated);
@@ -5686,7 +5706,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 deliveries not swept", eventError);
       }
       try {
-        await this.usageTickNow(now);
+        await this.usageTickNow(Date.now());
       } catch (tickError) {
         console.error("v3 usage tick failed", tickError);
       }
@@ -5713,9 +5733,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async socketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     // Tabs only listen; the auto response answers their pings.
     if (!this.isDaemon(socket)) return;
-    const bridge = this.bridge();
-    if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
-    await bridge.message(socket, data, () => unattendedGraph(this.ctx.storage.sql));
+    try {
+      const bridge = this.bridge();
+      if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
+      await bridge.message(socket, data, () => unattendedGraph(this.ctx.storage.sql));
+    } catch (error) {
+      if (!dailyLimit(error)) throw error;
+      socket.close(PLAN_LIMIT_CLOSE, nextReset(Date.now()).toISOString());
+    }
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {

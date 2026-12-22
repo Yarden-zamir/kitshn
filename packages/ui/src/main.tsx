@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { PlanBoundary } from "./lib/PlanBoundary.tsx";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App.tsx";
 import { applyTheme, readTheme } from "./app/theme.ts";
@@ -21,9 +21,9 @@ const start = async () => {
   // The demo graph loads only in demo mode, so the attached app does not ship it.
   const source = demo ? (await import("./rooms/demo.ts")).demoRoomsSource() : httpRoomsSource;
   createRoot(root).render(
-    <StrictMode>
+    <PlanBoundary>
       <App demo={demo} source={source} />
-    </StrictMode>,
+    </PlanBoundary>,
   );
 };
 void start();

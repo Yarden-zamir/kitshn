@@ -23,7 +23,7 @@ import {
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
 import { DURATION_ORDER, type DeployPart } from "../ask/model.ts";
-import { isRedirectResponse } from "./op.ts";
+import { checkPlan, isRedirectResponse } from "./op.ts";
 
 /** The `ui_layout` scope of the Rooms map. */
 export const LAYOUT_SCOPE = "map";
@@ -163,6 +163,7 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
     redirect: "manual",
     headers,
   });
+  checkPlan(response);
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }

@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { dailyLimit } from "../plan-limit.ts";
 import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
@@ -548,6 +549,7 @@ function toOpError(error: unknown): OpError {
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
+  if (dailyLimit(error)) throw error;
   console.error("kernel op failed", error);
   return { code: "internal", message: "The op failed inside kitshn." };
 }
@@ -558,7 +560,7 @@ export const requestsPassive = (input: unknown, name?: string) =>
 
 type PassiveRun = Pick<PluginRun, "registry" | "body"> & { readonly passive: true };
 
-/** Runs one op for one caller. Never throws: every failure is an `{ ok: false, error }` result. */
+/** Runs one op for one caller. Daily limits escape to the Worker. Other failures return an op error. */
 export async function runOp(
   storage: Storage,
   caller: Caller,
