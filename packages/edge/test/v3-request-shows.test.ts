@@ -292,6 +292,8 @@ it("writes one row for a request, however many lines it has", async () => {
       ),
     );
   try {
+    // The first request of an installation also writes one row of `meta`.
+    await ask("compose.rollback", { cardId: "shop", env: {} });
     const before = await rows();
     const run = (at: number) => ({ title: `Part ${at}`, level: "control", run: ["true", String(at)] });
     const actions = Object.fromEntries(Array.from({ length: 10 }, (_, at) => [`part_${at}`, run(at)]));
