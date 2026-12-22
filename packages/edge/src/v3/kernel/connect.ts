@@ -1322,7 +1322,7 @@ export class ConnectBridge {
     for (const job of lost)
       if (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP) this.jobDone(job);
     if (lost.length > 0) this.publish(lost.map(jobEvent));
-    if (moved && markMissing(sql, placeId)) this.mapChanged();
+    if (moved && markMissing(sql, placeId, now)) this.mapChanged();
   }
 
   private mapChanged() {

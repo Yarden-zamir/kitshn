@@ -18,6 +18,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { AppOpsSource } from "./app-ops.ts";
 import { CardDeployments, DriftBanner } from "./CardDeployments.tsx";
+import { Placements } from "./placement.ts";
 import { demoGraph } from "./demo.ts";
 import { configDriftOf, deployStateOf, deploymentRows } from "./deployments.ts";
 
@@ -212,6 +213,25 @@ describe("Out of date", () => {
     expect((await screen.findByRole("link", { name: "Open the run ↗" })).getAttribute("href")).toBe(
       "https://github.com/acme/shop/actions",
     );
+  });
+
+  it("says to deploy again when another computer took over the machine of the app", () => {
+    const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    render(
+      <Placements value={{ riffle: missing }}>
+        <DriftBanner
+          card={cardOf("riffle")}
+          graph={graph}
+          viewer={YOU}
+          now={NOW}
+          gateOptions={{ complete: true, pauseMode: "off" }}
+          source={source()}
+        />
+      </Placements>,
+    );
+    expect(screen.getByText("Not on this computer yet")).toBeTruthy();
+    expect(screen.getByText("Another computer runs this machine now. Deploy the app again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Redeploy" })).toBeTruthy();
   });
 
   it("shows nothing for an app that is up to date", () => {

@@ -121,6 +121,28 @@ describe("what counts as Fix now", () => {
     expect(at([])).toEqual([]);
   });
 
+  it("names each app that is not on the new computer of its machine, and the button that brings it back", () => {
+    const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
+    const placements = {
+      riffle: missing,
+      vite: missing,
+      jellyfin: { ...missing, missing: false },
+    };
+    const rows = only("app_missing", healthIssues(input({ placements })));
+    expect(rows).toMatchObject([
+      {
+        name: "riffle",
+        when: "now",
+        text: "Another computer runs this machine now. Deploy the app again.",
+        fix: { kind: "redeploy", cardId: "riffle" },
+      },
+      {
+        text: "Another computer runs this machine now. Start the app there and connect its port again.",
+        fix: { kind: "card" },
+      },
+    ]);
+  });
+
   it("replays the storage notice of 21 December: a cost that can wait, also above the free 10 GB", () => {
     const stored = (bytes: number) => {
       const usage = demoUsage(NOW);

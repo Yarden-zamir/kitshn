@@ -54,6 +54,7 @@ import { fetchWithAuthRedirect } from "../lib/op.ts";
 import type { HealthDiagnostics, WaitingRun } from "../panels/source.ts";
 import type { IconName } from "../primitives/Icons.tsx";
 import { configDriftOf } from "../rooms/deployments.ts";
+import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
 import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
@@ -88,6 +89,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_unguarded: "Unguarded Compose machine",
   app_health: "App unhealthy",
   app_drift: "App runs with old values",
+  app_missing: "App not on its new computer",
   key_expired: "Key expired or failing",
   key_expiring: "Key expiring",
   wire_expiring: "Wire ending soon",
@@ -168,7 +170,7 @@ const issue = (draft: Draft): Issue => ({
 
 export interface HealthInput extends Pick<
   RoomsSnapshot,
-  "pauseMode" | "cardHealth" | "cardAlerts" | "cardIssues" | "connections" | "liveMachines"
+  "pauseMode" | "cardHealth" | "cardAlerts" | "cardIssues" | "connections" | "liveMachines" | "placements"
 > {
   readonly graph: Graph;
   readonly now: number;
@@ -339,7 +341,23 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
       }),
     ];
   });
-  return [...sick, ...drifted];
+  const missing = [...input.graph.cards.values()].flatMap((card): Issue[] => {
+    if (placementWarning(card, input.placements) !== NOT_HERE) return [];
+    if (card.placeId !== null && offline.has(card.placeId)) return [];
+    return [
+      issue({
+        id: `missing:${card.id}`,
+        kind: "app_missing",
+        when: "now",
+        icon: "stack",
+        name: cardFace(card).title,
+        text: howToReturn(card),
+        cardId: card.id,
+        fix: { kind: workloadDriver(card) === "compose" ? "redeploy" : "card", cardId: card.id },
+      }),
+    ];
+  });
+  return [...missing, ...sick, ...drifted];
 }
 
 /** `can view it`: what a level lets somebody do. */

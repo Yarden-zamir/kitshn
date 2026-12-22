@@ -12,7 +12,7 @@ import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
-import { readFingerprint } from "./drift.ts";
+import { readFingerprint, removed } from "./drift.ts";
 
 // Jobs expire after 30 days. Keep the successful machine separately from editable workload config.
 const DEPLOY_PLACE = "deploy-place";
@@ -23,13 +23,19 @@ const UNCONFIRMED_SERVICE = "service-unconfirmed";
 // Another computer took over the machine of this app. A deploy, a removal or a report of the app from there ends it.
 const MISSING_APP = "missing-app";
 
-/** Marks each app of the place that ran on the computer before. Returns whether there was one. */
-export function markMissing(sql: SqlStorage, placeId: CardId): boolean {
+/**
+ * Marks each app of the place that ran on the computer before. Its releases stayed there, so Redeploy builds the app and
+ * no value is old. Returns whether there was one.
+ */
+export function markMissing(sql: SqlStorage, placeId: CardId, now: number): boolean {
   const cards = [...loadGraph(sql).cards.values()].filter((card) => card.placeId === placeId);
   const gone = [...placements(sql, cards)].filter(
     ([, each]) => each.deployed || each.unconfirmed || each.tunnelReported,
   );
-  for (const [id] of gone) store.putPluginKv(sql, MISSING_APP, id, new ArrayBuffer(0));
+  for (const [id] of gone) {
+    store.putPluginKv(sql, MISSING_APP, id, new ArrayBuffer(0));
+    removed({ sql, stores: null, now: () => now, changed: () => {} }, id as CardId);
+  }
   return gone.length > 0;
 }
 

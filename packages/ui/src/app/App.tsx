@@ -2293,7 +2293,7 @@ function CardPanel({
           <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
           {routing && <Tag tone="warning">Checking route</Tag>}
-          {mismatch && <Tag tone="warning">{mismatch}</Tag>}
+          {mismatch && !(app && mismatch === NOT_HERE) && <Tag tone="warning">{mismatch}</Tag>}
           {!machine && !routing && (
             <>
               <Dot state={status} />
@@ -2313,7 +2313,7 @@ function CardPanel({
             History
           </Button>
         </div>
-        {mismatch === NOT_HERE && <p className="muted">{howToReturn(card)}</p>}
+        {mismatch === NOT_HERE && !app && <p className="muted">{howToReturn(card)}</p>}
         {empty && (
           <p className="muted">
             {NO_FILE}

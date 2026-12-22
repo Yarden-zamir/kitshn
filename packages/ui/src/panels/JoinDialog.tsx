@@ -290,11 +290,11 @@ function ConnectAgain(props: {
   const { title } = cardFace(card);
   return (
     <>
-      <p>
+      <p className="join-text">
         You get one command. The computer that runs it becomes <strong>{title}</strong>, with the same Room,
         access, apps and history.
       </p>
-      <p>
+      <p className="join-text">
         {connected && !cutOff && `${title} stays connected until then. `}
         Apps on the same computer keep running. On another computer, deploy them again.
       </p>
@@ -421,7 +421,7 @@ function JoinCommand({
   if (open)
     return (
       <>
-        <p>{intro}</p>
+        <p className="join-text">{intro}</p>
         {children}
       </>
     );

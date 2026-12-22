@@ -6398,6 +6398,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     const old = await execDaemon();
     old.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
     await inObject((sql) =>
+      sql.exec(
+        "UPDATE card_capabilities SET config=json_set(config,'$.deploy',json('{}')) WHERE card_id='groceries' AND capability='workload'",
+      ),
+    );
+    await inObject((sql) =>
       putPluginKv(sql, "deploy-place", "groceries", new TextEncoder().encode("vps-1").buffer),
     );
     const spy = await cloudflareGives(MACHINE2_CLIENT_ID);
@@ -6431,6 +6436,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect((await jobIn(running.jobId, "lost"))?.state).toBe("lost");
       const placed = async () => (await state("owner")).placements["groceries"];
       expect(await placed()).toMatchObject({ lastDeploy: null, deployed: false, missing: true });
+      // The releases stayed on the old computer, so a redeploy never asks the new one to start one of them.
+      expect(
+        await inObject((sql) => getCard(sql, "groceries")?.capabilities.workload?.config),
+      ).not.toHaveProperty("deploy");
       // A restart of the same computer changes nothing, and a report of the app from there finds it.
       next.send({ ...status, bootId: "next-boot", installation: "new-computer" });
       await received(next.socket);

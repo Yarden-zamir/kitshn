@@ -959,7 +959,11 @@ export function demoRoomsSource({
       if (each.placeId === placeId && workloadDriver(each) !== null)
         placements[each.id] = { lastDeploy: null, deployed: false, busy: false, missing: true };
     const cards = snapshot.graph.cards.map((each): Card => {
-      const place = each.capabilities.place;
+      const { place, workload } = each.capabilities;
+      if (each.placeId === placeId && workload !== undefined && key["kind"] === "public") {
+        const { deploy: _deploy, configDrift: _drift, ...config } = workload.config;
+        return { ...each, capabilities: { ...each.capabilities, workload: { ...workload, config } } };
+      }
       if (each.id !== placeId || place === undefined) return each;
       const config = { ...place.config, machine: { key } };
       return { ...each, capabilities: { ...each.capabilities, place: { ...place, config } } };

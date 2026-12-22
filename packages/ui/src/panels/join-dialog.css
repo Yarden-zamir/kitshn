@@ -1,4 +1,8 @@
-/* The live join steps of JoinDialog.tsx. Map-only: never in styles/primitives.css, so /ask stays in its budget. */
+/* The join steps of JoinDialog.tsx. Map-only: never in styles/primitives.css, so /ask stays in its budget. */
+.join-text {
+  margin: 0;
+}
+
 .join-live {
   display: grid;
   gap: 10px;
