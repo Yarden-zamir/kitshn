@@ -157,6 +157,29 @@ it("sees that due work has no alarm", async () => {
   expect(await check()).toMatchObject({ alarm: false });
 });
 
+it("counts an alarm that runs right now", async () => {
+  const { stub, check, seed } = kitshn();
+  await seed();
+  let end = () => {};
+  await runInDurableObject(stub, async (instance, { storage }) => {
+    const started = new Promise<void>((begun) => {
+      Object.assign(instance, {
+        syncPages: () =>
+          new Promise<void>((resolve) => {
+            end = resolve;
+            begun();
+          }),
+      });
+    });
+    await storage.setAlarm(Date.now());
+    await started;
+    // The storage names no alarm until the run sets the next one.
+    expect(await storage.getAlarm()).toBeNull();
+  });
+  expect(await check()).toMatchObject({ alarm: true });
+  await runInDurableObject(stub, () => end());
+});
+
 it("counts a machine that this version heard and that left for its own update, also after a sleep", async () => {
   const { stub, check, seed } = kitshn();
   await seed();
