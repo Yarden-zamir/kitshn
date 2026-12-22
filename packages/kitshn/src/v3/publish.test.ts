@@ -29,6 +29,8 @@ let server: FakeKitshn;
 let out: string[];
 let err: string[];
 /** Ops whose next answer gets lost after they ran. */
+/** What the next reads of an Ask answer instead of its state. */
+let readFailures: Reply[] = [];
 let lose: string[];
 /** Every page and version needs an approval. */
 let asks: boolean;
@@ -193,6 +195,7 @@ function answer(call: Recorded): Reply {
       return run(report(request));
     }
     case "ask.read":
+      if (readFailures.length) return readFailures.shift()!;
       return run({
         state:
           requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "approved",
@@ -361,6 +364,24 @@ describe("kitshn publish", () => {
     decide("staging");
     expect(await waiting).toBe(EXIT.ok);
     expect(out).toEqual(["https://report.example.com"]);
+  });
+
+  it("keeps waiting when reads fail, and exits 3 without a second request on a refusal", async () => {
+    asks = true;
+    files(REPORT);
+    readFailures.push({ json: {}, status: 503 }, { json: null, drop: true });
+    const waiting = publish(["report", "--wait-for-approval", "20"]);
+    while (!requests[0]?.askId) await new Promise((done) => setTimeout(done, 1));
+    decide("staging");
+    expect(await waiting).toBe(EXIT.ok);
+    expect(requests).toHaveLength(1);
+    expect(readFailures).toEqual([]);
+
+    files({ "report/index.html": "two" });
+    readFailures.push(refuse("no Wire"));
+    expect(await publish(["report", "--wait-for-approval", "20"])).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("no Wire (refused). It stays open");
+    expect(requests).toHaveLength(2);
   });
 
   it("starts a new request for changed files, and reports a declined one", async () => {
