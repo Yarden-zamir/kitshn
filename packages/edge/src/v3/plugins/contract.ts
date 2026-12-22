@@ -240,8 +240,16 @@ interface OpBase<I extends Schema.Top> {
    * lets the call run outright.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId): void;
-  /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
-  oneTimeReview?(input: I["Type"], binding: string): readonly AskLine[];
+  /**
+   * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
+   * `memberId` is the caller.
+   */
+  oneTimeReview?(input: I["Type"], binding: string, memberId: MemberId): readonly AskLine[];
+  /**
+   * The Members whose access the call hands on, such as the group that a device joins. When that access changes, an open
+   * request and an unused approval no longer count. `memberId` is the caller.
+   */
+  joins?(input: I["Type"], memberId: MemberId): readonly MemberId[];
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.

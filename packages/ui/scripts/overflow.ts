@@ -83,6 +83,7 @@ const ASKS = [
   "ask-move-to-site",
   "ask-wire",
   "ask-room",
+  "ask-device",
   "ask-client",
   "ask-job",
   "ask-member",

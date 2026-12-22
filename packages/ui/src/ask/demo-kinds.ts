@@ -114,6 +114,28 @@ export function demoKindAsks(now: number): AskView[] {
     },
     {
       ...base,
+      id: "ask-device" as AskId,
+      caller: agent,
+      card: null,
+      room: { id: KITSHN_ROOM_ID, name: "kitshn" },
+      op: "device.invite",
+      oneUse: true,
+      review: "demo-device",
+      command: 'add the device "Test phone"',
+      intent: "I want to check the app list on a phone.",
+      decision: {
+        headline: null,
+        lines: [
+          'The device "Test phone" joins Family, so it gets full control of kitshn without asking.',
+          "Its login lasts one year. What it may do changes with Family.",
+          `${agent.name} gets the link and can use it instead of a device.`,
+        ].map(line.change),
+        undo: "call",
+        access: { ms: 365 * 24 * 60 * 60_000 },
+      },
+    },
+    {
+      ...base,
       id: "ask-share" as AskId,
       caller: agent,
       card: journal,
