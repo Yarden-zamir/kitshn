@@ -14,6 +14,7 @@ import { Option, Schema } from "effect";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
+import { sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { partitionMcpStore } from "../reconcile/mcp-oauth.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
@@ -749,6 +750,8 @@ export async function reconcileCloudflare(input: {
     client: config.client,
     now,
     reservedHosts: config.reservedHosts,
+    scriptOwners: sqlWorkerScriptOwners(sql),
+    pauseMode: () => pauseModeOf(sql),
     heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
     keptHostnames: [...plan.keptHostnames, ...blockedHosts],
     kitshnApps: listed?.kitshn ?? [],

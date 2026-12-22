@@ -1,7 +1,7 @@
 // WP2.2: the single Cloudflare reconciler (docs/v3/architecture.md section 1.1). It is the sole writer of DNS, tunnel
 // ingress, Worker routes and Access. It diffs the plan against `cf_objects` and makes the fewest calls that close the
 // gap, so a run with nothing to do makes no call and no SQLite write.
-import { cardTarget, inheritanceChain, type Graph } from "@kitshn/core/client";
+import { cardTarget, inheritanceChain, type Graph, type PauseMode } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import type { LoginMethods } from "./login-methods.ts";
@@ -23,7 +23,7 @@ export class CfApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly retrySoon = false,
+    readonly retry: "normal" | "soon" | "resume" = "normal",
   ) {
     super(message);
   }
@@ -55,6 +55,8 @@ export interface CfApiClient {
     recovery?: {
       call: <T>(run: () => Promise<T>, read?: boolean, required?: number) => Promise<T>;
       served: () => boolean;
+      unclaimed: (script: string) => boolean;
+      paused: () => boolean;
       reservedHosts: ReadonlySet<string>;
     },
   ): Promise<{ readonly id: string; readonly aud: string }>;
@@ -211,6 +213,8 @@ export interface ReconcileInput {
   readonly store: CfObjectStore;
   readonly client: CfApiClient;
   readonly now: number;
+  readonly scriptOwners?: (script: string) => readonly string[];
+  readonly pauseMode?: () => PauseMode;
   readonly reservedHosts?: ReadonlySet<string>;
   readonly maxCalls?: number;
   /** A single-effect checkpoint may also spend the remaining run budget on prerequisite reads. */
@@ -250,6 +254,8 @@ export async function reconcile({
   client,
   now,
   reservedHosts = new Set<string>(),
+  scriptOwners,
+  pauseMode,
   maxCalls = CALLS_PER_RUN,
   maxWithReads = maxCalls,
   beforeCreate,
@@ -409,7 +415,10 @@ export async function reconcile({
         attempts,
         ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
       };
-      row.retryAt = now + (error.retrySoon ? BACKOFF_BASE_MS : backoffMs(error.status, attempts));
+      row.retryAt =
+        error.retry === "resume"
+          ? null
+          : now + (error.retry === "soon" ? BACKOFF_BASE_MS : backoffMs(error.status, attempts));
       row.dirty = true;
     }
   };
@@ -422,7 +431,13 @@ export async function reconcile({
           : undefined;
       return call(() => {
         if (target === null) beforeCreate?.(request);
-        return client.put(request, target, login, { call, reservedHosts, served: () => serves(request) });
+        return client.put(request, target, login, {
+          call,
+          reservedHosts,
+          served: () => serves(request),
+          unclaimed: (script) => scriptOwners?.(script).length === 0,
+          paused: () => pauseMode?.() !== "off",
+        });
       });
     };
     if (id === null) return write(null);
@@ -518,6 +533,7 @@ export async function reconcile({
     const { name, content, zoneId } = request.body;
     const route = rows.get(rowId("worker_route", name));
     if (
+      request.body.type === "AAAA" &&
       route?.desired?.kind === "worker_route" &&
       route.desired.body.zoneId === zoneId &&
       route.desired.body.pattern === name + "/*" &&

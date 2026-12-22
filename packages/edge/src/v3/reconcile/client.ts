@@ -28,6 +28,13 @@ export const tokenApi =
     }
   };
 
+// Provider errors include the request path, which can expose account and object IDs to card viewers.
+function dnsFailure(error: unknown, message: string, soon = false): never {
+  if (!(error instanceof CfApiError)) throw error;
+  const reason = error.message.replace(/^(?:GET|DELETE|PUT|POST) \/\S+?(?: failed \(\d+\))?: /, "");
+  throw new CfApiError(error.status, message + " " + reason, soon ? "soon" : "normal");
+}
+
 const CATCH_ALL = { service: "http_status:404" } as const;
 
 const text = (body: Json | null, name: string): string => {
@@ -81,16 +88,17 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               error.status === 400 &&
               /\b81062:/.test(error.message)
             ) {
-              const { reservedHosts, served } = recovery;
+              const { reservedHosts, served, unclaimed, paused } = recovery;
               const domains = `${account}/workers/domains`;
               const hostname = record.name;
               const matches = await call(
                 () =>
-                  api<
-                    { id: string; hostname: string; zone_id: string; service: string; environment: string }[]
-                  >("GET", `${domains}?hostname=${encodeURIComponent(hostname)}`),
+                  api<{ id: string; hostname: string; zone_id: string; service: string }[]>(
+                    "GET",
+                    `${domains}?hostname=${encodeURIComponent(hostname)}`,
+                  ),
                 true,
-              );
+              ).catch((error) => dnsFailure(error, `Could not look up the Worker for ${hostname}.`));
               const domain = matches[0];
               if (
                 matches.length !== 1 ||
@@ -99,32 +107,39 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
                 domain.zone_id !== zoneId ||
                 typeof domain.id !== "string" ||
                 !domain.id ||
-                typeof domain.service !== "string" ||
-                typeof domain.environment !== "string" ||
-                !domain.environment
+                typeof domain.service !== "string"
               )
-                throw error;
-              const { service, environment } = domain;
-              if (!service.startsWith("kitshn-") || reservedHosts.has(hostname.toLowerCase()))
-                throw new CfApiError(409, `Worker ${service} holds ${hostname}.`);
-              if (!served()) throw new CfApiError(409, `Waiting for kitshn to serve ${hostname}.`, true);
-              // Leave room for both the replacement and recovery before removing the old domain.
-              await call(() => api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`), false, 3);
+                dnsFailure(error, `Could not identify the Worker for ${hostname}.`);
+              const { service } = domain;
+              const holder = `Worker ${service} holds ${hostname}.`;
+              if (
+                !service.startsWith("kitshn-folder-") ||
+                reservedHosts.has(hostname.toLowerCase()) ||
+                !unclaimed(service) ||
+                !served()
+              )
+                throw new CfApiError(409, holder);
+              if (paused()) throw new CfApiError(409, holder, "resume");
+              // Reserve the replacement before detaching. A lost DELETE response can mean DNS is already gone.
               try {
-                return await call(() => upsert(path, null, record));
-              } catch (create) {
-                const failure = `Could not confirm DNS for ${hostname}. ${create instanceof Error ? create.message : String(create)}`;
-                try {
-                  await call(() => api("PUT", domains, { hostname, zone_id: zoneId, service, environment }));
-                } catch (restore) {
-                  throw new CfApiError(
-                    0,
-                    `${failure} Could not confirm restoration of ${service}. ${restore instanceof Error ? restore.message : String(restore)}`,
-                    true,
-                  );
-                }
-                throw new CfApiError(0, `${failure} Cloudflare restored the domain on ${service}.`, true);
+                await call(() => api("DELETE", `${domains}/${encodeURIComponent(domain.id)}`), false, 2);
+              } catch (failure) {
+                const unknown =
+                  failure instanceof CfApiError &&
+                  (failure.status === 0 || failure.status === 408 || failure.status >= 500);
+                dnsFailure(
+                  failure,
+                  `Could not confirm removal of ${hostname} from Worker ${service}.`,
+                  unknown,
+                );
               }
+              return call(() => upsert(path, null, record)).catch((failure) =>
+                dnsFailure(
+                  failure,
+                  `Removed ${hostname} from Worker ${service}. Could not confirm the new DNS record.`,
+                  true,
+                ),
+              );
             }
             // Adopt an existing kitshn-commented DNS record on Cloudflare 81053 (CNAME conflict), 81057 (identical
             // A/AAAA record already exists) or 81058 (an identical record already exists) instead of retrying a
@@ -133,7 +148,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               error instanceof CfApiError &&
               error.status === 400 &&
               ["81053", "81057", "81058"].some((code) => error.message.includes(code));
-            if (id !== null || !exists) throw error;
+            if (id !== null || !exists) dnsFailure(error, `Could not save DNS for ${record.name}.`);
             const existing = await call(
               () =>
                 api<readonly { id: string; type: string; comment?: string | null }[]>(
