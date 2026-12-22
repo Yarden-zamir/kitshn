@@ -75,6 +75,7 @@ describe("memberSummaries", () => {
       filterMembers(rows, query, filter).map((row) => row.member.name);
     expect(names("", "set")).toEqual([
       "agents",
+      "Anyone who signs in",
       "Deploy machines",
       "Docker",
       "family",

@@ -45,9 +45,11 @@ import {
   ApprovedWireSchema,
   ASK_DURATIONS,
   EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
   LEVELS,
   MissingError,
   RunOnTargetSchema,
+  SIGNED_IN_LINE,
   canUsePasskey,
   callerLeaves,
   cardTarget,
@@ -76,7 +78,7 @@ import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo }
 import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
-import { SuggestedWireView, cardRooms } from "./suggest.ts";
+import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -726,7 +728,10 @@ function deployView(
       ? [...graph.members.values()]
           .filter(
             (member) =>
-              !isOAuth(member) && !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
+              // Its request says who gets in (`SIGNED_IN_LINE`) only when the recipe suggests it.
+              (member.id !== KERNEL_SETS.signedIn.id || suggestsSignedIn(deploy.wires)) &&
+              !isOAuth(member) &&
+              !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
           )
           .map((member) => ({
             id: member.id,
@@ -1128,7 +1133,8 @@ export function requestedWireEffects(
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
-  if (recipient?.kind !== "leaf") {
+  if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
+  else if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
       receivesWire(grant, getLeaf(graph, id).verifier),
     );

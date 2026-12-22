@@ -23,6 +23,10 @@ import {
   type MemberId,
   type Target,
   type Wire,
+  KERNEL_SETS,
+  SIGNED_IN_LINE,
+  signedInWireProblem,
+  takesSignedIn,
 } from "@kitshn/core/client";
 import { Address } from "../primitives/Address.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
@@ -459,6 +463,7 @@ export function WireEditor(props: WireEditorProps) {
     .filter(
       (member) =>
         canAssignMember(member) &&
+        (member.id !== KERNEL_SETS.signedIn.id || takesSignedIn(graph, target)) &&
         (!props.invite || (member.kind === "leaf" && member.verifier === "person")),
     )
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -470,8 +475,21 @@ export function WireEditor(props: WireEditorProps) {
     guest && extended && rows.length > 0
       ? "Invite this person without requirements. Add those to their Wire afterwards."
       : null;
+  /** `access/signed-in`: the Worker takes only a plain view or use for it. */
+  const signedInError =
+    who === null
+      ? null
+      : signedInWireProblem(graph, {
+          ...target,
+          who,
+          level,
+          ops: ops.length === 0 ? null : ops,
+          needsPasskey: extended ? rows.length > 0 : needsPasskey && passkeyOk,
+          asks: extended ? null : asks,
+        });
   const save = () => {
     if (
+      signedInError !== null ||
       (who === null && guest === null) ||
       guestError ||
       invalidEnd ||
@@ -719,6 +737,11 @@ export function WireEditor(props: WireEditorProps) {
         value={level}
         onChange={setLevel}
       />
+      {who === KERNEL_SETS.signedIn.id && (
+        <p className="everyone-danger" role="note">
+          {SIGNED_IN_LINE.text}
+        </p>
+      )}
       {who !== null && opensToAnyone(graph, who, level, target) && (
         <p className="everyone-danger" role="note">
           {`Anyone on the internet, signed in or not, gets ${LEVEL_MARK[level]} here${onTopRoom(target) ? " and on every Room and card" : ""}.`}
@@ -844,6 +867,7 @@ export function WireEditor(props: WireEditorProps) {
       </>
 
       {guestError && <p role="alert">{guestError}</p>}
+      {signedInError && <p role="alert">{signedInError}</p>}
       <div className="matrix-actions">
         <Button
           size="sm"
@@ -851,6 +875,7 @@ export function WireEditor(props: WireEditorProps) {
           disabled={
             (who === null && guest === null) ||
             !!guestError ||
+            signedInError !== null ||
             invalidEnd ||
             !!error ||
             props.canEdit === false ||

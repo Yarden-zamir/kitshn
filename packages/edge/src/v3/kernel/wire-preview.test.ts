@@ -65,6 +65,30 @@ const spec: AskSpec = {
 };
 
 describe("read-only Wire preview", () => {
+  it("offers a Wire to Anyone who signs in on a Site on Cloudflare only (access/signed-in)", () => {
+    const who = M("all:signed-in");
+    const graph = buildGraph(
+      world([owner], {
+        cards: [journal("first"), card("plain", "work", { capabilities: {} })],
+        members: [set(who)],
+      }),
+    );
+    const bad = { kind: "blocked", reason: "invalid-wire" };
+    const at = (changes: Partial<OpInput<"wire.set">>) =>
+      previewWire(graph, propose({ who, ...changes }), context);
+    expect(at({})).not.toMatchObject(bad);
+    for (const changes of [
+      { level: "control" },
+      { ops: ["card.read"] },
+      { needsPasskey: true },
+      { asks: M("bob") },
+      { who: M("bob"), asks: who },
+      onCard("plain"),
+      onRoom("work"),
+    ] as Partial<OpInput<"wire.set">>[])
+      expect(at(changes), JSON.stringify(changes)).toMatchObject(bad);
+  });
+
   it.each(["wire.set", "wire.delete"] as const)(
     "binds %s approval to nested Cards, Site rules and grants",
     (op) => {

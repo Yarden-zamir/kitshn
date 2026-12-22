@@ -526,6 +526,16 @@ describe("local test identities", () => {
     },
   );
 
+  it("plays a person who signed in and is no Member", async () => {
+    const preview = await startActiveTry({ ...options("visitor"), config });
+    try {
+      const me = await fetch("http://127.0.0.1:" + preview.port + "/_kitshn/me");
+      expect(await me.json()).toMatchObject({ signedIn: true, name: null, kind: "visitor", level: "use" });
+    } finally {
+      await preview.close();
+    }
+  });
+
   it("keeps reads in Pause, refuses writes and rejects an unknown identity", async () => {
     await expect(startActiveTry(options("unknown"))).rejects.toThrow("KITSHN_TRY_AS");
     const preview = await startActiveTry({ ...options("paused"), config });

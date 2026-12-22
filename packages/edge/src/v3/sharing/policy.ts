@@ -12,6 +12,9 @@ import {
   isRestrictedVerifier,
   isGuest,
   isSelfReportedSet,
+  KERNEL_SETS,
+  SIGNED_IN_LINE,
+  signedInWireProblem,
   distinctName,
   normalizeWireRequirements,
   ordinaryConditions,
@@ -110,10 +113,15 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     );
     return [...graph.leavesOf.get(id)!];
   };
+  const { requirements: _, ...scope } = w;
+  const conditions = normalizeWireRequirements(w);
+  requireValid(
+    signedInWireProblem(graph, { ...scope, asks: null, needsPasskey: conditions.length > 0 }) === null,
+  );
   const leaves = eligible(w.who);
   const approvals: MemberId[] = [];
   const { settings } = next.source;
-  for (const row of normalizeWireRequirements(w)) {
+  for (const row of conditions) {
     switch (row.kind) {
       case "verification":
         requireValid(
@@ -130,6 +138,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         break;
       case "approval":
         eligible(row.memberId);
+        requireValid(row.memberId !== KERNEL_SETS.signedIn.id);
         requireValid(!isGuest(graph.members.get(row.memberId)));
         approvals.push(row.memberId);
         break;
@@ -161,14 +170,17 @@ function routes(p: PolicyMap["projection"], target: Target, now: number) {
     list(entries.map((e) => e.leafId + (e.needsPasskey ? " (MFA)" : "")));
   const site = daemon.activeSite ? p.siteLogins(id, now, "off") : null;
   return {
-    Access: access.bypass ? "public" : allow(access.allow),
+    Access: access.bypass ? "public" : access.anyLogin ? "anyone who signs in" : allow(access.allow),
     Machines: list([
       ...(daemon.public ? ["public"] : []),
       ...daemon.rows.map((r) => r.leafId + " " + r.level + (r.needsPasskey ? " (MFA)" : "")),
     ]),
     Doors: doors.openToAll ? "public" : list(doors.people.map((e) => e.leafId)),
     ...(site
-      ? { "Site login": allow(site.plain?.allow ?? []), "Site MFA": allow(site.passkey?.allow ?? []) }
+      ? {
+          "Site login": site.plain?.anyLogin ? "anyone who signs in" : allow(site.plain?.allow ?? []),
+          "Site MFA": allow(site.passkey?.allow ?? []),
+        }
       : {}),
   };
 }
@@ -331,6 +343,7 @@ export function prepare(
   const impact = effects(map, proposed, [...targets.values()], affected, now);
   if (wire && leaves.includes(EVERYONE_MEMBER_ID) && normalizeWireRequirements(wire).length === 0)
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
+  if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
   if (map.admin) lines.push(...impact, line.change("Viable owners · " + owners.owners.join(", ")));
   else say("Some access paths and external routes are hidden. Other grants may still apply.");
   const requirements = p.trust

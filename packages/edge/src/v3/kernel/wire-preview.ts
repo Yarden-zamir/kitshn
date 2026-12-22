@@ -17,6 +17,7 @@ import {
   holdsGrant,
   isActive,
   isSelfReportedSet,
+  signedInWireProblem,
   kernelRequirements,
   leavesOf,
   receivesWire,
@@ -110,6 +111,7 @@ function sitePolicy(
   const anonymous = { level: grants.activeSite.everyoneLevel, principalId: null };
   return {
     public: access.bypass,
+    ...(access.anyLogin || login.plain?.anyLogin ? { anyLogin: true as const } : {}),
     plainLogin: [...new Set(login.plain?.allow.map((entry) => entry.leafId))],
     passkeyLogin: [...new Set(login.passkey?.allow.map((entry) => entry.leafId))],
     queries: Object.entries(config.queries ?? {}).map(([name, query]) => {
@@ -196,7 +198,8 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     if (
       !allowsWireEdit(graph, old, next) ||
       (next.targetKind === "room" && next.targetId === PRIVATE_ROOM_ID) ||
-      [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(graph.members.get(id)))
+      [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(graph.members.get(id))) ||
+      signedInWireProblem(graph, next) !== null
     )
       return blocked("invalid-wire");
     if (!isActive(next, now) || (next.endsAt !== null && !Number.isFinite(new Date(next.endsAt).getTime())))

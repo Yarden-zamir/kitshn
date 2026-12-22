@@ -6,7 +6,6 @@ import {
   type HostClaim,
   accessPathOrder,
   CONTENT_MFA_MS,
-  workloadDriver,
   hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -26,14 +25,7 @@ import {
   type PauseMode,
 } from "@kitshn/core/client";
 import type { Projection } from "../kernel/external-projection.ts";
-import {
-  activeConfigOf,
-  hasActiveFeatures,
-  LOGIN_PASSKEY_PATH,
-  LOGIN_PATH,
-  hookTokenCards,
-  siteLogins,
-} from "@kitshn/core/active-site";
+import { LOGIN_PASSKEY_PATH, LOGIN_PATH, hookTokenCards, siteLogins } from "@kitshn/core/active-site";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
 export const ACCESS_NAME_PREFIX = "kitshn ";
@@ -78,6 +70,8 @@ export interface PlanInput {
   readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
   /** `lockdown` drops every Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
+  /** `access/signed-in`: the account has seats for strangers. Missing: no Access policy lets in just anyone. */
+  readonly signedInOpen?: boolean;
   /** K-603: the Access team of the origin checks (`<team>.cloudflareaccess.com`). null: no rule gets a check. */
   readonly teamName: string | null;
   /** K-1623: the Access applications of the account. null: kitshn could not read them, so every tunnel holds. */
@@ -251,7 +245,7 @@ export type AccessRule =
 
 export type AccessPolicyBody = {
   readonly name: KitshnName;
-  readonly decision: "allow" | "bypass" | "non_identity";
+  readonly decision: "allow" | "bypass" | "deny" | "non_identity";
   readonly include: readonly AccessRule[];
   readonly require: readonly AccessRule[];
   readonly exclude: readonly AccessRule[];
@@ -421,9 +415,17 @@ export function projectedSessionDuration(access: AccessPolicy, now: number) {
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const unique = (values: readonly string[]) => [...new Set(values)].sort(byText);
 
+/**
+ * `access/signed-in`: the policy of a Wire to `Anyone who signs in`, beside the named people of the card, so adding it
+ * takes no rule away. Without seats for strangers it turns into a refusal and stays on the app. So the engine can tell
+ * that from a Wire that ended, which removes the policy: only the end of the Wire ends the sessions of who is in.
+ */
+export const isSignedInPolicy = (key: string): boolean => /:(login-)?anyone$/.test(key);
+
 function policiesOf(
   cardId: CardId,
   access: AccessPolicy,
+  signedInOpen: boolean,
   serviceTokenId: PlanInput["serviceTokenId"],
   missingTokens: Set<string>,
   heldCards: Map<CardId, string>,
@@ -479,6 +481,11 @@ function policiesOf(
             include: unique(tokens).map((token_id) => ({ service_token: { token_id } })),
           }),
         ]),
+    // Last, so a refusal of strangers never comes before the named people. An allow policy still asks for a login, so
+    // `everyone` here is each person who proves an identity.
+    ...(access.anyLogin
+      ? [policy("anyone", { decision: signedInOpen ? "allow" : "deny", include: [{ everyone: {} }] })]
+      : []),
   ];
 }
 
@@ -603,6 +610,7 @@ function planCloudflare(
     edgeScript,
     serviceTokenId,
     pauseMode,
+    signedInOpen = false,
     teamName,
     accessApps,
     tunnels,
@@ -648,7 +656,16 @@ function planCloudflare(
         projection?.access(cardId, now, pauseMode) ?? compileAccess(graph, cardId, now, pauseMode);
       const hookTokenId = hookTargets.has(cardId) ? hookTokenIds.get(cardId) : undefined;
       const hookToken = hookTokenId === undefined ? [] : [hookTokenId];
-      const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, "", hookToken);
+      const policies = policiesOf(
+        cardId,
+        access,
+        signedInOpen,
+        serviceTokenId,
+        missingTokens,
+        heldCards,
+        "",
+        hookToken,
+      );
       objects.push(...policies);
       compiled = { access, policyKeys: policies.map((policy) => policy.key) };
       accessOf.set(cardId, compiled);
@@ -665,11 +682,8 @@ function planCloudflare(
         policyKeys: compiled.policyKeys,
       },
     });
-    const card = graph.cards.get(cardId);
     const logins = projection
-      ? card && workloadDriver(card) === "site" && hasActiveFeatures(activeConfigOf(card))
-        ? projection.siteLogins(cardId, now, pauseMode)
-        : { plain: null, passkey: null }
+      ? projection.siteLogins(cardId, now, pauseMode)
       : siteLogins(graph, cardId, compiled.access, now);
     /** A second app of the card on a path of its host, with policies of their own role prefix. */
     const loginApp = (
@@ -682,7 +696,15 @@ function planCloudflare(
       const cacheKey = `${cardId}:${scope}`;
       let keys = loginPolicyKeys.get(cacheKey);
       if (keys === undefined) {
-        const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, scope);
+        const policies = policiesOf(
+          cardId,
+          access,
+          signedInOpen,
+          serviceTokenId,
+          missingTokens,
+          heldCards,
+          scope,
+        );
         // K-1723: the Worker reads the passkey app's AUD as a passkey proof, so the app never gets a plain policy.
         if (path === LOGIN_PASSKEY_PATH && policies.some((policy) => policy.body.mfa_config === undefined))
           throw new Error(`The passkey login app of ${cardId} would admit a login without a passkey`);

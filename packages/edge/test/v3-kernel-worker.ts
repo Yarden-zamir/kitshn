@@ -137,6 +137,8 @@ export class FakeAccount {
   fail: string | null = null;
   /** The status of that refusal; null throws an error with none, as a lost connection does. */
   failStatus: number | null = null;
+  /** The sign-in seats in use. One more user of the account holds none. */
+  seats = 3;
   private made = 0;
   readonly call: CloudflareApi["call"] = async <T>(method: string, path: string) => {
     // A reconciler run in the background may rotate the relay token at any time, so no call list holds it.
@@ -161,6 +163,11 @@ export class FakeAccount {
     }
     if (method === "POST" && path.endsWith("/cfd_tunnel")) return { id: `tun-${++this.made}` } as T;
     if (method === "GET" && path.endsWith("/token")) return "tunnel-token" as T;
+    if (method === "GET" && path.includes("/access/users?"))
+      return Array.from({ length: this.seats + 1 }, (_, i) => ({
+        access_seat: i < this.seats && i !== 0,
+        gateway_seat: i === 0,
+      })) as T;
     throw new Error(`FakeAccount has no answer to ${method} ${path}`);
   };
 }

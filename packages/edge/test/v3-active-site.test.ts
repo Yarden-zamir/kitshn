@@ -3,7 +3,7 @@ import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3
 import type { RowWrite } from "@kitshn/core/active-site";
 import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
 import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { KERNEL_SETS, PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { CLAIM_STALE_MS, SiteAction } from "../src/v3/kernel/site-actions.ts";
@@ -14,10 +14,17 @@ import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
-import { HOOK_TOTAL_FACTOR, personalScope, type ActiveConfig } from "@kitshn/core/active-site";
+import {
+  DEFAULT_PUBLIC_RATE_LIMIT,
+  HOOK_TOTAL_FACTOR,
+  MAX_SIGNED_IN_WRITES_PER_DAY,
+  personalScope,
+  type ActiveConfig,
+} from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker from "../src/v3/worker.ts";
-import type { SiteDO } from "../src/v3/site/do.ts";
+import { SiteDO } from "../src/v3/site/do.ts";
+import type { SiteData } from "../src/v3/shared/site-data.ts";
 import { SDK_SOURCE } from "../src/v3/shared/site-sdk.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
@@ -1251,6 +1258,13 @@ describe("an Active Site hook", () => {
     // The other leaf of the same identity shares the limit; another person has their own.
     expect((await call(own.host, "submit", own.emails.anaPhone)).status).toBe(429);
     expect((await call(own.host, "submit", own.emails.bob)).status).toBe(200);
+
+    // Anyone can make an email, so a hook with no limit of its own gets the default one.
+    const any = await board("hook-any", { hooks: { submit: toApp("app-rate") } as never });
+    await wire(any.cardId, KERNEL_SETS.signedIn.id, "use");
+    for (let i = 0; i < 30; i++)
+      expect((await call(any.host, "submit", "eve@elsewhere.example")).status).toBe(200);
+    expect((await call(any.host, "submit", "eve@elsewhere.example")).status).toBe(429);
 
     const closed = await board("hook-closed", { hooks: { submit: toApp("app-rate") } as never });
     for (let i = 0; i < 3; i++)
@@ -2550,6 +2564,25 @@ describe("an Active Site op button", () => {
       403,
       "refused",
     ]);
+  });
+
+  it("refuses a login that no Member stands behind", async () => {
+    const target = await opTarget("op-visitor");
+    const button = {
+      cardId: target,
+      op: "site.kv_set",
+      fixedInput: { key: "status" },
+      allowInputKeys: ["value"],
+    };
+    const { host, cardId } = await board("op-visitor-board", { ops: { status: button } } as never);
+    await wire(cardId, KERNEL_SETS.signedIn.id, "use");
+    // Even a target that everyone uses runs no op for a login that names no Member.
+    await wire(target, "everyone", "use");
+    expect(await errorCode(await press(host, "status", "eve@elsewhere.example", { value: "x" }))).toEqual([
+      403,
+      "refused",
+    ]);
+    expect(await targetKey(target, "status")).toBeNull();
   });
 
   it("refuses privilege-granting and config ops (wire.set, site.configure, card.delete) on op buttons", async () => {
@@ -3917,5 +3950,366 @@ describe("the SiteDO submission outbox", () => {
           data: { collection: "orders", rowId: event.rowId },
         }),
       );
+  });
+});
+
+describe("a Wire to Anyone who signs in (access/signed-in)", () => {
+  const rules = { read: "author | control", create: "use", update: "author", delete: "author" } as const;
+  const active: ActiveConfig = {
+    state: true,
+    kv: true,
+    collections: { asks: { rules }, own: { rules: { read: "control", create: "control" } } },
+  };
+  const [eve, mallory] = ["Eve@elsewhere.example", "mallory@elsewhere.example"];
+  const me = async (host: string, who: Who) => (await json(await visit(host, "/_kitshn/me", who))).body;
+  const add = (host: string, who: Who, name = "asks") =>
+    write(host, `/_kitshn/data/${name}`, who, "POST", { a: 1 });
+  const share = (cardId: string, extra: Record<string, unknown> = {}) =>
+    made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: cardId,
+        who: KERNEL_SETS.signedIn.id,
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+        ...extra,
+      },
+      "wireId",
+    );
+
+  it("gives each verified login the level of the Wire on this public Site, as an author that names no one", async () => {
+    const { host, cardId, emails, leaves } = await board("signed-in", active);
+    // Off by default: Access proved an email, but nobody gave it anything.
+    expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: "view" });
+    expect((await add(host, eve!)).status).toBe(401);
+
+    const wireId = await share(cardId);
+    const visitor = await me(host, eve!);
+    expect(visitor).toMatchObject({
+      signedIn: true,
+      principalId: expect.stringMatching(/^visitor-[0-9a-f]{40}$/),
+      name: null,
+      kind: "visitor",
+      sets: [],
+      level: "use",
+      canControl: false,
+      passkey: false,
+    });
+    expect(JSON.stringify(visitor).toLowerCase()).not.toContain("elsewhere");
+    expect((await me(host, eve!.toLowerCase()))["principalId"]).toBe(visitor["principalId"]);
+    expect((await me(host, mallory!))["principalId"]).not.toBe(visitor["principalId"]);
+
+    // Each visitor reads and changes only their own rows, and never reaches control.
+    const row = (await (await add(host, eve!)).json()) as { id: string; createdBy: string };
+    expect(row.createdBy).toBe(visitor["principalId"]);
+    expect((await visit(host, `/_kitshn/data/asks/${row.id}`, eve!)).status).toBe(200);
+    expect((await visit(host, `/_kitshn/data/asks/${row.id}`, mallory!)).status).toBe(403);
+    expect((await write(host, `/_kitshn/data/asks/${row.id}`, mallory!, "DELETE")).status).toBe(403);
+    expect((await add(host, eve!, "own")).status).toBe(403);
+    expect((await write(host, "/_kitshn/kv/me/x", eve!, "PUT", 1)).status).toBe(200);
+    expect((await visit(host, "/_kitshn/kv/me/x", mallory!)).status).toBe(404);
+
+    // A Member with only view signs in as themselves and holds use too. An anonymous visitor gains nothing.
+    expect(await me(host, emails.carol)).toMatchObject({
+      principalId: leaves.carol,
+      kind: "person",
+      level: "use",
+    });
+    expect(await me(host, null)).toMatchObject({ signedIn: false, level: "view" });
+    expect((await add(host, null)).status).toBe(401);
+
+    // The same email is another author on another site, and holds nothing on a site with no such Wire.
+    const other = await board("signed-in-too", { state: true });
+    await share(other.cardId);
+    expect((await me(other.host, eve!))["principalId"]).not.toBe(visitor["principalId"]);
+    const plain = await board("signed-in-off", { state: true });
+    expect(await me(plain.host, eve!)).toMatchObject({ signedIn: false, level: "view" });
+
+    try {
+      await setPause("pause");
+      expect((await add(host, eve!)).status).toBe(503);
+      await setPause("lockdown");
+      expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: null });
+    } finally {
+      await setPause("off");
+    }
+
+    await made("wire.delete", { wireId }, "changeId");
+    expect((await add(host, eve!)).status).toBe(401);
+    expect((await visit(host, `/_kitshn/data/asks/${row.id}`, eve!)).status).toBe(401);
+  });
+
+  it("opens a private Site and its pages, and closes them at the end date, in a Pause and in Lockdown", async () => {
+    await dev("/api/state");
+    const host = "signed-in-private.example.com";
+    const cardId = await made(
+      "card.create",
+      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      "cardId",
+    );
+    await made("site.configure", { cardId, active: { state: true } }, "changeId");
+    const page = async (who: Who) => {
+      const answer = await visit(host, "/", who);
+      await answer.body?.cancel();
+      return answer.status;
+    };
+    const closed = await page(eve!);
+    expect(closed).not.toBe(404);
+    expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: null });
+
+    const endsAt = Date.now() + 2500;
+    await share(cardId, { level: "view", endsAt });
+    expect(await me(host, eve!)).toMatchObject({ signedIn: true, kind: "visitor", level: "view" });
+    // No file is published, so whoever may read the page learns that nothing is there.
+    expect(await page(eve!)).toBe(404);
+    expect(await page(null)).toBe(await page(null));
+    expect(await page(null)).not.toBe(404);
+    expect(await me(host, null)).toMatchObject({ signedIn: false, level: null });
+    expect((await write(host, "/_kitshn/state", eve!, "PUT", { x: 1 })).status).toBe(403);
+    for (const mode of ["pause", "lockdown"] as const) {
+      await setPause(mode);
+      try {
+        expect(await page(eve!), mode).toBe(closed);
+        expect((await visit(host, "/_kitshn/state", eve!)).status, mode).not.toBe(200);
+      } finally {
+        await setPause("off");
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, endsAt - Date.now()) + 50));
+    expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: null });
+    expect(await page(eve!)).toBe(closed);
+  });
+
+  it("limits each write of a caller with no Member, and all of them together for a day", async () => {
+    const { host, cardId, emails } = await board("signed-in-limits", active);
+    await share(cardId);
+    for (const [route, call] of Object.entries({
+      kv: (who: Who) => write(host, "/_kitshn/kv/me/x", who, "PUT", 1),
+      state: (who: Who) => write(host, "/_kitshn/state", who, "PUT", 1),
+      data: (who: Who) => add(host, who),
+    })) {
+      for (let i = 0; i < DEFAULT_PUBLIC_RATE_LIMIT.max; i++)
+        expect((await call(eve!)).status, `${route} ${i}`).toBeLessThan(300);
+      expect((await call(eve!)).status, route).toBe(429);
+      expect((await call(mallory!)).status, route).toBeLessThan(300);
+      // Reads and Members have no such limit.
+      expect((await call(emails.bob)).status, route).toBeLessThan(300);
+    }
+    expect((await visit(host, "/_kitshn/state", eve!)).status).toBe(200);
+
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    await runInDurableObject(site, (_, state) => {
+      const { writes } = state.storage.sql
+        .exec<{ writes: number }>("SELECT writes FROM site_receipts_signed_in")
+        .one();
+      expect(writes).toBe(3 * (DEFAULT_PUBLIC_RATE_LIMIT.max + 1));
+      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", MAX_SIGNED_IN_WRITES_PER_DAY);
+    });
+    const full = await add(host, mallory!);
+    expect(full.status).toBe(429);
+    expect(Number(full.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await add(host, emails.bob)).status).toBe(201);
+    // The next UTC day starts again, and a refused write costs no row.
+    await runInDurableObject(site, (_, state) => {
+      state.storage.sql.exec("UPDATE site_receipts_signed_in SET day = '2020-01-01'");
+    });
+    expect((await add(host, mallory!)).status).toBe(201);
+
+    // A day of the most writes stays near a quarter of the free plan's 100,000 rows.
+    const cost = await runInDurableObject(site, (instance, state) => {
+      const { data } = instance as unknown as { data: SiteData };
+      const { sql } = state.storage;
+      const exec = sql.exec.bind(sql);
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      const spy = vi.spyOn(sql, "exec").mockImplementation(((query: string, ...values: SqlStorageValue[]) => {
+        const cursor = exec(query, ...values);
+        cursors.push(cursor);
+        return cursor;
+      }) as typeof sql.exec);
+      try {
+        data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY);
+        data.writeRow({
+          collection: "asks",
+          change: { kind: "create", id: null, data: { a: 1 } },
+          ifMatch: null,
+          guard: {
+            caller: { level: "use", principalId: "visitor-x" as never },
+            allow: "use",
+            read: "control",
+          },
+          indexes: [],
+        });
+        return cursors.reduce((rows, cursor) => rows + cursor.rowsWritten, 0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect(cost).toBeGreaterThan(1);
+    expect(cost * MAX_SIGNED_IN_WRITES_PER_DAY).toBeLessThanOrEqual(25_000);
+  });
+
+  it("limits a visitor also where the Site turned its own limit off, and on each recovery step", async () => {
+    await hookToken("app-off");
+    await appCard("app-off");
+    const { host, cardId } = await board("signed-in-off-limits", {
+      collections: { asks: { rules, createRateLimit: false } },
+      uploads: { enabled: true },
+      hooks: { submit: toApp("app-off", { rateLimit: false }) },
+    } as never);
+    await share(cardId);
+    targets(() => new Response("{}"));
+    const routes: Record<string, (who: Who) => Promise<Response>> = {
+      create: (who) => add(host, who),
+      hook: (who) => write(host, "/_kitshn/hook/submit", who, "POST", {}),
+      cleanup: (who) => write(host, `/_kitshn/recovery/cleanup/${"a".repeat(20)}`, who, "DELETE"),
+    };
+    for (const [name, call] of Object.entries(routes)) {
+      for (let i = 0; i < DEFAULT_PUBLIC_RATE_LIMIT.max; i++)
+        expect((await call(eve!)).status, `${name} ${i}`).not.toBe(429);
+      expect((await call(eve!)).status, name).toBe(429);
+    }
+  });
+
+  it("counts for the day only what the Site accepted, so refused calls take nothing from the others", async () => {
+    await hookToken("app-refused");
+    await appCard("app-refused");
+    targets(() => new Response("{}"));
+    const N = 60;
+    const { max } = DEFAULT_PUBLIC_RATE_LIMIT;
+    const day = (cardId: string) =>
+      runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
+        const rows = state.storage.sql
+          .exec<{ writes: number }>("SELECT writes FROM site_receipts_signed_in")
+          .toArray();
+        return rows[0]?.writes ?? 0;
+      });
+    const own = { collections: { asks: { rules, createRateLimit: { max: 5, windowSec: 60 } } } };
+    const hooks = { hooks: { submit: toApp("app-refused") } };
+    const cases: [
+      string,
+      unknown,
+      "view" | "use",
+      (host: string, i: number) => Promise<Response>,
+      object,
+      number,
+    ][] = [
+      ["own-limit", own, "use", (host) => add(host, eve!), { 201: 5, 429: N - 5 }, 5],
+      [
+        "hook",
+        hooks,
+        "use",
+        (host) => write(host, "/_kitshn/hook/submit", eve!, "POST", {}),
+        { 200: max, 429: N - max },
+        max,
+      ],
+      [
+        "no-hook",
+        hooks,
+        "use",
+        (host) => write(host, "/_kitshn/hook/nope", eve!, "POST", {}),
+        { 404: max, 429: N - max },
+        0,
+      ],
+      [
+        "notify-off",
+        { state: true },
+        "use",
+        (host) => write(host, "/_kitshn/notify", eve!, "POST", { title: "x", body: "y" }),
+        { 404: max, 429: N - max },
+        0,
+      ],
+      [
+        "unknown",
+        { state: true },
+        "use",
+        (host, i) => write(host, `/_kitshn/${i % 2 ? "recovery/" : ""}nope${i}`, eve!, "POST", {}),
+        { 404: max, 429: N - max },
+        0,
+      ],
+      [
+        "view-only",
+        { state: true },
+        "view",
+        (host) => write(host, "/_kitshn/state", eve!, "PUT", 1),
+        { 403: max, 429: N - max },
+        0,
+      ],
+    ];
+    for (const [name, config, level, call, statuses, counted] of cases) {
+      const { host, cardId } = await board(`refused-${name}`, config as ActiveConfig);
+      await share(cardId, { level });
+      const seen: Record<string, number> = {};
+      for (let i = 0; i < N; i++) {
+        const answer = await call(host, i);
+        await answer.body?.cancel();
+        seen[answer.status] = (seen[answer.status] ?? 0) + 1;
+      }
+      expect({ name, seen, day: await day(cardId) }).toEqual({ name, seen: statuses, day: counted });
+    }
+
+    // A write with recovery makes several calls and counts once.
+    const { host, cardId } = await board("refused-recovery", active);
+    await share(cardId);
+    const post = (path: string, body: unknown, extra = {}) =>
+      write(host, `/_kitshn/recovery/${path}`, eve!, "POST", body, extra);
+    const action = (await (await post("prepare", { action: "create", name: "asks" })).json()) as {
+      id: string;
+    };
+    expect((await post("create/asks", { a: 1 }, { "x-kitshn-request-id": action.id })).status).toBe(201);
+    expect((await post("check", { action: "create", name: "asks", id: action.id })).status).toBe(200);
+    expect(await day(cardId)).toBe(1);
+  });
+
+  it("lets a friend write after another visitor made more refused calls than the day allows", async () => {
+    const { host, cardId } = await board("signed-in-flood", active);
+    await share(cardId);
+    for (let i = 0; i < MAX_SIGNED_IN_WRITES_PER_DAY; i += 50)
+      await Promise.all(
+        Array.from({ length: 50 }, async (_, k) => {
+          const answer = await write(host, `/_kitshn/nope${i + k}`, eve!, "POST", {});
+          expect(answer.ok).toBe(false);
+          await answer.body?.cancel();
+        }),
+      );
+    expect((await add(host, "friend@elsewhere.example")).status).toBe(201);
+  }, 30_000);
+
+  it("answers a saved write with success when its count fails", async () => {
+    const { host, cardId } = await board("signed-in-uncounted", active);
+    await share(cardId);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const count = vi.spyOn(SiteDO.prototype, "countSignedInWrite").mockRejectedValue(new Error("restarted"));
+    try {
+      expect((await add(host, eve!)).status).toBe(201);
+      expect(count).toHaveBeenCalledOnce();
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("not counted"), expect.anything());
+    } finally {
+      count.mockRestore();
+      logged.mockRestore();
+    }
+    const rows = await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) =>
+      state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rows").one(),
+    );
+    expect(rows.n).toBe(1);
+  });
+
+  it("takes no webhook call from a login with no Member", async () => {
+    const { host, cardId } = await board("signed-in-webhook", {
+      kv: true,
+      inbound: { last: { auth: "wire", target: { kind: "kv", key: "last" } } },
+    } as never);
+    await share(cardId);
+    const call = await inbound(
+      host,
+      "last",
+      { sha: "abc" },
+      { cookie: `CF_Authorization=${await accessToken(await hostAud(host), { email: eve! })}` },
+    );
+    expect(await errorCode(call)).toEqual([403, "refused"]);
   });
 });

@@ -25,6 +25,7 @@ import {
   type Member,
   type MemberId,
   isSelfReportedSet,
+  KERNEL_SETS,
   isRestrictedVerifier,
   type OpInput,
   type Room,
@@ -523,8 +524,9 @@ export const isConnectedApp = (member: Member | undefined) =>
 export const canAssignMember = (member: Member) =>
   !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
 
-/** Whom a group or an account may hold, and who may approve: a guest does neither (`access/guest`). */
-export const canJoin = (member: Member) => canAssignMember(member) && !isGuest(member);
+/** Whom a group or an account may hold, and who may approve: a guest and `Anyone who signs in` do neither. */
+export const canJoin = (member: Member) =>
+  canAssignMember(member) && !isGuest(member) && member.id !== KERNEL_SETS.signedIn.id;
 
 export function audienceLeaves(graph: Graph, memberId: MemberId) {
   const leaves = new Set(leavesOf(graph, memberId));

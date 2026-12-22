@@ -89,7 +89,7 @@ export const wire = (
   );
 
 export const kernel = () => v3Env.KITSHN.getByName("kitshn");
-export const setPause = (mode: "pause" | "off") =>
+export const setPause = (mode: "pause" | "lockdown" | "off") =>
   runInDurableObject(kernel(), (_, state) => putMeta(state.storage.sql, PAUSE_MODE_KEY, mode));
 
 /**

@@ -22,6 +22,7 @@ import {
   type AccessAppListing,
   type DesiredCfObject,
   type IngressBody,
+  isSignedInPolicy,
 } from "./plan.ts";
 
 /** The Worker that holds the address of a DNS record, and whether kitshn takes the address over by itself. */
@@ -250,9 +251,12 @@ export const ingressHosts = (body: Json | null): string[] => {
 const worstEffect = (effects: readonly ProblemEffect[]): ProblemEffect =>
   PROBLEM_EFFECTS.find((effect) => effects.includes(effect)) ?? "stale";
 
-/** K-409: a policy write lowers access when it drops an include rule or changes anything but the include list. */
-function lowersPolicy(before: Json | null, after: Json): boolean {
-  if (before === null) return false;
+/**
+ * K-409: a policy write lowers access when it drops an include rule or changes anything but the include list. The
+ * policy of a Wire to `Anyone who signs in` only opens and closes with the seats, which takes nothing from who is in.
+ */
+function lowersPolicy(key: string, before: Json | null, after: Json): boolean {
+  if (before === null || isSignedInPolicy(key)) return false;
   const rules = (body: Json | null) => {
     const include = field(body, "include");
     return Array.isArray(include) ? include : [];
@@ -651,7 +655,7 @@ export async function reconcile({
         body: asJson(object.body),
         revoke: before?.revoke ?? false,
       };
-      if (before !== null && lowersPolicy(before.body, asJson(object.body)))
+      if (before !== null && lowersPolicy(object.key, before.body, asJson(object.body)))
         for (const app of appsUsing(before.id))
           if (app.applied) {
             app.applied = { ...app.applied, revoke: true };
@@ -838,7 +842,7 @@ export async function reconcile({
       return (
         !policy?.desired ||
         !policyKeys.includes(policy.key) ||
-        lowersPolicy(policy.applied?.body ?? null, asJson(policy.desired.body))
+        lowersPolicy(policy.key, policy.applied?.body ?? null, asJson(policy.desired.body))
       );
     });
   };

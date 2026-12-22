@@ -1,7 +1,7 @@
 // A new destination inherits only its parent (or kitshn). Neither a creator Wire nor a Wire in the
 // request can authorize a move, a deletion or another grant in the same command.
 import { canonicalJson, showValue } from "./ask.ts";
-import { isSelfReportedSet, SELF_REPORTED_SET_MESSAGE } from "./auto-sets.ts";
+import { isSelfReportedSet, KERNEL_SETS, SELF_REPORTED_SET_MESSAGE } from "./auto-sets.ts";
 import { isActive } from "./audience.ts";
 import {
   EVERYONE_MEMBER_ID,
@@ -20,6 +20,7 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
+import { SIGNED_IN_TARGET_MESSAGE } from "./signed-in.ts";
 import type { OpInput } from "./ops.ts";
 import type { Ask, Requirement } from "./rule.ts";
 
@@ -79,6 +80,7 @@ export function organizeEffects(graph: Graph, input: Organization, now: number) 
     for (const id of [wire.who, wire.asks]) {
       if (id === null) continue;
       const member = getMember(graph, id);
+      if (id === KERNEL_SETS.signedIn.id) throw new OrganizeError(SIGNED_IN_TARGET_MESSAGE);
       if (isSelfReportedSet(member)) throw new OrganizeError(`${id} ${SELF_REPORTED_SET_MESSAGE}.`);
       if (member.kind === "leaf" && member.verifier === "oauth")
         throw new OrganizeError("A connected app cannot receive or approve a Room Wire.");

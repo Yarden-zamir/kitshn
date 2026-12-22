@@ -28,8 +28,11 @@ import {
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   SELF_REPORTED_SET_MESSAGE,
+  signedInGrantProblem,
+  signedInWireProblem,
   isSelfReportedSet,
   KERNEL_NAMESPACES,
+  KERNEL_SETS,
   parseCardIcon,
   suppliedIcon,
   externalCapability,
@@ -220,6 +223,7 @@ import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
 import {
   approvedWireProblem,
+  suggestsSignedIn,
   createsMembers,
   defaultWires,
   guestApproverProblem,
@@ -889,6 +893,9 @@ async function run(
   let requestedWire: OpInput<"wire.set"> | undefined;
   if (call.op === "wire.set") {
     selfReportedRefusal(graph, call.input.who, call.input.asks);
+    // `access/signed-in`: says nothing of the target yet, because the caller may not see it (`checkSignedIn`).
+    const signedIn = signedInGrantProblem(call.input);
+    if (signedIn !== null) throw invalid(signedIn);
     if (call.input.wireId !== null || caller.memberId === EVERYONE_MEMBER_ID)
       capWire(graph, caller, call.input, now);
     else if (!holdsGrant(graph, caller.memberId, caller.passkey, call.input, now)) requestedWire = call.input;
@@ -1079,7 +1086,13 @@ async function run(
               ? { wire: call.input.wireId }
               : {}),
             ...(call.op === "wire.set"
-              ? { wireChange: call.input, beforeAsk: () => checkApprover(graph, call.input.asks) }
+              ? {
+                  wireChange: call.input,
+                  beforeAsk: () => {
+                    checkSignedIn(graph, call.input);
+                    checkApprover(graph, call.input.asks);
+                  },
+                }
               : {}),
             ...(requestedWire ? { requestedWire, oneUse: true } : {}),
             ...(share
@@ -1098,7 +1111,10 @@ async function run(
   if (gated.kind === "ask") return gated.outcome;
   const moveError = verifyMoves?.();
   if (moveError) throw invalid(moveError);
-  if (call.op === "wire.set") checkApprover(graph, call.input.asks);
+  if (call.op === "wire.set") {
+    checkSignedIn(graph, call.input);
+    checkApprover(graph, call.input.asks);
+  }
   // An outright run, including a caller with only wire.set, has no approver to confer access.
   if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
   if (share) {
@@ -2179,6 +2195,13 @@ function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now:
     throw invalid("The requested Wire needs an existing recipient and approver.");
   if (proposal.targetKind === "room" && proposal.targetId === PRIVATE_ROOM_ID)
     throw invalid("The Private room holds no Wires.");
+  checkSignedIn(graph, proposal);
+}
+
+/** `access/signed-in`: before an Ask, so that nobody approves a Wire that `wire.set` refuses. */
+function checkSignedIn(graph: Graph, wire: OpInput<"wire.set">) {
+  const problem = signedInWireProblem(graph, wire);
+  if (problem !== null) throw invalid(problem);
 }
 
 /** The approvers of an Ask: one Member that every pending requirement names. */
@@ -3056,6 +3079,15 @@ async function answer(
   for (const wire of approvedWires ?? []) {
     const problem = approvedWireProblem(graph, wire);
     if (problem !== null) throw new OpFailure("invalid", problem);
+    if (
+      "memberId" in wire.who &&
+      wire.who.memberId === KERNEL_SETS.signedIn.id &&
+      !suggestsSignedIn(spec.deploy?.wires ?? [])
+    )
+      throw new OpFailure(
+        "invalid",
+        `This request does not open the app to ${KERNEL_SETS.signedIn.name}. Add that Wire after the deploy.`,
+      );
     // As `wire.set`: nobody gives more than they hold where the Wire lands.
     const grant = wireGrant(landsIn, wire, now);
     if (!holdsGrant(graph, caller.memberId, caller.passkey, grant, now)) {
@@ -4212,6 +4244,9 @@ function memberSet(
   // A set that holds a `place` set would make its self-reported members a security boundary.
   const reported = childrenOf(next).find((id) => isSelfReportedSet(graph.members.get(id)));
   if (reported !== undefined) throw invalid(`${nameOf(graph, reported)} ${SELF_REPORTED_SET_MESSAGE}.`);
+  // Its Wires mean something on a Site only, so inside another set it would promise access that nobody gets.
+  if (childrenOf(next).includes(KERNEL_SETS.signedIn.id))
+    throw invalid(`${KERNEL_SETS.signedIn.name} sits in no set.`);
   if (
     next.kind === "leaf" &&
     [...graph.members.values()].some(
@@ -4273,7 +4308,9 @@ const managedSetRefusal = (set: SetMember) =>
   invalid(
     isSelfReportedSet(set)
       ? `${set.name} (${set.id}) is an automated set that the ${set.managedBy?.plugin} plugin keeps. Use it in runOn or runsOn; it cannot hold Wires or sit in another set.`
-      : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
+      : set.id === KERNEL_SETS.signedIn.id
+        ? `${set.name} (${set.id}) is built in and holds nobody. Wire it to a Site on Cloudflare.`
+        : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );
 
 /**

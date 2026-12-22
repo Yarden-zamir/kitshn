@@ -1,7 +1,10 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
 // the game-port doors (K-2005). Only full-level, no-ask grants reach those checks. A leased plugin also receives
 // separate client permissions for specific operations. These never count as visitor grants.
+import { hasActiveFeatures } from "./active-features.ts";
+import type { ActiveConfig } from "./active-site.ts";
 import { buildGraph } from "./build.ts";
+import { signedInLevel } from "./signed-in.ts";
 import type { PolicyWire } from "./wire-policy.ts";
 import { normalizeWireRequirements } from "./wire-requirements.ts";
 import {
@@ -107,6 +110,8 @@ export interface AccessPolicy {
   /** A full-level `everyone` grant compiles to an Access Bypass. */
   readonly bypass: boolean;
   readonly allow: readonly AccessAllow[];
+  /** Access admits every person who proves an email: a Site holds a Wire to `Anyone who signs in`. */
+  readonly anyLogin?: true;
 }
 
 /** `off` and `pause` leave Access as the graph says. `lockdown` also drops every Bypass (K-1504). */
@@ -138,11 +143,13 @@ export function compileAccess(
       endsAt,
     });
   }
+  const anyLogin = !publicView && pauseMode !== "lockdown" && signedInLevel(graph, cardId, now) !== null;
   return {
     cardId,
     // Lockdown drops every Bypass, so each hostname asks for an Access login; Wires still let their Members in.
     bypass: publicView && pauseMode !== "lockdown",
     allow: [...entries.values()].sort(byLeafThenPasskey),
+    ...(anyLogin ? { anyLogin: true as const } : {}),
   };
 }
 
@@ -438,12 +445,14 @@ export function externalProjection(
     return best;
   }
 
-  // Call only for Active Sites. On public hosts login apps identify writers. On private
+  // None without an active feature. On public hosts login apps identify writers. On private
   // hosts the ordinary host app already identifies visitors. Only the MFA app proves MFA.
   function siteLogins(id: CardId, now: number, mode: PauseMode) {
     const host = access(id, now, mode);
     const table = daemon(id, now, mode);
     const everyone = table.activeSite?.everyoneLevel;
+    if (!hasActiveFeatures(table.activeSite?.config as ActiveConfig | undefined))
+      return { plain: null, passkey: null };
     if (everyone && atLeast(everyone, "use")) return { plain: null, passkey: null };
     const writers = host.allow.filter(
       (entry) =>
@@ -455,19 +464,26 @@ export function externalProjection(
             atLeast(row.level, "use"),
         ),
     );
-    const policy = (allow: AccessPolicy["allow"]) =>
-      allow.length ? { cardId: id, bypass: false, allow } : null;
+    const policy = (allow: AccessPolicy["allow"], anyLogin = false): AccessPolicy | null =>
+      allow.length || anyLogin
+        ? { cardId: id, bypass: false, allow, ...(anyLogin ? { anyLogin: true as const } : {}) }
+        : null;
+    const anyLogin = host.bypass && signedInLevel(graph, id, now) !== null;
     const plain = host.bypass ? writers.filter((entry) => !entry.needsPasskey) : [];
     const protectedWriters = writers.filter((entry) => entry.needsPasskey);
     return {
-      plain: plain.length
-        ? policy([
-            ...plain,
-            ...protectedWriters
-              .filter((entry) => !plain.some((p) => p.leafId === entry.leafId))
-              .map((entry) => ({ ...entry, needsPasskey: false })),
-          ])
-        : null,
+      plain:
+        plain.length || anyLogin
+          ? policy(
+              [
+                ...plain,
+                ...protectedWriters
+                  .filter((entry) => !plain.some((p) => p.leafId === entry.leafId))
+                  .map((entry) => ({ ...entry, needsPasskey: false })),
+              ],
+              anyLogin,
+            )
+          : null,
       passkey: policy(protectedWriters),
     };
   }

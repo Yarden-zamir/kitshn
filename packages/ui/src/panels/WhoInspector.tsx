@@ -6,7 +6,9 @@ import {
   EVERYONE_MEMBER_ID,
   isGuest,
   isSelfReportedSet,
+  KERNEL_SETS,
   KITSHN_ROOM_ID,
+  SIGNED_IN_LINE,
   childrenOf,
   type Graph,
   type IdentityMember,
@@ -63,6 +65,7 @@ import {
   pendingAsksOf,
   placeCardOf,
   setPreview,
+  SIGNED_IN_TEXT,
   signInCandidates,
   whoKindOf,
   type CallImpact,
@@ -277,6 +280,8 @@ export function WhoInspector(props: WhoInspectorProps) {
                   "Access follows this app’s connection."
                 ) : everyone ? (
                   "Built-in identity"
+                ) : member.id === KERNEL_SETS.signedIn.id ? (
+                  SIGNED_IN_TEXT
                 ) : group ? (
                   `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
                 ) : account ? (
@@ -464,7 +469,7 @@ export function WhoInspector(props: WhoInspectorProps) {
         )}
       </section>
 
-      {holder !== null && (
+      {holder !== null && member.id !== KERNEL_SETS.signedIn.id && (
         <GroupEditor
           // A saved edit starts a fresh draft.
           key={childrenOf(holder).join(" ")}
@@ -824,6 +829,11 @@ function GrantComposer(props: {
           </div>
           <span className="label">Level</span>
           <Segmented label="Level" options={LEVEL_OPTIONS} value={level} onChange={setLevel} />
+          {member.id === KERNEL_SETS.signedIn.id && (
+            <p className="everyone-danger" role="note">
+              {SIGNED_IN_LINE.text}
+            </p>
+          )}
           {opensToAnyone(graph, member.id, level, target) && (
             <p className="everyone-danger" role="note">
               {`Anyone on the internet, signed in or not, gets ${LEVEL_MARK[level]} here.`}

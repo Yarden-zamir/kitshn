@@ -152,6 +152,24 @@ describe("what counts as Fix now", () => {
     expect(above!.text).toContain("costs $0.06 a month");
   });
 
+  it("says why new people cannot sign in, and that a full account locks everybody new out", () => {
+    const seats = (used: number, tier: 0 | 90 | 100, signIn?: { open: boolean; reason: string | null }) => {
+      const usage = demoUsage(NOW);
+      const quotas = usage.quotas.map((quota) =>
+        quota.key === "accessSeats" ? { ...quota, used, tier } : { ...quota, tier: 0 as const },
+      );
+      const full = { ...usage, quotas, ...(signIn && { signIn }) };
+      return only("usage_quota", healthIssues(input({ usage: full })));
+    };
+    expect(seats(9, 0, { open: true, reason: null })).toEqual([]);
+    expect(seats(40, 0, { open: false, reason: "40 sign-in seats are in use." })).toMatchObject([
+      { when: "now", text: "New people cannot sign in now. 40 sign-in seats are in use." },
+    ]);
+    expect(seats(50, 100)).toMatchObject([
+      { when: "now", name: "Sign-in seats", text: expect.stringContaining("nobody new can sign in") },
+    ]);
+  });
+
   it("lists a part that kitshn needs and lacks, and never backups or GitHub that somebody left off", () => {
     const off = (name: string) => ({
       name,

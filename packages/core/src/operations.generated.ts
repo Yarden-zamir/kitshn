@@ -2443,6 +2443,7 @@ export type AdapterOperations = {
           }>;
           readonly site: {
             readonly public: boolean;
+            readonly anyLogin?: true;
             readonly plainLogin: globalThis.ReadonlyArray<string>;
             readonly passkeyLogin: globalThis.ReadonlyArray<string>;
             readonly queries?: globalThis.ReadonlyArray<{
@@ -2614,6 +2615,7 @@ export type AdapterOperations = {
           }>;
           readonly site: {
             readonly public: boolean;
+            readonly anyLogin?: true;
             readonly plainLogin: globalThis.ReadonlyArray<string>;
             readonly passkeyLogin: globalThis.ReadonlyArray<string>;
             readonly queries?: globalThis.ReadonlyArray<{
@@ -2668,6 +2670,7 @@ export type AdapterOperations = {
             }>;
             readonly site: {
               readonly public: boolean;
+              readonly anyLogin?: true;
               readonly plainLogin: globalThis.ReadonlyArray<string>;
               readonly passkeyLogin: globalThis.ReadonlyArray<string>;
               readonly queries?: globalThis.ReadonlyArray<{
@@ -2797,6 +2800,7 @@ export type AdapterOperations = {
               }>;
               readonly site: {
                 readonly public: boolean;
+                readonly anyLogin?: true;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
                 readonly queries?: globalThis.ReadonlyArray<{
@@ -2847,6 +2851,7 @@ export type AdapterOperations = {
               }>;
               readonly site: {
                 readonly public: boolean;
+                readonly anyLogin?: true;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
                 readonly queries?: globalThis.ReadonlyArray<{
@@ -2964,6 +2969,7 @@ export type AdapterOperations = {
               }>;
               readonly site: {
                 readonly public: boolean;
+                readonly anyLogin?: true;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
                 readonly queries?: globalThis.ReadonlyArray<{
@@ -3014,6 +3020,7 @@ export type AdapterOperations = {
               }>;
               readonly site: {
                 readonly public: boolean;
+                readonly anyLogin?: true;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
                 readonly queries?: globalThis.ReadonlyArray<{
@@ -3136,6 +3143,7 @@ export type AdapterOperations = {
               }>;
               readonly site: {
                 readonly public: boolean;
+                readonly anyLogin?: true;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
                 readonly queries?: globalThis.ReadonlyArray<{
@@ -3186,6 +3194,7 @@ export type AdapterOperations = {
               }>;
               readonly site: {
                 readonly public: boolean;
+                readonly anyLogin?: true;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
                 readonly queries?: globalThis.ReadonlyArray<{

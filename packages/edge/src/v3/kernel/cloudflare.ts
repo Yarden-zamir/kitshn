@@ -10,6 +10,7 @@ import {
   type CardId,
   type WireId,
   type Graph,
+  signedInOpen,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
@@ -44,6 +45,7 @@ import {
   type SessionsAccess,
 } from "../reconcile/plan.ts";
 import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
+import { seatsUsed } from "./seats.ts";
 import { sessionHostname, runtimeConfig } from "@kitshn/core";
 import {
   ingressOf,
@@ -658,6 +660,7 @@ export async function reconcileCloudflare(input: {
     serviceTokenId,
     sessions,
     pauseMode: pauseModeOf(sql),
+    signedInOpen: signedInOpen(seatsUsed(sql, now)),
     teamName: config.teamName,
     accessApps,
     tunnels,
