@@ -45,7 +45,8 @@ const TRIED = "kitshn:reload:";
 export const LOGIN_RELOAD_KEY = `${TRIED}login`;
 
 const CURRENT: ReloadView = { reason: null, held: false, asked: false };
-const holds = new Set<symbol>();
+/** The work that a reload would lose. `true`: another view in this page would lose it too, such as a form. */
+const holds = new Map<symbol, boolean>();
 const listeners = new Set<() => void>();
 let need: Need | null = null;
 let asked = false;
@@ -58,6 +59,9 @@ let checking: Promise<void> | null = null;
 let load = () => window.location.reload();
 
 export const reloadView = () => view;
+export const holdCount = () => holds.size;
+/** Whether another view in this page would lose something. */
+export const viewHeld = () => [...holds.values()].includes(true);
 export function watchReload(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -66,8 +70,7 @@ export function watchReload(listener: () => void): () => void {
 function emit() {
   // A blank page has its own screen.
   const next = { reason: need?.blank === false ? need.reason : null, held: holds.size > 0, asked };
-  if (next.reason === view.reason && next.held === view.held && next.asked === view.asked) return;
-  view = next;
+  if (next.reason !== view.reason || next.held !== view.held || next.asked !== view.asked) view = next;
   listeners.forEach((listener) => listener());
 }
 
@@ -202,10 +205,13 @@ export function reloadAnyway() {
   load();
 }
 
-/** Keeps the page from reloading itself until the returned function runs, or for at most `forMs`. */
-export function holdPage(forMs?: number): () => void {
+/**
+ * Keeps the page from reloading itself until the returned function runs, or for at most `forMs`. `inView`: the work is
+ * in what the page shows, so another view would lose it too.
+ */
+export function holdPage(forMs?: number, inView = false): () => void {
   const hold = Symbol();
-  holds.add(hold);
+  holds.set(hold, inView);
   emit();
   const release = () => {
     clearTimeout(end);
@@ -227,9 +233,12 @@ export async function holdWhile<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** A workflow says that a reload would lose something now: a draft, a file, an answer that waits. */
+/**
+ * A workflow says that a reload would lose something now: a draft, a file, an answer that waits. With `forMs` it waits
+ * for an answer, and the app keeps it whatever view is open.
+ */
 export function useHold(active: boolean, forMs?: number) {
-  useEffect(() => (active ? holdPage(forMs) : undefined), [active, forMs]);
+  useEffect(() => (active ? holdPage(forMs, forMs === undefined) : undefined), [active, forMs]);
 }
 
 /** Holds the page while `draft` differs from `saved`, or from what the form started with. */

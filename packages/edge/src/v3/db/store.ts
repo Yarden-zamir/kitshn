@@ -87,6 +87,8 @@ export const STORES_REVISION_KEY = "stores_revision";
  * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
  */
 export const USAGE_META_KEY = "usage_state";
+/** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
+export const TOKEN_WAITS_KEY = "token_waits";
 
 /**
  * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
@@ -1615,6 +1617,7 @@ const LOCAL_META_KEYS = [
   PROJECTION_DRAIN_KEY,
   SHARING_SYNC_KEY,
   STORES_REVISION_KEY,
+  TOKEN_WAITS_KEY,
   USAGE_META_KEY,
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",

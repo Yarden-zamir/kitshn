@@ -324,6 +324,8 @@ export interface WireEditorProps {
   readonly identity?: IdentitySharing | undefined;
   readonly onReviewIdentity?: (edit: IdentityEdit) => void;
   readonly stale?: boolean;
+  /** The change was sent and is kept, so this draft holds nothing any more. */
+  readonly sent?: boolean;
   readonly canEdit?: boolean;
   readonly invite?: boolean;
   readonly canRemove?: boolean;
@@ -375,7 +377,8 @@ export function WireEditor(props: WireEditorProps) {
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
-  useDraftHold([selected, personId, level, expiry, deadline, ops, asks, needsPasskey, rows]);
+  const draft = [selected, personId, level, expiry, deadline, ops, asks, needsPasskey, rows];
+  useDraftHold(draft, props.sent ? draft : undefined);
   const stale =
     props.stale ||
     writes !== identity?.extendedWrites ||

@@ -121,7 +121,6 @@ export function IdentitySettings({
   const [baseline] = useState(() => ({ revision: identity.revision, viewer: identity.viewer }));
   const [trust, setTrust] = useState(identity.trust);
   const [saved, setSaved] = useState(false);
-  useDraftHold(trust, saved ? trust : undefined);
   const review = useIdentityReview(
     identity,
     () => {
@@ -163,6 +162,7 @@ export function IdentitySettings({
       );
     },
   );
+  useDraftHold(trust, saved || review.uncertain ? trust : undefined);
   if (!identity.manageTrust || baseline.viewer !== identity.viewer) return null;
   if (saved)
     return <p role="status">Settings saved. Check the updated methods before making another change.</p>;

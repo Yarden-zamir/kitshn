@@ -14,7 +14,7 @@ export type QueueAction =
   | { readonly type: "answered"; readonly id: AskId; readonly state: AskState }
   /** Another tab or approver changed an Ask. Never moves the screen. A later grant or revocation can update an approval. */
   | { readonly type: "live"; readonly ask: AskView }
-  | { readonly type: "embedded"; readonly asks: readonly AskView[] }
+  | { readonly type: "embedded"; readonly asks: readonly AskView[]; readonly askId: AskId }
   | { readonly type: "revoked"; readonly id: AskId; readonly grants: Grants }
   | { readonly type: "go"; readonly index: number };
 
@@ -48,7 +48,7 @@ export function queueReducer(queue: Queue, action: QueueAction): Queue {
         )
         .filter((ask) => ask.state.status !== "pending" && !(ask.state.status === "gone" && waits(ask)));
       const asks = [...action.asks.filter((ask) => !kept.some((each) => each.id === ask.id)), ...kept];
-      return { asks, index: previous ? asks.findIndex((ask) => ask.id === previous.id) : 0 };
+      return { asks, index: asks.findIndex((ask) => ask.id === (previous?.id ?? action.askId)) };
     }
     case "loaded":
       return { asks: action.asks, index: action.asks.findIndex((ask) => ask.id === action.askId) };
