@@ -121,6 +121,7 @@ const activities: Readonly<Record<string, string>> = {
   "alarm.usage": "check usage",
   "alarm.start": "start the control plane",
   "usage.read": "check usage",
+  "installation.read": "open Settings",
   "diagnostics.read": "inspect health",
 };
 

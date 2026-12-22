@@ -197,7 +197,7 @@ export async function deploySite(
           throw error;
         }
         saved = error.cards;
-        const message = error.message + " Continue in Activity → Needs attention.";
+        const message = error.message + " Continue in Activity → Problems.";
         if (error.askId) throw new DropApproval(message, error.cards, error.askId, () => run(false));
         throw new DropFailed(message, error.cards);
       }

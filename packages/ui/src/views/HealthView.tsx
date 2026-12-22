@@ -22,7 +22,6 @@ import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { accountsOf, httpAccounts, type AccountSlot } from "../viewers/AccountsPanel.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { kindLabel, rulesHiding, type Fix, type Issue } from "./health.ts";
-import "./health.css";
 import { Responsible } from "./Responsible.tsx";
 import { responsibilityFor } from "./responsibility.ts";
 import { Facts, Row } from "./Row.tsx";
@@ -96,7 +95,7 @@ export function HealthView(props: HealthViewProps) {
         </>
       }
     >
-      <div className="view-health">
+      <div className="view-page">
         {health.gaps.length > 0 && (
           <div className="panel-note" role="alert">
             <p>Some checks did not run: {health.gaps.join(" · ")}</p>

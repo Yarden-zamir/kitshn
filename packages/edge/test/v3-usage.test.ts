@@ -8,13 +8,16 @@ import {
   OPERATION_USAGE_KEY,
   getMeta,
   putCard,
+  putJob,
   putMember,
   putMeta,
   putRoom,
   putWire,
+  type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
@@ -597,5 +600,73 @@ describe("free-plan usage", () => {
       "Runaway usage: SQL rows read from the card blog.txt",
     ]);
     expect(await runaways(true)).toEqual(["Runaway usage: SQL rows read from the card blog.txt"]);
+  });
+});
+
+describe("GET /api/installation", () => {
+  const revision = "0123456789ab".padEnd(40, "c");
+  const read = async (object: string, who: Who = "ana") => {
+    const response = await request(object, who, "/api/installation");
+    return { status: response.status, body: (await response.json()) as InstallationRead };
+  };
+  const answer = (object: string, releases: typeof fetch) =>
+    runInDurableObject(stub(object), (instance) => void Object.assign(instance, { releases }));
+
+  it("names the newest version, and asks GitHub at most once in 10 minutes", async () => {
+    const object = await seed();
+    let calls = 0;
+    await answer(object, (async () => {
+      calls += 1;
+      return Response.json({ revision });
+    }) as unknown as typeof fetch);
+    expect((await read(object)).body.newest).toBe("0123456789ab");
+    expect((await read(object)).body.newest).toBe("0123456789ab");
+    expect(calls).toBe(1);
+  });
+
+  it.each([
+    ["fails", () => Promise.reject(new Error("down"))],
+    ["refuses", async () => new Response("no", { status: 503 })],
+    ["answers something else", async () => Response.json({ revision: "<script>" })],
+  ])("claims nothing when GitHub %s", async (_, releases) => {
+    const object = await seed();
+    await answer(object, releases as typeof fetch);
+    expect((await read(object)).body).toMatchObject({ newest: null, backups: [] });
+  });
+
+  it("gives the last good backup of each app that has a daily one", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, state) => {
+      const { sql } = state.storage;
+      putCard(sql, legacyCard({ id: "nas", kind: "place", placeId: null, roomId: "team", body: {} }));
+      for (const id of ["photos", "notes"]) {
+        const card = legacyCard({ id, kind: "compose", placeId: "nas", roomId: "team", body: {} });
+        const workload = { version: 1, config: { driver: "compose" }, grantedBy: null };
+        putCard(sql, { ...card, capabilities: { ...card.capabilities, workload } });
+      }
+      const backup = (id: string, state: "succeeded" | "failed", createdAt: number) =>
+        putJob(sql, {
+          id,
+          placeId: "nas",
+          cardId: "photos",
+          kind: "backup",
+          caller: "kitshn",
+          state,
+          progress: null,
+          summary: null,
+          createdAt,
+        } as Job);
+      backup("1", "succeeded", 100);
+      backup("2", "succeeded", 200);
+      backup("3", "failed", 300);
+    });
+    expect((await read(object)).body.backups).toEqual([
+      { cardId: "notes", at: null },
+      { cardId: "photos", at: 200 },
+    ]);
+  });
+
+  it("answers only an owner", async () => {
+    expect((await read(await seed(), "bob")).status).toBe(403);
   });
 });

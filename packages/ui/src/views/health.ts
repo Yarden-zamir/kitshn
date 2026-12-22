@@ -273,14 +273,15 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
   return [...away, ...legacy];
 }
 
-const APP_TEXT: Readonly<Record<CardProblem, string>> = {
+/** What a sick app does, in words. */
+export const APP_TEXT: Readonly<Record<CardProblem, string>> = {
   "oom-killed": "Ran out of memory and stopped.",
   "crash-loop": "Keeps crashing.",
   stopped: "Stopped.",
   unhealthy: "Runs, but fails its health check.",
   restarting: "Starting again.",
 };
-const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "stopped"];
+export const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "stopped"];
 
 function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
   const sick = Object.entries(input.cardHealth).flatMap(([id, health]): Issue[] => {
@@ -433,13 +434,15 @@ function cloudflareIssues(input: HealthInput): Issue[] {
   });
 }
 
-/** The runtime flags of `plugins.list` that an install needs, with what does not work while one is off. */
+/**
+ * The runtime flags of `plugins.list` that an install needs, with what does not work while one is off. Backups and
+ * GitHub are a choice, so Settings says whether they are on.
+ */
 const RUNTIME_NEEDS = [
   ["cloudflareApiConfigured", "cloud", "Cloudflare", "Not connected, so no change on the map reaches it."],
   ["storesConfigured", "lock", "Secrets", "Not set up, so no card can keep a secret."],
-  ["backupConfigured", "database", "Backups", "Not set up, so apps on your machines have no copy."],
-  ["githubAppConfigured", "branch", "GitHub", "Not connected, so no repo can deploy by itself."],
 ] as const;
+const CHOICES: ReadonlySet<string> = new Set(["backup", "github"]);
 
 function integrationIssues(input: HealthInput): Issue[] {
   const settings = { cardId: null, fix: { kind: "settings" }, when: "later" } as const;
@@ -483,8 +486,7 @@ function integrationIssues(input: HealthInput): Issue[] {
           }),
         ]),
     ...edgePlugins.flatMap((plugin) =>
-      // The GitHub row above says the same.
-      plugin.enabled || (plugin.name === "github" && !runtime.githubAppConfigured)
+      plugin.enabled || CHOICES.has(plugin.name)
         ? []
         : [
             issue({

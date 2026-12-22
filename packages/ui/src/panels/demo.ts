@@ -47,6 +47,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A real start waits about two minutes for the machines. */
 const DEMO_IDENTITY_START_MS = 8000;
+const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
 
 export interface DemoPanelsOptions {
@@ -314,7 +315,10 @@ export function demoPanelsSource({
     const runs = await cardJobs();
     const jobItems = [
       ...jobs.map(historyJob),
-      ...runs.map((view): HistoryJob => ({ ...view, progress: null })),
+      ...runs.map((view): HistoryJob => ({
+        ...view,
+        progress: view.kind === "action" ? { action: "migrate" } : null,
+      })),
     ].map((job): HistoryItem => ({
       kind: "job",
       key: `job:${job.jobId}`,
@@ -561,7 +565,7 @@ export function demoPanelsSource({
         ],
         machines,
         runtime: {
-          version: "3.0.0-demo",
+          version: DEMO_VERSION,
           host: "kitshn.example.com",
           zone: "example.com",
           reconcileEnabled: true,
@@ -573,6 +577,19 @@ export function demoPanelsSource({
           connectedMachines: machines.filter((machine) => machine.connected).length,
           totalMachines: machines.length,
         },
+      };
+    },
+    async installation() {
+      await wait();
+      const backups = jobs.filter((job) => job.kind === "backup");
+      const good = backups.filter((job) => job.state === "succeeded");
+      return {
+        version: DEMO_VERSION,
+        newest: DEMO_VERSION,
+        backups: [...new Set(backups.flatMap((job) => job.cardId ?? []))].map((cardId) => ({
+          cardId,
+          at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
+        })),
       };
     },
     async library() {
