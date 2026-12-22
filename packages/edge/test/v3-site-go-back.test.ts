@@ -1,13 +1,16 @@
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
+import type { SiteRow } from "@kitshn/core/active-site";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SiteDO } from "../src/v3/site/do.ts";
 import type { ClosePlan, GoBackReply, GoBackStep, WaitingWork } from "../src/v3/site/go-back.ts";
+import { recordSubmission } from "../src/v3/site/submissions.ts";
 import { faults, remember, restartSite, restores, usePointInTime } from "./point-in-time.ts";
 import { putCard, stateRows } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { runAlarm } from "./alarm.ts";
 import { dev, kernel, made, op, person, upstream, v3Env, wire } from "./worker.ts";
 
 beforeEach(() => {
@@ -268,13 +271,15 @@ describe("the steps of the site object", () => {
         });
         ids[name] = (queued as { id: string }).id;
       }
-      const at = Date.now() - 1_000;
-      for (const event of ["lost", "behind"])
-        state.storage.sql.exec(
-          "INSERT INTO site_outbox (event, due) VALUES (?, ?)",
-          JSON.stringify({ id: event, time: at, siteId: id, collection: "tasks", rowId: event, cause: null }),
-          at,
-        );
+      // Two rows of one burst: the second is dated slightly ahead of the clock.
+      for (const [ahead, name] of ["lost", "behind"].entries()) {
+        const row = { collection: "tasks", id: name, createdAt: Date.now() + ahead };
+        recordSubmission(state.storage.sql, id, row as SiteRow, null);
+      }
+      for (const { event } of state.storage.sql.exec<{ event: string }>("SELECT event FROM site_outbox")) {
+        const { id: eventId, rowId } = JSON.parse(event) as { id: string; rowId: string };
+        ids[rowId] = eventId;
+      }
       await hold(state);
     });
     const then = await remember(id);
@@ -297,8 +302,8 @@ describe("the steps of the site object", () => {
       [ids["replayed"]!]: "unsure",
       [ids["fresh"]!]: "unsent",
       [ids["cut"]!]: "unsure",
-      lost: "unsure",
-      behind: "unsent",
+      [ids["lost"]!]: "unsure",
+      [ids["behind"]!]: "unsent",
     };
     const plan = await closed(id, 1, then);
     expect(plan.fates).toEqual(fates);
@@ -612,12 +617,12 @@ describe("an app goes back in time", () => {
     });
     const before = await remember(cardId);
     await due(0);
-    await runDurableObjectAlarm(object(cardId));
+    await runAlarm(object(cardId));
     expect(seen).toHaveLength(2);
 
     expect((await goBack(cardId, before)).ok).toBe(true);
     await ended(cardId, "open");
-    await runDurableObjectAlarm(object(cardId));
+    await runAlarm(object(cardId));
     expect(seen).toHaveLength(2);
     const waiting = async () =>
       (await op("site.waiting", { cardId })).data!["waiting"] as {
@@ -637,7 +642,7 @@ describe("an app goes back in time", () => {
     );
     expect(twice.map((answer) => answer.ok).toSorted((a, b) => Number(a) - Number(b))).toEqual([false, true]);
     expect((await op("passkey/site.waiting_decide", { cardId, id: drop.id, action: "drop" })).ok).toBe(true);
-    await runDurableObjectAlarm(object(cardId));
+    await runAlarm(object(cardId));
     await vi.waitFor(() => expect(seen).toHaveLength(3));
     expect(bodies[2]).toBe(run.id);
     expect(await waiting()).toEqual([]);

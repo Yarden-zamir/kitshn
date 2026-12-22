@@ -166,8 +166,9 @@ const QUEUED = "status IN ('queued', 'retrying')";
 const callFate = (row: { readonly unsent: number | null }): Fate => (row.unsent === 1 ? "unsent" : "unsure");
 
 /**
- * The new-row events with what is known of each. Only the first one can be on its way to the kernel. A try that got no
- * answer moves its due time, and so does a person who runs an event that may have gone out before.
+ * The new-row events with what is known of each. Only the first one can be on its way to the kernel. A new event is due
+ * at once, and its row can be dated slightly later. A try that got no answer moves the due time past that, and so does
+ * a person who runs an event that may have gone out before.
  */
 const waitingEvents = (sql: SqlStorage) =>
   sql
@@ -175,7 +176,7 @@ const waitingEvents = (sql: SqlStorage) =>
     .toArray()
     .map(({ event, due }, index) => {
       const { id, time, collection } = JSON.parse(event) as { id: string; time: number; collection: string };
-      const fate: Fate = index > 0 && due === time ? "unsent" : "unsure";
+      const fate: Fate = index > 0 && due <= time ? "unsent" : "unsure";
       return { id, time, collection, record: event, fate };
     });
 
