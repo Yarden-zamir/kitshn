@@ -64,6 +64,14 @@ describe("UsageSection", () => {
     expect(within(quotaItem("R2 storage")).getByText("0.00 GB / 10.00 GB")).toBeTruthy();
   });
 
+  it("marks each amount that only kitshn counted, and explains the mark once", () => {
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    expect(within(quotaItem("SQL rows read today")).getByText(/^≥ /)).toBeTruthy();
+    expect(within(quotaItem("SQL rows written today")).getByText(/^≥ /)).toBeTruthy();
+    expect(within(quotaItem("Worker requests today")).queryByText(/≥/)).toBeNull();
+    expect(screen.getAllByText(/Counted by kitshn itself/)).toHaveLength(1);
+  });
+
   it("names the culprit of each anomaly, and opens its card", () => {
     const onOpenCard = vi.fn();
     render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{ onOpenCard }} />);
@@ -147,7 +155,9 @@ describe("Health issues of the free plan", () => {
       ["usage_quota", "critical", "SQL rows written at 91% of the free plan", null],
       ["usage_anomaly", "warning", "Runaway usage: Durable Object requests from trek-site", "trek-site"],
     ]);
-    expect(issues[1]!.detail).toBe("91,000 of 100,000 today (UTC). It resets at 00:00 UTC.");
+    expect(issues[1]!.detail).toBe(
+      "91,000 of 100,000 today (UTC). It resets at 00:00 UTC. Counted by kitshn itself, so the account may use more.",
+    );
     expect(issues[2]!.fixes).toEqual([{ kind: "card" }]);
     expect(healthIssues(input(null)).some((issue) => issue.area === "usage")).toBe(false);
   });
