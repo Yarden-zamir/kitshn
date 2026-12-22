@@ -218,7 +218,7 @@ export async function pruneSites(
     const arriving = uploading(cardId);
     // List before the rows are read: each file comes after its row, so a new draft is never taken for a leftover.
     const stored = await versionsIn(revisionPrefix(cardId, "").slice(0, -1));
-    if (pagesPending(sql)) return false;
+    if (pagesPending(sql, cardId, now)) return false;
     const { files, rows, open } = choose(sql, cardId, stored, uploads, now);
     for (const revision of files)
       // Without a cursor: each round deletes what it listed.

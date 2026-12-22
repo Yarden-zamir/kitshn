@@ -27,6 +27,7 @@ import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { publishSeed } from "./kernel.ts";
+import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
 const DAY = 86_400_000;
@@ -785,6 +786,7 @@ type WakeOptions = { backup?: boolean; analytics?: boolean; reconcile?: boolean 
 function alarmTest(
   run: (fixture: {
     wake: (settings?: WakeOptions) => Promise<AlarmInstallation>;
+    state: DurableObjectState;
     sql: SqlStorage;
     armed: () => number | null;
     set: ReturnType<typeof vi.fn<(at: number) => Promise<void>>>;
@@ -814,6 +816,7 @@ function alarmTest(
       sql,
       card("app", { roomId: "team", placeId: "m0", capabilities: { workload: { driver: "compose" } } }),
     );
+    await publishSeed(state.storage);
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     let armed: number | null = null;
@@ -851,6 +854,7 @@ function alarmTest(
     try {
       await run({
         wake,
+        state,
         sql,
         armed: () => armed,
         set,
@@ -962,6 +966,27 @@ it("schedules the active tick during the first mutation of a cold object", () =>
     expect(armed()).toBe(Date.now() + USAGE_TICK_MS);
   }));
 
+it("keeps the hourly tick while only machines renew their policy", () =>
+  alarmTest(async ({ wake, armed, advance, state }) => {
+    const { socket, sent, revision } = socketFixture();
+    vi.spyOn(state, "getTags").mockReturnValue([DAEMON_TAG, placeTag("m0")]);
+    vi.spyOn(state, "getWebSockets").mockImplementation((tag) =>
+      tag === DAEMON_TAG || tag === placeTag("m0") ? [socket] : [],
+    );
+    const message = (app: AlarmInstallation, data: object) =>
+      app.webSocketMessage(socket, JSON.stringify({ revision: revision(), ...data }));
+    const due = Date.now() + IDLE_USAGE_MS;
+    const app = await wake({ analytics: true });
+    await message(app, { type: "policy-refresh" });
+    await message(app, { type: "policy-applied", supportsLeaseExtend: true });
+    advance(POLICY_REFRESH_MS);
+    const cold = await wake({ analytics: true });
+    await message(cold, { type: "policy-refresh" });
+    expect(sent.at(-1)?.type).toBe("policy-lease");
+    await cold.alarm();
+    expect(armed()).toBe(due);
+  }));
+
 it("polls analytics when an active tick wakes a hibernated object", () =>
   alarmTest(async ({ wake, advance, sql }) => {
     const app = await wake({ analytics: true });
@@ -983,7 +1008,8 @@ async function measure(state: DurableObjectState, n: number) {
   expect(db.exec("SELECT count(*) AS n FROM public_pages WHERE state='live'").one().n).toBe(12);
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
-  let now = Date.now();
+  // Keep the simulated refreshes and uploads on the same UTC day.
+  let now = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
   let armed: number | null = null;
@@ -1042,6 +1068,15 @@ async function measure(state: DurableObjectState, n: number) {
     return { app, mark, started, ack, refresh, message, cost: measured.cost };
   }
   try {
+    // Charge first use once for every built-in and source. The weighted calls below are repeats.
+    const firstUses = trackSql(db);
+    const operations = new OperationUsage();
+    for (const name of builtinOperations)
+      for (const source of OPERATION_SOURCES) operations.record(firstUses.sql, name, source, now);
+    costs.firstUses = firstUses.cost();
+    expect(costs.firstUses.rowsWritten).toBeLessThanOrEqual(
+      builtinOperations.size * OPERATION_SOURCES.length + 1,
+    );
     const warm = start();
     await Promise.all(warm.started);
     warm.mark("wake");
@@ -1598,6 +1633,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     coldLease: refreshes,
     fullPolicy: 200,
     coldSessionHealth: messages - refreshes - 200,
+    firstUses: 1,
     coldContent: 500,
     content: 10_500,
     publicSite: 10_000,
@@ -1647,11 +1683,15 @@ it("uses partial indexes for service recovery, placements, active History and As
         .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + query)
         .toArray()
         .map((row) => row.detail);
-    expect(
-      plan(
-        "SELECT revision FROM site_releases WHERE caller='owner' AND card_id='site1' AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
-      ).join(" "),
-    ).toContain("site_visible");
+    for (const listing of [
+      "site_releases WHERE caller='owner' AND card_id='site1'",
+      "site_releases INDEXED BY site_visible WHERE caller='owner'",
+    ])
+      expect(
+        plan(
+          `SELECT revision FROM ${listing} AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50`,
+        ).join(" "),
+      ).toContain("site_visible");
     const queries = {
       cf_retry: "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
       asks_release:

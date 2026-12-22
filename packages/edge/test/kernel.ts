@@ -2,7 +2,7 @@ import { PageWriter } from "../src/v3/kernel/public-pages.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
-import type { Wire } from "../src/v3/db/store.ts";
+import { putMeta, type Wire } from "../src/v3/db/store.ts";
 import type { TestEnv } from "./v3-kernel-worker.ts";
 
 /** The Durable Object of the kernel tests: each test names its own object. */
@@ -13,8 +13,15 @@ export const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 
 /** Finish the initial publication after a fixture wrote the graph directly, before measuring an idle alarm. */
-export const publishSeed = (storage: DurableObjectStorage) =>
-  new PageWriter().sync(storage, (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, () => {});
+export const publishSeed = (storage: DurableObjectStorage) => {
+  // The fixture starts clean. Other test objects share this physical bucket.
+  putMeta(storage.sql, "pages_known", "1");
+  return new PageWriter().sync(
+    storage,
+    (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+    () => {},
+  );
+};
 
 /** A Wire of `ana`, who controls all of kitshn, unless `fields` says otherwise. */
 export const wire = (id: string, fields: Partial<Wire>): Wire => ({

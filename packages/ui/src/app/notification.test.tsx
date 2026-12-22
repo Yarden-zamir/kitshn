@@ -3,7 +3,7 @@ import type { AskId } from "@kitshn/core/client";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_MS, FORGET_MS } from "../lib/open.ts";
+import { FORGET_MS } from "../lib/open.ts";
 import { ASK_HOLD_MS, holdPage } from "../lib/reload.ts";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -13,14 +13,20 @@ const worker = Object.assign(new EventTarget(), {
   startMessages: () => {},
   getRegistration: async () => undefined,
 });
-/** Taps a notification for `path`, whose message reaches the page after `age` ms. Returns the page's answer. */
-async function tap(path: string, age = 0) {
+/** A message of the service worker that reaches the page after `age` ms. Returns the page's answer. */
+async function send(type: string, path: string, age = 0) {
   const answer = vi.fn();
-  const data = { type: "kitshn:open", href: new URL(path, location.origin).href, at: Date.now() - age };
+  const data = { type, href: new URL(path, location.origin).href, at: Date.now() - age };
   await act(async () => {
     worker.dispatchEvent(Object.assign(new Event("message"), { data, ports: [{ postMessage: answer }] }));
   });
   return answer.mock.calls[0]?.[0] as boolean | undefined;
+}
+/** Asks this page alone about `path`, as `public/sw.js` does, and shows it unless the page is busy. */
+async function tap(path: string) {
+  const answer = await send("kitshn:open", path);
+  if (answer) await send("kitshn:show", path);
+  return answer;
 }
 const installed = () =>
   vi
@@ -159,13 +165,23 @@ describe("a page that shows nothing in place", () => {
     expect(load).toHaveBeenCalledExactlyOnceWith(`${location.origin}/ask/a2`);
   });
 
-  it("offers the address when it wakes too late for another window, and forgets an old tap", async () => {
+  it("does nothing for a question alone, because another window can take the tap", async () => {
+    const load = vi.fn();
+    render(<OpenPrompt load={load} />);
+    await send("kitshn:open", "/ask/a2");
+    expect(load).not.toHaveBeenCalled();
+    act(() => void holdPage());
+    await send("kitshn:open", "/ask/a2");
+    expect(screen.queryByText(PROMPT)).toBeNull();
+  });
+
+  it("offers the address when it wakes and is the page to show it, and forgets an old tap", async () => {
     const load = vi.fn();
     render(<OpenPrompt load={load} />);
     act(() => void holdPage());
-    expect(await tap("/ask/a2", FORGET_MS + 1)).toBeUndefined();
+    await send("kitshn:show", "/ask/a2", FORGET_MS + 1);
     expect(screen.queryByText(PROMPT)).toBeNull();
-    expect(await tap("/ask/a2", ANSWER_MS)).toBe(true);
+    await send("kitshn:show", "/ask/a2", FORGET_MS / 2);
     await userEvent.click(screen.getByRole("button", { name: "Open it" }));
     expect(load).toHaveBeenCalledExactlyOnceWith(`${location.origin}/ask/a2`);
   });
@@ -174,6 +190,7 @@ describe("a page that shows nothing in place", () => {
     const load = vi.fn();
     render(<OpenPrompt load={load} />);
     expect(await tap("https://evil.example/ask/a1")).toBeUndefined();
+    await send("kitshn:show", "https://evil.example/ask/a1");
     expect(load).not.toHaveBeenCalled();
   });
 });

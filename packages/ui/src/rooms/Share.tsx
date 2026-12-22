@@ -1,5 +1,7 @@
 import {
   canonicalJson,
+  describeOperations,
+  describeRequirements,
   EVERYONE_MEMBER_ID,
   PRIVATE_ROOM_ID,
   KITSHN_ROOM_ID,
@@ -38,7 +40,7 @@ import {
   type ReadAccess,
 } from "./sharing.ts";
 import { useIdentityReview } from "./IdentityReview.tsx";
-import { describeRows, matchesSource, type IdentitySharing } from "./identity-sharing.ts";
+import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -307,9 +309,14 @@ export function useSharing(props: Props) {
               {nameOf(graph, wire.who)} · {wire.level} · {titleOf(graph, wire)}
             </strong>
             <br />
-            {wire.ops?.join(", ") || "All operations at this level"} · {lifetime(wire.endsAt)}
+            {describeOperations(wire, identity.trust.defaultAgeMs)} · {lifetime(wire.endsAt)}
             <br />
-            {describeRows(wire, identity.trust.defaultAgeMs, (id) => nameOf(graph, id), identity.methods)}
+            {describeRequirements(
+              wire,
+              identity.trust.defaultAgeMs,
+              (id) => nameOf(graph, id),
+              identity.methods,
+            )}
           </p>
         );
       return (
@@ -927,7 +934,12 @@ export function WireInfo({
       <p>{conditions(graph, wire)}</p>
       {source && identity && (
         <p>
-          {describeRows(source, identity.trust.defaultAgeMs, (id) => nameOf(graph, id), identity.methods)}
+          {describeRequirements(
+            source,
+            identity.trust.defaultAgeMs,
+            (id) => nameOf(graph, id),
+            identity.methods,
+          )}
         </p>
       )}
       {source?.needsPasskey && (

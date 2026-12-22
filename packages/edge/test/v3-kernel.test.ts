@@ -9486,6 +9486,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       writeDevices(sql, "ana", [device("ana-phone"), device("ana-gone")]);
       for (const who of ["bob", "stranger", "agent"]) writeDevices(sql, who, [device(`${who}-phone`)]);
     });
+    await runInDurableObject(stub(object), (_, state) => publishSeed(state.storage));
     return object;
   }
   const mute = async (object: string, who: Who, kind: string, until: number | "forever" | null) => {
@@ -10786,6 +10787,8 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       [own, "succeeded", null],
       [bobs, "dead", NEEDS_ASK],
     ]);
+    const report = await runInDurableObject(stub(object), (instance) => instance.usageRead(Date.now()));
+    expect(report.operationUsage?.lastUsed["files.delete"]?.kitshn).toBe(report.day);
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"])).toBe(0);
 
     // A Pause keeps the delivery; the Resume runs it.

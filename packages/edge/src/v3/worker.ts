@@ -849,7 +849,7 @@ export function createSiteCache(now = () => Date.now(), openAssets = () => cache
   return {
     openAssets,
     now,
-    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number }>(
+    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]> & { endsAt?: number; recheck?: number }>(
       now,
       (host) => host.kind !== "broken",
       (host) => host.endsAt ?? Infinity,
@@ -1086,22 +1086,20 @@ export async function serveHost(
     return Response.redirect(url.toString(), 308);
   }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
-  const host =
-    library === null && !active
-      ? await cache.host(
-          url.hostname,
-          async () => {
-            const deadline = cache.now() + HOST_TTL_MS;
-            const answer =
-              (await publishedPage(env.BUCKET, url.hostname, cache.now)) ??
-              (await stub.publicHost(url.hostname));
-            return answer.kind === "public-file" || answer.kind === "public-site"
-              ? { ...answer, endsAt: Math.min(deadline, answer.endsAt ?? Infinity) }
-              : answer;
-          },
-          ctx,
-        )
-      : null;
+  const lookup = () =>
+    cache.host(
+      url.hostname,
+      async () => {
+        const recheck = cache.now() + HOST_TTL_MS;
+        const answer =
+          (await publishedPage(env.BUCKET, url.hostname, cache.now)) ?? (await stub.publicHost(url.hostname));
+        return answer.kind === "public-file" || answer.kind === "public-site"
+          ? { ...answer, recheck }
+          : answer;
+      },
+      ctx,
+    );
+  const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
     const response = await fromBucket(
       request,
@@ -1111,6 +1109,15 @@ export async function serveHost(
       cache.openAssets,
       ctx,
     );
+    if (host.recheck !== undefined && cache.now() >= host.recheck) {
+      const fresh = await lookup();
+      if (fresh.kind !== "public-site" && fresh.kind !== "public-file")
+        return text("This address is private.", 403);
+      if (
+        JSON.stringify({ ...host, recheck: undefined }) !== JSON.stringify({ ...fresh, recheck: undefined })
+      )
+        return serveHost(request, env, stub, ctx, cache);
+    }
     if (host.endsAt !== undefined && cache.now() >= host.endsAt) return text("This address is private.", 403);
     return response;
   }

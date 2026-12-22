@@ -42,7 +42,7 @@ Select a direct Wire and choose **Review removal** to see which grants remain. *
 
 Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.
 
-Remove public access on the map or choose **Lockdown** to close all public pages. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
+Remove public access on the map or choose **Lockdown** to close all public pages. Everyone who can see the Card can follow the change. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
 
 ## Share with someone who has never signed in
 

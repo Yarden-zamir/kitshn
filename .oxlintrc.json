@@ -4,6 +4,23 @@
   },
   "overrides": [
     {
+      "files": ["packages/edge/test/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "cloudflare:test",
+                "importNames": ["runDurableObjectAlarm"],
+                "message": "It returns early when workerd started the alarm by itself. Use runAlarm of test/alarm.ts."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["**/*.test.{ts,tsx}"],
       "rules": { "typescript/unbound-method": "off" }
     },

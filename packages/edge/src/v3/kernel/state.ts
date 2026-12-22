@@ -387,7 +387,7 @@ export function readState(
     wires,
     uiLayout,
     pauseMode,
-    ...(admin ? { pageClosures: pageStatus(sql) } : {}),
+    pageClosures: pageStatus(sql, new Set(shownCards.map((card) => card.id)), now),
     admin,
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
