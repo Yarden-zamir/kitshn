@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   isSupportedNode,
+  nodeVersion,
   recipeChildArgv,
   recipeRuntime,
   runtimeModule,
@@ -135,38 +136,53 @@ describe("recipeRuntime", () => {
     expect(recipeRuntime({ PATH: "/usr/bin" }, "linux", "/h", only(oldNode), supported)).toBeNull();
   });
 
-  it.skipIf(process.platform === "win32")(
-    "probes --version for Node 24+, caches per stat, and re-probes when the binary changes",
-    () => {
-      dir = mkdtempSync(join(tmpdir(), "kitshn-node-ver-"));
-      const shim = join(dir, "node");
-      const countFile = join(dir, "calls");
-      const writeShim = (version: string) => {
-        writeFileSync(shim, `#!/bin/sh\necho x >> "${countFile}"\necho "${version}"\n`);
-        chmodSync(shim, 0o755);
-      };
-      writeShim("v20.11.0");
-      expect(isSupportedNode(shim)).toBe(false);
-      expect(isSupportedNode(shim)).toBe(false);
-      expect(spawnSync("wc", ["-l", countFile], { encoding: "utf8" }).stdout.trim().split(/\s+/)[0]).toBe(
-        "1",
-      );
+  it("prefers a Node that said its version over one that gave no answer, and takes that one last", () => {
+    const [silent, good] = ["/usr/bin/node", "/usr/local/bin/node"];
+    const env = { PATH: "/usr/bin:/usr/local/bin" };
+    const supported = (path: string) => (path === good ? true : null);
+    expect(recipeRuntime(env, "linux", "/h", only(silent, good), supported)).toEqual({
+      kind: "node",
+      path: good,
+    });
+    expect(recipeRuntime(env, "linux", "/h", only(silent), supported)).toEqual({
+      kind: "node",
+      path: silent,
+      unproven: true,
+    });
+  });
 
-      // Replacing with a Node 24 binary (different size/mtime) invalidates the cache.
-      writeShim("v24.0.0-rc.1");
-      expect(isSupportedNode(shim)).toBe(true);
-      expect(isSupportedNode(shim)).toBe(true);
-      expect(spawnSync("wc", ["-l", countFile], { encoding: "utf8" }).stdout.trim().split(/\s+/)[0]).toBe(
-        "2",
-      );
+  it("asks a binary for its version once, again when it changes or gave no answer", () => {
+    dir = mkdtempSync(join(tmpdir(), "kitshn-node-ver-"));
+    const binary = join(dir, "node");
+    let answer: string | null = null;
+    let calls = 0;
+    const supported = () =>
+      isSupportedNode(binary, () => {
+        calls++;
+        return answer;
+      });
+    writeFileSync(binary, "old");
+    expect([supported(), supported(), calls]).toEqual([null, null, 2]);
+    answer = "v20.11.0";
+    expect([supported(), supported(), calls]).toEqual([false, false, 3]);
+    writeFileSync(binary, "a newer one");
+    answer = "v24.0.0-rc.1";
+    expect([supported(), supported(), calls]).toEqual([true, true, 4]);
+  });
 
-      // A transient probe timeout fails open without caching so a slow cold-start never bulk-dead-letters deliveries.
-      const slow = join(dir, "slow-node");
-      writeFileSync(slow, "#!/bin/sh\nsleep 2\necho v20.11.0\n");
-      chmodSync(slow, 0o755);
-      expect(isSupportedNode(slow, 50)).toBe(true);
-      // Same uncached file without a short timeout now proves it was not cached as true.
-      expect(isSupportedNode(slow, 4_000)).toBe(false);
-    },
-  );
+  it.skipIf(process.platform === "win32")("reads --version, and knows a failure from no answer", () => {
+    dir = mkdtempSync(join(tmpdir(), "kitshn-node-ver-"));
+    const shim = join(dir, "node");
+    const write = (line: string) => {
+      writeFileSync(shim, `#!/bin/sh\n${line}\n`);
+      chmodSync(shim, 0o755);
+    };
+    write('echo "$1 v20.11.0"');
+    // No limit of its own: how fast this machine starts a process is not the subject.
+    expect(nodeVersion(shim, 0)).toBe("--version v20.11.0");
+    write("exit 1");
+    expect(nodeVersion(shim, 0)).toBe("");
+    write("exec sleep 60");
+    expect(nodeVersion(shim, 50)).toBeNull();
+  });
 });
