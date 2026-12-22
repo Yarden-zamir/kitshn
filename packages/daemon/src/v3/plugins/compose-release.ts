@@ -363,11 +363,11 @@ function projectHolder(data: string, cardId: CardId, project: string): CardId | 
   return other !== "" && usesSlots(other) ? other : null;
 }
 
-/** Every project that an app may run in, without those of another app: a teardown, a backup and a deploy take these. */
+const allProjects = (cardId: CardId) => [null, ...DEPLOY_SLOTS].map((slot) => slotProject(cardId, slot));
+
+/** Every project that an app may run in, without those of another app. */
 export const projectsOf = (data: string, cardId: CardId) =>
-  [null, ...DEPLOY_SLOTS]
-    .map((slot) => slotProject(cardId, slot))
-    .filter((project) => projectHolder(data, cardId, project) === null);
+  allProjects(cardId).filter((project) => projectHolder(data, cardId, project) === null);
 
 /** The project that serves an app now: logs, restarts, backups and Actions go to it. */
 export const activeProjectOf = (data: string, cardId: CardId) =>
@@ -407,6 +407,57 @@ export async function withCardLock<T>(data: string, cardId: CardId, run: () => P
     busy.delete(key);
   }
 }
+
+// ── one op per Docker project at a time ──────────────────────────────────────
+
+/** The projects that a running op starts, stops or deletes, and the app of the op. */
+const inUse = new Map<string, CardId>();
+
+/** What one op of an app holds of the Docker project names, until it ends. */
+interface ProjectClaims {
+  /**
+   * Holds `project` for this op and answers null, or answers why another app has it. The check and the hold are one step
+   * with no `await`, so no other op can get between them.
+   */
+  readonly take: (project: string) => { readonly app: CardId; readonly running: boolean } | null;
+  /** Gives back a project that the op does not touch after all. */
+  readonly drop: (project: string) => void;
+  readonly has: (project: string) => boolean;
+}
+
+/** Runs an op that starts, stops or deletes Docker projects of `cardId`, each of which it takes first. */
+async function withProjects<T>(
+  data: string,
+  cardId: CardId,
+  run: (claims: ProjectClaims) => Promise<T>,
+): Promise<T> {
+  const held = new Set<string>();
+  const keyOf = (project: string) => `${data}\0${project}`;
+  const drop = (project: string) => {
+    if (held.delete(project)) inUse.delete(keyOf(project));
+  };
+  try {
+    return await run({
+      take: (project) => {
+        if (held.has(project)) return null;
+        const holder = projectHolder(data, cardId, project);
+        if (holder !== null) return { app: holder, running: false };
+        const user = inUse.get(keyOf(project));
+        if (user !== undefined) return { app: user, running: true };
+        inUse.set(keyOf(project), cardId);
+        held.add(project);
+        return null;
+      },
+      drop,
+      has: (project) => held.has(project),
+    });
+  } finally {
+    for (const project of [...held]) drop(project);
+  }
+}
+
+const projectInUse = (project: string, app: CardId) =>
+  new Error(`invalid: an op on ${app} uses the Docker project ${project}; try again when it ends.`);
 
 // ── the TCP proxy of blue/green port apps ────────────────────────────────────
 
@@ -733,18 +784,20 @@ async function down(runner: Runner, project: string, emit: (text: string) => voi
 }
 
 /**
- * The projects of `cardId` that run now. K-818: and the writable bind sources of their containers, so a new release cannot bind a path
+ * The projects of `cardId` that run now, held for the op, without those of another app. K-818: and the writable bind sources of their containers, so a new release cannot bind a path
  * strictly inside a folder that a still-running container can swap for a symlink between the guard and `up`. Fails
  * closed if Docker refuses `ps` or `inspect`.
  */
 async function runningProjects(
   runner: Runner,
-  data: string,
+  claims: ProjectClaims,
   cardId: CardId,
 ): Promise<{ readonly projects: readonly string[]; readonly writable: readonly string[] }> {
   const projects: string[] = [];
   const mounts = new Set<string>();
-  for (const proj of projectsOf(data, cardId)) {
+  for (const proj of allProjects(cardId)) {
+    const needed = claims.has(proj);
+    if (claims.take(proj) !== null) continue;
     const listed = await runner.run([
       "docker",
       "ps",
@@ -760,7 +813,10 @@ async function runningProjects(
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
-    if (ids.length === 0) continue;
+    if (ids.length === 0) {
+      if (!needed) claims.drop(proj);
+      continue;
+    }
     projects.push(proj);
     const inspected = await runner.run(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
     if (inspected.code !== 0)
@@ -801,7 +857,15 @@ async function runningProjects(
  * Starts a release in its slot and switches to it. A blue/green failure leaves the running slot, its socket and its
  * proxy as they were, and removes the new slot (never its volumes).
  */
-export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Source): Promise<DeployReport> {
+export const rollout = (deps: RolloutDeps, plan: RolloutPlan, source: Source): Promise<DeployReport> =>
+  withProjects(deps.data, plan.cardId, (claims) => rolloutIn(claims, deps, plan, source));
+
+async function rolloutIn(
+  claims: ProjectClaims,
+  deps: RolloutDeps,
+  plan: RolloutPlan,
+  source: Source,
+): Promise<DeployReport> {
   const { data, runner } = deps;
   const { cardId, sockets, strategy } = plan;
   const previous = readRecord(data, cardId);
@@ -822,12 +886,15 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   // A first blue/green deploy needs both slots: the next one goes to the other.
   const needed = blueGreen && fromSlot === null ? DEPLOY_SLOTS : [slot];
   for (const name of [projectOf(cardId), ...needed.map((each) => slotProject(cardId, each))]) {
-    const holder = projectHolder(data, cardId, name);
-    if (holder !== null)
+    const other = claims.take(name);
+    if (other?.running) throw projectInUse(name, other.app);
+    if (other !== null)
       throw new Error(
-        `kitshn did not deploy ${cardId}: ${name === cardId ? "it" : "its blue/green deploy"} needs the Docker project ${name}, which belongs to the app ${holder} on this machine. Rename one of the two apps${name === cardId ? "" : `, or deploy ${cardId} with the strategy recreate`}.`,
+        `kitshn did not deploy ${cardId}: ${name === cardId ? "it" : "its blue/green deploy"} needs the Docker project ${name}, which belongs to the app ${other.app} on this machine. Rename one of the two apps${name === cardId ? "" : `, or deploy ${cardId} with the strategy recreate`}.`,
       );
   }
+  // The slot of now stops at the end, unless another app has its name.
+  const stopsFrom = claims.take(fromProject) === null;
 
   // K-818: check raw Compose YAML (tags, directives, Unicode line breaks, unapproved `include`/`extends`, and
   // forbidden `kitshn-mesh`) BEFORE creating/chmodding slot directories or executing `docker compose config`.
@@ -879,7 +946,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     source.release === null && source.cwd !== appFolder
       ? [source.cwd, dataDir, logDir, sockets]
       : [dataDir, logDir, sockets];
-  const { projects: running, writable: allRunningWritable } = await runningProjects(runner, data, cardId);
+  const { projects: running, writable: allRunningWritable } = await runningProjects(runner, claims, cardId);
   // The slot of now, and any other one: its stop failed, or somebody deleted the data folder of the daemon.
   const others = running.filter((each) => each !== project);
   const realSockets = realpathOnDisk(sockets);
@@ -954,7 +1021,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   }
   // K-818: the bind and file sources once more, right before `up`: a link that changed since the guard is refused.
   const lateWritable = stopRecreateForBlueGreen
-    ? (await runningProjects(runner, data, cardId)).writable
+    ? (await runningProjects(runner, claims, cardId)).writable
     : extraWritable;
   const late = unapproved(sourceRisks(interpolated, bindRoots, realpathOnDisk, lateWritable), allowed);
   if (late.length > 0) {
@@ -1074,8 +1141,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   deps.onRecord?.();
 
   // Each deploy stops all of them, so the next one does what failed here.
-  if (previous !== null && project !== fromProject && projectHolder(data, cardId, fromProject) === null)
-    others.push(fromProject);
+  if (previous !== null && project !== fromProject && stopsFrom) others.push(fromProject);
   for (const each of new Set(others)) await down(runner, each, emit, ["--timeout", "15"]);
   for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
 
@@ -1137,17 +1203,36 @@ export function previousRelease(record: AppRecord | null): string {
   return before;
 }
 
-/** Stops every project of an app (`projectsOf`), drops its kept images and its releases, and stops its proxy. Volumes stay. */
+/** `docker compose down` of `projects`, without those of another app. */
+export const removeProjects = (
+  runner: Runner,
+  data: string,
+  cardId: CardId,
+  projects: readonly string[],
+  extra: readonly string[] = [],
+): Promise<void> =>
+  withProjects(data, cardId, async (claims) => {
+    // All of them before the first stop, so a removal that must wait changes nothing.
+    const own = projects.filter((project) => {
+      const other = claims.take(project);
+      if (other?.running) throw projectInUse(project, other.app);
+      return other === null;
+    });
+    for (const project of own)
+      await must(runner, "docker compose down", [...compose(project, "down", ...extra)]);
+  });
+
+/** Stops every project of an app, without those of another app, drops its kept images and its releases, and stops its proxy. Volumes stay. */
 export async function removeReleases(
   runner: Runner,
   data: string,
   cardId: CardId,
   volumes: boolean,
 ): Promise<void> {
-  for (const project of projectsOf(data, cardId))
-    await must(runner, "docker compose down", [
-      ...compose(project, "down", "--remove-orphans", ...(volumes ? ["--volumes"] : [])),
-    ]);
+  await removeProjects(runner, data, cardId, allProjects(cardId), [
+    "--remove-orphans",
+    ...(volumes ? ["--volumes"] : []),
+  ]);
   stopProxy(data, cardId);
   const listed = await runner.run([
     "docker",
@@ -1181,11 +1266,11 @@ export async function recoverReleases(
 ): Promise<void> {
   const apps = join(data, "apps");
   if (!existsSync(apps)) return;
-  const stop = async (cardId: CardId, slot: DeploySlot | null) => {
-    const project = slotProject(cardId, slot);
-    if (projectHolder(data, cardId, project) === null)
-      await down(runner, project, (text) => log(text.trim()));
-  };
+  const stop = (cardId: CardId, slot: DeploySlot | null) =>
+    withProjects(data, cardId, async (claims) => {
+      const project = slotProject(cardId, slot);
+      if (claims.take(project) === null) await down(runner, project, (text) => log(text.trim()));
+    });
   for (const cardId of readdirSync(apps) as CardId[]) {
     try {
       const pending = readJson<Pending | null>(pendingFileOf(data, cardId), null);

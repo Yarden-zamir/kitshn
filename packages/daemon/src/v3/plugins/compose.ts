@@ -58,6 +58,7 @@ import {
   readRecord,
   recordFileOf,
   releaseFile,
+  removeProjects,
   removeReleases,
   stopProxy,
   rollout,
@@ -831,7 +832,7 @@ export function composePlugin({
             if (previous) {
               if (previous.activeRelease !== release || activeProjectOf(data, cardId) !== project)
                 throw new Error("The Compose release changed.");
-              await must(runner, "docker compose down", [...compose(cardId, "down")]);
+              await removeProjects(runner, data, cardId, [project]);
               stopProxy(data, cardId);
               rmSync(recordFile(cardId), { force: true });
             }

@@ -382,6 +382,123 @@ describe("compose releases", () => {
       expect(activeProjectOf(data, C("shop"))).toBe("shop-g");
       expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --timeout 15");
     });
+
+    /** The host of `fake`, which runs `then` once in the middle of the first command that contains `part`. */
+    const during = (data: string, fake: ReturnType<typeof dockerWith>, part: string, then: () => unknown) => {
+      let ran = false;
+      const pause = async (argv: readonly string[]) => {
+        if (ran || !argv.join(" ").includes(part)) return;
+        ran = true;
+        await then();
+      };
+      const runner: typeof fake.runner = {
+        ...fake.runner,
+        run: async (argv, options) => {
+          await pause(argv);
+          return fake.runner.run(argv, options);
+        },
+        stream: async (argv, ...rest) => {
+          await pause(argv);
+          return fake.runner.stream(argv, ...rest);
+        },
+      };
+      return new PluginHost([composePlugin({ data, runner })]);
+    };
+    const busy = (app: string, project: string) =>
+      `an op on ${app} uses the Docker project ${project}; try again when it ends`;
+
+    it("holds a slot from the check to the end, also against an app that kitshn places meanwhile", async () => {
+      const data = tempFolder();
+      const fake = dockerWith([]);
+      containment(data, { places: ["shop"] });
+      const host = during(data, fake, " config ", async () => {
+        containment(data, { places: ["shop", "shop-b"] });
+        for (const [op, input] of [
+          ["compose.deploy", deployInput],
+          ["compose.remove", { volumes: true }],
+        ] as const)
+          await expect(host.call(op, at("shop-b", input))).rejects.toThrow(busy("shop", "shop-b"));
+      });
+      await host.call("compose.deploy", at("shop", blueGreen));
+      expect(activeProjectOf(data, C("shop"))).toBe("shop-b");
+      expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop-b"]);
+      expect(commandsOf(fake.calls).filter((command) => command.includes("-p shop-b down"))).toEqual([]);
+      await expect(host.call("compose.deploy", at("shop-b", deployInput))).rejects.toThrow(
+        "which belongs to the app shop",
+      );
+    });
+
+    it("gives the names back when a deploy fails", async () => {
+      const data = tempFolder();
+      const { runner } = docker({ healthy: (project) => project !== "shop-b" });
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      await expect(
+        host.call(
+          "compose.deploy",
+          at("shop", { ...blueGreen, healthcheck: { path: "/up", intervalMs: 100, timeoutMs: 1000 } }),
+        ),
+      ).rejects.toThrow("the health check of shop-b did not pass");
+      await host.call("compose.deploy", at("shop-b", deployInput));
+      expect(activeProjectOf(data, C("shop-b"))).toBe("shop-b");
+    });
+
+    it("stops a slot that was left over before an app of its name starts, never after", async () => {
+      const data = tempFolder();
+      const fake = dockerWith(["shop-b-g"]);
+      containment(data, { places: ["shop-b"] });
+      const host = during(data, fake, " up ", async () => {
+        containment(data, { places: ["shop-b", "shop-b-g"] });
+        await expect(host.call("compose.deploy", at("shop-b-g", deployInput))).rejects.toThrow(
+          busy("shop-b", "shop-b-g"),
+        );
+      });
+      await host.call("compose.deploy", at("shop-b", deployInput));
+      await host.call("compose.deploy", at("shop-b-g", deployInput));
+      expect(
+        commandsOf(fake.calls).flatMap((command) => /-p shop-b-g .*?(up|down)/.exec(command)?.[1] ?? []),
+      ).toEqual(["down", "up"]);
+    });
+
+    it("leaves a project alone that another app starts now", async () => {
+      const data = tempFolder();
+      const fake = dockerWith(["shop-b"]);
+      // Without a word from kitshn, only the running deploy tells that the project is not a slot of `shop`.
+      const host = during(data, fake, "-p shop-b --project-directory", () =>
+        host.call("compose.deploy", at("shop", deployInput)),
+      );
+      await host.call("compose.deploy", at("shop-b", deployInput));
+      expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop", "shop-b"]);
+      expect(commandsOf(fake.calls).filter((command) => command.includes("-p shop-b down"))).toEqual([]);
+    });
+
+    it("holds each name that a removal deletes", async () => {
+      const data = tempFolder();
+      const fake = dockerWith([]);
+      const host = during(data, fake, "-p shop down", () =>
+        expect(host.call("compose.deploy", at("shop-b", deployInput))).rejects.toThrow(
+          busy("shop", "shop-b"),
+        ),
+      );
+      await host.call("compose.deploy", at("shop", deployInput));
+      await host.call("compose.remove", at("shop", { volumes: false }));
+      await host.call("compose.deploy", at("shop-b", deployInput));
+      expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop", "shop-b"]);
+    });
+
+    it.each(["shop shop-b", "shop"])(
+      "deploys both at the same time without blue/green (placed before: %s)",
+      async (before) => {
+        const data = tempFolder();
+        const fake = dockerWith([]);
+        containment(data, { places: before.split(" ") });
+        const host = during(data, fake, " up ", async () => {
+          containment(data, { places: ["shop", "shop-b"] });
+          await host.call("compose.deploy", at("shop-b", deployInput));
+        });
+        await host.call("compose.deploy", at("shop", deployInput));
+        expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop-b", "shop"]);
+      },
+    );
   });
 
   it("keeps the running slot when the new one fails its health check", async () => {
