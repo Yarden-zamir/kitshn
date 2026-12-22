@@ -1157,7 +1157,9 @@ describe("a run about one item waits for its machine", () => {
       const ids = Array.from({ length: 70 }, (_, i) => `r${i}`);
       for (const id of ids) world.publish(row(id));
       world.online.add(MAC);
-      expect(drain(world, NOW + 1).toSorted()).toEqual(ids.toSorted());
+      const ran = drain(world, NOW + 1);
+      expect(ran).toHaveLength(ids.length);
+      expect(new Set(ran)).toEqual(new Set(ids));
     }));
 
   it("walks past a busy key to the next one, over runs of the same millisecond", () =>
@@ -1169,7 +1171,7 @@ describe("a run about one item waits for its machine", () => {
       for (let i = 0; i < 70; i++) world.publish(of(`a${i}`, "a"));
       for (let i = 0; i < 5; i++) world.publish(of(`b${i}`, `b${i}`));
       const ran = Array.from({ length: 5 }, () => claim(world, MAC)?.row.event_id);
-      expect(ran.toSorted()).toEqual(["b0", "b1", "b2", "b3", "b4"]);
+      expect(new Set(ran)).toEqual(new Set(["b0", "b1", "b2", "b3", "b4"]));
       expect(claim(world, MAC)).toBeNull();
     }));
 
