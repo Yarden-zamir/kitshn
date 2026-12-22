@@ -1677,6 +1677,7 @@ export const EXPORT_EXCLUDED = [
   "site_drops",
   "site_releases",
   "site_heads",
+  "public_pages",
 ] as const satisfies ReadonlyArray<TableName | (typeof PRIVATE_IDENTITY_TABLES)[number]>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 type ExportRows = ReadonlyArray<Record<string, SqlStorageValue>>;
@@ -1698,6 +1699,8 @@ const LOCAL_META_KEYS = [
   OPERATION_USAGE_KEY,
   USAGE_META_KEY,
   ALARM_SETTINGS_KEY,
+  "pages_dirty",
+  "pages_known",
   GRAPH_SNAPSHOT_KEY,
   "graph_revision",
 ];

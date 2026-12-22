@@ -118,6 +118,11 @@
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow-sm);
 }
+.pause-banner.page-closures {
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .pause-banner.lockdown {
   background: var(--coral);
 }
@@ -125,7 +130,7 @@
   flex: 1;
   min-width: 12rem;
 }
-.pause-banner .tag {
+.pause-banner:not(.page-closures) .tag {
   background: var(--surface);
   color: var(--ink);
 }

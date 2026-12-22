@@ -49,6 +49,7 @@ export interface KernelState {
   readonly uiLayout: Readonly<Record<string, unknown>>;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
+  readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */

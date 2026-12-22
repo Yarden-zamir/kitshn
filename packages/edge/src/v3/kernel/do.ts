@@ -5,6 +5,7 @@ import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
+import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -2476,7 +2477,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const usage = this.usageDue(sql);
     if (usage === null || usage > now) return false;
-    const regular = this.nextAlarm(sql, now, owed, false);
+    const regular = this.nextAlarm(sql, now, owed, false, now);
     return regular === null || regular > now;
   }
 
@@ -3054,7 +3055,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private publicHostServed(hostname: string) {
-    return sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, Date.now()));
+    const now = Date.now();
+    const answer = sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, now));
+    if (answer.kind === "public-site" || answer.kind === "public-file")
+      this.pages.answered.set(hostname, now);
+    return answer;
   }
 
   /** Library audiences come from Worker bindings. Only the sign-out cutoff needs a lookup there. */
@@ -5396,6 +5401,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
     const impact = this.impactOf(outcome.events);
     this.publish(outcome.events, impact);
+    if (name === "files.publish" || name === "files.delete") this.startPages();
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
@@ -5434,6 +5440,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[], impact = this.impactOf(broadcasts)): void {
     if (impact !== undefined) {
+      this.startPages();
       invalidate(this.ctx, this.identityRuntime());
       const sql = this.ctx.storage.sql;
       if (!impact) this.eventsOnce?.invalidate();
@@ -5455,6 +5462,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // The Job id is the event id, so a second broadcast of the same end reaches no subscriber twice.
       this.jobEnded(event.jobId);
     }
+    this.broadcast(broadcasts);
+  }
+  private broadcast(broadcasts: readonly Broadcast[]) {
     let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {
       const restricted = new Set<WebSocket>();
@@ -5531,6 +5541,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const purged: string[] = [];
     for (const { cardId } of deletedSites(sql)) {
+      if (this.releaseBucket() && pagesPending(sql, cardId, now)) continue;
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {
         await this.purgeSite(cardId as CardId);
@@ -5596,6 +5607,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
+  private readonly pages = new PageWriter();
+  private async syncPages() {
+    const bucket = this.releaseBucket();
+    if (!bucket) return;
+    await this.pages.sync(this.ctx.storage, bucket, () =>
+      this.broadcast([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+    );
+  }
+
+  private startPages(starting = false) {
+    if (!this.releaseBucket() || !dirtyPages(this.ctx.storage.sql)) return;
+    const running = this.syncPages();
+    if (!starting) this.planInBackground(null);
+    this.ctx.waitUntil(
+      running
+        .catch((error) => console.error("Public pages will retry", error))
+        .finally(() => {
+          if (!starting || (nextPage(this.ctx.storage.sql) ?? Infinity) < this.alarmBy)
+            this.planInBackground(null);
+        }),
+    );
+  }
+
   private planInBackground(due: number | null) {
     this.ctx.waitUntil(
       this.scheduleAlarm(due).catch((error: unknown) => {
@@ -5617,6 +5651,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async repairAlarm(before: number) {
     const { sql } = this.ctx.storage;
+    const unchanged = before === store.totalChanges(sql);
+    this.startPages(true);
     const config = this.createCloudflare();
     const account = this.accountApi() !== null;
     // Same-release configuration changes can enable work. Record capabilities, never credentials.
@@ -5636,10 +5672,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
     const [settings, time] = (store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "").split(":");
     const by = Number(time);
-    if (settings === this.alarmSettings && Number.isFinite(by)) {
+    if (
+      settings === this.alarmSettings &&
+      Number.isFinite(by) &&
+      (!this.releaseBucket() || (nextPage(sql) ?? Infinity) >= by)
+    ) {
       this.alarmBy = by;
       const armed = await this.ctx.storage.getAlarm();
-      if (armed !== null && before === store.totalChanges(sql)) {
+      if (armed !== null && unchanged) {
         const expiry = store.nextWireExpiry(sql);
         if (armed <= by && (expiry === null || expiry >= armed)) return;
         // Keep a short scheduled retry for an expired Wire, but never skip a future deadline.
@@ -5698,7 +5738,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  private nextAlarm(sql: SqlStorage, now: number, due: number | null, usage = true): number | null {
+  /** `late` stands for a deadline that passed: the next alarm serves it after a retry time, so it cannot spin. */
+  private nextAlarm(
+    sql: SqlStorage,
+    now: number,
+    due: number | null,
+    usage = true,
+    late = now + ALARM_RETRY_MS,
+  ): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
@@ -5714,6 +5761,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Skip join-orphan wakeups when no Cloudflare account API is configured, so missing credentials never spin alarms.
     const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
     const purge = nextSitePurge(sql);
+    const pages = this.releaseBucket() ? nextPage(sql) : null;
     const prune = this.releaseBucket() === null ? null : nextPrune(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
@@ -5738,25 +5786,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
-      switchDue === null || switchDue > now ? switchDue : now + ALARM_RETRY_MS,
-      syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
-      promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
-      sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
-      requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
+      switchDue === null || switchDue > now ? switchDue : late,
+      syncPending ? (due ?? late) : null,
+      promptDue === null ? null : promptDue <= now ? late : promptDue,
+      sessionDue === null || sessionDue > now ? sessionDue : late,
+      requestDue === null || requestDue > now ? requestDue : late,
       nextReceiptSweep(sql, now),
-      Math.max(now + ALARM_RETRY_MS, store.nextRetention(sql, now)),
-      delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
-      action === null || action > now ? action : now + ALARM_RETRY_MS,
-      keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
-      measure === null || measure > now ? measure : now + ALARM_RETRY_MS,
-      drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
-      purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
-      prune === null || prune > now ? prune : now + ALARM_RETRY_MS,
+      Math.max(late, store.nextRetention(sql, now)),
+      delivery === null || delivery > now ? delivery : late,
+      action === null || action > now ? action : late,
+      keys === null || keys > now ? keys : late,
+      measure === null || measure > now ? measure : late,
+      drop === null || drop > now ? drop : late,
+      purge === null || purge > now ? purge : late,
+      pages === null || pages > now ? pages : late,
+      prune === null || prune > now ? prune : late,
       due,
-      expiry !== null && (due === null || expiry > now) ? expiry : null,
-      offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
-      pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
-      passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
+      // An owed run also ends an expired Wire. A wake that would do without that run must still see the Wire.
+      expiry !== null && (due === null || expiry > now || late <= now) ? expiry : null,
+      offline === null || offline > now ? offline : late,
+      pass === null || pass > now ? pass : late,
+      passkeyCli === null || passkeyCli > now ? passkeyCli : late,
       join,
       usage ? this.usageDue(sql) : null,
     ].filter((time): time is number => time !== null);
@@ -5888,6 +5938,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       this.promiseAlarm(now);
+      try {
+        await this.syncPages();
+      } catch (error) {
+        console.error("Public pages will retry", error);
+      }
       try {
         sampleSql(this.ctx.storage.sql, "alarm.expiry", (sql) => {
           sweepReceipts(sql, now);

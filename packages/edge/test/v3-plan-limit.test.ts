@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { REQUEST_HEADER } from "@kitshn/core";
 import { card } from "../src/v3/db/testkit.ts";
 import { getValue, putCard } from "../src/v3/db/store.ts";
@@ -177,4 +177,52 @@ it("never includes the caller, host, card or raw SQL error on the public notice"
   const html = await page.text();
   expect(html).toContain("Daily limit reached");
   expect(html).not.toMatch(/private-|example\.com|rows read/);
+});
+
+it("serves public releases and files through SQL exhaustion, including rules and the exact expiry", async () => {
+  const bucket = settings.BUCKET!;
+  const host = crypto.randomUUID() + ".example.com";
+  const file = "file." + host;
+  const prefix = "site-releases/guide/first/";
+  await bucket.put(prefix + "index.html", "home");
+  await bucket.put(prefix + "shell.html", "fallback");
+  await bucket.put("files/menu/menu.txt", "menu");
+  const endsAt = Date.now() + 60_000;
+  for (const [hostname, answer] of [
+    [
+      host,
+      {
+        kind: "public-site",
+        prefix,
+        revision: "first",
+        fallbackKey: prefix + "shell.html",
+        headersFile: "/\n Access-Control-Allow-Origin: *",
+        redirectsFile: "/old /new 301",
+      },
+    ],
+    [file, { kind: "public-file", key: "files/menu/menu.txt", fileName: "menu.txt" }],
+  ] as const)
+    await bucket.put(
+      "kitshn-public/hosts/" + hostname,
+      JSON.stringify({ id: crypto.randomUUID(), answer, endsAt }),
+    );
+  await runInDurableObject(stub(), (_, state) => exhaust(state.storage, /.*/));
+  const visit = (hostname: string, path = "/") =>
+    worker.fetch(new Request("https://" + hostname + path, { headers: { accept: "text/html" } }), settings);
+  expect(planReset(await visit("private." + host))).not.toBeNull();
+  const page = await visit(host);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toBe("home");
+  expect(page.headers.get("access-control-allow-origin")).toBe("*");
+  expect((await visit(host, "/old")).status).toBe(301);
+  expect(await (await visit(host, "/guide")).text()).toBe("fallback");
+  expect(await (await visit(file)).text()).toBe("menu");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(endsAt - 1);
+  try {
+    expect((await visit(file)).status).toBe(200);
+    clock.mockReturnValue(endsAt);
+    expect(planReset(await visit(file))).not.toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
 });

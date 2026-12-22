@@ -36,6 +36,20 @@ export const PAUSE_PROGRESS: Record<PauseMode, string> = {
   lockdown: "Locking down…",
 };
 
+export function PageClosures({ pages }: { pages: readonly { host: string; closed: boolean }[] }) {
+  const pending = pages.filter((page) => !page.closed);
+  const shown = pending.length ? pending : pages;
+  if (!shown.length) return null;
+  return (
+    <div className="pause-banner page-closures" role="status">
+      <Tag tone={pending.length ? "warning" : "green"}>{pending.length ? "Closing" : "Closed"}</Tag>
+      <span className="pause-banner-text">
+        {shown.length === 1 ? shown[0]!.host : shown.length + " public pages"}
+      </span>
+    </div>
+  );
+}
+
 /** The full-width strip under the topbar while kitshn is paused. */
 export function PauseBanner({ mode, onOpen }: { readonly mode: Paused; readonly onOpen: () => void }) {
   return (
