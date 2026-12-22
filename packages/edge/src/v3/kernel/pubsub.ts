@@ -65,6 +65,8 @@ const RETRY_BASE_MS = 30_000;
 const RETRY_MAX_MS = 60 * 60_000;
 /** Final deliveries stay a week for `deliveries.list` and `deliveries.replay`, then the alarm deletes them. */
 export const DELIVERIES_KEPT_MS = 7 * 24 * 60 * 60_000;
+/** With a `key`, a claim looks past this many waiting runs of busy keys in one subscription. */
+const MAX_BUSY = 100;
 /** The most rows that one claim looks at. */
 const MAX_LOOKED = 1000;
 const PRUNE_BATCH = 500;
@@ -293,10 +295,12 @@ export function waitsForMachine(
     (place) => (delivery.placeId === null || delivery.placeId === place) && isOnline(place),
   );
   // A run that lost its machine or failed there says that instead.
-  if (online.length === 0)
-    return delivery.error === null
+  if (online.length === 0) {
+    if (delivery.error !== null) return null;
+    return delivery.placeId === null
       ? "It waits because every machine is offline. It starts when one is back."
-      : null;
+      : "It waits because its machine is offline. It starts when that machine is back.";
+  }
   return !namesUpload(delivery.event.type) || online.some(takesFiles)
     ? null
     : "It waits for a machine that can take the file: the version of kitshn on each online machine is too old. Update kitshn there.";
@@ -389,6 +393,13 @@ const keyOf = (data: unknown, field: string | undefined): string =>
   field === undefined || typeof data !== "object" || data === null
     ? ""
     : JSON.stringify((data as Record<string, unknown>)[field] ?? null);
+
+/** The key that a delivery stores for `debounce` or `throttle`. A fork never shares one with a trusted pull request. */
+const policyKey = (
+  policy: { readonly key?: string } | undefined,
+  data: unknown,
+  untrusted: boolean,
+): string | null => (policy === undefined ? null : (untrusted ? "!" : "") + keyOf(data, policy.key));
 
 /** Exponential backoff of a retry: 30 s, 1 min, 2 min, ... at most 1 hour. */
 export const backoffMs = (spent: number) =>
@@ -876,6 +887,8 @@ export class EventEngine {
     if (privateProblem(graph, sub.owner, event, now) !== null) return false;
     let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
     const untrusted = untrustedPullRequest(spec, event);
+    const debounceKey = policyKey(spec.debounce, event.data, untrusted);
+    const throttleKey = policyKey(spec.throttle, event.data, untrusted);
     // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
     // throttles trusted runs, while an `all-offline` fallback (trusted) still shares policies with its handler.
     const open = (where: string, ...bindings: unknown[]) =>
@@ -894,8 +907,8 @@ export class EventEngine {
       const written =
         exec(
           `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, start_by,
-             causation_id, depth, concurrency_key, error, target, subscription_version, command_id, parent_execution_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             causation_id, depth, concurrency_key, debounce_key, throttle_key, error, target, subscription_version, command_id, parent_execution_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (subscription_id, event_source, event_id) DO NOTHING`,
           id,
           sub.id,
@@ -909,6 +922,8 @@ export class EventEngine {
           event.causationId,
           event.depth,
           keyOf(event.data, spec.concurrency?.key),
+          debounceKey,
+          throttleKey,
           error,
           target,
           sub.version,
@@ -954,7 +969,7 @@ export class EventEngine {
           return (
             exec(
               `UPDATE deliveries SET event = ?, event_source = ?, event_id = ?, causation_id = ?, depth = ?,
-                 concurrency_key = ?, start_by = ?, command_id=?, parent_execution_id=?, updated_at = ?
+                 concurrency_key = ?, debounce_key = ?, throttle_key = ?, start_by = ?, command_id=?, parent_execution_id=?, updated_at = ?
                WHERE id = ? AND state = 'pending' AND attempt = 0`,
               JSON.stringify(event),
               event.source,
@@ -962,6 +977,8 @@ export class EventEngine {
               event.causationId,
               event.depth,
               keyOf(event.data, spec.concurrency?.key),
+              debounceKey,
+              throttleKey,
               spec.startTimeout === undefined ? null : now + spec.startTimeout,
               cause.commandId,
               cause.parentExecutionId,
@@ -972,17 +989,28 @@ export class EventEngine {
       }
     }
     if (spec.throttle !== undefined) {
-      const key = keyOf(event.data, spec.throttle.key);
-      const recent = open("created_at > ? AND state != 'dropped'", now - spec.throttle.period).filter(
-        (row) => keyOf(JSON.parse(row.event).data, spec.throttle!.key) === key,
-      );
+      const recent = this.#sql
+        .exec(
+          `SELECT 1 FROM deliveries WHERE subscription_id = ? AND throttle_key = ? AND subscription_version = ?
+             AND created_at > ? AND state != 'dropped' LIMIT ?`,
+          sub.id,
+          throttleKey,
+          sub.version,
+          now - spec.throttle.period,
+          spec.throttle.limit,
+        )
+        .toArray();
       if (recent.length >= spec.throttle.limit) return false;
     }
     const concurrency = spec.concurrency;
     // `queue` counts only leases, and only when a machine claims.
     if (concurrency !== undefined && concurrency.mode !== "queue") {
       const key = keyOf(event.data, concurrency.key);
-      const running = open("state IN ('pending', 'leased') AND concurrency_key = ?", key);
+      // The second condition lets SQLite use `deliveries_concurrency`. With no key at most `limit` runs are open.
+      const running = open(
+        `state IN ('pending', 'leased') AND ${key === "" ? "" : "concurrency_key != '' AND "}concurrency_key = ?`,
+        key,
+      );
       if (concurrency.mode === "drop" && running.length >= (concurrency.limit ?? 1)) return false;
       if (concurrency.mode === "cancel-previous")
         for (const row of running)
@@ -999,18 +1027,16 @@ export class EventEngine {
     }
     let nextAt = now;
     if (spec.debounce !== undefined) {
-      const key = keyOf(event.data, spec.debounce.key);
       // Only a delivery that never ran is superseded; a retry keeps its turn.
-      for (const row of open("state = 'pending' AND attempt = 0"))
-        if (keyOf(JSON.parse(row.event).data, spec.debounce.key) === key)
-          exec(
-            `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = ?, updated_at = ?
-             WHERE id = ? AND state = 'pending' AND attempt = ?`,
-            `Debounced by the newer event ${event.id}.`,
-            now,
-            row.id,
-            row.attempt,
-          );
+      exec(
+        `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = ?, updated_at = ?
+         WHERE subscription_id = ? AND debounce_key = ? AND state = 'pending' AND attempt = 0 AND subscription_version = ?`,
+        `Debounced by the newer event ${event.id}.`,
+        now,
+        sub.id,
+        debounceKey,
+        sub.version,
+      );
       nextAt = now + spec.debounce.period;
     }
     return insert("pending", nextAt, null);
@@ -1097,6 +1123,8 @@ export class EventEngine {
     }
     if (eligibleIds.length === 0) return null;
     const due = this.#dueRows(eligibleIds, placeId, now);
+    const leasedOf = new Map<string, number>();
+    const busyRuns = new Map<string, number>();
     for (let looked = 0; looked < MAX_LOOKED; looked++) {
       const row = due.next();
       if (row === null) return null;
@@ -1141,19 +1169,30 @@ export class EventEngine {
       }
       const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
       if (limit !== null) {
-        const leasedRows = this.#sql
-          .exec<{ event: string }>(
-            "SELECT event FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
-            sub.id,
-            row.concurrency_key,
-          )
-          .toArray();
-        const busy = leasedRows.filter(
-          (each) => untrustedPullRequest(sub.spec, JSON.parse(each.event) as EventEnvelope) === rowUntrusted,
-        ).length;
+        const room = JSON.stringify([sub.id, rowUntrusted, row.concurrency_key]);
+        let busy = leasedOf.get(room);
+        if (busy === undefined) {
+          busy = this.#sql
+            .exec<{ event: string }>(
+              "SELECT event FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
+              sub.id,
+              row.concurrency_key,
+            )
+            .toArray()
+            .filter(
+              (each) =>
+                untrustedPullRequest(sub.spec, JSON.parse(each.event) as EventEnvelope) === rowUntrusted,
+            ).length;
+          leasedOf.set(room, busy);
+        }
         if (busy >= limit) {
           // With no key every row waits for the same room, except that a fork never takes the room of a trusted run.
-          if (sub.spec.concurrency?.key === undefined && rowEvent.type !== "github.pr_synced")
+          const skipped = (busyRuns.get(sub.id) ?? 0) + 1;
+          busyRuns.set(sub.id, skipped);
+          if (
+            (sub.spec.concurrency?.key === undefined && rowEvent.type !== "github.pr_synced") ||
+            skipped >= MAX_BUSY
+          )
             due.skip(sub.id);
           continue;
         }

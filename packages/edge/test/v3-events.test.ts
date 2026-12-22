@@ -1320,6 +1320,25 @@ describe("a run about one item waits for its machine", () => {
       expect(reasons(later)).toEqual({ lost: null, new: null });
     }));
 
+  it("names the machine of a run that one machine holds, while another one is online", () =>
+    withWorld((world) => {
+      const id = world.subscribe(items({ runOn: ["mac", "pi"] }));
+      world.publish(row("snoozed"));
+      world.engine.complete(MAC, leaseOf(claim(world, MAC)!), { _tag: "snooze", delay: 10_000 }, NOW);
+      const reason = () =>
+        waitsForMachine(
+          loadGraph(world.sql),
+          world.engine.subscription(id)!,
+          world.engine.deliveries([id], { limit: 1 })[0]!,
+          NOW + 10_000,
+          world.isOnline,
+          world.isOnline,
+        );
+      expect(reason()).toBeNull();
+      world.online.delete(MAC);
+      expect(reason()).toBe("It waits because its machine is offline. It starts when that machine is back.");
+    }));
+
   it("ends the runs of a machine that is gone, also behind a long backlog", () =>
     withWorld((world) => {
       world.subscribe(items({ runOn: ["mac", "pi"], concurrency: { mode: "queue", limit: 5 } }), "s");
@@ -1337,8 +1356,9 @@ describe("a run about one item waits for its machine", () => {
       });
     }));
 
-  /** The rows that SQLite reads for `body`, on an engine that knows its subscriptions already. */
-  const rowsRead = (world: World, body: (engine: EventEngine) => unknown) => {
+  /** What SQLite does for `body`, on an engine that knows its subscriptions already. */
+  const watch = (world: World, body: (engine: EventEngine) => unknown) => {
+    const queries: { query: string; bindings: SqlStorageValue[] }[] = [];
     const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
     const sql = new Proxy(world.sql, {
       get: (target, key) =>
@@ -1346,6 +1366,7 @@ describe("a run about one item waits for its machine", () => {
           ? (query: string, ...bindings: SqlStorageValue[]) => {
               const cursor = target.exec(query, ...bindings);
               cursors.push(cursor);
+              queries.push({ query, bindings });
               return cursor;
             }
           : (Reflect.get(target, key) as unknown),
@@ -1354,9 +1375,19 @@ describe("a run about one item waits for its machine", () => {
     const engine = new EventEngine({ sql, transactionSync: (run) => storage.transactionSync(run) });
     engine.allSubscriptions();
     cursors.length = 0;
+    queries.length = 0;
     body(engine);
-    return cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
+    return {
+      read: cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0),
+      plans: queries
+        .filter(({ query }) => /^\s*(SELECT|UPDATE)/.test(query))
+        .flatMap(({ query, bindings }) =>
+          world.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...bindings).toArray(),
+        )
+        .map(({ detail }) => detail),
+    };
   };
+  const rowsRead = (world: World, body: (engine: EventEngine) => unknown) => watch(world, body).read;
 
   it("costs with 1,000 waiting files what it costs with one", () =>
     withWorld((world) => {
@@ -1388,6 +1419,120 @@ describe("a run about one item waits for its machine", () => {
       expect(read()).toBeLessThan(40);
       expect(world.rows().filter((each) => each["state"] === "leased")).toHaveLength(1);
       expect(read()).toBeLessThan(40);
+    }));
+
+  const keyed: Record<string, readonly [spec: object, index: string]> = {
+    "concurrency drop": [
+      { concurrency: { mode: "drop", limit: 1, key: "rowId" } },
+      "deliveries_concurrency (subscription_id=? AND concurrency_key=?)",
+    ],
+    "concurrency cancel-previous": [
+      { concurrency: { mode: "cancel-previous", key: "rowId" } },
+      "deliveries_concurrency (subscription_id=? AND concurrency_key=?)",
+    ],
+    debounce: [
+      { debounce: { period: 1000, key: "rowId" } },
+      "deliveries_debounce (subscription_id=? AND debounce_key=?)",
+    ],
+    throttle: [
+      { throttle: { limit: 3, period: 86_400_000, key: "rowId" } },
+      "deliveries_throttle (subscription_id=? AND throttle_key=? AND subscription_version=? AND created_at>?)",
+    ],
+  };
+  for (const [name, [spec, index]] of Object.entries(keyed))
+    it(`costs one more event the same behind 1,000 waiting files with a keyed ${name}`, () =>
+      withWorld((world) => {
+        world.subscribe(items(spec), "s");
+        world.online.clear();
+        const send = (id: string, rowId: string, now: number) =>
+          watch(world, (engine) =>
+            engine.publish(
+              loadGraph(world.sql),
+              {
+                id,
+                source: "kitshn",
+                type: "site.submitted",
+                v: 1,
+                subject: "app" as CardId,
+                time: now,
+                seq: 0,
+                causationId: null,
+                depth: 0,
+                data: { collection: "orders", rowId },
+              },
+              now,
+              world.isOnline,
+            ),
+          );
+        world.publish(row("first"));
+        const other = send("other-1", "other-1", NOW + 1);
+        const same = send("same-1", "first", NOW + 1);
+        for (let i = 0; i < 1000; i++) world.publish(row(`r${i}`), NOW + 2 + i);
+        const later = NOW + 2000;
+        expect(send("other-2", "other-2", later).read).toBe(other.read);
+        expect(send("same-2", "r7", later).read).toBe(same.read);
+        expect(same.read).toBeLessThan(25);
+        expect(
+          same.plans.some((plan) => plan.includes(index)),
+          same.plans.join("\n"),
+        ).toBe(true);
+      }));
+
+  it("reads no more runs than its limit for a throttle that is full", () =>
+    withWorld((world) => {
+      world.subscribe(items({ throttle: { limit: 100, period: 86_400_000 } }), "s");
+      world.online.clear();
+      for (let i = 0; i < 300; i++) world.publish(row(`r${i}`), NOW + i);
+      expect(world.rows()).toHaveLength(100);
+      const read = rowsRead(world, (engine) =>
+        engine.publish(
+          loadGraph(world.sql),
+          { ...JSON.parse(world.rows()[0]!["event"] as string), id: "more" } as EventEnvelope,
+          NOW + 400,
+          world.isOnline,
+        ),
+      );
+      expect(read).toBeLessThan(110);
+    }));
+
+  it("looks past 100 runs of a busy key, and then leaves that subscription for the others", () =>
+    withWorld((world) => {
+      world.subscribe(items({ concurrency: { mode: "queue", limit: 1, key: "collection" } }), "keyed");
+      const of = (id: string, collection: string) => ({ ...row(id), data: { collection, rowId: id } });
+      for (let i = 0; i < 1000; i++) world.publish(of(`a${i}`, "a"), NOW + i);
+      expect(claim(world, MAC, NOW + 2000)?.row.event_id).toBe("a0");
+      const graph = loadGraph(world.sql);
+      const read = rowsRead(world, (engine) =>
+        expect(engine.claim(graph, MAC, NOW + 2000, world.isOnline)).toBeNull(),
+      );
+      expect(read).toBeLessThan(200);
+      world.subscribe(items({ where: { subject: "app", match: { collection: "b" } } }), "other");
+      world.publish(of("b", "b"), NOW + 1500);
+      expect(claim(world, MAC, NOW + 2000)?.sub.id).toBe("other");
+    }));
+
+  it("adds its keys and indexes to a store of the version before", () =>
+    withWorld(({ storage, sql }) => {
+      const names = () =>
+        sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'deliveries' AND name LIKE 'deliveries_%' ORDER BY name",
+          )
+          .toArray()
+          .map(({ name }) => name);
+      const now = names();
+      for (const name of ["queue", "concurrency", "debounce", "throttle", "start_by"])
+        sql.exec(`DROP INDEX deliveries_${name}`);
+      sql.exec("ALTER TABLE deliveries DROP COLUMN debounce_key");
+      sql.exec("ALTER TABLE deliveries DROP COLUMN throttle_key");
+      sql.exec(
+        "CREATE INDEX deliveries_subscription ON deliveries (subscription_id, state, concurrency_key)",
+      );
+      sql.exec("DELETE FROM meta WHERE key = 'v3_additions'");
+      migrateV3(storage);
+      expect(names()).toEqual(now);
+      expect(now).not.toContain("deliveries_subscription");
+      expect(sql.exec("SELECT debounce_key, throttle_key FROM deliveries").toArray()).toEqual([]);
     }));
 
   it("costs another machine nothing for the backlog of the one that goes first", () =>

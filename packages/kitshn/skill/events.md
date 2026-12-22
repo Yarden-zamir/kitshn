@@ -77,6 +77,8 @@ The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` 
 
 **While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`.
 
+With `concurrency: queue` and a `key`, kitshn looks past at most 100 waiting runs whose key is busy. Behind more of them, a run with a free key waits until some have finished.
+
 ## GitHub events
 
 The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo that a repo card links (`github.link_repo`). kitshn matches the repo by its numeric id, so a renamed repo, or a new repo with an old name, reaches no card.
