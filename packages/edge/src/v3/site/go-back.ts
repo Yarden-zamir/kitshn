@@ -253,7 +253,7 @@ export class GoBack {
         undo,
         out,
         target: target.bookmark,
-        carry: { ...this.#queues(out), taken: "bookmark" in to ? this.#taken(to) : null },
+        carry: "bookmark" in to ? this.#undoes(to, out) : { ...this.#queues(out), taken: null },
       };
       this.#mark({ seq, closed: true, plan });
       await storage.sync();
@@ -279,11 +279,14 @@ export class GoBack {
     }
   }
 
-  /** A change that did not settle left no name here: its data took nothing over. */
-  #taken({ bookmark, out }: { readonly bookmark: string; readonly out: Waits }): Waits {
+  /** Data that did not settle for this way back never opened, so its queues know nothing of what went out since. */
+  #undoes({ bookmark, out }: { readonly bookmark: string; readonly out: Waits }, now: Waits): Carry {
     const { taken } = this.#marker;
-    const own = taken?.undo === bookmark ? taken : NOTHING;
-    return { calls: [...own.calls, ...out.calls], events: [...own.events, ...out.events] };
+    if (taken?.undo !== bookmark) return { waits: NOTHING, ended: {}, taken: out };
+    return {
+      ...this.#queues(now),
+      taken: { calls: [...taken.calls, ...out.calls], events: [...taken.events, ...out.events] },
+    };
   }
 
   /** The queues of now, without what is on its way. */

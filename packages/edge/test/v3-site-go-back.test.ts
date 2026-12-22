@@ -321,22 +321,28 @@ describe("the steps of the site object", () => {
     expect(await events(id)).toEqual(["r2"]);
   }, 20_000);
 
-  it("leaves out of an Undo what was on its way, also when the data in between never opened", async () => {
-    const id = "steps-unsettled";
-    const then = await remember(id);
-    await queue(id, "hangs", "stays");
-    await rows(id, "r1", "r2");
-    const [first] = await sqlOf(id, (sql) =>
-      sql.exec<{ position: number; event: string }>("SELECT * FROM site_outbox ORDER BY position").toArray(),
-    );
-    const plan = await closed(id, 1, then);
-    await restored(id, 1, plan.target);
-    const { id: event } = JSON.parse(first!.event) as { id: string };
-    const out = { calls: ["hangs"], events: [{ position: first!.position, id: event }] };
-    await undone(id, 2, { ...plan, out });
-    expect(await log(id)).toEqual({ hangs: MAYBE, stays: "queued" });
-    expect(await events(id)).toEqual(["r2"]);
-  });
+  it.each([true, false])(
+    "leaves out of an Undo what was on its way when the old data, which has it: %s, never opened",
+    async (known) => {
+      const id = `steps-unsettled-${known}`;
+      const before = await remember(id);
+      await queue(id, "hangs", "stays");
+      await rows(id, "r1", "r2");
+      const then = known ? await remember(id) : before;
+      const [first] = await sqlOf(id, (sql) =>
+        sql
+          .exec<{ position: number; event: string }>("SELECT * FROM site_outbox ORDER BY position")
+          .toArray(),
+      );
+      const plan = await closed(id, 1, then);
+      await restored(id, 1, plan.target);
+      const { id: event } = JSON.parse(first!.event) as { id: string };
+      const out = { calls: ["hangs"], events: [{ position: first!.position, id: event }] };
+      await undone(id, 2, { ...plan, out });
+      expect(await log(id)).toEqual({ hangs: MAYBE, stays: "queued" });
+      expect(await events(id)).toEqual(["r2"]);
+    },
+  );
 
   /** The answers of the kernel, each given when the test says so. */
   async function asks(cardId: string, answers: Record<string, unknown>) {
