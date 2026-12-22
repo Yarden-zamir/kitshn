@@ -1,8 +1,9 @@
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { KITSHN_ROOM_ID } from "@kitshn/core";
-import type { UsageSummary } from "@kitshn/core/usage";
+import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { OPERATION_SOURCES, utcDay, type UsageSummary } from "@kitshn/core/usage";
+import { builtinOperations } from "../src/v3/builtins.generated.ts";
 import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
 import { getMeta, putCard, putMember, putMeta, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
@@ -174,6 +175,80 @@ const tick = (object: string, now: number) =>
   });
 
 describe("free-plan usage", () => {
+  it("keeps all five sources, including refusals, across eviction without keeping input or unknown names", async () => {
+    const object = await seed();
+    const day = utcDay(Date.now());
+    const post = { method: "POST", body: "{}", headers: { "content-type": "application/json" } };
+    expect(
+      await (
+        await request(object, "ana", "/op/state.read", {
+          ...post,
+          headers: { ...post.headers, "sec-fetch-site": "same-origin" },
+        })
+      ).json(),
+    ).toMatchObject({ ok: true });
+    expect(await (await request(object, "ana", "/op/state.read", post)).json()).toMatchObject({ ok: true });
+    const mcp = await request(object, "ana", "/mcp", {
+      ...post,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "state.read", arguments: {} },
+      }),
+    });
+    expect(await mcp.json()).toMatchObject({ result: { isError: false } });
+    const refused = await request(object, "ana", "/deploy/op/pause.set", {
+      ...post,
+      body: JSON.stringify({ paused: true }),
+      headers: {
+        [TEST_IDENTITY_HEADER]: JSON.stringify({
+          verifier: "repo",
+          externalId: "example/test",
+          passkeyApp: false,
+        }),
+      },
+    });
+    expect(refused.status, await refused.text()).toBe(403);
+    await (await request(object, "ana", "/op/unknown.private", post)).text();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      putCard(
+        state.storage.sql,
+        legacyCard({
+          id: "board",
+          kind: "site",
+          placeId: null,
+          roomId: "team",
+          body: {
+            active: {
+              kv: true,
+              ops: {
+                save: { cardId: "app", op: "files.delete", grantedBy: "ana", fixedInput: { path: null } },
+              },
+            },
+          },
+        }),
+      );
+      expect(
+        await instance.siteOp("board", "save", { leafId: "bob" as MemberId, passkey: false }, {}),
+      ).toMatchObject({ status: "error", httpStatus: 403 });
+    });
+    const report = (await usage(object)).body.operationUsage!;
+    expect(report.since).toBe(day);
+    expect(Object.keys(report.lastUsed)).toEqual([...builtinOperations]);
+    expect(report.lastUsed["state.read"]).toEqual({ map: day, cli: day, mcp: day });
+    expect(report.lastUsed["pause.set"]).toEqual({ ci: day });
+    expect(report.lastUsed["files.delete"]).toEqual({ kitshn: day });
+    expect(report.lastUsed["backup.restore"]).toEqual({});
+    expect(await storedRow(object)).toBeNull();
+    await tick(object, Date.now());
+    expect(JSON.stringify(decodeUsage(await storedRow(object))?.operations)).not.toMatch(
+      /private|board|ana|unknown/,
+    );
+    await evictDurableObject(stub(object));
+    expect((await usage(object)).body.operationUsage).toEqual(report);
+  });
+
   it("counts requests per operation and card in memory: requests and reads write no row", async () => {
     const object = await seed();
     for (let i = 0; i < 3; i++) expect((await request(object, "ana", "/api/state")).status).toBe(200);
@@ -223,7 +298,7 @@ describe("free-plan usage", () => {
     expect((await request(object, "ana", "/api/usage", { method: "POST" })).status).toBe(405);
   });
 
-  it("writes one row per tick (its index once, on the first), and the next tick folds in what came after", async () => {
+  it("writes one row per tick even on a busy day (its index once, on the first)", async () => {
     const object = await seed();
     await request(object, "ana", "/api/state");
     const written = (now: number) =>
@@ -235,10 +310,20 @@ describe("free-plan usage", () => {
     // Forced ticks need no time travel. Advancing 30 minutes at 23:30 UTC resets the daily rows.
     const now = Date.now();
     expect(await written(now)).toBeLessThanOrEqual(2);
+    const before = await storedRow(object);
+    await runInDurableObject(stub(object), (instance) => {
+      const meter = instance["usage"];
+      for (let i = 0; i < 60; i++)
+        for (const name of builtinOperations)
+          for (const source of OPERATION_SOURCES) meter.operation(name, source);
+      expect(meter.dirty).toBe(false);
+    });
+    expect(await storedRow(object)).toBe(before);
     await request(object, "ana", "/api/state");
     expect(await written(now)).toBe(1);
     expect(await written(now)).toBe(1);
     const stored = decodeUsage(await storedRow(object))!;
+    expect(Object.keys(stored.operations!.lastUsed)).toEqual([...builtinOperations]);
     expect(stored.ops["state.read"]?.[0]).toBe(2);
     await request(object, "ana", "/api/state");
     const read = await runInDurableObject(stub(object), (instance) => instance.usageRead(now));

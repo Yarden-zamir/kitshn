@@ -3,6 +3,7 @@
 // plan it watches: a request writes nothing. The alarm folds the counters into one compact `meta` row at most every
 // `USAGE_TICK_MS` (`usageTick` of do.ts), and a read merges the counters in memory without a write.
 import {
+  OPERATION_SOURCES,
   USAGE_QUOTAS,
   anomaliesToNotify,
   detectAnomalies,
@@ -12,6 +13,8 @@ import {
   topCulprit,
   utcDay,
   type AnalyticsStatus,
+  type OperationDays,
+  type OperationSource,
   type UsageAnomaly,
   type UsageCaller,
   type UsageCulprit,
@@ -22,6 +25,7 @@ import {
   type UsageTier,
   type UsageTotals,
 } from "@kitshn/core/usage";
+import { builtinOperations } from "../builtins.generated.ts";
 import { sqlScope, type SqlScope } from "../db/cost.ts";
 
 export { USAGE_META_KEY } from "../db/store.ts";
@@ -55,11 +59,22 @@ export interface UsageTag {
 
 /** The counters of the memory since the last tick. */
 export interface PendingUsage {
+  readonly operations: OperationHistory;
   readonly total: Tally;
   readonly cards: ReadonlyMap<string, Tally>;
   readonly hosts: ReadonlyMap<string, Tally>;
   readonly ops: ReadonlyMap<string, Tally>;
   readonly causes: ReadonlyMap<string, Tally>;
+}
+
+interface OperationHistory {
+  readonly since: string;
+  readonly lastUsed: Record<string, OperationDays>;
+}
+
+function recordDay(history: OperationHistory, name: string, source: OperationSource, day: string) {
+  const days = (history.lastUsed[name] ??= {});
+  if ((days[source] ?? "") < day) days[source] = day;
 }
 
 /** Hostnames are compared in lowercase without a port or a trailing dot, as DNS compares them. */
@@ -115,6 +130,13 @@ export function cardOfInput(input: unknown): string | null {
  * and the rows of its statements (`sqlScope` of cost.ts), all in memory.
  */
 export class UsageMeter {
+  // Last use survives midnight and stays visible while a tick awaits analytics.
+  private readonly operations: OperationHistory = { since: utcDay(Date.now()), lastUsed: {} };
+
+  operation(name: string, source: OperationSource): void {
+    if (builtinOperations.has(name)) recordDay(this.operations, name, source, utcDay(Date.now()));
+  }
+
   private day = Math.floor(Date.now() / 86_400_000);
   private total = zero();
   private cards = new Map<string, Tally>();
@@ -195,10 +217,17 @@ export class UsageMeter {
 
   peek(now = Date.now()): PendingUsage {
     this.roll(now);
-    return { total: this.total, cards: this.cards, hosts: this.hosts, ops: this.ops, causes: this.causes };
+    return {
+      operations: this.operations,
+      total: this.total,
+      cards: this.cards,
+      hosts: this.hosts,
+      ops: this.ops,
+      causes: this.causes,
+    };
   }
 
-  /** Takes the counters, which start again from zero. */
+  /** Takes the daily counters. The bounded last-use dates merge by max, so they never need resetting. */
   take(now = Date.now()): PendingUsage {
     const pending = this.peek(now);
     this.clear();
@@ -259,6 +288,7 @@ function sameSource(totals: UsageTotals, entry: SourceMask, mask: number): Usage
 /** The one `meta` row (`USAGE_META_KEY`). Keep it small: it is written at most once a tick. */
 export interface UsageState {
   readonly v: 1;
+  readonly operations: OperationHistory | null;
   readonly day: string;
   /** When the alarm last folded the counters in. */
   readonly flushedAt: number;
@@ -285,6 +315,7 @@ export interface UsageState {
 
 export const emptyUsage = (now: number, analytics: AnalyticsStatus = "unconfigured"): UsageState => ({
   v: 1,
+  operations: null,
   day: utcDay(now),
   flushedAt: 0,
   local: zero(),
@@ -325,6 +356,26 @@ const STATUSES: readonly AnalyticsStatus[] = ["ok", "unconfigured", "pending", "
 const status = (value: unknown): AnalyticsStatus =>
   STATUSES.includes(value as AnalyticsStatus) ? (value as AnalyticsStatus) : "pending";
 
+const isDay = (day: unknown): day is string => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day);
+
+/** Also filters removed operations and unknown sources from older rows. */
+function operationHistory(value: unknown, memory?: OperationHistory): OperationHistory | null {
+  if (typeof value !== "object" || !value || !("since" in value) || !isDay(value.since))
+    return memory ? structuredClone(memory) : null;
+  const history: OperationHistory = { since: value.since, lastUsed: {} };
+  for (const entries of ["lastUsed" in value ? value.lastUsed : null, memory?.lastUsed]) {
+    if (!entries || typeof entries !== "object") continue;
+    for (const [name, days] of Object.entries(entries)) {
+      if (!builtinOperations.has(name) || !days || typeof days !== "object") continue;
+      for (const source of OPERATION_SOURCES) {
+        const day: unknown = days[source];
+        if (isDay(day)) recordDay(history, name, source, day);
+      }
+    }
+  }
+  return history;
+}
+
 /** The stored row, or null for none or one that does not read (it starts again; it is only a counter). */
 export function decodeUsage(raw: string | null): UsageState | null {
   if (raw === null) return null;
@@ -336,14 +387,14 @@ export function decodeUsage(raw: string | null): UsageState | null {
   }
   if (typeof value !== "object" || value === null) return null;
   const row = value as Record<string, unknown>;
-  if (row["v"] !== 1 || typeof row["day"] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row["day"]))
-    return null;
+  if (row["v"] !== 1 || !isDay(row["day"])) return null;
   const analytics = (typeof row["analytics"] === "object" && row["analytics"]) || {};
   const a = analytics as Record<string, unknown>;
   const text = (v: unknown) => (typeof v === "string" ? v.slice(0, 300) : null);
   const time = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return {
     v: 1,
+    operations: operationHistory(row["operations"]),
     day: row["day"],
     flushedAt: time(row["flushedAt"]) ?? 0,
     local: isTally(row["local"]) ? row["local"] : zero(),
@@ -393,6 +444,7 @@ export function rollDay(state: UsageState, now: number, r2Bytes: number | null =
   );
   return {
     ...emptyUsage(now, state.analytics.status),
+    operations: state.operations,
     analytics: state.analytics,
     flushedAt: state.flushedAt,
     cloud: state.cloud?.r2Bytes === undefined ? null : { r2Bytes: state.cloud.r2Bytes },
@@ -449,6 +501,7 @@ export function mergePending(
   };
   return {
     ...state,
+    operations: operationHistory(state.operations, pending.operations),
     local,
     cards: top(cards, STORED_CARDS),
     ops: combine(state.ops, pending.ops),
@@ -556,6 +609,16 @@ export function usageSummary(
     : { ...merged.analytics, status: "unconfigured" as const, zones: "unconfigured" as const };
   return {
     day: merged.day,
+    operationUsage: {
+      since: merged.operations?.since ?? merged.day,
+      lastUsed: Object.fromEntries(
+        [...builtinOperations].map((name) => [name, merged.operations?.lastUsed[name] ?? {}]),
+      ),
+      limits: [
+        "Calls can be lost if the object stops before the next usage write.",
+        "An operation unused for 30 days may still matter once a year, such as a restore.",
+      ],
+    },
     now,
     flushedAt: stored.flushedAt === 0 ? null : stored.flushedAt,
     analytics: {

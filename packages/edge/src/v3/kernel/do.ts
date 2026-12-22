@@ -1,4 +1,4 @@
-import { PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, type OperationSource } from "@kitshn/core/usage";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -1268,7 +1268,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }, LEASE_MS / 4);
     try {
       const cause = { ...lease, depth };
-      return opHandlerOutcome((await this.op(subscriberCaller(owner, cause), op, input)).result);
+      return opHandlerOutcome((await this.internalOp(subscriberCaller(owner, cause), op, input)).result);
     } catch (opError) {
       console.error(`v3 op handler of delivery ${lease.deliveryId} failed`, opError);
       return { _tag: "retry" };
@@ -3107,6 +3107,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (ops === undefined || !Object.hasOwn(ops, button))
       return fail(404, "not-found", `This site has no op button ${button}.`);
     const config = ops[button]!;
+    this.recordOperation(config.op, "kitshn");
     if (caller.leafId === EVERYONE_MEMBER_ID) return fail(401, "sign-in", "Sign in to use this button.");
     const forbidden = opButtonOpProblem(config.op);
     if (forbidden !== null) return fail(403, "refused", forbidden);
@@ -3599,6 +3600,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       sql,
       isPaused: () => pauseModeOf(sql) !== "off",
       runtime: this.execRuntime(),
+      onOperation: (name) => this.usage.operation(name, "kitshn"),
       http: this.httpActionRuntime(),
       publish: (events) => this.publish(events),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
@@ -4282,11 +4284,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
+      this.recordOperation(tool.name, "mcp");
       tag.op = this.registry().ops.has(tool.name) ? tool.name : "op.unknown";
       tag.card = cardOfInput(tool.arguments);
     } else if (opCall) {
       tag.op = this.registry().ops.has(opName) ? opName : "op.unknown";
       tag.card = cardOfInput(Option.getOrNull(input));
+    }
+    if (postOp) {
+      const name = machineRoute?.kind === "join" ? "machine.join" : opName;
+      this.recordOperation(
+        name,
+        forwarded.value.verifier === "repo"
+          ? "ci"
+          : tag.caller === "browser"
+            ? "map"
+            : tag.caller === "machine" || (forwarded.value.verifier === "token" && isMachineEventOp(name))
+              ? "kitshn"
+              : "cli",
+      );
     }
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
@@ -4744,6 +4760,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
         return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
       // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
+      this.usage.operation("plugins.list", tag.caller === "browser" ? "map" : "cli");
       const outcome = await this.op(caller, "plugins.list", {});
       return outcome.result.ok ? Response.json(outcome.result.data) : answer(outcome);
     }
@@ -5159,6 +5176,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.scheduleAlarm(Date.now());
   }
 
+  private recordOperation(name: string, source: OperationSource) {
+    // An Action name belongs to a card. Keep only its built-in operation.
+    this.usage.operation(name.startsWith("action.") && isExecOp(name) ? "action.run" : name, source);
+  }
+
+  private internalOp(caller: Caller, name: string, input: unknown) {
+    this.recordOperation(name, "kitshn");
+    return this.op(caller, name, input);
+  }
+
   /** Runs one op, pushes its events, and moves the alarm for a timed Wire or for the reconciler. */
   async op(
     caller: Caller,
@@ -5215,7 +5242,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
-        runAs: (memberId, op, opInput) => this.op(subscriberCaller(memberId), op, opInput),
+        runAs: (memberId, op, opInput) => this.internalOp(subscriberCaller(memberId), op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),

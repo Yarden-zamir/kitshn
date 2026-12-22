@@ -147,6 +147,12 @@ await emit(
 );
 const entries = Object.entries(all).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 await emit(
+  "packages/edge/src/v3/builtins.generated.ts",
+  `// ${origin}
+export const builtinOperations: ReadonlySet<string> = new Set(${JSON.stringify(entries.map(([name]) => name))});
+`,
+);
+await emit(
   "packages/core/src/recipe-fields.generated.ts",
   `// ${origin}
 export const APP_FIELDS:readonly string[]=${JSON.stringify(APP_FIELD_NAMES)};
