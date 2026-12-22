@@ -268,6 +268,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       methods: state.source.settings.methods(member),
       extendedWrites: (manageTrust || map.canEdit) && writable(s, h, now),
       manageTrust,
+      signedChecks: h.signedChecks !== false,
     };
   }
   async function review(input: unknown) {

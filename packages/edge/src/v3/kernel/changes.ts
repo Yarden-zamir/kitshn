@@ -3,16 +3,15 @@
 import { moveProblem } from "./workload-placement.ts";
 import {
   canonicalJson,
-  cardTarget,
   dropsWorkloadLan,
   childrenOf,
-  roomTarget,
-  targetKey,
-  type CardId,
   type Graph,
   type MemberId,
-  type RoomId,
+  EVERYONE_MEMBER_ID,
+  getLeaf,
   isJsonObject,
+  isRestrictedVerifier,
+  principalOf,
   type JsonValue,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -20,6 +19,8 @@ import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
 import {
   CARD_TAGS,
   LINK_RELATIONS,
+  distinctAssignment,
+  parseWireRequirements,
   rulesOf,
   type CapabilityKey,
   type CapabilityRules,
@@ -66,6 +67,8 @@ const WireRow = Schema.Struct({
   needsPasskey: Schema.Boolean,
   asks: Schema.NullOr(Id),
   endsAt: Schema.NullOr(Schema.Number),
+  /** Combined requirements. `asks` and `needsPasskey` then only describe them, and Undo writes these back. */
+  requirements: Schema.optionalKey(Schema.Array(Schema.Json)),
 });
 const MemberRow = Schema.Union([
   Schema.Struct({
@@ -111,6 +114,8 @@ export function undoMoves(patch: readonly RowPatch[]) {
   return moves;
 }
 export type MemberState = typeof MemberState.Type;
+type WireState = typeof WireRow.Type;
+type PolicyRows = Pick<ReturnType<typeof store.policyGraphRows>, "wires" | "members" | "edges">;
 export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
 
 /** The patch id of one capability of a card. A card id holds no `/`. */
@@ -161,7 +166,13 @@ export class Writer {
     this.patch.push(entry);
   }
 
+  /** Removes every Wire of a row. A deleted row drops its Wires here too, because SQLite would drop them unrecorded. */
+  dropWires(table: "rooms" | "cards" | "members", id: string) {
+    for (const wire of store.wiresOfRow(this.#sql, table, id)) this.wire(wire, null);
+  }
+
   room(id: string, next: store.Room | null) {
+    if (next === null) this.dropWires("rooms", id);
     const before = store.getRoom(this.#sql, id);
     if (same(before, next)) return;
     this.#record({ table: "rooms", id, before });
@@ -174,6 +185,7 @@ export class Writer {
    * capability whose config changes takes the next version; the version that `next` names is ignored.
    */
   card(id: string, next: store.Card | null) {
+    if (next === null) this.dropWires("cards", id);
     const before = store.getCard(this.#sql, id);
     const row = before === null ? null : rowState(before);
     const changed = !same(row, next, storedCard);
@@ -259,15 +271,19 @@ export class Writer {
       store.markCapabilityDesired(this.#sql, cardId, key, after?.version ?? null);
   }
 
-  wire(id: string, next: store.Wire | null) {
-    const before = store.getWire(this.#sql, id);
+  wire(id: string, next: WireState | null) {
+    const before = store.recordedWire(this.#sql, id) as WireState | null;
     if (same(before, next, (wire) => ({ ...wire, ops: wire.ops?.toSorted() ?? null }))) return;
     this.#record({ table: "wires", id, before });
-    if (next === null) store.deleteWire(this.#sql, id);
-    else store.putWire(this.#sql, next);
+    if (next?.requirements !== undefined)
+      store.insertExtendedWire(this.#sql, next, parseWireRequirements(next.requirements));
+    else if (next !== null) store.putWire(this.#sql, next);
+    else if (before?.requirements !== undefined) store.dropExtendedWire(this.#sql, id);
+    else store.deleteWire(this.#sql, id);
   }
 
   member(id: string, next: MemberState | null) {
+    if (next === null) this.dropWires("members", id);
     const sql = this.#sql;
     const member = store.getMember(sql, id);
     const memberIds = store.membersOf(sql, id);
@@ -335,11 +351,20 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
         : null;
     }
     case "wires": {
-      const { targetKind, targetId, who, asks } = entry.before;
+      const { targetKind, targetId, who, asks, requirements } = entry.before;
+      const approvers =
+        requirements === undefined
+          ? asks === null
+            ? []
+            : [asks]
+          : parseWireRequirements(requirements).flatMap((each) =>
+              each.kind === "approval" ? [each.memberId] : [],
+            );
       const target = targetKind === "room" ? store.getRoom(sql, targetId) : store.getCard(sql, targetId);
       if (target === null) return `The ${targetKind} ${targetId} of Wire ${entry.id} is gone.`;
       if (!member(who)) return `Member ${who} of Wire ${entry.id} is gone.`;
-      if (asks !== null && !member(asks)) return `The approver ${asks} of Wire ${entry.id} is gone.`;
+      const lost = approvers.find((id) => !member(id));
+      if (lost !== undefined) return `The approver ${lost} of Wire ${entry.id} is gone.`;
       return null;
     }
     case "cards": {
@@ -352,6 +377,37 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
     case "card_capabilities":
       return null;
   }
+}
+
+/**
+ * The rows that a sharing change wrote, for History and for `touchedLater`. Trust settings, keys and evidence are in
+ * no patch, and a retired app connection or proxy token leaves only its Member row.
+ */
+export function sharingPatch(before: PolicyRows, after: PolicyRows): RowPatch[] {
+  const wires = (rows: PolicyRows) =>
+    new Map(rows.wires.map((wire) => [wire.id, store.describedWire(wire) as WireState]));
+  const [old, next] = [wires(before), wires(after)];
+  const members = new Set(after.members.map((member) => member.id));
+  return [
+    ...[...new Set([...old.keys(), ...next.keys()])].flatMap((id): RowPatch[] => {
+      const was = old.get(id) ?? null;
+      return same(was, next.get(id) ?? null) ? [] : [{ table: "wires", id, before: was }];
+    }),
+    ...before.members.flatMap((member): RowPatch[] =>
+      members.has(member.id)
+        ? []
+        : [
+            {
+              table: "members",
+              id: member.id,
+              before: {
+                member,
+                memberIds: before.edges.get(member.id)?.map((edge) => edge.member_id) ?? [],
+              },
+            },
+          ],
+    ),
+  ];
 }
 
 export const encodePatch = (patch: readonly RowPatch[]): store.Json => Schema.encodeSync(Patch)(patch);
@@ -393,36 +449,98 @@ export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
 }
 
 /** True when deleting the row would drop or orphan rows that later changes made. */
-export function hasDependents(graph: Graph, entry: RowPatch): boolean {
+export function hasDependents(sql: SqlStorage, graph: Graph, entry: RowPatch): boolean {
+  if (entry.table === "card_capabilities" || entry.table === "wires") return false;
+  if (store.wiresOfRow(sql, entry.table, entry.id).length > 0) return true;
   switch (entry.table) {
     case "rooms":
       return (
         [...graph.cards.values()].some((card) => card.roomId === entry.id) ||
-        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id) ||
-        (graph.wiresOn.get(targetKey(roomTarget(entry.id as RoomId)))?.length ?? 0) > 0
+        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id)
       );
     case "cards":
-      return (
-        [...graph.cards.values()].some(
-          (card) => card.placeId === entry.id || card.links.some((link) => link.toCardId === entry.id),
-        ) || (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
+      return [...graph.cards.values()].some(
+        (card) => card.placeId === entry.id || card.links.some((link) => link.toCardId === entry.id),
       );
-    case "card_capabilities":
-      return false;
     case "members":
       // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
-      return (
-        [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
-        // An automated set (`all:people`) is no dependent: its keeper drops the edge with the row.
-        [...graph.members.values()].some(
-          (member) =>
-            !(member.kind === "set" && member.managedBy !== undefined) &&
-            childrenOf(member).includes(entry.id as MemberId),
-        )
+      return [...graph.members.values()].some(
+        (member) =>
+          // An automated set (`all:people`) is no dependent: its keeper drops the edge with the row.
+          !(member.kind === "set" && member.managedBy !== undefined) &&
+          childrenOf(member).includes(entry.id as MemberId),
       );
-    case "wires":
-      return false;
   }
+}
+
+/** Every Wire that asks Members, with those Members. A combined Wire that the graph leaves out counts too. */
+export function approvedWires(sql: SqlStorage, graph: Graph) {
+  const extended = store.extendedWires(sql);
+  const ids = new Set<string>(extended.map((wire) => wire.id));
+  return [
+    ...[...graph.wires.values()].flatMap((wire) =>
+      wire.asks === null || ids.has(wire.id) ? [] : [{ ...wire, approvers: [wire.asks] }],
+    ),
+    ...extended,
+  ];
+}
+
+/**
+ * Whether different people can give each approval for at least one of `recipients`, or at all while there are none. The
+ * devices and logins of one identity count once, and with several approvals nobody approves their own request
+ * (`buildWirePolicy`).
+ */
+export function answerable(
+  graph: Graph,
+  recipients: readonly MemberId[],
+  approvers: readonly MemberId[],
+): boolean {
+  const principal = (id: MemberId) => principalOf(graph, id).id;
+  const choices = approvers.map((approver) =>
+    [...(graph.leavesOf.get(approver) ?? [])]
+      .filter((id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier))
+      .map(principal),
+  );
+  if (choices.length < 2 || recipients.length === 0) return distinctAssignment(choices);
+  return recipients.some((leaf) => {
+    const self = principal(leaf);
+    return distinctAssignment(choices.map((ids) => ids.filter((id) => id !== self)));
+  });
+}
+
+/**
+ * The Wires that lost an approval in a change of Members, so they could never run: different people can no longer give
+ * each one, or no recipient that remains can still get them all. Removing a recipient alone loses none. `restored`: what
+ * an Undo wrote back. Its combined Wires count even if the Members changed before the Undo, but only need approvers: a
+ * share that gives nothing yet is better than a Room that stays deleted.
+ */
+export function lostApprovals(
+  sql: SqlStorage,
+  before: Graph,
+  after: Graph,
+  now: number,
+  restored: readonly RowPatch[] = [],
+): string[] {
+  const back = new Set(
+    restored.flatMap((entry) =>
+      entry.table === "wires" && entry.before?.requirements !== undefined ? [entry.id] : [],
+    ),
+  );
+  return approvedWires(sql, after)
+    .filter(({ id, who, approvers, endsAt }) => {
+      if (endsAt !== null && endsAt <= now) return false;
+      const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
+      const known = recipients.filter((leaf) => before.members.has(leaf));
+      if (!answerable(after, [], approvers)) return back.has(id) || answerable(before, [], approvers);
+      // A recipient that an Undo brings back had no approvals to lose, and `answerable` reads no recipients as anybody.
+      return (
+        !back.has(id) &&
+        known.length > 0 &&
+        answerable(before, known, approvers) &&
+        !answerable(after, recipients, approvers)
+      );
+    })
+    .map(({ id }) => id);
 }
 
 /** Whether a config names the Member whose grant one of its entries spends (an Action, a hook, an op button, ...). */
