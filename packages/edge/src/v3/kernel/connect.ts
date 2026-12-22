@@ -1297,16 +1297,19 @@ export class ConnectBridge {
   /**
    * A5: a new `bootId` of a place means that its daemon restarted, so the running Jobs that lived in its process are
    * `lost`. A daemon that sends none, or the first id that kitshn hears, ends nothing. On another computer
-   * (`installation`) no Job of the place runs, and its apps wait for a deploy.
+   * (`installation`) no Job of the place runs, and its apps wait for a deploy. A daemon that names no installation says
+   * nothing about it: it can be an older one on the same computer.
    */
-  private booted(placeId: CardId, bootId: string | undefined, installation = FIRST_INSTALLATION) {
+  private booted(placeId: CardId, bootId: string | undefined, installation: string | undefined) {
     if (bootId === undefined) return;
     const sql = this.ctx.storage.sql;
     const before = store.getMeta(sql, bootKey(placeId));
     if (before === bootId) return;
     store.putMeta(sql, bootKey(placeId), bootId);
     this.startedDaemon(placeId);
-    const moved = (store.getMeta(sql, installationKey(placeId)) ?? FIRST_INSTALLATION) !== installation;
+    const moved =
+      installation !== undefined &&
+      (store.getMeta(sql, installationKey(placeId)) ?? FIRST_INSTALLATION) !== installation;
     if (moved) store.putMeta(sql, installationKey(placeId), installation);
     if (before === null && !moved) return;
     const now = Date.now();
@@ -1440,6 +1443,7 @@ export class ConnectBridge {
       foundApps(
         sql,
         accepted.map(({ cardId }) => cardId),
+        attachment.placeId,
       )
     )
       this.mapChanged();

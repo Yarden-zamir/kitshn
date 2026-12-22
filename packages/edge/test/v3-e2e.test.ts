@@ -6464,6 +6464,94 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it.each([true, false])(
+    "ends what a computer opened on another machine, for itself and for its agents, once it is out (cut off: %s)",
+    async (cutOff) => {
+      const daemon = await execDaemon();
+      const key2 = await addSecondMachine();
+      const spy = await cloudflareGives("third.access");
+      const agent = async (name: string, input: unknown) => {
+        const claim = { placeId: "vps-2", plugin: "t3", subject: "helper" };
+        const response = await send("machine2", `/op/${name}`, {
+          method: "POST",
+          headers: { "x-kitshn-attest": (await signAttestation(key2, claim, Date.now())).token },
+          body: JSON.stringify(input),
+        });
+        return (await response.json()) as { data: Grant };
+      };
+      try {
+        // The first call makes the Member of the agent.
+        await agent("ask.cancel", { askId: "none" });
+        await inObject((sql) => {
+          const helper = findLeaf(loadGraph(sql), "place", "vps-2/t3:helper")!;
+          for (const who of ["vps-2", helper])
+            putWire(sql, { ...shareWire("vps-1"), id: `w-${who}`, who, level: "control" });
+        });
+        const { pair, thumbprint } = await sessionKey();
+        const input = { cardId: "vps-1", argv: ["top"], key: thumbprint };
+        const own = (await op("machine2", "exec.run", input)).body.data as Grant;
+        const opened = (await agent("exec.run", input)).data;
+        const unused = (await agent("exec.run", input)).data;
+        const other = (await op("owner", "exec.run", input)).body.data as Grant;
+        for (const [index, grant] of [own, opened, other].entries()) {
+          expect((await redeem(daemon, grant, pair, `n${index}`)).ok).toBe(true);
+          daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+          expect((await jobIn(grant.jobId, "running"))?.state).toBe("running");
+        }
+        const seen = daemon.messages.length;
+        const joined = await op("owner", "machine.join", { placeId: "vps-2", ...(cutOff ? { cutOff } : {}) });
+        if (!cutOff) {
+          // A code alone ends nothing.
+          expect((await redeem(daemon, own, pair, "n0")).ok).toBe(true);
+          const body = {
+            code: (joined.body.data as { token: string }).token,
+            publicKey: (await newMachineKey()).x,
+          };
+          const traded = await worker.fetch(
+            new Request(`https://${HOST}/join/exchange`, { method: "POST", body: JSON.stringify(body) }),
+            v3Env,
+          );
+          expect(traded.status).toBe(200);
+        }
+        const closed = (await daemon.next("sessions-close", seen)) as unknown as { jobIds: string[] };
+        expect(closed.jobIds.toSorted()).toEqual([own.jobId, opened.jobId].toSorted());
+        expect((await redeem(daemon, unused, pair, "late")).ok).toBe(false);
+      } finally {
+        spy.mockRestore();
+        await inObject((sql) => sql.exec("DELETE FROM wires WHERE id LIKE 'w-%vps-2%'"));
+        daemon.socket.close();
+      }
+    },
+  );
+
+  it("hears nothing about the computer from a daemon that names no installation", async () => {
+    const daemon = await execDaemon();
+    const status = { type: "status", version: "3.0.0", os: "linux", plugins: [] };
+    try {
+      daemon.send({ ...status, bootId: "boot-1", installation: "same-folder" });
+      await received(daemon.socket);
+      await inObject((sql) => {
+        deletePluginKv(sql, "missing-app", "groceries");
+        putPluginKv(sql, "deploy-place", "groceries", new TextEncoder().encode("vps-1").buffer);
+      });
+      const placed = async () => (await state("owner")).placements["groceries"];
+      for (const next of [{ bootId: "older-daemon" }, { bootId: "boot-3", installation: "same-folder" }]) {
+        daemon.send({ ...status, ...next });
+        await received(daemon.socket);
+        expect(await placed()).toMatchObject({ lastDeploy: "vps-1", deployed: true });
+      }
+      daemon.send({ ...status, bootId: "boot-4", installation: "other-folder" });
+      await received(daemon.socket);
+      expect(await placed()).toMatchObject({ deployed: false, missing: true });
+    } finally {
+      await inObject((sql) => {
+        for (const kind of ["deploy-place", "missing-app"]) deletePluginKv(sql, kind, "groceries");
+        sql.exec("DELETE FROM meta WHERE key IN ('daemon-boot:vps-1','daemon-installation:vps-1')");
+      });
+      daemon.socket.close();
+    }
+  });
+
   it("cuts a lost computer off before another one joins", async () => {
     const old = await execDaemon();
     const spy = await cloudflareGives(MACHINE2_CLIENT_ID);

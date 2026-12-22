@@ -8139,6 +8139,19 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
   });
   const composeInput = { key: "app", driver: "compose", hostnames: ["shop.example.com"], runsOn: "Docker" };
 
+  it("adds no machine to a card that somebody made with the id of its code meanwhile", async () => {
+    const object = await seedDeploy();
+    const minted = await op(object, "ana", "machine.join", {});
+    const cardId = String(minted.body.data?.placeId);
+    const input = { ...composeInput, cardId, driver: "service", hostnames: [] };
+    expect((await op(object, "agent", "deploy.ensure_card", input)).body).toMatchObject({ ok: true });
+    const before = await inDb(object, (sql) => getCard(sql, cardId));
+    const { x: publicKey } = await newMachineKey();
+    const refused = await publicJoin(object, "/join/exchange", { code: minted.body.data?.token, publicKey });
+    expect(refused.status).toBe(403);
+    expect(await inDb(object, (sql) => getCard(sql, cardId))).toEqual(before);
+  });
+
   it("places a service in the requested deploy set without granting host execution", async () => {
     const object = await seedDeploy();
     const input = { ...composeInput, cardId: "service-web", driver: "service", hostnames: [] };

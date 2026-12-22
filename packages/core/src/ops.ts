@@ -681,7 +681,7 @@ export const kernelOps = {
   "machine.join": defineOp({
     /**
      * `placeId`: connect an existing machine again, so another computer or a new installation takes over its card.
-     * `cutOff` ends the access of the present computer at once instead of when the code is used.
+     * `cutOff` refuses the present computer at once instead of when the code is used, also during a Pause.
      */
     input: Schema.Struct({
       name: Schema.optionalKey(Name),
@@ -692,7 +692,7 @@ export const kernelOps = {
     /** `placeId`: the id of the place card that the machine gets when it trades the code. */
     output: Schema.Struct({ token: Schema.String, expiresAt: Time, roomId: RoomId, placeId: CardId }),
     description:
-      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff ends the access of the present computer at once.",
+      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff makes kitshn refuse the present computer at once, also during a Pause. Its public addresses close as soon as Cloudflare confirms.",
     ask: { text: "{join}[ named {name}][ to the Room {roomId}]" },
     after: ({ placeId }) => ({
       undo:

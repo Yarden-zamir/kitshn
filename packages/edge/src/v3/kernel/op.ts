@@ -583,6 +583,8 @@ const allowedWhilePaused = (call: AnyCall) =>
   call.op === "wire.delete" ||
   call.op === "member.delete" ||
   call.op === "ask.cancel" ||
+  // The code of a cut off waits for Resume (join.ts).
+  (call.op === "machine.join" && call.input.cutOff === true) ||
   (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
@@ -1215,7 +1217,7 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
+      const result = joinMachine(sql, graph, caller, call.input, joinCode, used !== null, now);
       plugins.command?.confirm(result.data, used?.id);
       return result;
     });
@@ -3779,6 +3781,7 @@ function joinMachine(
   caller: Caller,
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
+  approved: boolean,
   now: number,
 ): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;
@@ -3797,6 +3800,7 @@ function joinMachine(
         roomId: null,
         createdBy: caller.memberId,
         createdPasskey: caller.passkey,
+        approved,
         again: { clientId },
       },
       now,
@@ -3810,7 +3814,13 @@ function joinMachine(
     sql,
     code,
     placeId,
-    { name: input.name ?? null, roomId, createdBy: caller.memberId, createdPasskey: caller.passkey },
+    {
+      name: input.name ?? null,
+      roomId,
+      createdBy: caller.memberId,
+      createdPasskey: caller.passkey,
+      approved,
+    },
     now,
   );
   return {

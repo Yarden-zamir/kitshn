@@ -104,13 +104,13 @@ Route results stay in the current tab or CLI process. After 60 seconds, a reconn
 Use this after you set up the computer again, bought a new one or moved kitshn to another OS account. The machine keeps its card with its name, Room, apps, Wires, Actions, schedules and History. The old computer loses its access. You need `control` of the machine card.
 
 1. Open the machine on the map and select **Connect again…**.
-2. Is the old computer lost or stolen? Turn on **Lost or stolen? Cut the old computer off now**. Otherwise it stays connected until you run the command.
-3. Select **Make join command**, copy it and run it on the computer, as for a new machine. The code works once for one hour. A newer code ends an older one.
+2. Is the old computer lost or stolen? Turn on **Lost or stolen? Cut the old computer off now**. kitshn then refuses it at once. Its public addresses close as soon as Cloudflare confirms, normally within seconds. This also works during a Pause. Without this switch, the old computer stays connected until you run the command.
+3. Select **Make join command**, copy it and run it on the computer, as for a new machine. The code works once for one hour. A newer code ends an older one. During a Pause, resume kitshn before you run the command.
 4. Look at the list under the command.
    - **The same computer.** Its apps keep running. Their public addresses can fail for a short time while the new tunnel connects.
    - **Another computer, or a deleted data folder.** Each app shows **Not on this computer yet**. Deploy it again. For a shared port, start the app and connect the port again. Data of an app does not move. Restore it from your own copy.
 
-An old computer that you keep still has the kitshn services, but kitshn refuses them. Run `kitshn service uninstall` there. Connect again cannot be undone.
+An old computer that you keep still has the kitshn services, but kitshn refuses them. Run `kitshn service uninstall` there. Sessions that the old computer or its agents opened on other machines end too. Connect again cannot be undone.
 
 ## Retire a machine
 

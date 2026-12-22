@@ -20,7 +20,8 @@ import { legacyCard } from "../src/v3/db/testkit.ts";
 import { DAEMON_EXPOSURES_KIND, placeOfClient } from "../src/v3/kernel/connect.ts";
 import { exposureScopeKey } from "../src/v3/kernel/hosts.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { cleanJoins, JOIN_ORPHAN_KIND } from "../src/v3/kernel/join.ts";
+import { cleanJoins, JOIN_KIND, JOIN_ORPHAN_KIND, RETIRED_KIND } from "../src/v3/kernel/join.ts";
+import { markMissing, placements } from "../src/v3/kernel/workload-placement.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
 import worker, { type FakeAccount, TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 
@@ -83,14 +84,21 @@ const queue = (object: string) =>
     Object.fromEntries(
       [
         ...sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
-          "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+          "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind IN (?, ?)",
           JOIN_ORPHAN_KIND,
+          RETIRED_KIND,
         ),
       ].map((row) => [
         row.scope_key,
         (JSON.parse(new TextDecoder().decode(row.blob)) as { kind?: string }).kind ?? "unused",
       ]),
     ),
+  );
+const codes = (object: string) =>
+  inDb(
+    object,
+    (sql) =>
+      sql.exec<{ n: number }>("SELECT count(*) AS n FROM plugin_kv WHERE plugin_kind = ?", JOIN_KIND).one().n,
   );
 /** Ends the queue as an alarm at `now` does. */
 const clean = (object: string, now = Date.now()) =>
@@ -274,13 +282,86 @@ describe("Connect again", () => {
       expect((await trade(object, code)).status).toBe(502);
       expect(await machineOf(object)).toMatchObject({ ...old, key: oldKey });
       expect(await acts(object, old.clientId)).toBe("mac");
+      await account(object, (fake) => (fake.fail = null));
+      await clean(object);
       expect(await queue(object)).toEqual({});
       // A failed trade leaves no second tunnel.
       expect(await account(object, (fake) => [...fake.tunnels.keys()])).toEqual(["tun-old"]);
-      await account(object, (fake) => (fake.fail = null));
       expect((await trade(object, code)).status).toBe(200);
     },
   );
+
+  it("works again with the same code while Cloudflare still refuses to delete what a failed trade made", async () => {
+    const object = await seed();
+    const code = await again(object);
+    await account(object, (fake) => (fake.fail = "tun-2"));
+    expect((await trade(object, code)).status).toBe(502);
+    await clean(object);
+    expect(await queue(object)).toEqual({ "tun-2": "tunnel" });
+    // Each trade gives its tunnel a name of its own, so the one that is still there is in nobody's way.
+    expect((await trade(object, code)).status).toBe(200);
+    expect(await machineOf(object)).toMatchObject({ tunnelId: "tun-3" });
+    await account(object, (fake) => (fake.fail = null));
+    await clean(object, Date.now() + 120_000);
+    expect(await account(object, (fake) => [...fake.tunnels.keys()])).toEqual(["tun-3"]);
+  });
+
+  it("keeps the code in the database during its trade, so a restart in the middle leaves one that works", async () => {
+    const object = await seed();
+    const code = await again(object);
+    let during: number | null = null;
+    await account(object, (fake) => {
+      fake.during = async (call) => {
+        if (call.endsWith("/token")) during = await codes(object);
+      };
+    });
+    expect((await trade(object, code)).status).toBe(200);
+    expect(during).toBe(1);
+    expect(await codes(object)).toBe(0);
+  });
+
+  it("refuses a second computer that sends the same code during the trade", async () => {
+    const object = await seed();
+    const code = await again(object);
+    let second = 0;
+    await account(object, (fake) => {
+      fake.during = async (call) => {
+        if (!call.endsWith("/token")) return;
+        fake.during = null;
+        second = (await trade(object, code)).status;
+      };
+    });
+    const first = await trade(object, code);
+    expect([first.status, second]).toEqual([200, 409]);
+    expect(await machineOf(object)).toMatchObject({ key: { publicKey: first.publicKey } });
+    expect(await account(object, (fake) => fake.tunnels.size)).toBe(2);
+  });
+
+  it("lets the newer code win when the trades of both codes run at the same time", async () => {
+    const object = await seed();
+    const first = await again(object);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    let later: ReturnType<typeof trade> | null = null;
+    await account(object, (fake) => {
+      fake.during = async (call) => {
+        if (!call.endsWith("/token")) return;
+        const second = await again(object);
+        fake.during = async (each) => {
+          if (!each.endsWith("/token")) return;
+          started.resolve();
+          await held.promise;
+        };
+        later = trade(object, second);
+        await started.promise;
+      };
+    });
+    const older = await trade(object, first);
+    held.resolve();
+    const newer = await later!;
+    expect([older.status, newer.status]).toEqual([403, 200]);
+    expect(await machineOf(object)).toMatchObject({ key: { publicKey: newer.publicKey } });
+  });
 
   it("needs full control of the card: a Wire that only adds machines does not take one over", async () => {
     const object = await seed();
@@ -365,8 +446,42 @@ describe("Connect again", () => {
     });
     expect((await trade(object, made.body.data?.["token"])).status).toBe(403);
     expect(await machineOf(object)).toMatchObject(old);
+    await clean(object);
     expect(await account(object, (fake) => [...fake.tunnels.keys()])).toEqual(["tun-old"]);
   });
+
+  it("ends a code when the timed access of its maker ends while Cloudflare makes the credentials", async () => {
+    const object = await seed();
+    const made = await send(object, "bob", "/op/passkey/machines/join-token", { placeId: "mac" }, true);
+    await account(object, (fake) => {
+      fake.during = async (call) => {
+        if (!call.endsWith("/token")) return;
+        // The request came before this end, and the commit comes after it.
+        await inDb(object, (sql) =>
+          putWire(
+            sql,
+            wire("w-bob", { who: "bob", targetId: "team", needsPasskey: true, endsAt: Date.now() + 1 }),
+          ),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      };
+    });
+    expect((await trade(object, made.body.data?.["token"])).status).toBe(403);
+    expect(await machineOf(object)).toMatchObject(old);
+  });
+
+  it.each([{ placeId: "mac" }, { roomId: "team" }])(
+    "ends a code of %j that no approval made when its maker needs one at the trade",
+    async (input) => {
+      const object = await seed();
+      const made = await send(object, "bob", "/op/passkey/machines/join-token", input, true);
+      await inDb(object, (sql) => putWire(sql, wire("w-bob", { who: "bob", targetId: "team", asks: "ana" })));
+      const refused = await trade(object, made.body.data?.["token"]);
+      expect(refused.status).toBe(403);
+      expect(refused.error).toContain("needs an approval now");
+      expect(await machineOf(object)).toMatchObject(old);
+    },
+  );
 
   it("keeps one code for each machine: a newer one ends the older one, also in the middle of its trade", async () => {
     const object = await seed();
@@ -409,6 +524,21 @@ describe("Connect again", () => {
     expect((await trade(object, code)).status).toBe(423);
     expect(await effects(object)).toEqual(before);
     expect(codeOf(await op(object, "ana", "machine.join", { placeId: "mac" }))).toBe("paused");
+    await op(object, "ana", "pause.set", { paused: false });
+    expect((await trade(object, code)).status).toBe(200);
+  });
+
+  it("cuts a computer off during a Pause, and the next one waits for Resume", async () => {
+    const object = await seed();
+    await op(object, "ana", "pause.set", { paused: true });
+    const code = await again(object, { cutOff: true });
+    expect(await acts(object, old.clientId)).toBeNull();
+    await expect.poll(() => queue(object)).toEqual({});
+    expect((await trade(object, code)).status).toBe(423);
+    // A caller who needs an approval still waits: a Pause takes no new Asks.
+    expect(codeOf(await op(object, "agent", "machine.join", { placeId: "mac", cutOff: true }))).toBe(
+      "paused",
+    );
     await op(object, "ana", "pause.set", { paused: false });
     expect((await trade(object, code)).status).toBe(200);
   });
@@ -506,6 +636,45 @@ describe("Connect again", () => {
     expect(await machineOf(object)).toMatchObject({ key: { kind: "public" } });
   });
 
+  it("keeps the credentials of a computer apart from unused codes, which an older kitshn forgets after a 404", async () => {
+    const object = await seed();
+    await trade(object, await again(object));
+    const kinds = await inDb(object, (sql) =>
+      sql
+        .exec<{ plugin_kind: string }>(
+          "SELECT plugin_kind FROM plugin_kv WHERE scope_key IN ('st-old', 'tun-old')",
+        )
+        .toArray()
+        .map((row) => row.plugin_kind),
+    );
+    expect(kinds).toEqual([RETIRED_KIND, RETIRED_KIND]);
+  });
+
+  it("counts what ran on the old computer as gone, also after the card moved to another machine", async () => {
+    const object = await seed();
+    const placed = () => inDb(object, (sql) => placements(sql, [getCard(sql, "app")!]).get("app") ?? null);
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        legacyCard({
+          id: "box",
+          kind: "place",
+          placeId: null,
+          roomId: "team",
+          body: { name: "Box", machine: { clientId: "box.access" } },
+        }),
+      );
+      putPluginKv(sql, "deploy-place", "app", new TextEncoder().encode("mac").buffer as ArrayBuffer);
+      expect(markMissing(sql, "mac" as never, Date.now())).toBe(true);
+    });
+    expect(await placed()).toMatchObject({ deployed: false, missing: true });
+    expect((await op(object, "ana", "card.set_place", { cardId: "app", placeId: "box" })).body.ok).toBe(true);
+    // Nothing ran on the other machine yet, so nothing is missing there.
+    expect(await placed()).toBeNull();
+    expect((await op(object, "ana", "card.set_place", { cardId: "app", placeId: "mac" })).body.ok).toBe(true);
+    expect(await placed()).toMatchObject({ deployed: false, missing: true });
+  });
+
   it("cannot be undone, so no old computer comes back", async () => {
     const object = await seed();
     await trade(object, await again(object));
@@ -576,7 +745,15 @@ describe("Connect again", () => {
     );
     expect(ingress).toContain("app.example.com");
     expect(ingress).toContain("late.example.com");
+    const recordOf = (host: string) =>
+      inDb(object, (sql) => JSON.stringify(getCfObject(sql, "dns", `${host}.example.com`)?.applied ?? null));
+    for (const host of ["app", "late"])
+      await expect.poll(() => recordOf(host)).toContain(`${String(tunnelId)}.cfargotunnel.com`);
     await expect.poll(() => queue(object)).toEqual({});
-    expect(await inDb(object, (sql) => getPluginKv(sql, JOIN_ORPHAN_KIND, "tun-old"))).toBeNull();
+    expect(await account(object, (fake) => fake.tunnels.has("tun-old"))).toBe(false);
+    // With no address on the old tunnel, kitshn forgets it.
+    await expect
+      .poll(() => inDb(object, (sql) => getPluginKv(sql, "carried-ingress", String(tunnelId))))
+      .toBeNull();
   });
 });
