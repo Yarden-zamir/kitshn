@@ -156,6 +156,7 @@ function Problems({ rows }: { readonly rows: readonly CfObject[] }) {
                 </span>
               </span>
               {row.error !== null && <span className="ops-meta mono card-ops-wrap">{row.error}</span>}
+              {row.attempts > 1 && <span className="muted ops-meta">{row.attempts} attempts</span>}
               {row.retryAt !== null && <span className="muted ops-meta">Retries at {when(row.retryAt)}</span>}
             </div>
           </li>
