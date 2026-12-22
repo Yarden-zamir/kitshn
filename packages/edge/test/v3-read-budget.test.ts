@@ -912,16 +912,22 @@ async function measure(state: DurableObjectState, n: number) {
     expect(costs.checks!.rowsRead).toBeLessThan(160);
     expect(costs.checks!.rowsWritten).toBe(0);
 
-    await request("op/stores.check", {
+    const oldInput = {
       cardId: "app0",
       env: { LIMIT: { kind: "value", type: "int", from: "vault" } },
-    });
+    };
+    const first = await request("op/stores.check", oldInput);
     cold.mark("oldCheck");
-    await request("op/stores.check", {
-      cardId: "app0",
-      env: { LIMIT: { kind: "value", type: "int", from: "vault" } },
-    });
+    expect(await request("op/stores.check", oldInput)).toEqual(first);
     cold.mark("repeatCheck");
+    expect(costs.repeatCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    expect(costs.oldCheck!.rowsRead).toBeLessThan(35);
+    const plain = { cardId: "app0" };
+    expect(await request("op/stores.check", plain)).toEqual(first);
+    cold.mark("plainCheck");
+    expect(await request("op/stores.check", plain, "new-request")).toEqual(first);
+    cold.mark("repeatPlainCheck");
+    expect(costs.repeatPlainCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
     expect(await request("api/history")).toHaveProperty("items");
     cold.mark("history");
     alarms.mockClear();
@@ -1126,6 +1132,35 @@ async function measure(state: DurableObjectState, n: number) {
     );
     expect(upload.status, await upload.text()).toBe(200);
     graphWake.mark("upload");
+    // Same person but a changed value. The old caller cannot reuse a check across sign-out or expiry.
+    const check = (caller = owner, input: unknown = oldInput, headers: Record<string, string> = {}) =>
+      graphWake.app.fetch(
+        new Request("https://kit.example.com/op/stores.check", {
+          method: "POST",
+          headers: { [CALLER_HEADER]: JSON.stringify(caller), ...headers },
+          body: JSON.stringify(input),
+        }),
+      );
+    expect(await (await check()).json()).toMatchObject({ ok: true, data: { keys: [{ status: "valid" }] } });
+    expect((await check({ ...owner, externalId: "app1@example.com" })).status).not.toBe(200);
+    expect((await check(owner, oldInput, { "x-kitshn-no-ask": "invalid" })).status).toBe(400);
+    store.putValue(db, { cardId: "vault", key: "LIMIT", value: "invalid", encrypted: false });
+    expect(await (await check()).json()).toMatchObject({ ok: true, data: { keys: [{ status: "invalid" }] } });
+    store.putMeta(db, "signed_out_at", "1");
+    expect((await check()).status).toBe(401);
+    store.putMeta(db, "signed_out_at", "0");
+    store.deleteWire(db, "other");
+    store.deleteWire(db, "changed");
+    store.deleteWire(db, "timed");
+    store.putWire(db, wire("owner", { endsAt: now + 1 }));
+    expect((await check()).status).toBe(200);
+    expect((await check()).status).toBe(200);
+    graphWake.mark("beforeExpiry");
+    expect((await check()).status).toBe(200);
+    graphWake.mark("repeatBeforeExpiry");
+    expect(costs.repeatBeforeExpiry).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    now++;
+    expect((await check()).status).not.toBe(200);
     return costs;
   } finally {
     clock.mockRestore();
@@ -1327,13 +1362,18 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     doGbSeconds: 480, // observed account duration. workerd does not report billed active time.
   };
   const staleTab = 62_000;
+  // Even if each legacy request wakes the object and misses, it must fit the daily row allowance.
+  expect(day.sqlRowsRead + staleTab * (costs.coldWake!.rowsRead + costs.oldCheck!.rowsRead)).toBeLessThan(
+    USAGE_QUOTAS.find((q) => q.key === "sqlRowsRead")!.limit,
+  );
   console.log(
     "Daily budget",
     JSON.stringify({
       day,
       staleTab: {
         requests: staleTab,
-        reads: costs.oldCheck!.rowsRead * staleTab,
+        allMissReads: costs.oldCheck!.rowsRead * staleTab,
+        repeatReads: costs.repeatCheck!.rowsRead,
         writes: costs.oldCheck!.rowsWritten * staleTab,
       },
     }),

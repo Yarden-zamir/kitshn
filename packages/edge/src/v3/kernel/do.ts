@@ -4025,6 +4025,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
   }
 
+  // Old maps repeatedly ask for the same card. Only reuse successful, value-free checks by the
+  // same verified person, on the same connection, before any write or timed Wire boundary.
+  private readonly checked = new Map<string, { changes: number; until: number; result: string }>();
+
   /** One request to the object: counted for its operation and card in memory (usage.ts), then served. */
   override fetch(request: Request): Promise<Response> {
     return this.usage.run(routeOp(new URL(request.url).pathname), null, (tag) => this.serve(request, tag));
@@ -4073,9 +4077,53 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.scheduleAlarm(null);
       }
     }
+    const checkBody =
+      url.pathname === "/op/stores.check" &&
+      request.method === "POST" &&
+      forwarded.value.verifier === "person" &&
+      !forwarded.value.passkey &&
+      !forwarded.value.preview &&
+      !hasLoginCookie(request.headers) &&
+      ![
+        ATTEST_HEADER,
+        PLUGIN_HEADER,
+        CARD_CALL_HEADER,
+        "Kitshn-Identity",
+        "Kitshn-Login",
+        "x-kitshn-request-parent",
+        INTENT_HEADER,
+        ASK_DURATION_HEADER,
+      ].some((h) => request.headers.has(h))
+        ? await request.text().catch(() => "")
+        : undefined;
+    const check = checkBody === undefined ? undefined : parseJson(checkBody);
+    let remember: { key: string; changes: number; until: number } | undefined;
+    if (
+      check &&
+      Option.isSome(check) &&
+      isJsonObject(check.value) &&
+      Object.keys(check.value).every((k) => k === "cardId" || k === "env")
+    ) {
+      tag.op = "stores.check";
+      tag.card = cardOfInput(check.value);
+      const key = digest(
+        JSON.stringify([
+          forwarded.value,
+          request.headers.get(ACCESS_JWT_HEADER),
+          request.headers.get(NO_ASK_HEADER),
+          checkBody,
+        ]),
+      );
+      const changes = store.totalChanges(sql);
+      const hit = this.checked.get(key);
+      if (hit && hit.changes === changes && Date.now() < hit.until)
+        return new Response(hit.result, { headers: { "content-type": "application/json" } });
+      remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
+    }
     // A login handle is optional on legacy operations. A signed-out Access
     // assertion stays signed out even when the client omits the handle.
     if (forwarded.value.verifier === "person" && store.identityEnabled(sql)) {
+      remember = undefined;
       const jwt = request.headers.get(ACCESS_JWT_HEADER);
       if (jwt && sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length)
         return error(401, "refused", "Sign in again.");
@@ -4102,7 +4150,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ? Option.none()
       : bytes
         ? parseJson(request.headers.get(INPUT_HEADER))
-        : await readJson(request);
+        : (check ?? (await readJson(request)));
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
@@ -4470,6 +4518,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         bytes ? request.body : null,
         request.headers.get(REQUEST_HEADER) ?? undefined,
       );
+      // A one-use approval, enrollment or concurrent edit writes and disqualifies this result.
+      if (remember && outcome.result.ok && remember.changes === store.totalChanges(sql)) {
+        const result = JSON.stringify(outcome.result);
+        if (result.length <= 16_384) {
+          if (this.checked.size >= 256) this.checked.clear();
+          this.checked.set(remember.key, { changes: remember.changes, until: remember.until, result });
+        }
+      }
       return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
     }
     if (path === "/mcp") {
