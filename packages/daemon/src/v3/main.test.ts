@@ -1445,7 +1445,7 @@ describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (w
         writeFileSync(file, token);
         return token;
       },
-      stopDaemon: async () => void (await daemon?.stop()),
+      stopDaemon: () => daemon?.stop(),
       startDaemon: async () => void (daemon &&= await serve()),
       run: (...argv: string[]) => runMachineCommand(m.app(argv), io),
     };

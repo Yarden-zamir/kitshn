@@ -83,7 +83,8 @@ export type ActsAsMachine = typeof AS_MACHINE | null;
 
 /**
  * The environment of a command that calls kitshn on a joined machine, and `actedAs`: the reason when it acts as the
- * whole machine, else null, and the attestation (`attest`). `KITSHN_SERVER` comes from machine.json when it is not set. The identity is, in this order:
+ * whole machine, else null, and the attestation (`attest`). `KITSHN_SERVER` comes from machine.json when it is not set.
+ * The identity is, in this order:
  * 1. `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` (`attestOf`): the attested subject. The machine token goes with it only
  *    so Access lets the call in.
  * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
