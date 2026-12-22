@@ -26,6 +26,7 @@ import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { PageWriter } from "../src/v3/kernel/public-pages.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
 const DAY = 86_400_000;
@@ -977,6 +978,13 @@ async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;
   const db = original.sql;
   original.transactionSync(() => seed(db, n));
+  // As on an established installation, the twelve published hosts already have their daily answers.
+  await new PageWriter().sync(
+    original,
+    (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET,
+    () => {},
+  );
+  expect(db.exec("SELECT count(*) AS n FROM public_pages WHERE state='live'").one().n).toBe(12);
   const connection = socketFixture();
   const { socket, sent, revision } = connection;
   let now = Date.now();

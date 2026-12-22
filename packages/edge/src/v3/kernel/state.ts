@@ -37,6 +37,7 @@ import { Schema } from "effect";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
+import { pageStatus } from "./public-pages.ts";
 import { pauseModeOf } from "./op.ts";
 import { digest } from "../identity/session.ts";
 import { passiveEnvInputs } from "../plugins/stores.ts";
@@ -66,6 +67,7 @@ export interface V3State {
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
   readonly pauseMode: PauseMode;
+  readonly pageClosures?: ReturnType<typeof pageStatus>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
@@ -385,6 +387,7 @@ export function readState(
     wires,
     uiLayout,
     pauseMode,
+    ...(admin ? { pageClosures: pageStatus(sql) } : {}),
     admin,
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,

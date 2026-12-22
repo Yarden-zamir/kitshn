@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "../rooms/demo.ts";
-import { PauseDialog, type SetPause } from "./PauseDialog.tsx";
+import { PageClosures, PauseDialog, type SetPause } from "./PauseDialog.tsx";
 
 beforeEach(() => localStorage.clear());
 
@@ -21,6 +21,17 @@ async function openPause(name = "Pause or lock down…") {
   if (name === "Resume…") expect(menu.getByText("Paused")).toBeTruthy();
   await userEvent.click(menu.getByRole("menuitem", { name }));
 }
+
+it("keeps the outstanding address visible until every closure is confirmed", () => {
+  const pages = [
+    { host: "guide.example.com", closed: true },
+    { host: "menu.example.com", closed: false },
+  ];
+  const { rerender } = render(<PageClosures pages={pages} />);
+  expect(screen.getByRole("status").textContent).toBe("Closingmenu.example.com");
+  rerender(<PageClosures pages={pages.map((page) => ({ ...page, closed: true }))} />);
+  expect(screen.getByRole("status").textContent).toBe("Closed2 public pages");
+});
 
 describe("Pause controls", () => {
   it("pauses with public sites up, then resumes, with the PAUSED banner in between", async () => {

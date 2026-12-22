@@ -1090,8 +1090,15 @@ export async function serveHost(
     library === null && !active
       ? await cache.host(
           url.hostname,
-          async () =>
-            (await publishedPage(env.BUCKET, url.hostname, cache.now)) ?? stub.publicHost(url.hostname),
+          async () => {
+            const deadline = cache.now() + HOST_TTL_MS;
+            const answer =
+              (await publishedPage(env.BUCKET, url.hostname, cache.now)) ??
+              (await stub.publicHost(url.hostname));
+            return answer.kind === "public-file" || answer.kind === "public-site"
+              ? { ...answer, endsAt: Math.min(deadline, answer.endsAt ?? Infinity) }
+              : answer;
+          },
           ctx,
         )
       : null;

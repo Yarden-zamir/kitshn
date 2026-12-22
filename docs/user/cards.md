@@ -38,6 +38,12 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
+### When a public page closes
+
+Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.
+
+Remove public access on the map or choose **Lockdown** to close all public pages. While the map says **Closing**, someone may still open the page. Wait for **Closed**. Copies people already saved stay with them.
+
 ## Share with someone who has never signed in
 
 Check for an existing Member first. Creating a person also grants everything **All people** (`all:people`) can open. Enrollment needs control of the top Room for `member.set`. If refused, ask an owner to enroll the person.
