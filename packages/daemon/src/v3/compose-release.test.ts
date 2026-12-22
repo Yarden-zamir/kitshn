@@ -254,9 +254,9 @@ describe("compose releases", () => {
     const listed = fakeRunner((command) =>
       each.runs.some((run) => command.endsWith(`project=${run}`)) ? { stdout: "cid\n" } : undefined,
     );
-    const runner = {
+    const runner: typeof fake.runner = {
       ...fake.runner,
-      run: async (argv: readonly string[], options?: Parameters<typeof fake.runner.run>[1]) => {
+      run: async (argv, options) => {
         if (argv[1] === "ps") return listed.runner.run(argv, options);
         if (argv.at(-1) === "cid") return { code: 0, stdout: "[]", stderr: "" };
         return fake.runner.run(argv, options);
