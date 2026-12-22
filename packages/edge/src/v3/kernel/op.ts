@@ -2276,10 +2276,11 @@ export async function gateDeployEnsure(
     options.now,
   );
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
+  if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const changed = options.first
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
     : null;
-  if (options.noAsk && (verdict.verdict === "ask" || changed)) throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (options.noAsk && changed) throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
     approval !== null &&
