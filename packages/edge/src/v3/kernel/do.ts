@@ -420,6 +420,7 @@ import {
   DEPLOY_OP_PREFIX,
   DEVICE_MACHINES_PATH,
   DIAGNOSTICS_PATH,
+  INSTALLATION_PATH,
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
@@ -439,6 +440,8 @@ import {
   type SiteRoute,
 } from "./router.ts";
 import { cardIcon } from "./card-icons.ts";
+import { lastBackups, newestVersion } from "./installation.ts";
+import type { InstallationRead } from "../shared/reads.ts";
 import {
   cachedMeta,
   cardAddress,
@@ -2350,6 +2353,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected usageFetch(): typeof fetch {
     return fetch;
   }
+
+  /** How Settings asks GitHub for the newest version; the kernel tests fake it. */
+  protected releaseFetch(): typeof fetch {
+    return fetch;
+  }
+  private readonly newestVersion = newestVersion(() => this.releaseFetch());
 
   /** The size of the R2 bucket that the last daily measure found (K-1818), or null. */
   private measuredR2Bytes(sql: SqlStorage): number | null {
@@ -4812,16 +4821,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
       );
     }
-    if (path === USAGE_PATH) {
-      if (request.method !== "GET") return error(405, "invalid", "Read the usage with GET.");
-      // The free-plan usage of the Health view, under the rule of `/api/diagnostics`: a plain owner login reads it.
+    if (path === USAGE_PATH || path === INSTALLATION_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read it with GET.");
+      // For Health and Settings, under the rule of `/api/diagnostics`: a plain owner login reads it.
       if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
-      const response = Response.json(this.usageRead(Date.now()));
+      const read =
+        path === USAGE_PATH
+          ? this.usageRead(now)
+          : ({
+              version: this.deployment()?.version ?? null,
+              backups: lastBackups(sql),
+              newest: await this.newestVersion(now),
+            } satisfies InstallationRead);
+      const response = Response.json(read);
       response.headers.set("cache-control", "no-store");
       return response;
     }

@@ -1,0 +1,112 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { demoRoomsSource } from "../rooms/demo.ts";
+import { InstallationSection } from "./InstallationSection.tsx";
+import type { InstallationRead, RuntimeInfo } from "./source.ts";
+
+const NOW = Date.UTC(2026, 11, 22, 12);
+const HOUR = 60 * 60_000;
+const OLD = "0123456789ab";
+const NEW = "ba9876543210";
+const NAMES: Record<string, string> = { "photos-1": "Photos", "notes-2": "Notes" };
+
+async function show(read: Partial<InstallationRead> | Error, runtime: Partial<RuntimeInfo> = {}) {
+  const { panels } = demoRoomsSource({ latencyMs: 0, live: false });
+  const plugins = await panels.plugins();
+  const onBackups = vi.fn();
+  render(
+    <InstallationSection
+      source={{
+        ...panels,
+        plugins: async () => ({
+          ...plugins,
+          runtime: {
+            ...plugins.runtime,
+            version: OLD,
+            reconcileEnabled: true,
+            cloudflareApiConfigured: true,
+            daemonUpgradeEnabled: true,
+            githubAppConfigured: true,
+            ...runtime,
+          },
+        }),
+        installation: async () => {
+          if (read instanceof Error) throw read;
+          return { version: OLD, newest: OLD, backups: [], ...read };
+        },
+      }}
+      now={NOW}
+      cardName={(cardId) => NAMES[cardId] ?? cardId}
+      onBackups={onBackups}
+      onInspectPlugins={() => {}}
+    />,
+  );
+  const section = within(await screen.findByRole("region", { name: "This installation" }));
+  await section.findByRole("list");
+  return { section, onBackups };
+}
+
+describe("This installation", () => {
+  it("says each state by its effect, and keeps the variables in the details", async () => {
+    const { section } = await show({ backups: [{ cardId: "photos-1", at: NOW - 9 * HOUR }] });
+    for (const state of [
+      /^Up to date/,
+      /^Applies map changes to Cloudflare/,
+      /^Machines update themselves/,
+      /^Secrets are encrypted/,
+      /^Last good backup: 9h ago/,
+    ])
+      expect(await section.findByRole("button", { name: state })).toBeTruthy();
+    expect(section.queryByText(/[A-Z]+_[A-Z]+/)).toBeNull();
+    await userEvent.click(section.getByRole("button", { name: /^Secrets are encrypted/ }));
+    expect(section.getByText("KITSHN_STORES_KEY")).toBeTruthy();
+  });
+
+  it("links to what changed when a newer version is out", async () => {
+    const { section } = await show({ newest: NEW });
+    await section.findByRole("button", { name: /^Not the newest version/ });
+    expect(section.getByRole("link", { name: "What changed ↗" }).getAttribute("href")).toBe(
+      `https://github.com/Yarden-zamir/kitshn/compare/${OLD}...${NEW}`,
+    );
+  });
+
+  it.each([
+    ["GitHub does not answer", { newest: null }, {}, /^Could not check for a newer version/],
+    ["the read fails", new Error("HTTP 500"), {}, /^Could not check for a newer version/],
+    ["the build has no published version", { newest: NEW }, { version: "dev" }, /^Your own build/],
+  ])("never says up to date when %s", async (_, read, runtime, says) => {
+    const { section } = await show(read, runtime);
+    expect(await section.findByRole("button", { name: says })).toBeTruthy();
+    expect(section.queryByText("Up to date")).toBeNull();
+    expect(section.queryByRole("link")).toBeNull();
+  });
+
+  it("shows the app that waits longest for a backup, by name, with the way to the backups", async () => {
+    const { section, onBackups } = await show({
+      backups: [
+        { cardId: "notes-2", at: NOW - HOUR },
+        { cardId: "photos-1", at: NOW - 72 * HOUR },
+      ],
+    });
+    expect(await section.findByRole("button", { name: /^Last good backup: 3d ago Photos/ })).toBeTruthy();
+    await userEvent.click(section.getByRole("button", { name: "Backups →" }));
+    expect(onBackups).toHaveBeenCalled();
+  });
+
+  it("does not hide an app without a good backup behind the good one of another", async () => {
+    const { section } = await show({
+      backups: [
+        { cardId: "notes-2", at: null },
+        { cardId: "photos-1", at: NOW - HOUR },
+      ],
+    });
+    expect(await section.findByRole("button", { name: /^1 app without a backup Notes/ })).toBeTruthy();
+    expect(section.queryByText(/Last good backup/)).toBeNull();
+  });
+
+  it("says No backups when they are off", async () => {
+    const { section } = await show({}, { backupConfigured: false });
+    expect(section.getByRole("button", { name: /^No backups/ })).toBeTruthy();
+  });
+});

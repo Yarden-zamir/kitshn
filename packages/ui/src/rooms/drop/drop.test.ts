@@ -12,7 +12,14 @@ import {
 
 import { takeDataTransfer } from "./take.ts";
 import { demoDropOps, DEMO_DROP, planDrop } from "./pipeline.ts";
-import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
+import {
+  MAX_DROP_FILES,
+  normalizeDataTransfer,
+  normalizeTaken,
+  payloadOf,
+  splitText,
+  uriList,
+} from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
 import { composePorts, parseEnv } from "./text.ts";
 import type {
@@ -1018,5 +1025,21 @@ describe("normalize", () => {
     expect((await normalizeDataTransfer(text as unknown as DataTransfer)).urls).toEqual([
       "tcp://localhost:7777",
     ]);
+  });
+});
+
+describe("a folder from a picker", () => {
+  const picked = (path: string) =>
+    Object.defineProperty(new File(["x"], path.split("/").at(-1)!), "webkitRelativePath", { value: path });
+
+  it("reads as the same folder that a drop gives", async () => {
+    const payload = await normalizeTaken({
+      looseFiles: ["site/index.html", "site/img/a.png", "site/node_modules/x/y.js"].map(picked),
+      entries: [],
+      plain: "",
+      uriList: "",
+    });
+    expect(payload).toMatchObject({ isFolder: true, folderName: "site" });
+    expect(payload.files.map((each) => each.path)).toEqual(["index.html", "img/a.png"]);
   });
 });
