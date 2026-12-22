@@ -62,6 +62,7 @@ import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
+import { limitedShare } from "./limited-share.ts";
 import {
   OpFailure,
   PAUSED_MESSAGE,
@@ -160,21 +161,30 @@ function existingCard(graph: Graph, cardId: CardId): Card {
  * Before the gate, a caller with no Wire on a card learns nothing more of it: not its kind, nor whether an Action or a
  * Job exists, nor the params of an Action. The gate still checks the level and the op of the call.
  */
-function seenBy(graph: Graph, caller: Caller, card: Card, now: number): void {
-  if (!seesCard(graph, caller.memberId, card.id, now))
-    throw new OpFailure("refused", `Refused: you hold no Wire on ${card.id}.`);
+function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, card: Card, op: string, now: number): void {
+  if (seesCard(graph, caller.memberId, card.id, now)) return;
+  const limit = limitedShare(
+    sql,
+    graph,
+    caller.memberId,
+    [{ ...cardTarget(card.id), level: "view", op }],
+    now,
+  );
+  throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${card.id}.`}`);
 }
 
 /** The card of an exec op: it exists, the caller holds a Wire on it, and it is of the kind that the op targets. */
 function targetCard(
+  sql: SqlStorage,
   graph: Graph,
   caller: Caller,
   cardId: CardId,
   target: "place" | "port" | "any",
+  op: string,
   now: number,
 ): Card {
   const card = existingCard(graph, cardId);
-  seenBy(graph, caller, card, now);
+  seenBy(sql, graph, caller, card, op, now);
   if (target === "place" && !isPlaceCard(card)) throw invalid(`Card ${cardId} is no machine.`);
   if (target === "port" && workloadDriver(card) !== "port")
     throw invalid(`Card ${cardId} is no port workload.`);
@@ -555,7 +565,7 @@ function planOf(
     case "exec.run": {
       const runtime = machines();
       const input = decodeOr(() => decodeExecOpInput("exec.run", rawInput));
-      const card = targetCard(graph, caller, input.cardId, "place", now);
+      const card = targetCard(sql, graph, caller, input.cardId, "place", op, now);
       const requirements = [need(card.id, def.level, op), ...storeRequirements(graph, input.secrets)];
       return launchPlan({
         sql,
@@ -595,10 +605,12 @@ function planOf(
       const runtime = machines();
       const input = decodeOr(() => decodeExecOpInput(op, rawInput));
       const card = targetCard(
+        sql,
         graph,
         caller,
         input.cardId,
         def.target === "any" || def.target === "app" ? "any" : def.target,
+        op,
         now,
       );
       const placeId = machineOf(card);
@@ -656,7 +668,7 @@ function planOf(
       // As `actions.schedules`: the Jobs of a card are not for the public, even of a public card.
       if (caller.memberId === EVERYONE_MEMBER_ID)
         throw new OpFailure("refused", "Sign in to read the Jobs of a card.");
-      const card = targetCard(graph, caller, input.cardId, "any", now);
+      const card = targetCard(sql, graph, caller, input.cardId, "any", op, now);
       const requirements = [need(card.id, def.level, op)];
       const jobId = "jobId" in input ? input.jobId : null;
       return {
@@ -703,7 +715,7 @@ function planOf(
       const job = found !== null && found.cardId === card.id ? found : null;
       // The caller of a Job reaches it with no Wire; anyone else holds one before the Job shows.
       if (job === null || job.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
-        seenBy(graph, caller, card, now);
+        seenBy(sql, graph, caller, card, op, now);
       if (job === null) throw new OpFailure("not-found", `Card ${card.id} has no Job ${input.jobId}.`);
       if (job.placeId === null) throw invalid(`The Job ${job.id} runs on no machine.`);
       if (job.placeId === PLACE_EDGE_ID) {
@@ -840,7 +852,7 @@ function actionPlan(
   );
   // `action.run` and `action.<name>` are one call: the rule, the Ask and the binding see `action.<name>`.
   const { action: actionName, ...requested } = decoded;
-  const card = targetCard(graph, caller, requested.cardId, "any", now);
+  const card = targetCard(sql, graph, caller, requested.cardId, "any", actionOp(actionName), now);
   const action = actionOf(card, actionName);
   const op = actionOp(actionName);
   if (isHttpAction(action)) {

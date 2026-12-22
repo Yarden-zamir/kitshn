@@ -2,6 +2,25 @@
 
 With combined approvals on, a share can need several approvals, a recent passkey check, or both. People can also approve from a device that they trust. This is off until an owner turns it on.
 
+## What these shares allow today
+
+A share that needs several approvals allows only these changes:
+
+- Renaming a Room.
+- Setting a Card's tags.
+- Editing a Card's name, icon or notes.
+- Uploading a Card's icon.
+
+kitshn refuses every other operation of such a share at once, such as a deploy, a restart or reading a secret. It asks nobody. The same limit applies to a share that needs one of these:
+
+- A signed check.
+- A verification on a trusted device only, without the Cloudflare passkey.
+- A verification from less than ten minutes ago.
+
+A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
+
+A share with one approval, a passkey check of ten minutes or longer, or both does not have this limit. The sharing editor and the review tell you when a share has this limit. A person who also holds another share keeps what that share gives.
+
 ## Before you start
 
 - Update kitshn and connect your machines, so that they run the current daemon.
@@ -20,7 +39,7 @@ If a machine is offline when you start, kitshn asks before it continues. That ma
 
 If a check fails while you wait, kitshn stops the start and leaves everything as it was. The History names the reason.
 
-To check it, share something with two approvals. The recipient's request should stay open until both people approve.
+To check it, share a Room with control and two approvals. Ask the recipient to rename the Room. The request should stay open until both people approve, and the Room should then get its new name once. Do not check it with a deploy, because kitshn refuses that at once.
 
 ## Turn it off
 

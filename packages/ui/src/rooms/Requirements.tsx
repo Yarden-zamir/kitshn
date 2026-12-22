@@ -1,7 +1,9 @@
 import {
   DEFAULT_VERIFICATION_METHODS,
   VERIFICATION_AGES_MS,
+  wireLimit,
   type MemberId,
+  type Wire,
   type WireRequirement,
 } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
@@ -91,12 +93,14 @@ export function Requirements({
   change,
   approvers,
   error,
+  scope,
 }: {
   identity: IdentitySharing;
   rows: readonly WireRequirement[];
   change: (rows: readonly WireRequirement[]) => void;
   approvers: (id: MemberId | null, choose: (id: MemberId) => void) => ReactNode;
   error: string | null;
+  scope: Pick<Wire, "level" | "ops">;
 }) {
   const [adding, setAdding] = useState(false);
   const add = (row: WireRequirement) => {
@@ -104,6 +108,8 @@ export function Requirements({
     setAdding(false);
   };
   const { providers, defaultAgeMs } = identity.trust;
+  // Incomplete rows have an error of their own.
+  const limit = error ? null : wireLimit({ ...scope, requirements: rows }, defaultAgeMs);
   return (
     <div className="identity-stack" role="group" aria-label="Requirements">
       <div className="share-line requirement-heading">
@@ -280,6 +286,11 @@ export function Requirements({
       {error && (
         <p role="alert" className="share-warning">
           {error}
+        </p>
+      )}
+      {limit && (
+        <p role="status" className="share-warning">
+          {limit}
         </p>
       )}
       {rows.length > 0 && (

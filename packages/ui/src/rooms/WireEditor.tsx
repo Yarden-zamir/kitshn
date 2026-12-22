@@ -690,6 +690,7 @@ export function WireEditor(props: WireEditorProps) {
               rows={rows}
               change={setRows}
               error={error}
+              scope={{ level, ops: ops.length ? ops : null }}
               approvers={(selected, choose) => (
                 <MemberChoices
                   members={[...graph.members.values()]

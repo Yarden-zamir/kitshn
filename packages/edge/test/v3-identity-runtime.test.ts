@@ -7,7 +7,7 @@ import { IdentityUnavailable } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import { COMBINED_LIMIT, KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
@@ -346,6 +346,39 @@ scenario(
     expect((await sam.op("state.read", {})).status).toBe(403);
   },
 );
+
+scenario("a review says what a share allows when only combined approvals can check it", async (f) => {
+  const effects = async (requirements: unknown[]) =>
+    ((await f.grant(requirements)).body as { effects: string[] }).effects.filter((effect) =>
+      effect.includes("allows only these changes"),
+    );
+  expect(await effects([approval])).toEqual([]);
+  expect(await effects([approval, verification])).toEqual([]);
+  expect(await effects([second, approval])).toEqual([
+    expect.stringMatching(
+      /^With these requirements, this share allows only these changes: renaming a Room, .* such as a deploy, /,
+    ),
+  ]);
+});
+
+scenario("a review of the default says when it limits the shares that follow it", async (f) => {
+  const browser = await f.login("owner", true);
+  // Any enrolled browser passkey lets the owner plan this change. Nothing signs with it here.
+  f.sql.exec(
+    "INSERT INTO verification_keys SELECT 'key',member,authority,'browser',?,0,0 FROM auth_sessions WHERE member='owner' LIMIT 1",
+    JSON.stringify({ id: "key", publicKey: "key" }),
+  );
+  const { revision } = await f.snapshot();
+  const effects = async (defaultAgeMs: number) => {
+    const trust = { defaultAgeMs, providers: [] };
+    const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), trust };
+    const review = await browser.post("sharing/review", proposal);
+    expect(review.status).toBe(200);
+    return (await review.json<{ effects: string[] }>()).effects;
+  };
+  expect(await effects(3_600_000)).not.toContainEqual(expect.stringContaining(COMBINED_LIMIT));
+  expect(await effects(60_000)).toContainEqual(expect.stringContaining(COMBINED_LIMIT));
+});
 
 scenario(
   "direct control never discloses inherited grants or expands someone else's set",

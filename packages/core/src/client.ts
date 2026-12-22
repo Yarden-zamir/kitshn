@@ -11,6 +11,7 @@ export * from "./build.ts";
 export * from "./audience.ts";
 export * from "./rule.ts";
 export * from "./wire-requirements.ts";
+export * from "./wire-limit.ts";
 export * from "./wire-policy.ts";
 export * from "./organize.ts";
 export * from "./compile.ts";

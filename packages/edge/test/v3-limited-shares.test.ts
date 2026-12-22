@@ -1,0 +1,293 @@
+// What a share does for every operation when only combined approvals can check its requirements. Each operation either
+// asks through combined approvals, or says why it is refused, or never depends on a share. A new operation fails here
+// until one of them holds.
+import { identityMapOperations, KITSHN_ROOM_ID, type MemberId, type WireRequirement } from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { expect, it } from "vitest";
+import { samples } from "../../core/src/op-samples.ts";
+import { contracts } from "../scripts/operations.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { NO_ASK_HINT, runOp, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins/contract.ts";
+import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
+import type { V3Env } from "../src/v3/worker.ts";
+
+const now = Date.now();
+const HOLDS = "You hold a share here";
+const LIMIT = `${HOLDS}, but its requirements allow only these changes: renaming a Room`;
+const ASKS = `${HOLDS}, but this call cannot ask for its approvals.`;
+const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId }) as const;
+const verification = (maxAgeMs: number | null, ...methods: string[]) =>
+  ({ kind: "verification", methods, maxAgeMs }) as const;
+const TWO = [approval("jo"), approval("owner")];
+
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const key = "a".repeat(43);
+const subscription = {
+  on: "place.boot",
+  where: { subject: "m1" },
+  runOn: "m1",
+  handler: { kind: "command", run: "true" },
+};
+/** The input of each operation that needs more than a card. */
+const inputs: Record<string, object> = {
+  ...samples,
+  "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: {} },
+  "card.set_place": { cardId: "c1", placeId: "m1" },
+  "card.stage_icon": { cardId: "c1", contentType: "image/png", base64: PNG },
+  "change.undo": { changeId: "1" },
+  "room.create": { name: "Games", parentRoomId: "r1" },
+  "wire.delete": { wireId: "admin" },
+  "exec.run": { cardId: "m1", argv: ["ls"] },
+  "exec.ssh": { cardId: "m1", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
+  "exec.forward": { cardId: "m1", port: 5432, key },
+  "action.run": { cardId: "c1", action: "restart" },
+  "ports.connect": { cardId: "c1", key },
+  "jobs.get": { cardId: "c1", jobId: "j1" },
+  "jobs.output": { cardId: "c1", jobId: "j1" },
+  "jobs.attach": { cardId: "c1", jobId: "j1", key },
+  "jobs.stop": { cardId: "c1", jobId: "j1" },
+  "subscriptions.create": subscription,
+  "github.resolve_repo": { repo: "acme/shop" },
+  "secrets.inject": { cardId: "c1", keys: null },
+  "secrets.set": { cardId: "c1", key: "TOKEN", value: "x", preview: false },
+  "secrets.delete": { cardId: "c1", key: "TOKEN", preview: false },
+  "values.set": { cardId: "c1", key: "PORT", value: "1", preview: false },
+  "values.delete": { cardId: "c1", key: "PORT", preview: false },
+  "files.drop_offline": { cardId: "c1", filename: "a.txt", size: 1, sha256: "0".repeat(64) },
+  "site.configure": { cardId: "c1", active: {} },
+  "site.replay": { cardId: "c1", deliveryId: "d1" },
+  "site.rows_mutate": { cardId: "c1", collection: "items", action: "insert", values: {} },
+  "site.sql": { cardId: "c1", sql: "SELECT 1" },
+  "site.kv_set": { cardId: "c1", key: "a", value: 1 },
+  "site.kv_patch": { cardId: "c1", key: "a", patch: {} },
+  "site.kv_delete": { cardId: "c1", key: "a" },
+  "proxy.configure": { cardId: "c1", proxy: { endpoints: {} } },
+  "proxy.issue_token": { cardId: "c1", name: "laptop" },
+  "accounts.login": { cardId: "c1", slotId: "a" },
+  "accounts.logout": { cardId: "c1", slotId: "a" },
+  "deploy.start": { cardId: "c1", key: "app", hostnames: [] },
+  "deploy.recipe_save": { source: "acme/shop", inputs: {}, apps: {}, cards: { app: "c1" }, params: {} },
+  "identity.set": { enabled: true },
+  "pause.set": { paused: false },
+};
+
+const OWN_CONNECTION = "finds only a connection of the caller";
+const OWN_ASK = "finds only an Ask that the caller made or answers";
+const MACHINE = "takes only the service token of a machine";
+const UNSEEN = "never tells that a subscription of somebody else exists";
+/** The operations that no share refuses, with the reason. A listed operation that a share does refuse fails too. */
+const WITHOUT_SHARE: Record<string, string> = {
+  "client.propose": OWN_CONNECTION,
+  "client.status": OWN_CONNECTION,
+  "client.disconnect": OWN_CONNECTION,
+  "client.review": OWN_CONNECTION,
+  "client.preview": OWN_CONNECTION,
+  "client.grant": OWN_CONNECTION,
+  "client.revoke": OWN_CONNECTION,
+  "ask.answer": OWN_ASK,
+  "ask.cancel": OWN_ASK,
+  "ask.read": OWN_ASK,
+  "command.status": "finds only a call of the caller",
+  "events.publish": MACHINE,
+  "deliveries.claim": MACHINE,
+  "deliveries.heartbeat": MACHINE,
+  "deliveries.credentials": MACHINE,
+  "deliveries.report": MACHINE,
+  "deliveries.stopped": MACHINE,
+  "deliveries.complete": MACHINE,
+  "deliveries.list": UNSEEN,
+  "deliveries.replay": UNSEEN,
+  "deliveries.cancel": UNSEEN,
+  "subscriptions.list": UNSEEN,
+  "subscriptions.update": UNSEEN,
+  "subscriptions.delete": UNSEEN,
+  "subscriptions.replace": "checks each subscription as subscriptions.create does",
+  "state.readiness": "reads what the caller may see",
+};
+
+function setup(storage: DurableObjectStorage, on = true) {
+  const { sql } = storage;
+  migrateV3(storage, "activate-identity");
+  if (on) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  for (const id of ["owner", "sam", "jo", "alice"])
+    putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
+  for (const id of ["r1", "r2"]) putRoom(sql, { id, name: id, parentRoomId: null });
+  putRoom(sql, { id: "f1", name: "f1", parentRoomId: "r1" });
+  for (const id of ["c1", "entry"]) putCard(sql, card(id, { roomId: "r1" }));
+  putCard(sql, card("m1", { roomId: "r1", capabilities: { place: {} } }));
+  const admin = { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", ops: null } as const;
+  putWire(sql, { ...admin, id: "admin", who: "owner", endsAt: null, asks: null, needsPasskey: false });
+  const share = (requirements: readonly WireRequirement[], scope: object = {}) =>
+    changeIdentity(
+      storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: [
+          {
+            ...admin,
+            endsAt: null,
+            id: "share",
+            who: "sam" as MemberId,
+            ...scope,
+            requirements,
+          },
+        ],
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  const unshare = () =>
+    changeIdentity(
+      storage,
+      { revision: identitySnapshot(sql).revision, wires: [{ id: "share", delete: true }] },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  return { share, unshare };
+}
+
+/**
+ * The contracts of every operation with input that needs no decoding, so a new operation needs a sample here only when
+ * its requirements read more than a card. A handler refuses as `release.deploy` does, with a reason of its own.
+ */
+function looseRegistry(storage: DurableObjectStorage): Registry {
+  const { adapters } = contracts(storage);
+  const { prepare, ...registry } = createRegistry([]);
+  const plugins = Object.entries(adapters) as unknown as [string, PluginOp][];
+  const ops = new Map(plugins.map(([name, op]) => [name, { name, op }]));
+  return {
+    ...registry,
+    ops,
+    prepare(name, input) {
+      const { op } = ops.get(name) ?? prepare(name, input);
+      // The Worker takes the target of a machine operation from its level, like `onCard`.
+      const needs: readonly Need[] = (op.requires ?? onCard(op.level).requires)(input as never);
+      return {
+        name,
+        op,
+        input,
+        requirements: needs.map((need) => ({ ...need, op: need.op === undefined ? name : need.op })),
+      };
+    },
+    run: () => Promise.reject(new PluginError("refused", "The handler has a reason of its own.")),
+  };
+}
+
+const runtime = {
+  exec: { connected: () => true, osUser: () => "kitshn", sshCertificate: async () => "cert" },
+  stats: { speaksStats: () => true, stats: async () => ({}) },
+  events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
+} as unknown as Pick<PluginRun, "exec" | "stats" | "events">;
+
+const call = (storage: DurableObjectStorage, name: string, input: unknown, who = "sam"): Promise<OpOutcome> =>
+  runOp(
+    storage,
+    { memberId: who as MemberId, plugin: null, preview: false, ask: NO_ASK_HINT, passkey: false },
+    name,
+    input,
+    now,
+    {
+      requestId: crypto.randomUUID(),
+      askKey: new Uint8Array(32),
+      registry: looseRegistry(storage),
+      body: null,
+      publish: () => {},
+      joinsMachines: true,
+      ...runtime,
+    },
+  );
+const reason = ({ result }: OpOutcome) => (!result.ok && "error" in result ? result.error.message : "");
+
+const inside = (name: string, test: (storage: DurableObjectStorage) => Promise<void>) =>
+  it(name, () =>
+    runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), (_, state) =>
+      test(state.storage),
+    ),
+  );
+/** The refusal of every operation for the holder of the share. */
+async function everyRefusal(storage: DurableObjectStorage) {
+  // Undo needs a change that exists.
+  const { result } = await call(storage, "room.rename", { roomId: "r2", name: "Shed" }, "owner");
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  const { changeId } = result.data as { changeId: string };
+  const all = { ...inputs, "change.undo": { changeId } };
+  const refusals = new Map<string, string>();
+  for (const name of Object.keys(contracts(storage).all))
+    refusals.set(name, reason(await call(storage, name, all[name as keyof typeof all] ?? { cardId: "c1" })));
+  return refusals;
+}
+
+inside("every operation asks, says why a limited share refuses it, or needs no share", async (storage) => {
+  const { share } = setup(storage);
+  share(TWO);
+  const refusals = await everyRefusal(storage);
+  const unexplained = [...refusals].filter(([name, message]) => {
+    if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
+    return identityMapOperations.some((op) => op === name)
+      ? !message.includes(ASKS)
+      : !message.includes(LIMIT);
+  });
+  expect(unexplained).toEqual([]);
+  expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
+});
+
+inside("an ordinary share, no share and the share of somebody else never name the limit", async (storage) => {
+  const { share, unshare } = setup(storage);
+  for (const [requirements, who] of [
+    [[approval("owner")], "sam"],
+    [[approval("owner"), verification(600_000, "access-passkey")], "sam"],
+    [TWO, "alice"],
+    [TWO, "everyone"],
+  ] as const) {
+    share(requirements, { who });
+    const named = [...(await everyRefusal(storage))].filter(([, message]) => message.includes(HOLDS));
+    expect(named, `${who} ${JSON.stringify(requirements)}`).toEqual([]);
+    unshare();
+  }
+});
+
+inside("the limit follows the requirements, the level and the operations of the share", async (storage) => {
+  const { share, unshare } = setup(storage);
+  const refusal = async (
+    requirements: readonly WireRequirement[],
+    scope: object = {},
+    need = "card.delete",
+  ) => {
+    share(requirements, scope);
+    const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
+    unshare();
+    return message;
+  };
+  for (const requirements of [
+    TWO,
+    [verification(0, "trusted-device")],
+    [verification(60_000, "access-passkey")],
+    [verification(null, "trusted-device")],
+    [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
+  ] as const)
+    expect(await refusal(requirements), JSON.stringify(requirements)).toBe(
+      `Refused: needs control on card:c1. ${HOLDS}, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, and uploading a Card's icon. Nobody was asked.`,
+    );
+  expect(await refusal(TWO, { ops: ["card.delete", "card.set_tags"] })).toContain(
+    "allow only these changes: setting a Card's tags. Nobody",
+  );
+  expect(await refusal(TWO, { ops: ["card.delete"] })).toContain("allow no changes. Nobody");
+  expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
+  expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain("allow no changes. Nobody");
+  expect(await refusal(TWO, { targetKind: "card", targetId: "entry" })).not.toContain(HOLDS);
+  expect(await refusal(TWO, { endsAt: now - 1 })).not.toContain(HOLDS);
+});
+
+inside("while combined approvals are off, a limited share says that it gives no access", async (storage) => {
+  const { share } = setup(storage, false);
+  share(TWO);
+  for (const name of ["room.rename", "card.delete", "release.deploy"])
+    expect(reason(await call(storage, name, inputs[name] ?? { cardId: "c1" }))).toMatch(
+      /You hold a share here, but it gives no access while combined approvals are off\.$/,
+    );
+});

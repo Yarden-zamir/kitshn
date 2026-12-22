@@ -4,13 +4,16 @@ import {
   buildWirePolicy,
   canonicalJson,
   checkK105,
+  COMBINED_LIMIT,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isSelfReportedSet,
   normalizeWireRequirements,
+  ordinaryConditions,
   supportsVerification,
   targetKey,
+  wireLimit,
   type MemberId,
   type PolicyWire,
   type Target,
@@ -254,6 +257,12 @@ export function prepare(
       if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
         say([(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "));
     }
+    // Only the rows that name no window follow the default, as a plain passkey share does.
+    if (ordinaryConditions({ asks: null, needsPasskey: true }, trust.defaultAgeMs) === null)
+      say(
+        "This default is too short for a passkey login. It limits each share that follows it. " +
+          COMBINED_LIMIT,
+      );
     for (const w of input.wires)
       if (
         normalizeWireRequirements(w).some(
@@ -293,6 +302,8 @@ export function prepare(
       );
       add(wire);
       say("Grant " + describe(wire));
+      const limit = wireLimit(wire, trust.defaultAgeMs);
+      if (limit !== null) say(limit);
     }
   }
   const remaining = snapshot.wires.filter((w) => w.id !== change?.id);

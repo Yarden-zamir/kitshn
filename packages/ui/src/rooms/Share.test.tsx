@@ -679,6 +679,27 @@ it("keeps explicit empty Wires off legacy writes and refuses mismatched review",
   expect(runCall).not.toHaveBeenCalled();
   expect(screen.queryByText("Confirm changes")).toBeNull();
 });
+it("says what a share allows before anyone saves requirements that only combined approvals can check", async () => {
+  const { open, click } = fixture();
+  open(graph, identityFixture());
+  await click(/^bob ends/);
+  const approver = async (name: string) => {
+    await click("+ Add requirement");
+    await click("Approval by Member or set");
+    fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: name } });
+    await click(name);
+  };
+  const limit = () => screen.queryByText(/^With these requirements, this share allows/)?.textContent;
+  await approver("team");
+  expect(limit()).toBeUndefined();
+  await approver("alice");
+  // The share of bob gives no control, which each of those changes needs.
+  expect(limit()).toMatch(/allows no changes\. kitshn refuses other operations, such as a deploy/);
+  await click("CTRL");
+  expect(limit()).toMatch(/allows only these changes: renaming a Room, /);
+  await click("Remove requirement 2");
+  expect(limit()).toBeUndefined();
+});
 it("disables edits for explicit Wires on a reader-only server", async () => {
   const identity = identityFixture();
   const wires = new Map(identity.wires);

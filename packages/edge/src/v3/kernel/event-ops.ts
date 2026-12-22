@@ -8,6 +8,7 @@ import {
   capabilityConfig,
   decodeEventOpInput,
   decodeEventPayload,
+  eventOpName,
   eventOps,
   evaluateRule,
   isEventOpName,
@@ -30,6 +31,7 @@ import { decodeOr } from "./decode.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { loadGraph } from "./graph.ts";
+import { limitedShare } from "./limited-share.ts";
 import { Writer } from "./changes.ts";
 import {
   NO_ASK_HINT,
@@ -329,7 +331,11 @@ function run(
     const lacks =
       subscriberProblem(graph, caller.memberId, spec, now) ??
       keySubscriptionProblem(graph, caller.memberId, spec, now);
-    if (lacks !== null) throw refused(`Refused: ${lacks}`);
+    if (lacks === null) return;
+    const { level } = BUILT_IN_EVENTS[spec.on];
+    const need = { ...subjectTarget(spec), level, op: eventOpName(spec.on) };
+    const limit = limitedShare(storage.sql, graph, caller.memberId, [need], now);
+    throw refused(`Refused: ${lacks}${limit === null ? "" : ` ${limit}`}`);
   };
   switch (name) {
     case "events.publish": {
