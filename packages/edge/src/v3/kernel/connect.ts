@@ -130,7 +130,7 @@ import {
   withHostAccess,
 } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
+import { ComposeDeployFields, passesOn } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import {
   STATS_TIMEOUT_MS,
@@ -2204,6 +2204,7 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
+      passesOn: passesOn(name, plugin.external === true, spec.mode === "session", rawInput),
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
       after: () =>
         !plugin.external && Object.hasOwn(machineOps, name)

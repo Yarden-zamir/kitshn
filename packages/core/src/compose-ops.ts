@@ -102,8 +102,8 @@ export function releaseLine(tag: string | undefined, cardId: string, names: AskN
   if (tag !== undefined) return said`Starts the release of: ${releaseText(tag)}`;
   const before = names.previousRelease(cardId);
   return before === null
-    ? said`Starts the release before this one. kitshn does not know which one the machine kept.`
-    : said`Starts the release before this one, of: ${releaseText(before)}`;
+    ? said`Starts the release before this one. kitshn does not know which one that is.`
+    : said`Starts the release of: ${releaseText(before)}`;
 }
 
 export interface ComposeOpDef<I extends Schema.Top, O extends Schema.Top> {

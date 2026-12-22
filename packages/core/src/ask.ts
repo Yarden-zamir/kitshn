@@ -49,6 +49,8 @@ export const lost = (what: string) => ({ undo: { lost: what }, access: "none" })
  * `detail`: any other input, which only Details show. `change`: anything else.
  */
 export const LINE_KINDS = ["change", "public", "final", "decides", "detail"] as const;
+/** Whether a line says what the call sends. Any other line says what kitshn found about the change. */
+export const isInputLine = (kind: LineKind | undefined) => kind === "decides" || kind === "detail";
 export type LineKind = (typeof LINE_KINDS)[number];
 export interface AskLine {
   readonly text: string;

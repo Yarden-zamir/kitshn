@@ -11,11 +11,18 @@ import {
   type MemberId,
   BY_CALL,
   READS,
+  TARGET,
+  VERSION,
+  decides,
+  details,
+  leftOut,
   lost,
+  said,
 } from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
 import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
+import { rowFields, siteFeatures, siteValue } from "./site-shows.ts";
 import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
 import {
   ActiveConfigSchema,
@@ -146,6 +153,8 @@ const Upload = Schema.Struct({
   createdAt: Schema.Number,
 });
 
+const ROW_ACTIONS = { create: said`adding it`, patch: said`changing it`, delete: said`deleting it` };
+
 export function sitePlugin(config: SiteConfig): Plugin {
   const withGrants = siteGrants(config);
   /**
@@ -274,12 +283,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
         level: "control",
         requires: configureNeeds,
         requirementOps: ["secrets.read"],
-        ask: { text: "set the Active Site features of {card} to {active}" },
+        ask: { text: "set the Active Site features of {card}" },
         // An approval can let the caller configure the site, never lend the outright grants that unattended hooks
         // borrow, so refuse those before asking anyone.
         beforeAsk(input, memberId) {
           refuseBorrowedHookGrants(config.graph(), input.active, memberId, Date.now());
         },
+        shows: { cardId: TARGET, active: siteFeatures },
         after: BY_CALL,
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
@@ -314,6 +324,12 @@ export function sitePlugin(config: SiteConfig): Plugin {
         // control, not view: a public site's visitors must not read who called, the target or its errors.
         ...onCard("control"),
         read: "rule",
+        shows: {
+          cardId: TARGET,
+          hook: details("Hook"),
+          status: details("Only"),
+          limit: details("Calls at most"),
+        },
         after: READS,
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
@@ -336,6 +352,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Delivery,
         ...onCard("control"),
         ask: { text: "replay the hook call {deliveryId} of {card}" },
+        shows: { cardId: TARGET, deliveryId: decides("Hook call") },
         after: lost("The hook runs again. Undo cannot take back what it does."),
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
@@ -376,6 +393,18 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         ...onCard("view"),
         read: "rule",
+        shows: {
+          cardId: TARGET,
+          collection: decides("Collection"),
+          where: details.names("Only entries with"),
+          sort: details("Sorted by"),
+          dir: details("Order", (dir: "asc" | "desc" | undefined) =>
+            dir === undefined ? null : dir === "asc" ? said`first to last` : said`last to first`,
+          ),
+          limit: details("Entries at most"),
+          cursor: leftOut("It only names the place where the last page ended."),
+          includeTotal: details.when("Counts all entries."),
+        },
         after: READS,
         async run(context, input) {
           const { rules, indexes, compoundIndexes } = collectionOf(input.cardId, input.collection);
@@ -434,6 +463,18 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Schema.Struct({ row: Schema.NullOr(Row) }),
         ...onCard("use"),
         ask: { text: "{action} a row of the collection {collection} of {card}" },
+        shows: {
+          cardId: TARGET,
+          action: decides(
+            "Changes an entry by",
+            (action: "create" | "patch" | "delete") => ROW_ACTIONS[action],
+          ),
+          collection: decides("Collection"),
+          id: decides("Entry"),
+          data: rowFields,
+          patch: decides.fields("Fields"),
+          ifVersion: VERSION,
+        },
         after: ({ action }) => (action === "delete" ? lost("The row goes for good.") : BY_CALL),
         async run(context, input) {
           const { rules, indexes, shape } = collectionOf(input.cardId, input.collection);
@@ -510,6 +551,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("control"),
         read: "rule",
         ask: { text: "run SQL on {card}: {sql}" },
+        shows: {
+          cardId: TARGET,
+          params: details.names("Params"),
+          sql: decides("SQL"),
+        },
         after: READS,
         async run(context, input) {
           activeOf(input.cardId);
@@ -525,6 +571,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Schema.Struct({ count: Schema.Int, totalBytes: Schema.Number }),
         ...onCard("view"),
         read: "rule",
+        shows: { cardId: TARGET },
         after: READS,
         async run(context, input) {
           const active = activeOf(input.cardId);
@@ -549,6 +596,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("control"),
         read: "rule",
         ask: { text: "export the data of {card}" },
+        shows: { cardId: TARGET },
         after: READS,
         async run(_context, input) {
           activeOf(input.cardId);
@@ -580,6 +628,17 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Schema.Struct({ kv: Schema.Int, rows: Schema.Int }),
         ...onCard("control"),
         ask: { text: "replace the data of {card} with an import" },
+        shows: {
+          cardId: TARGET,
+          snapshot: decides.line(
+            ({ kv, rows }: { readonly kv?: readonly object[]; readonly rows?: readonly object[] }) => [
+              ...(kv === undefined ? [] : [said`Replaces every key of the app with ${kv.length} others.`]),
+              ...(rows === undefined
+                ? []
+                : [said`Replaces every entry of the app with ${rows.length} others.`]),
+            ],
+          ),
+        },
         after: lost("The data that this replaces goes for good."),
         async run(_context, input) {
           const active = activeOf(input.cardId);
@@ -604,6 +663,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Entry,
         ...onCard("view"),
         read: "rule",
+        shows: { cardId: TARGET, key: decides("Key") },
         after: READS,
         async run(_context, input) {
           return viewOf(await target(input.cardId, input.key).read(SHARED_SCOPE, input.key));
@@ -619,7 +679,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         output: Entry,
         ...onCard("use"),
-        ask: { text: "set the key {key} of {card} to {value}" },
+        ask: { text: "set the key {key} of {card}" },
+        shows: { cardId: TARGET, key: decides("Key"), value: siteValue(said`New value`), ifVersion: VERSION },
         after: BY_CALL,
         run: (context, input) =>
           write(context, input.cardId, input.key, { kind: "put", value: input.value }, input.ifVersion),
@@ -634,7 +695,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         output: Entry,
         ...onCard("use"),
-        ask: { text: "patch the key {key} of {card} with {patch}" },
+        ask: { text: "change the key {key} of {card}" },
+        shows: { cardId: TARGET, key: decides("Key"), patch: siteValue(said`Change`), ifVersion: VERSION },
         after: BY_CALL,
         run: (context, input) =>
           write(context, input.cardId, input.key, { kind: "patch", patch: input.patch }, input.ifVersion),
@@ -649,6 +711,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Schema.Struct({}),
         ...onCard("use"),
         ask: { text: "delete the key {key} of {card}" },
+        shows: { cardId: TARGET, key: decides("Key"), ifVersion: VERSION },
         after: lost("The value goes for good."),
         async run(context, input) {
           await write(context, input.cardId, input.key, { kind: "delete" }, input.ifVersion);

@@ -2,11 +2,11 @@
 
 Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a [machine that joined kitshn](machines.md).
 
-| Workload | place-edge | A machine |
-| --- | --- | --- |
-| `site` | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon; an Active Site keeps its data in `site.db` beside them |
-| `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
-| `compose`, `service`, `local-port`, `port` | No | Yes |
+| Workload                                   | place-edge                                                                            | A machine                                                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `site`                                     | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon; an Active Site keeps its data in `site.db` beside them |
+| `cf-worker`                                | Your Worker JS (`cfApp`, with `main`)                                                 | No                                                                                                                |
+| `compose`, `service`, `local-port`, `port` | No                                                                                    | Yes                                                                                                               |
 
 A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. Before deploying a Site, choose `place-edge` or a machine in its panel ([the card panel](cards.md#places-on-the-map)).
 
@@ -19,9 +19,9 @@ Machines have no labels. Member sets group them.
 - `runsOn` names Members by id (`place:arch-arm64`, `place:os-linux`, `place:docker`, a machine's card id) or by name in any case: one Member, an ordered list (the first entry with an online machine wins), or `{ allOf: [...] }` for the machines in every Member.
 
 ```ts
-compose({ runsOn: "Docker" });                                 // any Deploy machine with Docker
-compose({ runsOn: ["bigmac", "Macs"] });                       // bigmac, else a machine of the set Macs
-compose({ runsOn: { allOf: ["place:docker", "arm64"] } });     // Docker and arm64
+compose({ runsOn: "Docker" }); // any Deploy machine with Docker
+compose({ runsOn: ["bigmac", "Macs"] }); // bigmac, else a machine of the set Macs
+compose({ runsOn: { allOf: ["place:docker", "arm64"] } }); // Docker and arm64
 ```
 
 Your machine labels became sets in place: `deploy` became Deploy machines, a label such as `docker` or `arm64` the automated set of that fact, and every other label (`server`) a set of its own (`label:server`). A list in `runsOn` means "this one, else that one", so write a recipe that needs all of several sets with `{ allOf: [...] }`, such as `{ allOf: ["place:docker", "label:server"] }`. A name that no Member has, or that two Members share, fails the deploy.
@@ -96,9 +96,9 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 
 For an imported folder, check the Card, current hostname and Wires in `kitshn op state.read`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
 
-~~~sh
+```sh
 kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'
-~~~
+```
 
 This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. Use `kitshn asks wait` and follow the decision. The deploy flag `--wait-for-approval` applies to Worker uploads.
 

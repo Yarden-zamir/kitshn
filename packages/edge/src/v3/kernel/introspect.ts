@@ -38,6 +38,8 @@ import {
   isGuest,
   PROBLEM_EFFECTS,
   unknownEffect,
+  decides,
+  said,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -868,6 +870,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           output: PluginsList,
           level: "view",
           read: "rule",
+          shows: {},
           after: READS,
           requires: onTopRoom,
           run: async (context) => listPlugins(source, loadGraph(sql), context.caller.memberId, context.now),
@@ -957,6 +960,13 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           output: Diagnostics,
           level: "view",
           read: "rule",
+          shows: {
+            cardId: decides.line((id: string | null | undefined, _input: unknown, names) =>
+              id == null
+                ? said`Reads the state of the whole kitshn.`
+                : said`Reads the state of ${names.card(id)}.`,
+            ),
+          },
           after: READS,
           requires: ({ cardId = null }) =>
             cardId === null ? onTopRoom() : [{ ...cardTarget(cardId), level: "view" as const }],

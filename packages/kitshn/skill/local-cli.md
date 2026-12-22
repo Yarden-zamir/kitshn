@@ -35,12 +35,12 @@ Use `kitshn whoami` to check your server and Member. Search by ID, label or host
 
 For a card called Groceries with a search Action, you could run these reads.
 
-~~~sh
+```sh
 kitshn ls groceries
 kitshn ls --kind action --json
 kitshn show groceries
 kitshn show groceries search
-~~~
+```
 
 Add `--cursor <number>` to repeat a list from the next page. A fresh list can change when the map changes. In the map, open the command palette and select the Action to review its inputs. In the terminal, press Tab after the Action name to see parameters and after `area=` to see any fixed choices.
 
@@ -56,14 +56,14 @@ Run `kitshn ready` to list the checks this CLI knows. Check an operation by exac
 
 A check exits 0 for `ready` or `complete`, 1 for every other decision, and 2 for invalid arguments. For `complete`, the operation already succeeded. Do not repeat it.
 
-~~~sh
+```sh
 kitshn ready files.publish menu index.html
 kitshn ready exec.run kitchen
 kitshn ready exec.forward kitchen 8080
 kitshn ready wire.set menu alex --level use --until 2099-01-01T12:00Z
 kitshn ready wire.delete wire-id
 kitshn ready release.activate menu revision-id --json
-~~~
+```
 
 - **Static Site** checks an existing edge Site, path, content type, direct access and storage binding. A successful write and a working public or private address still need verification. Use a release for immutable Sites.
 - **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check again** on the machine Card or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
@@ -154,14 +154,14 @@ If prompted, review the effects and append the printed `--confirm` argument. Rep
 kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
 ```
 
-| Example answer | What to do |
-| --- | --- |
-| `{"state":"pending","nextAction":{"kind":"wait","onApproval":"startJob"}}` | Share the Ask link. Approval can start the Job. After a wait timeout, leave it pending. |
-| `{"state":"denied","nextAction":{"kind":"stop","reason":"denied"}}` | Stop. Do not retry the same request. |
-| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs logs box job-123 --follow`. |
-| `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
-| `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}` | Inspect the target without resubmitting. Do the same if guidance is missing. |
-| `{"state":"approved","nextAction":{"kind":"retryExact"}}` | Only the original client may repeat the unchanged call with the same artifact. |
+| Example answer                                                                            | What to do                                                                              |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `{"state":"pending","nextAction":{"kind":"wait","onApproval":"startJob"}}`                | Share the Ask link. Approval can start the Job. After a wait timeout, leave it pending. |
+| `{"state":"denied","nextAction":{"kind":"stop","reason":"denied"}}`                       | Stop. Do not retry the same request.                                                    |
+| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs logs box job-123 --follow`.                                            |
+| `{"state":"approved","nextAction":{"kind":"returnToClient"}}`                             | Return to the app or workflow that started the request.                                 |
+| `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}`                 | Inspect the target without resubmitting. Do the same if guidance is missing.            |
+| `{"state":"approved","nextAction":{"kind":"retryExact"}}`                                 | Only the original client may repeat the unchanged call with the same artifact.          |
 
 ## On a joined machine
 
@@ -296,7 +296,15 @@ Each `--arg key=value` sets one argument. Its value is a JSON literal (`true`, `
 To give a local MCP client (an editor or coding agent) the same tools, add one server to its config:
 
 ```json
-{ "mcpServers": { "kitshn": { "command": "kitshn", "args": ["mcp"], "env": { "KITSHN_SERVER": "https://kitshn.example.com" } } } }
+{
+  "mcpServers": {
+    "kitshn": {
+      "command": "kitshn",
+      "args": ["mcp"],
+      "env": { "KITSHN_SERVER": "https://kitshn.example.com" }
+    }
+  }
+}
 ```
 
 `kitshn mcp` uses your `kitshn login` or `KITSHN_TOKEN` and reads it on each call. When your login expires, tool calls fail until you run `kitshn login` again in a terminal; the client needs no restart.
@@ -311,7 +319,11 @@ Use `kitshn apply` for local `service` and `cardActions` apps. A service require
 import { action, cardActions, defineApps, secret, service } from "kitshn";
 
 export default defineApps({
-  sync: service({ command: ["rclone", "sync", "remote:", "/srv/sync"], restart: "always", env: { TOKEN: secret.string() } }),
+  sync: service({
+    command: ["rclone", "sync", "remote:", "/srv/sync"],
+    restart: "always",
+    env: { TOKEN: secret.string() },
+  }),
   chores: cardActions({
     actions: { tidy: action({ title: "Tidy", level: "control", run: () => ["tidy.sh"], trigger: "login" }) },
   }),

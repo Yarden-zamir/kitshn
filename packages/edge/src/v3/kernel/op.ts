@@ -20,6 +20,8 @@ import {
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   everyoneViews,
+  isInputLine,
+  type AnyShows,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -194,6 +196,7 @@ import {
   undoMoves,
   type RowPatch,
 } from "./changes.ts";
+import { inputsOf, type Inputs } from "./ask-names.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -1048,6 +1051,11 @@ async function run(
       }
     }
   }
+  const {
+    shows = {},
+    ask,
+  }: { readonly shows?: AnyShows | undefined; readonly ask?: AskTemplate | undefined } = kernelOps[call.op];
+  const inputs = inputsOf(sql, graph, now, { shows, ask }, call.input);
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -1061,6 +1069,7 @@ async function run(
             hash,
             requirements,
             after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+            inputs,
             ...(call.op === "routes.configure" && route
               ? {
                   onAsk: route.remember,
@@ -1181,6 +1190,7 @@ async function run(
           hash,
           requirements,
           after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+          inputs,
           recheckOnly: true,
         },
         false,
@@ -1490,6 +1500,8 @@ export function gate(
     verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
+    /** What the call sends, in the words of its contract. The op may not leave it out. */
+    inputs: Inputs;
     oneTimeReview?: () => readonly AskLine[];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
@@ -1641,7 +1653,8 @@ export function gate(
     reusable(graph, approval, call.requirements, now, {
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
-    })
+    }) &&
+    saysTheSame(approval, call.inputs)
   ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
@@ -1881,6 +1894,9 @@ async function runPlugin(
     }
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
+  // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
+  const { shows = {}, input = call.input } = call.op.passesOn ?? { shows: call.op.shows as AnyShows };
+  const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
     : gate(
@@ -1893,6 +1909,7 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           after,
+          inputs,
           ...(call.op.oneTimeReview
             ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
             : {}),
@@ -1950,7 +1967,15 @@ async function runPlugin(
               storage,
               loadGraph(sql),
               caller,
-              { op: name, text: reviewText, hash, requirements: call.requirements, after, recheckOnly: true },
+              {
+                op: name,
+                text: reviewText,
+                hash,
+                requirements: call.requirements,
+                after,
+                inputs,
+                recheckOnly: true,
+              },
               false,
               at,
             );
@@ -2105,6 +2130,9 @@ async function withJob(
     endedAt: Date.now(),
     ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
     ...(removedRelease === undefined ? {} : { progress: { ...context, removedRelease } }),
+    ...(call.name === "site.rollback" && isRecord(output) && typeof output["releaseTag"] === "string"
+      ? { progress: { ...context, release: output["releaseTag"] } }
+      : {}),
   };
   save(done);
   await onJobDone?.(done);
@@ -2286,6 +2314,8 @@ export function createAsk(
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
+    /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
+    inputs?: Inputs;
     /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
     lead?: readonly AskLine[];
     headline?: string;
@@ -2360,10 +2390,13 @@ export function createAsk(
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
   const { undo, access } = ask.after;
-  const review = classified(lines, {
+  const headline = ask.headline ?? proposal.headline;
+  const known = new Set(lines.map(({ text }) => text));
+  const inputs = ask.inputs?.(approver, headline !== undefined) ?? [];
+  const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
-    headline: ask.headline ?? proposal.headline,
+    headline,
   });
   const spec: AskSpec = {
     ...base,
@@ -2765,6 +2798,19 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
       })),
     ) === canonicalJson(spec.pending)
   );
+}
+
+/**
+ * An approval covers what its page said. The same call can come to mean something else before it runs, such as a
+ * rollback to the release before this one after another deploy. A request from before this rule said nothing.
+ */
+function saysTheSame(approval: store.Ask, inputs: Inputs): boolean {
+  const { effects = [], kinds = [], headline } = decodeSpec(approval.spec);
+  const said = effects.filter((_, at) => isInputLine(kinds[at]));
+  if (said.length === 0) return true;
+  const now = inputs(approval.approver as MemberId, headline !== undefined);
+  const again = new Set(now.flatMap(({ text, kind }) => (isInputLine(kind) ? [text] : [])));
+  return again.size === said.length && said.every((text) => again.has(text));
 }
 
 /** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */

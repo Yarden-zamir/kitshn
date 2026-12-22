@@ -95,8 +95,8 @@ A request to create a Room says what the creator may do in it. An agent that mus
 A set can include **Everyone**, even through another set. The request then shows **Open to the internet**. **Approve** works only after those lines were on screen.
 The first example gives one person edit access. The second gives public read access through a set.
 
-| One person | A set that includes Everyone |
-| --- | --- |
+| One person                                                                                                                | A set that includes Everyone                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | ![Robin gains full use on Journal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/individual-wire.png) | ![The Open to the internet warning on the Crew grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/public-wire.png) |
 
 ## The card panel
@@ -132,13 +132,13 @@ kitshn op card.set_data '{"cardId":"<cardId>","icon":null}'
 
 Open **+ Add capability**. Unavailable choices explain what the card needs. Choosing a setup opens its editor or a confirmation.
 
-| Group | What you can do |
-| --- | --- |
-| Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
-| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
-| Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
-| Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
-| Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card. |
+| Group     | What you can do                                                                                                                                                                                                                                    |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run       | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload.                                                                                                      |
+| Connect   | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
+| Automate  | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website.                                                                      |
+| Store     | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries.                                                                                                                  |
+| Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card.                                                                      |
 
 When a card has no place, deploy to a machine with a recipe to start a machine workload. See [how a deploy picks a machine](places.md#which-machine-a-deploy-picks-sets-and-runson).
 

@@ -21,6 +21,8 @@ import {
   type AskLine,
   type CardId,
   type MemberId,
+  decides,
+  said,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migration.ts";
@@ -341,6 +343,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         output: Status,
         level: "view",
         read: "rule",
+        shows: {},
         after: READS,
         requires: () => onTopRoom("view"),
         run: (context) => identityStatus(source, context.now),
@@ -361,6 +364,17 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
           text: "set combined approvals and trusted devices to {enabled}[, even with the offline machines {acceptOffline}]",
         },
         headline: ({ enabled }) => `Turn ${enabled ? "on" : "off"} combined approvals and trusted devices`,
+        shows: {
+          enabled: decides.when(
+            "Turns on combined approvals and trusted devices.",
+            "Turns off combined approvals and trusted devices.",
+          ),
+          acceptOffline: decides(
+            "Machines that may stay offline and keep their old rules",
+            (ids: readonly string[] | undefined, _input: unknown, names) =>
+              ids === undefined ? null : said`${ids.map((id) => names.card(id))}`,
+          ),
+        },
         after: ({ enabled }) => aftermath(source.storage.sql, enabled),
         oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
         // The start proves that the passkey login works for a person, before anything depends on it.

@@ -943,6 +943,7 @@ describe("Asks", () => {
             ),
           ],
           after: { undo: "history", access: "graph" },
+          inputs: () => [],
         } as const;
         const now = Date.now();
         const gated = gate(storage, graph, caller, call, false, now);

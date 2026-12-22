@@ -7,6 +7,9 @@ import {
   type Graph,
   type CardId,
   BY_CALL,
+  TARGET,
+  decides,
+  details,
   line,
 } from "@kitshn/core";
 import { Schema, Option } from "effect";
@@ -95,6 +98,14 @@ export function structuredEdit<
     input,
     output: definition.result,
     description: "Apply a conditional edit to an opted-in Action. Check the current revision first.",
+    shows: {
+      cardId: TARGET,
+      action: decides("Action"),
+      destination: decides("Destination"),
+      definitionRevision: details("Definition"),
+      expectedRevision: details("Revision"),
+      body: decides.fields("Change"),
+    } as never,
     after: BY_CALL,
     ask: {
       text: "Apply {action} on {card} to {destination} at revision {expectedRevision} with definition {definitionRevision}.",

@@ -137,11 +137,11 @@ An alias starts with a letter and uses letters, digits and `_`. Two aliases may 
 
 Each container gets these variables:
 
-| Variable | What it is |
-| --- | --- |
-| `KITSHN_MESH_URL` | An HTTP base URL. Call a proxy at `$KITSHN_MESH_URL/<slug or card id>/<path>`. |
-| `KITSHN_MESH_PROXY_<ALIAS>` | The base URL of one proxy of a map, such as `KITSHN_MESH_PROXY_ANTHROPIC`. |
-| `KITSHN_MESH_SOCKET` | The Unix socket `/run/kitshn/mesh.sock`, for proxies and [app events](events.md#signals-from-a-compose-app). |
+| Variable                    | What it is                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `KITSHN_MESH_URL`           | An HTTP base URL. Call a proxy at `$KITSHN_MESH_URL/<slug or card id>/<path>`.                               |
+| `KITSHN_MESH_PROXY_<ALIAS>` | The base URL of one proxy of a map, such as `KITSHN_MESH_PROXY_ANTHROPIC`.                                   |
+| `KITSHN_MESH_SOCKET`        | The Unix socket `/run/kitshn/mesh.sock`, for proxies and [app events](events.md#signals-from-a-compose-app). |
 
 ```sh
 curl "$KITSHN_MESH_PROXY_ANTHROPIC/v1/messages" \

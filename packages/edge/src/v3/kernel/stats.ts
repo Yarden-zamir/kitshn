@@ -42,6 +42,7 @@ import { askBinding } from "@kitshn/core";
 import { decodeOr } from "./decode.ts";
 import { loadGraph } from "./graph.ts";
 import { OpFailure, gate, pauseModeOf, type Caller, type OpOutcome, type PluginRun } from "./op.ts";
+import { inputsOf } from "./ask-names.ts";
 import { seesTarget } from "./state.ts";
 
 /** The `plugin_kv` kind of the cards with a health problem; the scope key is the place. */
@@ -131,7 +132,14 @@ export async function runStats(
     storage,
     graph,
     caller,
-    { op: name, text, hash, requirements, after: READS },
+    {
+      op: name,
+      text,
+      hash,
+      requirements,
+      after: READS,
+      inputs: inputsOf(sql, graph, now, statsOps[name], input),
+    },
     paused,
     now,
   );

@@ -214,9 +214,17 @@ export const fieldsOf = (label: string, value: unknown): readonly Said[] =>
 export const pairsOf = (label: string, value: Readonly<Record<string, Word>> | undefined): readonly Said[] =>
   sorted(Object.keys(value ?? {})).map((name) => said`${word(label)} ${name}: ${value![name]!}`);
 
-/** The lines of an object inside the input, from its own `Shows`. Each starts with `of`. */
-export const inside = <V extends object>(of: Said, shows: Shows<V>, value: V, names: AskNames): Lines =>
-  linesOf(shows as AnyShows, value, names).map(({ text, kind }) => ({ text: `${of.text} · ${text}`, kind }));
+/** The lines of an object inside the input, from its own `Shows`. Each starts with `of`, unless it is null. */
+export const inside = <V extends object>(
+  of: Said | null,
+  shows: Shows<V>,
+  value: V,
+  names: AskNames,
+): Lines =>
+  linesOf(shows as AnyShows, value, names).map(({ text, kind }) => ({
+    text: of === null ? text : `${of.text} · ${text}`,
+    kind,
+  }));
 /** A place that makes lines of both kinds, for an input whose parts have places of their own. */
 export const parts = <V, I>(
   lines: { of(value: V, input: I, names: AskNames): Lines }["of"],
@@ -239,8 +247,9 @@ function linesOf(
         : place.lines(values[key] as never, input as never, names),
     ),
     // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
-    ...sorted(Object.keys(values).filter((key) => !Object.hasOwn(shows, key))).map((key) =>
-      line.decides(said`kitshn does not know what this input does (its value is hidden): ${key}`.text),
+    ...sorted(Object.keys(values).filter((key) => !Object.hasOwn(shows, key) && !saidAlready.has(key))).map(
+      (key) =>
+        line.decides(said`kitshn does not know what this input does (its value is hidden): ${key}`.text),
     ),
   ];
 }

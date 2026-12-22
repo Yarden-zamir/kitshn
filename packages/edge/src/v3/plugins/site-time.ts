@@ -1,5 +1,18 @@
 // The operations that take the data of an app back to an earlier time (#674).
-import { BY_CALL, READS, line, type AskLine, type CardId, type MemberId } from "@kitshn/core";
+import {
+  BY_CALL,
+  READS,
+  TARGET,
+  always,
+  decides,
+  leftOut,
+  line,
+  timeText,
+  utcTime,
+  type AskLine,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { CardIdSchema, PluginError, callOp, onCard, type PluginOp } from "./contract.ts";
 
@@ -41,14 +54,6 @@ export interface SiteTime {
 export const CHANGES_TIME = "The app changes its time now. Try again when it is open.";
 
 const DAYS_30 = 30 * 24 * 60 * 60 * 1000;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** A time for people. Whoever approves can live in another time zone, so it says which one it is. */
-export function utcTime(at: number): string {
-  const [date, time] = new Date(at).toISOString().split("T") as [string, string];
-  const [year, month, day] = date.split("-") as [string, string, string];
-  return `${Number(day)} ${MONTHS[Number(month) - 1]} ${year}, ${time.slice(0, 8)} UTC`;
-}
-
 const Time = Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,3})?)?Z$/));
 function timeOf(to: string): number {
   const at = Date.parse(to);
@@ -82,6 +87,10 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
       personPasskey: () => "asks",
       ask: { text: "take the data of {card} back to {to}" },
       headline: ({ to }) => `Take the data of an app back to ${utcTime(timeOf(to))}`,
+      shows: {
+        cardId: TARGET,
+        to: always(decides("Goes back to", (to: string) => timeText(timeOf(to)))),
+      },
       after: BY_CALL,
       oneTimeReview({ cardId, to }) {
         const at = timeOf(to);
@@ -108,6 +117,7 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
       personPasskey: () => "asks",
       ask: { text: "undo going back in {card}" },
       headline: () => "Undo going back to an earlier time",
+      shows: { cardId: TARGET, change: leftOut("A line of its own says which data comes back.") },
       after: BY_CALL,
       oneTimeReview({ cardId, change }) {
         check(cardId, { undo: change });
@@ -138,6 +148,7 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
       }),
       ...onCard("control"),
       read: "rule",
+      shows: { cardId: TARGET },
       after: READS,
       async run({ now }, { cardId }) {
         const unable = time.unable(cardId);
