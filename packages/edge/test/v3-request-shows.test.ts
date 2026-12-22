@@ -222,6 +222,30 @@ it("names the release of a rollback that names none, starts that one, and asks a
   }
 });
 
+it("does not run a call on an approval whose page said something else", async () => {
+  const { daemon } = await seed();
+  const run = { title: "Sync", level: "control", run: ["true"], service: "web", secrets: ["vault-7"] };
+  const call = { cardId: "shop", actions: { sync: run } };
+  const rename = (name: string) =>
+    inDb((sql) => putCard(sql, { ...getCard(sql, "vault-7" as CardId)!, name }));
+  try {
+    await inDb((sql) => putWire(sql, wire("reads", { targetId: "vault-7" })));
+    const first = await ask("actions.configure", call);
+    expect(texts(first, "decides").join()).toContain("Payroll keys");
+    expect(await approve(first.askId)).toMatchObject({ ok: true });
+    // The input is the same, but the approver read another name.
+    await rename("Shop keys");
+    const second = await ask("actions.configure", call);
+    expect(second.askId).not.toBe(first.askId);
+    expect(texts(second, "decides").join()).toContain("Shop keys");
+    // The call runs on the approval whose page says the same as now.
+    expect(await approve(second.askId)).toMatchObject({ ok: true });
+    expect(await op("actions.configure", call, PARTNER)).toMatchObject({ ok: true });
+  } finally {
+    daemon.socket.close();
+  }
+});
+
 it("shows an approver the id of a card that they may not see, and its name to who may", async () => {
   const { daemon } = await seed();
   const actions = { sync: { title: "Sync", level: "control", run: ["true"], secrets: ["vault-7"] } };
