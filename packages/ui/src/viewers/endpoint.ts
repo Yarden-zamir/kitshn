@@ -1,59 +1,28 @@
 // The `proxy` capability of a card (packages/edge/src/v3/plugins/proxy.ts): an outside https API that kitshn calls with
 // a secret of the card itself or of the vault of its `uses` link, so no caller ever holds the key. The edge module
-// imports `effect`, so the map keeps its own copy of the config shape, the method list and the slug rule;
+// imports `effect`, so the map keeps its own copy of the config shape and the slug rule;
 // `endpoint.contract.test.ts` checks each against the plugin.
 import {
+  MAX_AUTH_HEADERS,
+  MAX_EXPOSE_HEADERS,
+  MAX_FIXED_HEADERS,
+  MAX_PROXY_RULES,
+  PROXY_METHODS,
   PROXY_TOKEN_MAX_TTL_MS,
-  proxyRulePathProblem,
   PROXY_TOKEN_PREFIX,
   capabilityConfig,
   cardLook,
+  exposeDenied,
   linksOf,
+  proxyRulePathProblem,
   type Card,
   type CardId,
+  type ProxyMethod,
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
-/** `PROXY_CALL_OP`: the op that a Wire with an op list names to let a caller through the proxy. */
-export const PROXY_CALL_OP = "proxy.call";
 export const ENDPOINT_CONFIGURE_OP = "proxy.configure";
-/** `PROXY_METHODS`: the methods that an endpoint may allow. No list in the config allows all of them. */
-export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type ProxyMethod = (typeof PROXY_METHODS)[number];
-/** `MAX_FIXED_HEADERS`. */
-export const MAX_FIXED_HEADERS = 16;
-/** The most secret headers of one proxy (`auth` as one header or a list of them). */
-export const MAX_AUTH_HEADERS = 4;
-/** The most route rules of one proxy. */
-export const MAX_PROXY_RULES = 32;
-/** The most response headers that a proxy passes on beyond the default ones. */
-export const MAX_EXPOSE_HEADERS = 32;
-/**
- * Response headers that no proxy passes on, however it is configured: they would let an upstream set cookies, redirect,
- * change the security policy of the admin host or take over its caching and reporting.
- */
-export const FORBIDDEN_EXPOSE_HEADERS = [
-  "set-cookie",
-  "set-cookie2",
-  "location",
-  "refresh",
-  "link",
-  "content-security-policy",
-  "content-security-policy-report-only",
-  "strict-transport-security",
-  "clear-site-data",
-  "www-authenticate",
-  "proxy-authenticate",
-  "nel",
-  "report-to",
-  "reporting-endpoints",
-  "alt-svc",
-  "service-worker-allowed",
-  "x-frame-options",
-  "x-content-type-options",
-  "cache-control",
-] as const;
 export const ISSUE_TOKEN_OP = "proxy.issue_token";
 export const LIST_TOKENS_OP = "proxy.list_tokens";
 export const REVOKE_TOKEN_OP = "proxy.revoke_token";
@@ -435,12 +404,7 @@ export function exposeProblem(text: string): string | undefined {
   if (names.length > MAX_EXPOSE_HEADERS) return `At most ${MAX_EXPOSE_HEADERS} response headers.`;
   const bad = names.find((name) => !HEADER_NAME.test(name));
   if (bad !== undefined) return `${bad} is no header name.`;
-  const forbidden = names.find(
-    (name) =>
-      (FORBIDDEN_EXPOSE_HEADERS as readonly string[]).includes(name) ||
-      name.startsWith("access-control-") ||
-      name.startsWith("x-kitshn-"),
-  );
+  const forbidden = names.find(exposeDenied);
   if (forbidden !== undefined)
     return `kitshn never passes on ${forbidden}: it would change the security of this host.`;
   return new Set(names).size === names.length ? undefined : "A response header is named twice.";

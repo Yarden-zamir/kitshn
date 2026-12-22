@@ -74,6 +74,7 @@ import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid, type WorldRect } from "./batch.ts";
 import {
   commitGroupSlots,
+  cardDrop,
   commitSlots,
   parseDrop,
   planGroupSlots,
@@ -408,7 +409,8 @@ const usePhone = () => useSyncExternalStore(subscribePhone, () => window.matchMe
 function dropAt(point: Point, accept: (value: string) => boolean): string | null {
   for (const element of document.elementsFromPoint(point.x, point.y)) {
     if (!(element instanceof HTMLElement)) continue;
-    const value = element.dataset.drop ?? (element.dataset.card ? `card|${element.dataset.card}` : undefined);
+    const value =
+      element.dataset.drop ?? (element.dataset.card ? cardDrop(element.dataset.card as CardId) : undefined);
     if (value !== undefined && accept(value)) return value;
   }
   return null;
