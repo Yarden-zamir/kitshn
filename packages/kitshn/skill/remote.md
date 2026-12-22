@@ -14,7 +14,7 @@ kitshn jobs stop box job-123
 
 `run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 
-`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends, says how it ended and exits as `run` does: with the code of the command, 255 if kitshn failed or cannot tell, or 3 for an approval link. Check the Job after a disconnect or timeout.
+`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends, says how it ended and exits as `run` does: with the code of the command, 255 if kitshn failed or cannot tell, or 3 for an approval link.
 
 A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost` means that the machine restarted and found the process gone. The command may have finished, so check before you repeat it.
 
@@ -64,7 +64,7 @@ A folder with `index.html` becomes a site. A project with `dist/index.html` publ
 {"state":"live","change":"new","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":1,"viewers":{"everyone":false,"people":2},"leftOut":[".env"]}
 ```
 
-`state` is `starting` until the address answers. `change` is `new`, `updated` or `none`. For a page that waits for an approval:
+`state` is `starting` until the address answers. `change` is `new`, `updated` or `none`. While it waits for an approval:
 
 ```json
 {"state":"waiting","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":null,"viewers":null,"leftOut":[".env"],"askId":"ask-123","askUrl":"https://kitshn.example.com/ask/ask-123"}

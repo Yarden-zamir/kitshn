@@ -146,7 +146,7 @@ caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
 kitshn access grant box "$caller" --level control --op exec.run --until 1h
 ```
 
-If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry. Verify with `kitshn access box` before running the command.
+If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry.
 
 ### Read the next action
 
@@ -229,7 +229,7 @@ kitshn vault delete personal OLD_KEY
 
 ### Store a secret from the clipboard
 
-Run only the line for your system. These commands replace `API_TOKEN` in `personal`.
+Run only the line for your system.
 
 - macOS — `pbpaste | kitshn vault set personal API_TOKEN`
 - Wayland — `wl-paste --no-newline | kitshn vault set personal API_TOKEN`
@@ -343,7 +343,7 @@ kitshn jobs stop box job-123
 
 `run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 
-`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends, says how it ended and exits as `run` does: with the code of the command, 255 if kitshn failed or cannot tell, or 3 for an approval link. Check the Job after a disconnect or timeout.
+`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends, says how it ended and exits as `run` does: with the code of the command, 255 if kitshn failed or cannot tell, or 3 for an approval link.
 
 A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost` means that the machine restarted and found the process gone. The command may have finished, so check before you repeat it.
 
@@ -393,7 +393,7 @@ A folder with `index.html` becomes a site. A project with `dist/index.html` publ
 {"state":"live","change":"new","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":1,"viewers":{"everyone":false,"people":2},"leftOut":[".env"]}
 ```
 
-`state` is `starting` until the address answers. `change` is `new`, `updated` or `none`. For a page that waits for an approval:
+`state` is `starting` until the address answers. `change` is `new`, `updated` or `none`. While it waits for an approval:
 
 ```json
 {"state":"waiting","page":{"id":"report-1","name":"report","room":"Private"},"address":"https://report.example.com","version":null,"viewers":null,"leftOut":[".env"],"askId":"ask-123","askUrl":"https://kitshn.example.com/ask/ask-123"}

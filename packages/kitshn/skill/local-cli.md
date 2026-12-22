@@ -146,7 +146,7 @@ caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
 kitshn access grant box "$caller" --level control --op exec.run --until 1h
 ```
 
-If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry. Verify with `kitshn access box` before running the command.
+If prompted, review the effects and append the printed `--confirm` argument. Replace `1h` with the exact end in the review, because `1h` counts from each run. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry.
 
 ### Read the next action
 
@@ -229,7 +229,7 @@ kitshn vault delete personal OLD_KEY
 
 ### Store a secret from the clipboard
 
-Run only the line for your system. These commands replace `API_TOKEN` in `personal`.
+Run only the line for your system.
 
 - macOS — `pbpaste | kitshn vault set personal API_TOKEN`
 - Wayland — `wl-paste --no-newline | kitshn vault set personal API_TOKEN`
