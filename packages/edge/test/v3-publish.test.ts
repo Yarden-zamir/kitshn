@@ -1367,10 +1367,15 @@ describe("a Card without a file", () => {
     await day.pass(Date.now() + DAY / 2);
     expect(await day.there()).toBe(true);
 
-    const changed = await stopped();
-    await op(changed.object, ana, "card.set_data", { cardId: changed.cardId, notes: "For the board" });
-    await changed.pass(Date.now() + 2 * DAY);
-    expect(await changed.there()).toBe(true);
+    for (const change of [{ notes: "For the board" }, { name: "Board report" }]) {
+      const changed = await stopped();
+      const { cardId } = changed;
+      expect(await op(changed.object, ana, "card.set_data", { cardId, ...change })).toMatchObject({
+        ok: true,
+      });
+      await changed.pass(Date.now() + 2 * DAY);
+      expect(await changed.there()).toBe(true);
+    }
 
     // Nobody had to approve this one, so its publisher can go on at any time.
     const own = await seed();

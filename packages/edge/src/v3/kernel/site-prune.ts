@@ -119,7 +119,7 @@ function untouched(sql: SqlStorage, card: store.Card): boolean {
   return (
     drop?.room === card.roomId &&
     version === 1 &&
-    canonicalJson(config) === canonicalJson({ driver: "site", hostname: null, name: config["name"] }) &&
+    canonicalJson(config) === canonicalJson({ driver: "site", hostname: null, name: card.name }) &&
     capabilityKeys(card).length === 1 &&
     !card.notes &&
     card.icon === null &&
