@@ -1,0 +1,39 @@
+// What a page does when somebody taps a notification. `public/sw.js` asks each open page in turn, because only the page
+// knows whether it holds unfinished work (reload.ts) and whether it can show the target without a load. Then it tells one
+// page to show it. A tab that slept can hear the question long after another window took the tap, so the question alone
+// changes nothing.
+
+/** A page that wakes later than this was not the one that the person tapped for. */
+export const FORGET_MS = 30_000;
+
+/** How the map shows a target without a load. */
+export interface InPlace {
+  /** What is on the screen now goes away. */
+  readonly leaves: boolean;
+  readonly show: () => void;
+}
+
+/**
+ * Hears the taps. `free` says whether the page can show the address and lose nothing. `show` shows it, or offers it when
+ * the page is busy: no other window does.
+ */
+export function watchOpens(free: (href: string) => boolean, show: (href: string) => void): () => void {
+  const worker = navigator.serviceWorker;
+  if (!worker) return () => {};
+  const listener = ({ data, ports }: MessageEvent) => {
+    if (typeof data?.href !== "string" || typeof data.at !== "number") return;
+    if (!URL.canParse(data.href) || new URL(data.href).origin !== window.location.origin) return;
+    if (data.type === "kitshn:open") ports[0]?.postMessage(installed() || free(data.href));
+    else if (data.type === "kitshn:show" && Date.now() - data.at <= FORGET_MS) show(data.href);
+  };
+  worker.addEventListener("message", listener);
+  worker.startMessages();
+  return () => worker.removeEventListener("message", listener);
+}
+
+/** An installed app on a phone has one window, so a second one could take the place of the first. */
+const installed = () =>
+  (navigator as { standalone?: boolean }).standalone === true ||
+  ["standalone", "minimal-ui", "fullscreen"].some(
+    (mode) => window.matchMedia(`(display-mode: ${mode})`).matches,
+  );

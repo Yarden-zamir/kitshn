@@ -131,7 +131,7 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
   useEffect(() => {
     if (embedded === undefined) return reload();
     recheck(undo.current && embedded.find((each) => each.id === undo.current?.askId));
-    dispatch({ type: "embedded", asks: embedded });
+    dispatch({ type: "embedded", asks: embedded, askId });
     setLoad({ status: "ready" });
   }, [askId, source, embedded]);
 

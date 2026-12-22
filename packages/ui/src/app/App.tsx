@@ -9,6 +9,7 @@ import {
   cardTarget,
   childrenOf,
   type Card,
+  type AskId,
   type CardId,
   type ChangeId,
   type Graph,
@@ -116,7 +117,8 @@ import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
-import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
+import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
 import { EndpointEditor } from "../viewers/EndpointEditor.tsx";
@@ -151,12 +153,14 @@ import {
   VIEWS,
   VIEW_IDS,
   hashOfRoute,
+  routeOfPath,
   routeOfHash,
   type ViewId,
   type ViewRoute,
 } from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
+import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
 import { whenVisible, type VisibleWork } from "../lib/visible.ts";
 
@@ -428,24 +432,33 @@ export function App({
   /** The view that covers the map, from the address hash (`#releases/riffle`), so a link or a reload lands on it. */
   const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
   const inboxOpen = route.view === "inbox";
+  /** The request that a tapped notification opened in the Inbox. */
+  const [opened, setOpened] = useState<(OpenedAsk & { readonly nonce: number }) | null>(null);
+  useEffect(() => {
+    if (!inboxOpen) setOpened(null);
+  }, [inboxOpen]);
   useEffect(
     () => writePlace(PANEL_PLACE, { panel, history: historyInit, card: openCard, cards: [...picked] }),
     [panel, historyInit, openCard, picked],
   );
+  /** Closes what lies over the map before a view or a linked card opens. */
+  const clearFor = useCallback((next: ViewRoute) => {
+    if (next.view === "map" && next.cardId === null) return;
+    setPaletteOpen(false);
+    setPanel(null);
+    setOpenCard(null);
+    setSelection(NO_CARDS);
+    setSpotlight(null);
+  }, []);
   useEffect(() => {
     const onHash = () => {
       const next = routeOfHash(window.location.hash);
       setRoute(next);
-      if (next.view === "map" && next.cardId === null) return;
-      setPaletteOpen(false);
-      setPanel(null);
-      setOpenCard(null);
-      setSelection(NO_CARDS);
-      setSpotlight(null);
+      clearFor(next);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [clearFor]);
   /** Shows a view and records it in the address; Back returns to the view before. */
   const go = useCallback((next: ViewRoute) => {
     setRoute(next);
@@ -677,11 +690,36 @@ export function App({
     void store.refresh();
   });
   const openInbox = () => {
+    setOpened(null);
     go({ view: "inbox", cardId: null });
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
     setToastId(null);
+  };
+  /** Opens the Inbox on one request. The queue of a tab that was hidden can be old, so this reads it again. */
+  const openAsk = (id: AskId, account: boolean) => {
+    const next = { id, account, read: false, nonce: Date.now() };
+    openInbox();
+    setOpened(next);
+    void loadInbox(null).then(() =>
+      setOpened((now) => (now?.nonce === next.nonce ? { ...now, read: true } : now)),
+    );
+  };
+  /** The map's side of a tapped notification (lib/open.ts). null: only a load shows this address. */
+  const showInPlace = (url: URL): InPlace | null => {
+    if (store.load.status !== "ready") return null;
+    const target = routeOfPath(url);
+    if (target === null || ("askId" in target && target.account && !identity)) return null;
+    if ("askId" in target) return { leaves: true, show: () => openAsk(target.askId, target.account) };
+    return {
+      leaves: hashOfRoute(target) !== hashOfRoute(route),
+      show: () => {
+        if (hashOfRoute(target) === hashOfRoute(route)) return;
+        clearFor(target);
+        go(target);
+      },
+    };
   };
 
   const snapshot = store.snapshot;
@@ -1238,6 +1276,7 @@ export function App({
           </Tooltip>
         </header>
         <ReloadPrompt reload={reloadPage} />
+        <OpenPrompt show={showInPlace} />
         {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
         {store.load.status === "failed" && snapshot === null ? (
@@ -1508,6 +1547,8 @@ export function App({
             )}
             {inboxOpen && (
               <InboxPanel
+                key={opened?.nonce}
+                opened={opened}
                 identity={identity}
                 asks={asks}
                 source={source.asks}

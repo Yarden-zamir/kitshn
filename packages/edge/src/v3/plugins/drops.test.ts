@@ -1,6 +1,7 @@
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { opButtonOpProblem } from "@kitshn/core/active-site";
+import { MAX_DROP_BYTES } from "kitshn/beam";
 import { PluginError } from "./contract.ts";
 import { dropOfflineOp, type DropQueue } from "./drops.ts";
 import { filesPlugin, type Bucket } from "./files.ts";
@@ -78,9 +79,9 @@ describe("files.drop_offline", () => {
     ]);
   });
 
-  it("caps the size at 100 MiB and the expiry at 1h to 14d", async () => {
+  it("caps the size at 100 MB and the expiry at 1h to 14d", async () => {
     for (const raw of [
-      { ...input, size: 100 * 1024 ** 2 + 1 },
+      { ...input, size: MAX_DROP_BYTES + 1 },
       { ...input, size: -1 },
       { ...input, ttlSeconds: 3599 },
       { ...input, ttlSeconds: 14 * 86_400 + 1 },

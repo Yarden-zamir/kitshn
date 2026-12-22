@@ -65,8 +65,6 @@ export const DEFAULT_ROW_RULES = {
   update: "author | control",
   delete: "author | control",
 } as const;
-/** `DEFAULT_MAX_TOTAL_UPLOAD_BYTES` of the runtime contract. */
-export const DEFAULT_MAX_TOTAL_UPLOAD_BYTES = 250 * 1024 * 1024;
 /** `HOOK_NAME_PATTERN` (and `SLUG_PATTERN`) of the runtime contract: every config entry has a slug name. */
 export const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

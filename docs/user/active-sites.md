@@ -580,7 +580,7 @@ export default defineApp(
 </script>
 ```
 
-- A file holds at most `maxBytes` (and at most 100 MiB, the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MiB when you set none, 1 GiB at most.
+- A file holds at most `maxBytes` (and at most 100 MB, about the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MB when you set none, 1 GB at most.
 - kitshn serves a file with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a file never runs code on the site. Only raster images (PNG, JPEG, GIF, WebP, AVIF), PDF, plain text, audio and video open inline in the browser; every other type (including HTML, XML, SVG and JS) downloads.
 - A file answers `HEAD` and a single byte range (`Range: bytes=0-99`, `bytes=100-` or `bytes=-100`) with `206 Partial Content`, so `<video>` and `<audio>` can seek, and Safari plays video. A range past the end gets `416`; a multi-part or malformed `Range` gets the whole file.
 - `deleteUpload` removes the file. Remove its row too: a row and a file are separate.

@@ -4,8 +4,6 @@ name: kitshn v3
 # Deploy the published Worker through packages/edge/public/install in the kitshn-edge environment.
 on:
   pull_request:
-  merge_group:
-    types: [checks_requested]
   push:
     branches: [main]
   # K-723: a prerelease of a PR head, for the CI of a provider in another repo. Its tag `pr-<n>-<sha12>` is never an
@@ -120,8 +118,7 @@ jobs:
       - *node
       - *bun
       - *install
-      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium. It has no
-      # CJK font, so `＋` shows as an empty box in screenshots.
+      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium.
       - &chromium
         run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - run: pnpm --filter @kitshn/ui overflow

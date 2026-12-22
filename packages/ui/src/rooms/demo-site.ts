@@ -17,7 +17,7 @@ import type {
 } from "../viewers/active-site.ts";
 
 const MINUTE = 60_000;
-const MB = 1024 * 1024;
+const MB = 1_000_000;
 const RIFFLE = "riffle" as CardId;
 const SECRETS = "secrets" as CardId;
 

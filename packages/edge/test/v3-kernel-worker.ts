@@ -5,7 +5,8 @@ import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
-import type { AccountApi, CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
+import { RELAY_TOKEN_NAME, type AccountApi, type CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
+import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
 import type { Deployment } from "../src/v3/kernel/introspect.ts";
 import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
@@ -97,15 +98,30 @@ const workersApi: CloudflareApi = {
   uploadAssets: async () => null,
 };
 
+const RELAY_ROTATE = "/access/service_tokens/st-relay/rotate";
+
 /** The Cloudflare account calls of a machine join. Each made object gets the next number. */
 export class FakeAccount {
   readonly calls: string[] = [];
   /** A call whose path holds this text throws, as a refusal of Cloudflare. */
   fail: string | null = null;
+  /** The status of that refusal; null throws an error with none, as a lost connection does. */
+  failStatus: number | null = null;
   private made = 0;
   readonly call: CloudflareApi["call"] = async <T>(method: string, path: string) => {
-    this.calls.push(`${method} ${path}`);
-    if (this.fail !== null && path.includes(this.fail)) throw new Error(`Cloudflare refused ${path}`);
+    // A reconciler run in the background may rotate the relay token at any time, so no call list holds it.
+    if (!path.endsWith(RELAY_ROTATE)) this.calls.push(`${method} ${path}`);
+    if (this.fail !== null && path.includes(this.fail))
+      throw this.failStatus === null
+        ? new Error(`Cloudflare refused ${path}`)
+        : new CloudflareError(this.failStatus, `Cloudflare refused ${path}`);
+    // The token of the session relay exists already, so the reconciler takes it over and owes no retry.
+    if (
+      method === "GET" &&
+      path.endsWith(`/access/service_tokens?name=${encodeURIComponent(RELAY_TOKEN_NAME)}`)
+    )
+      return [{ id: "st-relay", name: RELAY_TOKEN_NAME }] as T;
+    if (path.endsWith(RELAY_ROTATE)) return { client_id: "relay.access", client_secret: "secret" } as T;
     if (method === "GET" && path.endsWith("/deployments"))
       return { deployments: [{ id: "deployment-one" }] } as T;
     if (method === "DELETE") return {} as T;

@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { gzipSync } from "node:zlib";
+import { MAX_MODULE_CHARS } from "@kitshn/core/client";
 import { fail } from "./cli-error.ts";
 import type { WorkerApp } from "./recipe.ts";
 
@@ -42,8 +42,14 @@ export function insideRepo(dir: string, path: string, what: string): string {
  */
 export const ESBUILD = "esbuild@0.28.2";
 
-/** K-806: the Free plan limit of a Worker, gzip-compressed. */
-const WORKER_GZIP_LIMIT = 3 * 1024 * 1024;
+/** K-806: the Worker module, or a failure before the upload when kitshn would refuse it for its size. */
+export function moduleThatFits(module: string): string {
+  if (module.length > MAX_MODULE_CHARS)
+    fail(
+      `the Worker module has ${module.length} characters; kitshn takes at most ${MAX_MODULE_CHARS}. This is a limit of kitshn, not of Cloudflare. Move data from the module to static assets, or leave out a large package.`,
+    );
+  return module;
+}
 
 /**
  * K-806: whether a Worker module goes through esbuild. A plain JS module with no build, assets or storage goes as is.
@@ -93,12 +99,7 @@ export function esbuildArgv(main: string, work: string) {
 
 /** K-806: the bundle that `esbuildArgv` wrote, checked for the size limit and the classes of the Durable Objects. */
 export function readBundle(app: Pick<WorkerApp, "main" | "durableObjects">, file: string, metafile: string) {
-  const module = readFileSync(file, "utf8");
-  const size = gzipSync(module).length;
-  if (size > WORKER_GZIP_LIMIT)
-    fail(
-      `the bundle is ${Math.round(size / 1024)} KB gzip-compressed; a Worker on the Free plan takes 3 MB.`,
-    );
+  const module = moduleThatFits(readFileSync(file, "utf8"));
   const meta = JSON.parse(readFileSync(metafile, "utf8")) as {
     outputs: Record<string, { exports?: ReadonlyArray<string> }>;
   };
@@ -106,7 +107,7 @@ export function readBundle(app: Pick<WorkerApp, "main" | "durableObjects">, file
   for (const [binding, name] of Object.entries(app.durableObjects ?? {}))
     if (!exports.has(name))
       fail(`${app.main} exports no class ${name} for the Durable Object binding ${binding}.`);
-  return { file, module, size };
+  return { file, module };
 }
 
 /** K-806: runs the recipe's `build`, then bundles `main` with `esbuildArgv` and checks it with `readBundle`. */
