@@ -317,6 +317,17 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
       expect(await appOf(object)).toEqual(OPEN);
     });
 
+    it("takes the same shares in another order for the same suggestion", async () => {
+      const object = await seed();
+      const shares = ["bob", "eve"].map((name) => ({ who: { kind: "member", name }, level: "view" }));
+      const inOrder = (wires: object[]) => ({ suggest: { room: "Deployments", wires } });
+      await approve(object, await asked(object, inOrder(shares)), { wires: [] });
+      await approve(object, await asked(object, inOrder(shares.toReversed())));
+      await aDayLater(object);
+      expect(await deploy(object, inOrder(shares))).toMatchObject({ ok: true, data: { created: true } });
+      expect(await appOf(object)).toEqual({ ...CLOSED, who: ["bob", "eve", SHOP] });
+    });
+
     it("asks again when the approver only approved another suggestion since", async () => {
       const object = await seed();
       await approve(object, await asked(object), { wires: [] });

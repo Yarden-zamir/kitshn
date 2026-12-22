@@ -67,7 +67,12 @@ export function changedAnswer(
     const ask = store.getAsk(sql, id)!;
     const spec = decodeSpec(ask.spec);
     const { deploy, placeCriteria } = spec;
-    const suggestion = canonicalJson([deploy?.roomId, deploy?.missingRoom, deploy?.wires, placeCriteria]);
+    const suggestion = canonicalJson([
+      deploy?.roomId,
+      deploy?.missingRoom,
+      sorted(suggestedWires(deploy?.wires ?? [])),
+      placeCriteria,
+    ]);
     if (decided.has(suggestion)) continue;
     const changes = changesOf(spec, first.placeId);
     if (changes.length > 0)
@@ -83,6 +88,9 @@ export function changedAnswer(
   return null;
 }
 
+/** The shares themselves, whatever their order in the recipe. */
+const sorted = (wires: readonly unknown[]) => canonicalJson(wires.map(canonicalJson).sort());
+
 /** What the approver decided that a deploy without the answer could do in another way. */
 function changesOf({ deploy, answer }: AskSpec, placeId: CardId | null): string[] {
   if (!deploy || !answer) return [];
@@ -91,7 +99,6 @@ function changesOf({ deploy, answer }: AskSpec, placeId: CardId | null): string[
   const approved = answer.wires ?? defaultWires(deploy.wires);
   const people = new Set(approved.map((wire) => canonicalJson(wire.who)));
   const without = suggested.filter((wire) => !people.has(canonicalJson(suggestedWires([wire])[0]!.who)));
-  const sorted = (wires: readonly unknown[]) => canonicalJson(wires.map(canonicalJson).sort());
   if (without.length > 0) {
     const names = without.slice(0, 3).map((wire) => `${showValue(wire.label)} (${wire.level})`);
     changes.push(
