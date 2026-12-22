@@ -3,6 +3,39 @@ import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 import { resetReload } from "./lib/reload.ts";
 
+/** happy-dom lays nothing out, so everything is on screen unless a test says what is not. */
+export const screenOf = {
+  shows: (_: Element) => true,
+  /** Reports again, as after a scroll. */
+  scroll: () => observers.forEach((report) => report()),
+};
+const observers = new Set<() => void>();
+globalThis.IntersectionObserver = class {
+  readonly targets = new Set<Element>();
+  readonly report: () => void;
+  constructor(callback: IntersectionObserverCallback) {
+    this.report = () => {
+      const entries = [...this.targets].map((target) => ({
+        target,
+        intersectionRatio: screenOf.shows(target) ? 1 : 0,
+      }));
+      if (entries.length > 0) callback(entries as unknown as IntersectionObserverEntry[], this as never);
+    };
+    observers.add(this.report);
+  }
+  observe(target: Element) {
+    this.targets.add(target);
+    queueMicrotask(() => this.targets.has(target) && this.report());
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+    observers.delete(this.report);
+  }
+} as unknown as typeof IntersectionObserver;
+
 // `bun test --parallel=4` shares the CPU across four workers, so the first map render can take over 1 s on a busy CI
 // runner. The library's default `asyncUtilTimeout` (1 s) then fails `findBy*` and `waitFor` that would pass a moment
 // later. A passing assertion still resolves as soon as it holds; only the deadline moves. The per-test `--timeout` in
@@ -12,6 +45,7 @@ configure({ asyncUtilTimeout: 4000 });
 afterEach(() => {
   cleanup();
   resetReload();
+  screenOf.shows = () => true;
   // The map keeps its lens per tab in sessionStorage (rooms/lenses.ts): each test starts on a fresh tab.
   // Files that run in plain Node (`@vitest-environment node`) have no sessionStorage on every Node version.
   if (typeof window !== "undefined") window.sessionStorage.clear();

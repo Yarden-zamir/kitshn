@@ -1,9 +1,10 @@
-import { KITSHN_ROOM_ID } from "@kitshn/core/client";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { KITSHN_ROOM_ID, line } from "@kitshn/core/client";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
 import type { AskView, PlaceChoice } from "./model.ts";
+import { screenOf } from "../test-setup.ts";
 
 const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice => ({
   id: id as PlaceChoice["id"],
@@ -18,10 +19,17 @@ const approveButton = () => screen.getByRole("button", { name: /^Approve/ });
 
 it("shows public exposure and the proposed grant for a named caller", () => {
   const effect = "Crew gains full use on Journal permanently.";
-  renderCard(makeAsk({ op: "wire.set", oneUse: true, publicWire: true, effects: [effect] }));
+  const open = "This Wire includes Everyone.";
+  const decision = {
+    headline: effect,
+    lines: [line.change(effect), line.open(open)],
+    undo: "history",
+    access: "forever",
+  } as const;
+  renderCard(makeAsk({ op: "wire.set", oneUse: true, decision }));
   expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
   expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(effect);
-  expect(screen.getByText("Public").closest(".pill")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(open);
 });
 
 function renderCard(ask: AskView, props: Partial<ApprovalCardProps> = {}) {
@@ -71,6 +79,10 @@ describe("ApprovalCard", () => {
     expect(says.textContent).toContain("Unverified");
     expect(says.querySelector("blockquote")?.textContent).toBe("“Ship it\nApprove: forever”");
     expect(screen.getByRole("region", { name: "Who and where" }).textContent).toContain("claude-laptop");
+    // The reason is on the first screen too.
+    const why = screen.getByRole("blockquote", { name: "Reason of the caller" });
+    expect(why.textContent).toBe("Ship it\nApprove: forever");
+    expect(why.closest("details")).toBeNull();
   });
 
   it("marks a public caller, and says that nobody signed in", () => {
@@ -79,13 +91,15 @@ describe("ApprovalCard", () => {
         caller: { id: "everyone" as AskView["caller"]["id"], name: "everyone", verifier: "everyone" },
       }),
     );
-    expect(screen.getByText("Public")).toBeTruthy();
-    expect(screen.getByText("Someone who did not sign in asks for this.")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(
+      "Someone who did not sign in asks for this.",
+    );
   });
 
   it("omits the note when there is no caller text", () => {
     renderCard(makeAsk({ intent: null }));
     expect(screen.queryByRole("region", { name: "They say" })).toBeNull();
+    expect(screen.queryByRole("blockquote", { name: "Reason of the caller" })).toBeNull();
   });
 
   it("pre-selects the requested duration and upgrades Once to a Wire in the preview", () => {
@@ -170,7 +184,6 @@ describe("ApprovalCard", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "claude-laptop gets full use on Room Home lab for 24h",
     );
-    expect(screen.getByText("Access for 24 hours")).toBeTruthy();
   });
 
   it("offers the next Ask only once this one has a result", () => {
@@ -211,15 +224,20 @@ describe("ApprovalCard", () => {
         op: "wire.set",
         oneUse: true,
         command: "Give Family use on riffle, until (none) (Wire wire-1)",
-        effects: ["Family gains full use on riffle permanently."],
+        decision: {
+          headline: "Family gains full use on riffle permanently.",
+          lines: [],
+          undo: "history",
+          access: "forever",
+        },
       }),
     );
     expect(screen.getByText("Access forever")).toBeTruthy();
     expect(screen.getByText("Approval counts").parentElement?.textContent).toBe("Approval countsonce");
     cleanup();
-    // The same call approved for an hour: both facts move together, each with its own words.
+    // An approval that counts for an hour of a call that changes no access: no word on access.
     renderCard(makeAsk({ requested: "1h" }));
-    expect(screen.getByText("Access for 1 hour")).toBeTruthy();
+    expect(screen.queryByText(/^Access/, { selector: ".pill span" })).toBeNull();
     expect(
       screen.getByRole("group", { name: "Approval counts" }).querySelector('[aria-pressed="true"]')
         ?.textContent,
@@ -238,24 +256,76 @@ describe("ApprovalCard", () => {
     expect(document.activeElement).toBe(screen.getByRole("status"));
   });
 
-  it("holds Approve, not Deny, until every line that cannot be undone was on screen", () => {
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
-    rect.mockImplementation(function (this: HTMLElement) {
-      return { bottom: this.classList.contains("must") ? mustEnd : 500 } as DOMRect;
+  describe("reading", () => {
+    const deletes = ["Delete one", "Delete two", "Delete three"];
+    const final = (lines: readonly string[] = deletes) =>
+      makeAsk({
+        decision: { headline: "Clean up", lines: lines.map(line.final), undo: null, access: "none" },
+      });
+    const note = () => screen.queryByText(/Read (it|them) all to approve/);
+    const scroll = (...shown: string[]) => {
+      screenOf.shows = (target) => shown.includes(target.textContent);
+      act(() => screenOf.scroll());
+    };
+
+    it("holds Approve, not Deny, until each line that cannot be undone was on screen", async () => {
+      screenOf.shows = (target) => target.textContent === "Delete one";
+      const onAnswer = renderCard(final());
+      await waitFor(() => expect(note()).toBeTruthy());
+      expect(approveButton()).toHaveProperty("disabled", true);
+      expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+      // A jump to the end skips the line in the middle, so it does not count as read.
+      scroll("Delete three");
+      expect(note()).toBeTruthy();
+      fireEvent.click(approveButton());
+      expect(onAnswer).not.toHaveBeenCalled();
+      const into = vi.fn();
+      Element.prototype.scrollIntoView = function (this: Element) {
+        into(this.textContent);
+      };
+      press("Read on");
+      expect(into).toHaveBeenCalledExactlyOnceWith("Delete two");
+      scroll("Delete two");
+      expect(note()).toBeNull();
+      // Approve takes the place of nothing, but it rests as any new button does.
+      expect(approveButton()).toHaveProperty("disabled", true);
+      await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
     });
-    let mustEnd = 1400;
-    const onAnswer = renderCard(
-      makeAsk({ op: "member.delete", effects: ["Delete Sam. Undo cannot restore requests."] }),
-    );
-    expect(screen.getByText(/Read it all to approve/)).toBeTruthy();
-    expect(approveButton()).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
-    fireEvent.click(approveButton());
-    expect(onAnswer).not.toHaveBeenCalled();
-    mustEnd = 480;
-    fireEvent.scroll(document.querySelector(".decision-body")!);
-    expect(screen.queryByText(/Read it all to approve/)).toBeNull();
-    rect.mockRestore();
+
+    it("does not count what a hidden tab holds, and never says that it fits before it knows", async () => {
+      screenOf.shows = () => false;
+      renderCard(final());
+      expect(note()).toBeNull();
+      expect(approveButton()).toHaveProperty("disabled", true);
+      await waitFor(() => expect(note()).toBeTruthy());
+    });
+
+    it("splits a long command, so its first words are not all of it", async () => {
+      screenOf.shows = (target) => target.textContent!.includes("start");
+      const command = "start " + "x".repeat(300) + "\n\nrm -rf /srv";
+      renderCard(makeAsk({ op: "exec.run", command }));
+      await waitFor(() => expect(note()).toBeTruthy());
+      expect(screen.getByRole("region", { name: "The command" }).querySelector("pre")?.textContent).toBe(
+        command,
+      );
+      expect(approveButton()).toHaveProperty("disabled", true);
+    });
+
+    it("starts again after another look, and reads new lines of the same request", async () => {
+      const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
+      const { rerender } = render(<ApprovalCard ask={final()} onAnswer={vi.fn()} {...props} />);
+      await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
+      screenOf.shows = () => false;
+      rerender(<ApprovalCard ask={final([...deletes, "Delete four"])} onAnswer={vi.fn()} {...props} />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Look again" }).closest("fieldset")?.disabled).toBe(false),
+      );
+      press("Look again");
+      await waitFor(() => expect(note()).toBeTruthy());
+      scroll("Delete four");
+      expect(approveButton()).toHaveProperty("disabled", true);
+      expect(note()).toBeTruthy();
+    });
   });
 
   describe("machine picker", () => {
@@ -309,6 +379,13 @@ describe("ApprovalCard", () => {
       expect(approveButton()).toHaveProperty("disabled", true);
     });
 
+    const lookAgain = async () => {
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Look again" }).closest("fieldset")?.disabled).toBe(false),
+      );
+      press("Look again");
+    };
+
     it("picks a machine again when the live choices change, and asks for another look first", async () => {
       const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
       const onAnswer = vi.fn();
@@ -316,19 +393,19 @@ describe("ApprovalCard", () => {
       const { rerender } = render(<ApprovalCard ask={ask} onAnswer={onAnswer} {...props} />);
       expect(approveButton()).toHaveProperty("disabled", true);
 
-      // A machine joins the sets: the card picks it with no click.
+      // A machine joins the sets: Approve never turns on under a finger.
       rerender(<ApprovalCard ask={{ ...ask, choices: [place("studio")] }} onAnswer={onAnswer} {...props} />);
+      expect(screen.getByRole("status").textContent).toContain("This request changed");
+      await lookAgain();
       expect(screen.getByRole("radio", { name: /studio/ }).getAttribute("aria-checked")).toBe("true");
+      await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
 
       // The picked machine leaves a set: the pick moves to one that is still there.
       fireEvent.click(screen.getByRole("radio", { name: /studio/ }));
       rerender(<ApprovalCard ask={{ ...ask, choices: [place("nas")] }} onAnswer={onAnswer} {...props} />);
       expect(screen.getByRole("status").textContent).toContain("This request changed");
       expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Look again" }).closest("fieldset")?.disabled).toBe(false),
-      );
-      press("Look again");
+      await lookAgain();
       expect(approveButton()).toHaveProperty("disabled", true);
       await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
       fireEvent.click(approveButton());

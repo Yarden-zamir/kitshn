@@ -431,7 +431,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
           total={1}
           now={now}
           busy={busy || !props.canAnswer}
-          extra={ask.effects?.length ? undefined : diff}
+          extra={ask.decision.lines.length ? undefined : diff}
           onAnswer={(input) => void act(() => props.onAnswer(move, input))}
           onRevoke={() => {}}
           onGo={() => {}}

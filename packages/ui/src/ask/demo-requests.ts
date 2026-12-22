@@ -1,5 +1,5 @@
 // The account requests of `?demo=1`: the same list that an installation with sign-in serves, with a fake authority.
-import type { RequestResponse, RequestView } from "@kitshn/core/client";
+import { line, type RequestResponse, type RequestView } from "@kitshn/core/client";
 import type { RequestSource } from "./RequestInbox.tsx";
 
 const MINUTE = 60_000;
@@ -15,6 +15,15 @@ const seeded = (now: number): RequestView[] => [
     target: "Journal",
     text: "give family use on the card journal: ops (none), asks (none), passkey false, until (none)",
     effects: ["Family gains full use on Journal permanently.", "Current recipients (3) · dana, sam, you."],
+    decision: {
+      headline: "Family gains full use on Journal permanently.",
+      lines: [
+        "Family gains full use on Journal permanently.",
+        "Current recipients (3) · dana, sam, you.",
+      ].map(line.change),
+      undo: "history",
+      access: "forever",
+    },
     expiresAt: now + 25 * MINUTE,
     state: "pending",
     rows: [
@@ -46,7 +55,8 @@ const seeded = (now: number): RequestView[] => [
     op: "release.deploy",
     target: "Trek planning",
     text: "release.deploy trek-planning in Room sites. Publish Site on edge. 48 files, keep Active Site config.",
-    effects: ["Replace the current site"],
+    effects: [],
+    decision: { headline: null, lines: [], undo: "call", access: "none" },
     expiresAt: now + 8 * MINUTE,
     state: "pending",
     rows: [

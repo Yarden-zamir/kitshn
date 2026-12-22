@@ -1,4 +1,4 @@
-import type { AskId } from "@kitshn/core/client";
+import { line, type AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { httpSource } from "./source.ts";
@@ -55,11 +55,14 @@ const status = () =>
 /** New buttons rest first, so a second quick tap never lands on them. */
 const settle = () => wait(SETTLE_MS);
 
+const gives = (text: string) =>
+  ({ headline: null, lines: [line.change(text)], undo: "call", access: "forever" }) as const;
+
 describe("AskApp", () => {
   it("binds a lasting app grant to its review without describing access as one use", async () => {
     const effect = "Orbit gains read access on Desk for 7 days.";
     const { source } = await mount([
-      makeAsk({ op: "client.grant", oneUse: true, review: "grant-review", effects: [effect] }),
+      makeAsk({ op: "client.grant", oneUse: true, review: "grant-review", decision: gives(effect) }),
     ]);
     expect(screen.getByText(effect, { selector: ".decision-changes li" })).toBeTruthy();
     expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
@@ -90,9 +93,7 @@ describe("AskApp", () => {
       command: "cf-app.deploy control on card:riffle · Module SHA-256 " + "a".repeat(64),
     });
     const { source, push } = await mount([ask]);
-    expect(screen.getByText(/Module SHA-256/, { selector: ".must pre" }).textContent).toContain(
-      "a".repeat(64),
-    );
+    expect(document.querySelector(".must pre")?.textContent).toContain("a".repeat(64));
     source.answer.mockRejectedValueOnce(new TypeError("disconnected"));
     await press(/^Approve/);
     expect(source.answer).not.toHaveBeenCalled();
@@ -130,7 +131,6 @@ describe("AskApp", () => {
     );
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     expect(screen.getByText(/1 active · ends in (59:5\d|1:00:00)$/)).toBeTruthy();
-    expect(screen.getByText("Access for 1 hour")).toBeTruthy();
 
     await press("Revoke now");
     expect(source.revoke).toHaveBeenCalledWith("ask-1" as AskId);
@@ -232,6 +232,35 @@ describe("AskApp", () => {
     });
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     expect(status()).toBe("APPROVED");
+  });
+
+  it("keeps every other Ask open while a passkey window waits", async () => {
+    const { source } = await mount([makeAsk({ needsPasskey: true }), makeAsk({ id: "ask-2" as AskId })]);
+    const first = Promise.withResolvers<{ ok: true; data: object }>();
+    source.answer.mockReturnValueOnce(first.promise);
+    await press(/^Approve/);
+    expect(screen.getByRole("status").textContent).toContain("Pending…");
+    await settle();
+    await press("Next (1)");
+    await settle();
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+    await press("Deny");
+    await wait(UNDO_MS);
+    expect(source.answer).toHaveBeenLastCalledWith({ askId: "ask-2", answer: "deny" }, expect.anything());
+    expect(status()).toBe("DENIED");
+    await act(async () => first.resolve({ ok: true, data: {} }));
+  });
+
+  it("sends nothing when a machine loses its guard inside the Undo window", async () => {
+    const box = { id: "box", label: "box", detail: "linux", sets: [], online: true, canApprove: true };
+    const on = (composeGuard: boolean) =>
+      makeAsk({ choices: [{ ...box, composeGuard }] as unknown as NonNullable<AskView["choices"]> });
+    const { source, push } = await mount([on(true)]);
+    await press(/^Approve/);
+    act(() => push(on(false)));
+    await wait(UNDO_MS);
+    expect(source.answer).not.toHaveBeenCalled();
+    expect(screen.getByText(/The request changed, so nothing was sent/)).toBeTruthy();
   });
 
   it("drops our answer when another approver answers first inside the Undo window", async () => {
@@ -484,7 +513,7 @@ describe("AskApp", () => {
   });
 
   it("uses the embedded queue without another load or socket", async () => {
-    const ask = makeAsk({ effects: ["Family gains view"] });
+    const ask = makeAsk({ decision: gives("Family gains view") });
     const { source } = fakeSource([ask]);
     const subscribe = vi.fn(source.subscribe);
     render(<AskApp askId={ask.id} source={{ ...source, subscribe }} embedded={[ask]} />);

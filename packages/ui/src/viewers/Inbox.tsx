@@ -43,14 +43,15 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav }: Inbo
   const first = initial ?? asks[0]?.id;
   // Requests of the account have a proof and an answer of their own, so each list keeps its own screen.
   const account = Boolean(identity || source.requests);
-  const [picked, pick] = useState<"asks" | "account">("asks");
-  const tab = !account ? "asks" : first ? picked : "account";
+  // The tab of the opening stays. A request that arrives later shows only as a number, never under a finger.
+  const [picked, pick] = useState<"asks" | "account">(initial || !account ? "asks" : "account");
+  const tab = account ? picked : "asks";
   const waiting = asks.filter((ask) => ask.state.status === "pending").length;
   const count = (label: string, n: number) => (n ? `${label} (${n})` : label);
 
   return (
     <OverlayPanel heading="Inbox" className="inbox-overlay" onClose={onClose}>
-      {account && first && (
+      {account && (
         <Segmented
           className="inbox-tabs"
           label="Requests"
@@ -74,6 +75,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav }: Inbo
         {first ? (
           <AskApp
             askId={first}
+            arriving={initial === undefined}
             source={source}
             embedded={asks}
             nav={links}

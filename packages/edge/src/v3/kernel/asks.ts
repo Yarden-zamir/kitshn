@@ -687,6 +687,7 @@ function deployView(
             name: nameOf(graph, member.id),
             kind: member.kind,
             verifier: member.kind === "leaf" ? member.verifier : null,
+            open: leavesOf(graph, member.id).has(EVERYONE_MEMBER_ID),
           }))
       : [],
   };
@@ -1107,7 +1108,7 @@ export function proposedEffects(
     const after = [...(to ? direct : []), ...effectiveAudience(graph, destination, now).grants];
     const move = `${label(graph, from)} → ${spec.op === "room.turn_into_room" ? "top level" : label(graph, destination)}`;
     headline = `Move ${move}`;
-    add(move);
+    add(headline);
     if (!to) add("Remove all direct Wires on this card.");
     lose(before, after);
     gain(before, after, "gains");

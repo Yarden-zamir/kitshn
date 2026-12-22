@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
@@ -359,10 +359,27 @@ describe("Inbox", () => {
     expect(shown()[0]!.textContent).toContain("1 of 2 approved");
     expect(shown()[0]!.textContent).not.toContain("riffle");
     unmount();
-    // With no approval that waits, the account shows at once and there is nothing to switch.
-    render(<InboxPanel asks={[]} {...props} />);
-    expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
+    // With no approval that waits, the account shows at once. An approval that arrives is a number, not a new screen.
+    const { rerender } = render(<InboxPanel asks={[]} {...props} />);
     expect(await screen.findByRole("button", { name: /^Change access to Journal/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approvals" })).toBeTruthy();
+    rerender(<InboxPanel asks={asks} {...props} />);
+    expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-pressed")).toBe("true");
+    expect(shown()).toHaveLength(1);
+    expect(shown()[0]!.textContent).toContain("Change access to Journal");
+    await userEvent.click(screen.getByRole("button", { name: "Approvals (1)" }));
+    expect(shown()[0]!.textContent).toContain("riffle");
+  });
+
+  it("rests the buttons of an approval that arrives while the empty Inbox is open", async () => {
+    const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
+    const { source } = fakeSource(asks);
+    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
+    const { rerender } = render(<InboxPanel asks={[]} {...props} />);
+    rerender(<InboxPanel asks={asks} {...props} />);
+    const deny = await screen.findByRole("button", { name: "Deny" });
+    expect(deny).toHaveProperty("disabled", true);
+    await waitFor(() => expect(deny).toHaveProperty("disabled", false));
   });
 
   it("says when no Ask waits", () => {

@@ -1,7 +1,7 @@
 // The Asks of `?demo=1` that the other demo files leave out: one per kind of effect, with the exact texts of the
 // Worker (proposedEffects, requestedWireEffects and memberReview of packages/edge/src/v3/kernel/asks.ts, and the
 // `client.grant` text of client-grants.ts) and with the longest texts that a live map has.
-import type { AskId, CardId, MemberId, RoomId } from "@kitshn/core/client";
+import { line, type AskId, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
 import type { AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 
@@ -59,16 +59,20 @@ export function demoKindAsks(now: number): AskView[] {
       room: homeLab,
       op: "wire.set",
       oneUse: true,
-      publicWire: true,
       review: "demo-wire",
       command:
         'give everyone use on the card journal: ops (none), asks (none), passkey false, until (none) (Wire "wire-7c1e")',
       intent: "The readers of the newsletter need to leave comments without an account.",
-      effects: [
-        "Everyone gains full use on Journal permanently.",
-        "This Wire includes Everyone. Anyone on the internet receives this access.",
-        "Approval permits one creation of this Wire.",
-      ],
+      decision: {
+        headline: "Everyone gains full use on Journal permanently.",
+        lines: [
+          line.change("Everyone gains full use on Journal permanently."),
+          line.open("This Wire includes Everyone. Anyone on the internet receives this access."),
+          line.change("Approval permits one creation of this Wire."),
+        ],
+        undo: "history",
+        access: "forever",
+      },
     },
     {
       ...base,
@@ -86,11 +90,16 @@ export function demoKindAsks(now: number): AskView[] {
         .toISOString()
         .slice(0, 16)
         .replace("T", " ")} UTC.`,
-      effects: [
-        "Read · use limited to mcp.read. Read the content of the selected cards.",
-        "Give this connection access to Journal.",
-        'Give this connection access to "Family calendar".',
-      ],
+      decision: {
+        headline: 'Connect "Orbit Calendar Assistant" (assistant.orbit.example) via "Agent gateway"',
+        lines: [
+          "Read · use limited to mcp.read. Read the content of the selected cards.",
+          "Give this connection access to Journal.",
+          'Give this connection access to "Family calendar".',
+        ].map(line.change),
+        undo: "call",
+        access: { until: now + 7 * 24 * 60 * MINUTE },
+      },
     },
     {
       ...base,
@@ -108,7 +117,12 @@ export function demoKindAsks(now: number): AskView[] {
       command: `run bash -c "${SCRIPT}" in /srv/riffle on studio, with the stores riffle-secrets`,
       intent:
         "riffle is three releases behind and the disk of studio is at 94%. This takes a dump first, then upgrades, runs the migrations and removes images older than a week. I checked that nobody is using riffle at the moment. The search index and the thumbnails are rebuilt on the first start, which takes about ten minutes.",
-      effects: ["Start a detached Job immediately. Approval cannot undo its effects."],
+      decision: {
+        headline: null,
+        lines: [line.final("Start a detached Job immediately. Approval cannot undo its effects.")],
+        undo: { lost: "Undo cannot take back what a command did." },
+        access: "none",
+      },
     },
     {
       ...base,
@@ -121,14 +135,21 @@ export function demoKindAsks(now: number): AskView[] {
       review: "demo-member",
       command: "delete the Member sam",
       intent: "Sam left the project.",
-      effects: [
-        "Remove sam@example.com from Family",
-        "Delete Sam and its direct Wires and requests. Undo cannot restore requests.",
-        "person sam@example.com loses use on Journal via Sam",
-        'person sam@example.com loses view on "Home lab" via Family',
-        'person sam@example.com loses control with passkey on "Trek planning" via Sam',
-        "person sam@example.com loses approval duty for claude-laptop · use on riffle via Family",
-      ],
+      decision: {
+        headline: null,
+        lines: [
+          line.change("Remove sam@example.com from Family"),
+          line.final("Delete Sam and its direct Wires and requests. Undo cannot restore requests."),
+          line.change("person sam@example.com loses use on Journal via Sam"),
+          line.change('person sam@example.com loses view on "Home lab" via Family'),
+          line.change('person sam@example.com loses control with passkey on "Trek planning" via Sam'),
+          line.change(
+            "person sam@example.com loses approval duty for claude-laptop · use on riffle via Family",
+          ),
+        ],
+        undo: "history",
+        access: "none",
+      },
     },
     {
       ...base,
@@ -139,7 +160,7 @@ export function demoKindAsks(now: number): AskView[] {
       op: "secrets.delete",
       review: "demo-secret",
       command: "delete the secret MAP_TOKEN of trek-secrets (only its preview value: false)",
-      effects: [],
+      decision: { headline: null, lines: [], undo: { lost: "The value goes for good." }, access: "none" },
     },
     {
       ...site,
@@ -147,7 +168,13 @@ export function demoKindAsks(now: number): AskView[] {
       caller: agent,
       review: "demo-many",
       intent: "Move the blog to a Site, so that it no longer needs the Worker and its stores.",
-      effects: ["Retire Worker script kitshn-blog", ...deletes.map((item) => `Permanently delete ${item}`)],
+      decision: {
+        ...site.decision,
+        lines: [
+          "Retire Worker script kitshn-blog",
+          ...deletes.map((item) => `Permanently delete ${item}`),
+        ].map(line.final),
+      },
       deploy: { ...site.deploy!, transition: { ...site.deploy!.transition!, deletes } },
     },
   ];

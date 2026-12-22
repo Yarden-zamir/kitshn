@@ -2,7 +2,7 @@ import type { RequestAction, RequestResponse, RequestView } from "@kitshn/core/c
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { accessOfEffects } from "./consequences.ts";
+import { accessText, changesOf, decisionOf, undoable, warningsOf } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
 import { countdown } from "./model.ts";
 import "./request.css";
@@ -88,7 +88,15 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
 
 /** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
 export function RequestPrompt(props: RequestPromptProps) {
-  return <Review key={JSON.stringify(props.request)} {...props} />;
+  // Another version, and another look at it, starts from the top: nothing counts as read, and the buttons rest.
+  const changed = props.onLookAgain !== undefined;
+  return (
+    <Review
+      key={JSON.stringify([changed, props.request])}
+      {...props}
+      arriving={props.arriving === true || changed}
+    />
+  );
 }
 
 function Review(props: RequestPromptProps) {
@@ -118,6 +126,9 @@ function Review(props: RequestPromptProps) {
     }
   }
 
+  const sent = decisionOf(request);
+  const decision = { ...sent, lines: sent.lines.map((line) => ({ ...line, text: plain(line.text) })) };
+  const access = accessText(decision.access);
   const rows = request.rows.map((row) => ({
     ...row,
     expired: row.validUntil !== null && row.validUntil <= now,
@@ -151,15 +162,25 @@ function Review(props: RequestPromptProps) {
         }),
       }}
       onClose={text ? undefined : onClose}
-      title={<RequestTitle request={request} />}
+      title={
+        sent.headline === null ? <RequestTitle request={request} /> : <RequestText value={sent.headline} />
+      }
       pills={
         <>
           <Pill icon="card">
             <RequestText value={request.target} />
           </Pill>
-          <Pill icon="clock" tone="info">
-            {accessOfEffects(request.effects)}
-          </Pill>
+          {access && (
+            <Pill icon="clock" tone="info">
+              {access}
+            </Pill>
+          )}
+          {undoable(decision) && (
+            <Pill icon="undo" tone="green">
+              Can be undone
+            </Pill>
+          )}
+          {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
           {!ended && request.expiresAt - now < 10 * 60_000 && (
             <Pill icon="clock" tone="warning">
               {countdown(request.expiresAt - now)} left to decide
@@ -167,18 +188,17 @@ function Review(props: RequestPromptProps) {
           )}
         </>
       }
-      musts={
-        request.effects.length > 0
-          ? [
-              {
-                title: "What changes",
-                icon: "bolt",
-                tone: "warning",
-                lines: request.effects.map(plain),
-              },
-            ]
-          : []
-      }
+      musts={[
+        ...warningsOf(decision),
+        {
+          title: "Exactly this",
+          icon: "command",
+          tone: "plain",
+          lines: sent.headline === null ? [plain(request.text)] : [],
+          mono: true,
+        },
+      ]}
+      changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
       progress={{ done: approvals.filter((row) => row.answered).length, total: approvals.length }}
       notice={

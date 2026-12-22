@@ -1,5 +1,6 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
 import type {
+  AskDecision,
   ApprovedRoom,
   ApprovedWire,
   AskId,
@@ -138,18 +139,24 @@ export interface DeployPart {
   readonly transition: TransitionPart | null;
   /** The Rooms and Members that the approver may pick; empty for the caller. */
   readonly inherited?: readonly string[];
+  /** Everyone can open the top Room, and so a new Room. */
+  readonly open?: boolean;
   readonly rooms: readonly {
     readonly inherited?: readonly string[];
     readonly id: RoomId;
     readonly name: string;
     readonly parentRoomId?: RoomId | null;
     readonly canPlace: boolean;
+    /** Everyone can open this Room, and so what is in it. */
+    readonly open?: boolean;
   }[];
   readonly members: readonly {
     readonly id: MemberId;
     readonly name: string;
     readonly kind: "leaf" | "identity" | "set";
     readonly verifier: Verifier | null;
+    /** It is Everyone, or a group with Everyone in it. */
+    readonly open?: boolean;
   }[];
 }
 
@@ -161,10 +168,10 @@ export interface DeployAnswer {
 
 export interface AskView {
   readonly oneUse?: boolean;
-  readonly publicWire?: boolean;
   /** A page: the approver can also allow new versions of it for a day. No other window and no Wire applies. */
   readonly newVersions?: boolean;
-  readonly effects?: readonly string[];
+  /** What the approval does and leaves behind, as the Worker states it (consequences.ts). */
+  readonly decision: AskDecision;
   readonly review?: string;
   readonly pendingGrants?: readonly {
     readonly op: string;

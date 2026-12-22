@@ -6,7 +6,15 @@ import { Icon } from "../primitives/Icons.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
-import { accessOf, changesOf, mustsOf, revisionOf, sentenceOf, undoable, type Must } from "./consequences.ts";
+import {
+  accessText,
+  changesOf,
+  mustsOf,
+  revisionOf,
+  sentenceOf,
+  undoable,
+  type Must,
+} from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
 import {
   DURATION_ORDER,
@@ -181,7 +189,7 @@ export interface DeployRender {
   /** The machine strip, or null for an app that runs on no machine. */
   readonly machine: ReactNode;
   /** The picked machine, for the text about host access. */
-  readonly placeLabel: string | null;
+  readonly place: PlaceChoice | null;
   /** The shared screen around the parts. */
   readonly screen: (parts: DecisionParts) => ReactNode;
   readonly onApprove: (part: DeployAnswer) => void;
@@ -202,17 +210,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const clientGrant = ask.op === "client.grant";
   const once = choice.duration === "once";
 
-  // What the approver looks at. Another revision, or a machine that they did not pick, is another request.
+  // What the approver looks at. Another revision is another request, also when only its machines changed.
   const revision = revisionOf(ask);
-  const [seen, setSeen] = useState({ revision, place: place?.id, looks: 0 });
-  if (seen.place === undefined && place) setSeen({ ...seen, place: place.id });
-  const changed =
-    status === "pending" &&
-    !sent &&
-    (seen.revision !== revision || (seen.place !== undefined && seen.place !== place?.id));
+  const [seen, setSeen] = useState({ revision, looks: 0 });
+  const changed = status === "pending" && !sent && seen.revision !== revision;
   const open = status === "pending" && !busy && !sent && !changed;
   const fixed = clientGrant || ask.deploy !== null || (ask.oneUse === true && ask.op === "wire.set");
-  const grantable = !clientGrant || (ask.oneUse && once && ask.review && ask.effects?.length);
+  const grantable = !clientGrant || (ask.oneUse && once && ask.review && ask.decision.lines.length);
 
   const grants = state.status === "approved" && state.wire.kind === "grants" ? state.wire.grants : null;
   const revocable =
@@ -250,10 +254,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           key: "changed",
           content: stamp("expired", "This request changed", ["Look at it again before you decide."]),
           actions: (
-            <Button
-              variant="primary"
-              onClick={() => setSeen({ revision, place: place?.id, looks: seen.looks + 1 })}
-            >
+            <Button variant="primary" onClick={() => setSeen({ revision, looks: seen.looks + 1 })}>
               Look again
             </Button>
           ),
@@ -313,10 +314,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           choices={ask.choices}
           value={choice.selectedPlaceId}
           disabled={!open}
-          onChange={(selectedPlaceId) => {
-            setChoice({ ...choice, selectedPlaceId });
-            setSeen({ ...seen, place: selectedPlaceId });
-          }}
+          onChange={(selectedPlaceId) => setChoice({ ...choice, selectedPlaceId })}
         />
       )}
     </section>
@@ -327,14 +325,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
       ? "No machine can take this yet. See Details."
       : `You may not approve this on ${place.label}. Pick another machine in Details.`;
   const { openCaller, openTarget } = askLinks(ask, nav);
-  const sentence = sentenceOf(ask);
+  const { decision } = ask;
+  const access = accessText(decision.access);
 
   const screen = (parts: DecisionParts) => (
     <Decision
       key={seen.looks}
       arriving={props.arriving === true || seen.looks > 0}
       who={{ ...ask.caller, open: openCaller }}
-      title={parts.title ?? sentence.text}
+      title={parts.title ?? sentenceOf(ask).text}
+      why={ask.intent}
       pills={
         <>
           <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
@@ -350,23 +350,21 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <Pill icon={ask.level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[ask.level]}>
             {ask.level}
           </Pill>
-          <Pill icon="clock" tone="info">
-            {accessOf(ask, choice)}
-          </Pill>
-          {(ask.publicWire || ask.caller.verifier === "everyone") && (
-            <Pill icon="globe" tone="coral">
-              Public
+          {access && (
+            <Pill icon="clock" tone="info">
+              {access}
             </Pill>
           )}
-          {undoable(ask) && (
+          {undoable(decision) && (
             <Pill icon="undo" tone="green">
               Can be undone
             </Pill>
           )}
+          {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
         </>
       }
       musts={[...mustsOf(ask), ...(parts.musts ?? [])]}
-      changes={changesOf(ask)}
+      changes={ask.deploy?.transition?.additionalEffects ?? changesOf(decision)}
       detailsLabel={parts.detailsLabel ?? "Details"}
       details={
         <>
@@ -491,7 +489,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             deploy: ask.deploy,
             open,
             machine,
-            placeLabel: place?.label ?? null,
+            place,
             screen,
             // Creating a card is one-shot: no strip, and a new Room needs `once`.
             onApprove: (part) => onAnswer(approveInput(ask, { ...choice, duration: "once" }, part)),

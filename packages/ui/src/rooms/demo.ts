@@ -30,7 +30,7 @@ import {
   type PlaceLive,
   type SessionGrant,
 } from "@kitshn/core/client";
-import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
+import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
 import {
   addDemoAsk,
@@ -1145,6 +1145,9 @@ export function demoRoomsSource({
       op,
       level,
       command,
+      decision: says(
+        op.startsWith("action.") ? { lost: "Undo cannot take back what an action did." } : "history",
+      ),
       intent,
       requested: "once",
       needsPasskey: false,

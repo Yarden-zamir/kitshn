@@ -1,8 +1,9 @@
-import type { RequestView } from "@kitshn/core/client";
+import { line, type RequestView } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import { RequestPrompt } from "./RequestPrompt.tsx";
+import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
 const approval = {
@@ -23,6 +24,12 @@ const request: RequestView = {
   target: "Blog",
   text: "<img src=x>\u202eadmin",
   effects: ["Replace the current site"],
+  decision: {
+    headline: null,
+    lines: [line.change("Replace the current site")],
+    undo: "call",
+    access: "none",
+  },
   expiresAt: Date.now() + 60_000,
   state: "pending",
   rows: [approval],
@@ -60,7 +67,8 @@ it("isolates caller text, hides the nonce and locks every row until reconciliati
   const onClose = vi.fn();
   const { container } = render(<RequestPrompt request={request} onRespond={onRespond} onClose={onClose} />);
   expect(container.querySelector("img")).toBeNull();
-  expect(screen.getByText("<img src=x>�admin")).toBeTruthy();
+  expect(screen.getAllByText("<img src=x>�admin").length).toBeGreaterThan(0);
+  await enabled("Approve once");
   expect(container.textContent).not.toContain("private");
   const [first, deny] = [approve()!, screen.getByRole("button", { name: "Deny" })];
   act(() => {
@@ -207,7 +215,7 @@ it("requires the verification callback and a new gesture after a code mismatch",
   expect(source.verify).toHaveBeenCalledOnce();
 });
 
-it("holds Verify until the host has the matching code, and can be closed without an answer", () => {
+it("holds Verify until the host has the matching code, and can be closed without an answer", async () => {
   const onRespond = vi.fn(async () => {});
   const onClose = vi.fn();
   const verify = {
@@ -229,6 +237,7 @@ it("holds Verify until the host has the matching code, and can be closed without
   click("Close");
   expect(onClose).toHaveBeenCalledOnce();
   rerender(show(true));
+  await enabled("Verify");
   click("Verify");
   expect(onRespond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "verify" });
 });
@@ -311,4 +320,39 @@ it("shows the way to the next request only after this one has a result", async (
   expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("deploy on Wiki");
   expect(approve()).toHaveProperty("disabled", true);
   await enabled("Approve once");
+});
+
+it("rests both the other look and the buttons after it, and starts the reading again", async () => {
+  const shown = (changed: boolean) => (
+    <RequestPrompt
+      request={request}
+      onRespond={vi.fn()}
+      onClose={vi.fn()}
+      onLookAgain={changed ? () => {} : undefined}
+    />
+  );
+  const { rerender } = render(shown(false));
+  await enabled("Approve once");
+  rerender(shown(true));
+  expect(screen.getByRole("button", { name: "Look again" }).closest("fieldset")?.disabled).toBe(true);
+  await enabled("Look again");
+  screenOf.shows = () => false;
+  rerender(shown(false));
+  await screen.findByText(/Read it all to approve/);
+  expect(approve()).toHaveProperty("disabled", true);
+});
+
+it("shows what is final or open of an account request, and the sentence of the Worker", async () => {
+  const decision = {
+    headline: "Family gains full use on Journal permanently.",
+    lines: [line.open("Anyone on the internet receives this access."), line.final("The old key stops.")],
+    undo: "history",
+    access: "forever",
+  } as const;
+  render(<RequestPrompt request={{ ...request, decision }} onRespond={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(decision.headline);
+  expect(screen.getByRole("region", { name: "Cannot be undone" }).textContent).toContain("The old key stops.");
+  expect(screen.getByRole("region", { name: "Open to the internet" })).toBeTruthy();
+  expect(screen.getByText("Access forever")).toBeTruthy();
+  expect(screen.queryByText("Can be undone")).toBeNull();
 });

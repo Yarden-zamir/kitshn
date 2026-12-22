@@ -19,8 +19,8 @@ import { cx } from "../primitives/cx.ts";
 import { selectedPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
-import type { Must } from "./consequences.ts";
-import { type AskView, type DeployPart, type SuggestedWire, type TransitionPart } from "./model.ts";
+import { isOpen, type Must } from "./consequences.ts";
+import type { DeployPart, PlaceChoice, SuggestedWire, TransitionPart } from "./model.ts";
 import "../styles/controls.css";
 import "./deploy-ask.css";
 import { useDraftHold } from "../lib/reload.ts";
@@ -128,7 +128,6 @@ const isRepo = (text: string) => {
 
 /** The Wires on the first screen before the rest folds into Details. */
 const GETS_SHOWN = 5;
-const isPublic = (wire: WireDraft) => wire.memberId === "everyone";
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
@@ -224,19 +223,14 @@ export function hostAccessText(setting: string): string {
 }
 
 /** The guard of the picked machine: its own report, else the Ask's, else unknown. */
-function guardOf(ask: AskView, placeLabel: string | null, fallback: boolean | null): boolean | null {
-  const choices = ask.choices ?? [];
-  const picked =
-    choices.find((each) => each.id === ask.chosenPlaceId) ??
-    choices.find((each) => each.label === placeLabel);
-  const reported = (picked as { readonly composeGuard?: unknown } | undefined)?.composeGuard;
-  return typeof reported === "boolean" ? reported : fallback;
-}
+const guardOf = (place: PlaceChoice | null, part: DeployContainment) =>
+  place?.composeGuard ?? part.composeGuard;
 
 /** The host access, machine guard and proxies of a deploy, when the recipe asks for any. */
-function Containment({ ask, deploy, placeLabel }: Pick<DeployAskProps, "ask" | "deploy" | "placeLabel">) {
+function Containment({ deploy, place }: Pick<DeployAskProps, "deploy" | "place">) {
   const part = containmentOf(deploy);
-  const guard = guardOf(ask, placeLabel, part.composeGuard);
+  const guard = guardOf(place, part);
+  const placeLabel = place?.label ?? null;
   const unguarded = isUnguarded(part, guard);
   if (part.hostAccess.length === 0 && part.proxies.length === 0 && guard !== false) return null;
   return (
@@ -311,13 +305,9 @@ function Containment({ ask, deploy, placeLabel }: Pick<DeployAskProps, "ask" | "
 }
 
 /** The host access and public spending that a deploy brings, which the approver reads before Approve works. */
-function containmentMusts({
-  ask,
-  deploy,
-  placeLabel,
-}: Pick<DeployAskProps, "ask" | "deploy" | "placeLabel">): Must[] {
+function containmentMusts({ deploy, place }: Pick<DeployAskProps, "deploy" | "place">): Must[] {
   const part = containmentOf(deploy);
-  const unguarded = isUnguarded(part, guardOf(ask, placeLabel, part.composeGuard));
+  const unguarded = isUnguarded(part, guardOf(place, part));
   const spend = part.proxies.filter((proxy) => proxy.publicSpend);
   return [
     {
@@ -328,14 +318,9 @@ function containmentMusts({
         ...part.hostAccess.map(hostAccessText),
         ...(unguarded ? ["This machine does not confirm that it checks host access."] : []),
       ],
-    } as const,
-    {
-      title: "Open to the internet",
-      icon: "globe",
-      tone: "coral",
-      lines: spend.map((proxy) => `Anyone can already call ${proxy.name} and spend its key.`),
-    } as const,
-  ].filter((must) => must.lines.length > 0);
+    },
+    isOpen(spend.map((proxy) => `Anyone can already call ${proxy.name} and spend its key.`)),
+  ];
 }
 
 const isUnguarded = (part: DeployContainment, guard: boolean | null) =>
@@ -493,7 +478,7 @@ export default function DeployAsk(props: DeployAskProps) {
 }
 
 function FirstDeployAsk(props: DeployAskProps) {
-  const { ask, deploy, open, machine, placeLabel, screen, onApprove } = props;
+  const { ask, deploy, open, machine, place, screen, onApprove } = props;
   const [roomState, setRoom] = useState<RoomPick>(() => defaultRoom(deploy));
   // An answered Ask shows the Room that was approved even if the answer landed while this card was open.
   const room = !open && deploy.approvedRoom !== null ? defaultRoom(deploy) : roomState;
@@ -530,9 +515,11 @@ function FirstDeployAsk(props: DeployAskProps) {
   const roomOk =
     room.kind === "create" ? room.name.trim() !== "" : pickRoom === undefined || pickRoom.canPlace;
   const making = wires.filter(kept);
+  const isPublic = (wire: WireDraft) =>
+    !wire.needsPasskey && deploy.members.some((each) => each.id === wire.memberId && each.open);
   // Everyone first: the list on the first screen is short.
   const shown = [...making].sort((a, b) => Number(isPublic(b)) - Number(isPublic(a)));
-  const loud = making.filter((wire) => isPublic(wire) && wire.level !== "view");
+  const openRoom = room.kind === "create" ? deploy.open : pickRoom?.open;
 
   const roomItems = [
     ...(deploy.missingRoom !== null
@@ -837,7 +824,7 @@ function FirstDeployAsk(props: DeployAskProps) {
             ))}
             {wires.filter(kept).map((wire) => (
               <div key={wire.key}>
-                {wire.memberId === "everyone" && wire.level !== "view" ? (
+                {isPublic(wire) && wire.level !== "view" ? (
                   <strong className="everyone-danger">
                     Anyone on the internet gets {wire.level.toUpperCase()}
                   </strong>
@@ -860,7 +847,7 @@ function FirstDeployAsk(props: DeployAskProps) {
 
       {machine}
 
-      <Containment ask={ask} deploy={deploy} placeLabel={props.placeLabel} />
+      <Containment deploy={deploy} place={place} />
 
       {deploy.envSummary.length > 0 && (
         <section className="ask-part deploy-env" aria-label="Env">
@@ -888,17 +875,17 @@ function FirstDeployAsk(props: DeployAskProps) {
       </>
     ),
     musts: [
-      ...(loud.length > 0
-        ? [
-            {
-              title: "Open to the internet",
-              icon: "globe",
-              tone: "coral",
-              lines: loud.map((wire) => `Anyone on the internet gets ${wire.level.toUpperCase()}`),
-            } as const,
-          ]
-        : []),
-      ...containmentMusts({ ask, deploy, placeLabel }),
+      isOpen([
+        ...making
+          .filter(isPublic)
+          .map((wire) =>
+            wire.level === "view"
+              ? "Anyone on the internet can open the app."
+              : `Anyone on the internet gets ${wire.level.toUpperCase()}`,
+          ),
+        ...(openRoom ? [`Anyone on the internet can open what is in ${roomName(deploy, room)}.`] : []),
+      ]),
+      ...containmentMusts({ deploy, place }),
     ],
     children: shown.length > 0 && (
       <ul className="deploy-gets" aria-label="Who gets access">

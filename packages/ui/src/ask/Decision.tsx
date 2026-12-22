@@ -1,13 +1,13 @@
 // The one decision screen: the request page, the Inbox and a pending move on the map all show a request through it.
 // Top to bottom: who asks, one sentence, pills, what must be read, and Details. The bar with the buttons never scrolls.
 import type { Verifier } from "@kitshn/core/client";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import type { Must } from "./consequences.ts";
+import { merged, type Must } from "./consequences.ts";
 import "./decision.css";
 
 /** Buttons that just appeared rest this long, so the second of two quick taps never lands on something new. */
@@ -73,6 +73,8 @@ export interface DecisionProps {
   /** Goes back to where the person came from, without a decision. */
   readonly onClose?: (() => void) | undefined;
   readonly title: ReactNode;
+  /** Why the caller asks, in its own words. */
+  readonly why?: string | null;
   readonly pills: ReactNode;
   readonly musts?: readonly Must[];
   readonly changes?: readonly string[];
@@ -99,61 +101,90 @@ export interface DecisionProps {
   } | null;
 }
 
-export function Decision(props: DecisionProps) {
-  const { arriving = false, who, title, pills, details, blocked, outcome, progress } = props;
-  const musts = props.musts ?? [];
-  const changes = props.changes ?? [];
-  const body = useRef<HTMLDivElement>(null);
-  const note = useRef<HTMLDivElement>(null);
-  const mustEnd = useRef<HTMLElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const result = useRef<HTMLDivElement>(null);
-  const [read, setRead] = useState(musts.length === 0);
-  const [scrolls, setScrolls] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(Boolean(blocked));
-  const unread = musts.length > 0 && !read;
+/** A line in pieces that fit on any screen, so a long command is not read at its first word. */
+const piecesOf = (line: string) => line.match(/[^\n]{1,80}\n?|\n/gu) ?? [];
+const pieceId = (must: Must, line: number, at: number, piece: string) =>
+  JSON.stringify([must.title, line, at, piece]);
+/** The part of a piece that must be on screen at once. */
+const WHOLE = 0.9;
 
-  const measure = () => {
-    const box = body.current;
-    if (!box) return;
-    setScrolls(box.scrollHeight > box.clientHeight + 1);
-    const end = mustEnd.current?.getBoundingClientRect().bottom ?? 0;
-    // The notice goes once all is read, and the text gets its place.
-    const room = note.current?.offsetHeight ?? 0;
-    const all = end <= Math.min(box.getBoundingClientRect().bottom, window.innerHeight) + room + 1;
-    if (all) setRead(true);
-    return all;
-  };
-  // Another pick, such as a machine with less protection, can add lines: they must be read too.
-  const mustKey = JSON.stringify(musts);
+function MustLine({ must, index }: { readonly must: Must; readonly index: number }) {
+  return piecesOf(must.lines[index]!).map((piece, at) => (
+    <span key={at} data-must={pieceId(must, index, at, piece)}>
+      {piece}
+    </span>
+  ));
+}
+
+/**
+ * Whether all of `musts` was on screen, in whatever box scrolls. Nothing else counts as read: not what a hidden tab
+ * holds, nor what a jump to the end skips.
+ */
+function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[]) {
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  /** The first report tells whether it fits. Until then Approve is off, and the bar does not say that it does not fit. */
+  const [measured, setMeasured] = useState(false);
+  const all = musts.flatMap((must) =>
+    must.lines.flatMap((line, index) => piecesOf(line).map((piece, at) => pieceId(must, index, at, piece))),
+  );
+  const idOf = (target: Element) => (target as HTMLElement).dataset["must"]!;
+  const targets = () => [...(body.current?.querySelectorAll("[data-must]") ?? [])];
   useLayoutEffect(() => {
-    if (read && musts.length > 0) {
-      setRead(false);
-      body.current?.scrollTo({ top: 0 });
-    }
-    // It fits from the first paint, so these buttons replace nothing.
-    if (measure()) setSettled((now) => (now === "read" ? "decide" : now));
-    // On a very small screen the page around the text scrolls too.
-    window.addEventListener("scroll", measure, true);
-    window.addEventListener("resize", measure);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    if (body.current) for (const box of [body.current, ...body.current.children]) observer?.observe(box);
-    return () => {
-      window.removeEventListener("scroll", measure, true);
-      window.removeEventListener("resize", measure);
-      observer?.disconnect();
-    };
-  }, [mustKey]);
+    if (all.length === 0) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const shown = entries
+          .filter((entry) => entry.intersectionRatio >= WHOLE)
+          .map((entry) => entry.target);
+        shown.forEach((target) => observer.unobserve(target));
+        setSeen((before) => new Set([...before, ...shown.map(idOf)]));
+        setMeasured(true);
+      },
+      { threshold: WHOLE },
+    );
+    targets().forEach((target) => observer.observe(target));
+    return () => observer.disconnect();
+  }, [all.join()]);
+  return {
+    unread: all.some((id) => !seen.has(id)),
+    measured,
+    readOn: () =>
+      targets()
+        .find((target) => !seen.has(idOf(target)))
+        ?.scrollIntoView(),
+  };
+}
 
-  // What the bar offers. Each new offer rests, so a tap meant for the last one does nothing.
-  const offer = outcome?.key ?? (unread ? "read" : "decide");
-  const [settled, setSettled] = useState(arriving ? "" : offer);
-  const shown = useRef(offer);
+/** False for a moment after `offer` changes, so a tap meant for the last one does nothing. */
+function useSettled(offer: string, arriving: boolean) {
+  const [last, setLast] = useState({ offer, settled: !arriving });
+  // An offer that comes back is new too.
+  if (last.offer !== offer) setLast({ offer, settled: false });
+  const settled = last.offer === offer && last.settled;
   useEffect(() => {
-    if (settled === offer) return;
-    const timer = setTimeout(() => setSettled(offer), SETTLE_MS);
+    if (settled) return;
+    const timer = setTimeout(() => setLast({ offer, settled: true }), SETTLE_MS);
     return () => clearTimeout(timer);
   }, [offer, settled]);
+  return settled;
+}
+
+export function Decision(props: DecisionProps) {
+  const { arriving = false, who, title, pills, details, blocked, outcome, progress } = props;
+  const musts = merged(props.musts ?? []);
+  const changes = props.changes ?? [];
+  const body = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const result = useRef<HTMLDivElement>(null);
+  const [detailsOpen, setDetailsOpen] = useState(Boolean(blocked));
+  const { unread, measured, readOn } = useReading(body, musts);
+  const showUnread = unread && measured;
+
+  const offer = outcome?.key ?? "decide";
+  const rested = useSettled(offer, arriving);
+  // Approve turns on once all is read. Deny never waits for that.
+  const readRested = useSettled(showUnread ? "read" : "decide", false);
+  const shown = useRef(offer);
   useEffect(() => {
     if (arriving) heading.current?.focus({ preventScroll: true });
   }, [arriving]);
@@ -165,7 +196,6 @@ export function Decision(props: DecisionProps) {
   useEffect(() => {
     if (blocked) setDetailsOpen(true);
   }, [Boolean(blocked)]);
-  const resting = settled !== offer;
 
   const lines = musts
     .filter((must) => must.tone === "coral")
@@ -175,7 +205,10 @@ export function Decision(props: DecisionProps) {
       <div
         ref={body}
         className="decision-body"
-        {...(scrolls && { tabIndex: 0, role: "region", "aria-label": "What you decide" })}
+        // Keyboards scroll it.
+        tabIndex={0}
+        role="region"
+        aria-label="What you decide"
       >
         <div className="decision-who">
           <Portrait id={who.id} kind={who.verifier ? WHO_KIND[who.verifier] : "person"} size={40} />
@@ -198,25 +231,29 @@ export function Decision(props: DecisionProps) {
         <h2 ref={heading} tabIndex={-1} className="decision-title">
           {title}
         </h2>
+        {props.why && (
+          <blockquote className="decision-why" aria-label="Reason of the caller">
+            <bdi>{props.why}</bdi>
+          </blockquote>
+        )}
         <div className="decision-pills">{pills}</div>
-        {musts.map((must, index) => (
-          <section
-            key={must.title}
-            ref={index === musts.length - 1 ? mustEnd : undefined}
-            className={cx("must", must.tone)}
-            aria-label={must.title}
-          >
+        {musts.map((must) => (
+          <section key={must.title} className={cx("must", must.tone)} aria-label={must.title}>
             <h3>
               <Icon name={must.icon} />
               {must.title}
             </h3>
             {must.mono ? (
-              <pre className="mono">{must.lines.join("\n")}</pre>
+              <pre className="mono">
+                {must.lines.map((_, index) => (
+                  <MustLine key={index} must={must} index={index} />
+                ))}
+              </pre>
             ) : (
               <ul>
-                {must.lines.map((line) => (
-                  <li key={line} data-must>
-                    {line}
+                {must.lines.map((line, index) => (
+                  <li key={line}>
+                    <MustLine must={must} index={index} />
                   </li>
                 ))}
               </ul>
@@ -270,27 +307,21 @@ export function Decision(props: DecisionProps) {
               {outcome.content}
             </div>
             {outcome.actions && (
-              <fieldset className="decision-actions" disabled={resting}>
+              <fieldset className="decision-actions" disabled={!rested}>
                 {outcome.actions}
               </fieldset>
             )}
           </>
         ) : (
           <>
-            {unread && (
-              <div ref={note} className="decision-unread" role="note">
+            {showUnread && (
+              <div className="decision-unread" role="note">
                 <span>
                   {lines > 1
                     ? `${lines} lines that you cannot take back do not fit here. Read them all to approve.`
                     : "This does not fit here. Read it all to approve."}
                 </span>
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    body.current?.scrollIntoView({ block: "nearest" });
-                    body.current?.scrollBy({ top: body.current.clientHeight * 0.8 });
-                  }}
-                >
+                <Button size="sm" onClick={readOn}>
                   Read on
                   <Icon name="down" />
                 </Button>
@@ -319,7 +350,11 @@ export function Decision(props: DecisionProps) {
                 <Button
                   key={index}
                   variant={action.variant ?? "default"}
-                  disabled={resting || action.disabled === true || (action.needsReading === true && unread)}
+                  disabled={
+                    !rested ||
+                    action.disabled === true ||
+                    (action.needsReading === true && (unread || !readRested))
+                  }
                   onClick={action.run}
                 >
                   {action.label}

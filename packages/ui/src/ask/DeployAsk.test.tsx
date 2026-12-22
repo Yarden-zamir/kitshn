@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { line } from "@kitshn/core/client";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -215,6 +216,42 @@ describe("first-deploy Ask", () => {
     expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
   });
 
+  it("names what opens to the internet: a Wire of any level, a group with Everyone and an open Room", async () => {
+    const open = () => screen.queryByRole("region", { name: "Open to the internet" })?.textContent;
+    renderDeploy(missingRoom);
+    expect(open()).toContain("Anyone on the internet can open the app.");
+    await userEvent.click(within(wire("everyone")).getByRole("switch"));
+    expect(open()).toBeUndefined();
+    cleanup();
+
+    const deploy = existingRoom.deploy!;
+    const inOpenRoom = (over: Partial<typeof deploy>) =>
+      renderDeploy({ ...existingRoom, deploy: { ...deploy, wires: [], ...over } });
+    inOpenRoom({ rooms: deploy.rooms.map((room) => ({ ...room, open: room.id === deploy.roomId })) });
+    expect(open()).toContain("Anyone on the internet can open what is in Sites.");
+    cleanup();
+    inOpenRoom({
+      wires: deploy.wires.slice(1, 2),
+      members: deploy.members.map((member) => ({ ...member, open: member.id === "family" })),
+    });
+    expect(open()).toContain("Anyone on the internet can open the app.");
+  });
+
+  it("reads the guard of the picked machine by its id, not its name", async () => {
+    const machine = (id: string, composeGuard: boolean) => ({
+      ...missingRoom.choices![0]!,
+      id: id as never,
+      label: "studio",
+      detail: id,
+      composeGuard,
+    });
+    renderDeploy({ ...missingRoom, choices: [machine("safe", true), machine("old", false)] });
+    const outside = () => screen.queryByRole("region", { name: "Reaches outside its own containers" });
+    expect(outside()).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: /old/ }));
+    expect(outside()).toBeTruthy();
+  });
+
   it("starts at the existing suggested Room and warns when everyone gets more than a view", async () => {
     renderDeploy(existingRoom);
     expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
@@ -252,6 +289,7 @@ describe("move-to-site Ask", () => {
     const deploy = moveToSite.deploy!;
     renderDeploy({
       ...moveToSite,
+      decision: { ...moveToSite.decision, lines: [line.final("Retire Compose app blog")] },
       deploy: {
         ...deploy,
         transition: {
@@ -286,8 +324,8 @@ describe("move-to-site Ask", () => {
     const final = screen.getByRole("region", { name: "Cannot be undone" });
     expect([...final.querySelectorAll("li")].map((line) => line.textContent)).toEqual([
       "Retire Worker script kitshn-blog",
-      "Delete KV namespace CACHE",
-      "Delete any Durable Object data of the Worker",
+      "Permanently delete KV namespace CACHE",
+      "Permanently delete any Durable Object data of the Worker",
     ]);
     expect(screen.getByText(moveToSite.command).closest("details")?.open).toBe(false);
     // Nothing to pick: no Room menu, no Wires, no Duration strip.
