@@ -607,9 +607,6 @@
 .panel .part-does {
   font-size: 1.02rem;
 }
-.panel .part-hint {
-  color: var(--muted);
-}
 .panel .legend {
   display: grid;
   gap: 0.45rem;
