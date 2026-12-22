@@ -697,7 +697,7 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       const route = who === "the settings miss" ? "/settings" : `/versions/${OLD}`;
       cloud.intercept = (method, path) =>
         method === "GET" && path === SCRIPT + route
-          ? ok({ bindings: some, resources: { bindings: some } })
+          ? ok({ id: OLD, bindings: some, resources: { bindings: some } })
           : undefined;
       const { status, err } = await update(cloud);
       expect(status).toBe(1);
