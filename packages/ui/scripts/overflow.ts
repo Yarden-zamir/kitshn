@@ -262,20 +262,30 @@ function tileOverlaps(): string[] {
   const found: string[] = [];
   for (const tile of document.querySelectorAll(".world .tile.s1x1, .world .tile.s2x1, .world .tile.s3x1")) {
     const edge = tile.getBoundingClientRect();
-    const inner = {
-      top: edge.top + tile.clientTop,
-      bottom: edge.top + tile.clientTop + tile.clientHeight,
-    };
+    const scale = edge.height / (tile as HTMLElement).offsetHeight;
+    const top = edge.top + tile.clientTop * scale;
+    const inner = { top, bottom: top + tile.clientHeight * scale };
     for (const el of tile.querySelectorAll(PARTS)) {
       const r = el.getBoundingClientRect();
+      if (el instanceof HTMLElement && el.matches(".tile-name")) {
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        const part = el.clientHeight % line;
+        if (part > 2 && line - part > 2) found.push(`${name(el)} cuts a line of text in half`);
+        const words = [...el.querySelectorAll<HTMLElement>(".word")].filter(
+          (word) => getComputedStyle(word).display !== "inline",
+        );
+        if (words.some((word) => (word.textContent ?? "").length > 4 && word.offsetWidth < line * 1.5))
+          found.push(`${name(el)} has no room for 4 letters`);
+      }
+      // A tag that dropped out of its row is clipped as a whole.
+      const seen = shown(el, tile);
       if (
-        el instanceof HTMLElement &&
-        el.matches(".tile-name") &&
-        getComputedStyle(el).color !== "rgba(0, 0, 0, 0)" &&
-        el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight)
+        seen !== null &&
+        !el.matches(".tile-name, .tile-sub, .tile-job, .tile-drift") &&
+        seen.right - seen.left < r.width - 1
       )
-        found.push(`${name(el)} clips its first line`);
-      if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
+        found.push(`${tile.getAttribute("data-card")}: ${name(el)} is cut`);
+      if (seen !== null && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
         found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
     }
     const parts = [...tile.querySelectorAll(PARTS)].flatMap((el) => {
@@ -285,6 +295,13 @@ function tileOverlaps(): string[] {
     for (const [i, a] of parts.entries())
       for (const b of parts.slice(i + 1)) {
         if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        // The dot of a card in a Folder tile sits on the corner of its icon.
+        if (
+          a.el.closest(".folder-slot") !== null &&
+          a.el.parentElement === b.el.parentElement &&
+          b.el.matches(".dot")
+        )
+          continue;
         const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
         const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
         if (w > 0.5 && h > 0.5)
@@ -302,10 +319,131 @@ async function tilesApart(page: Page) {
   if (found.length > 0) throw new Error(`tile parts overlap: ${found.join("; ")}`);
 }
 
+/**
+ * Runs in the page. The text of the map that shows smaller than 11px on the screen. The world is scaled, so the size of
+ * a font is not the size that a person sees. A name that shows as a line is no text.
+ */
+function smallText(): string[] {
+  const world = document.querySelector<HTMLElement>(".world")!;
+  const scale = new DOMMatrix(getComputedStyle(world).transform).a;
+  const asLine = (el: Element) =>
+    getComputedStyle(el).getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)";
+  const found = new Set<string>();
+  const walker = document.createTreeWalker(world, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const el = node.parentElement!;
+    if (node.textContent?.trim() === "" || el.closest(".sr-only") || !el.checkVisibility() || asLine(el))
+      continue;
+    const size = Number.parseFloat(getComputedStyle(el).fontSize) * scale;
+    if (size > 0 && size < 10.9) found.add(`.${[...el.classList].join(".")} shows at ${size.toFixed(1)}px`);
+  }
+  return [...found];
+}
+
+/** Runs in the page. The names in Folder tiles that the title bar covers or that lose a part of their line. */
+function folderLabels(): string[] {
+  const found: string[] = [];
+  for (const label of document.querySelectorAll<HTMLElement>(".world .folder-slot-name")) {
+    // Far out a label is a line with no text.
+    if (getComputedStyle(label).getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)") continue;
+    const bar = label.closest(".tile")!.querySelector(".tile-titlebar")!;
+    if (
+      label.clientHeight < Math.floor(Number.parseFloat(getComputedStyle(label).lineHeight)) ||
+      label.getBoundingClientRect().bottom > bar.getBoundingClientRect().top + 0.5
+    )
+      found.push(`the Folder tile clips ${label.textContent}`);
+  }
+  return found;
+}
+
+/**
+ * Runs in the page. The parts of the tiles that move when the names turn into lines. Folder tiles are left out: a name in
+ * them that does not fit is cut at a letter as text, and at the edge as a line.
+ */
+function movedByLines(): string[] {
+  const map = document.querySelector<HTMLElement>(".map")!;
+  const parts = [
+    ...document.querySelectorAll<HTMLElement>(
+      ".world .tile:not(.folder) :is(.tile-icon, .art-icon, .word, .dot)",
+    ),
+  ];
+  const places = () => parts.map((el) => el.getBoundingClientRect());
+  const lines = places();
+  map.removeAttribute("data-overview");
+  const text = places();
+  map.setAttribute("data-overview", "");
+  return parts.flatMap((el, i) =>
+    (["left", "top", "width", "height"] as const).some(
+      (side) => Math.abs(lines[i]![side] - text[i]![side]) > 0.1,
+    )
+      ? [`${el.className} "${el.textContent}" moves when names turn into lines`]
+      : [],
+  );
+}
+
+/** Sets "Overview mode below", as a reload of the page reads it. */
+async function overviewBelow(page: Page, zoom: number) {
+  await page.evaluate(
+    (below) => localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ overviewBelow: below })),
+    zoom,
+  );
+  await page.reload();
+}
+
+/** Names show as lines below 65% on a desktop and never on a phone, and the tiles keep their layout at the threshold. */
+async function linesBelowThreshold(page: Page) {
+  const phone = page.viewportSize()!.width < 700;
+  const map = page.locator(".map");
+  let entered = false;
+  await readableAtEveryZoom(page, async (zoom) => {
+    const lines = (await map.getAttribute("data-overview")) !== null;
+    if (lines !== (!phone && zoom < 65)) return [`names ${lines ? "are" : "are not"} lines`];
+    if (!lines || entered) return [];
+    entered = true;
+    return page.evaluate(movedByLines);
+  });
+  if (!phone && !entered) throw new Error("The map never showed the names as lines.");
+}
+
+/** Zooms the map out step by step. Fails when a text is too small to read, or when a part of a tile covers another. */
+async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<string[]>) {
+  const out = page.getByRole("button", { name: "Zoom out" });
+  await page.locator(".world .tile").first().waitFor();
+  const zoom = async () => Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
+  while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
+  const settled = async () => {
+    await page.locator(".world:not(.glide)").waitFor({ state: "attached" });
+    await page.waitForTimeout(250);
+  };
+  await settled();
+  for (let last = Infinity, now = await zoom(); now < last; last = now, now = await zoom()) {
+    const found = [
+      ...(await page.evaluate(smallText)),
+      ...(await page.evaluate(folderLabels)),
+      ...(await page.evaluate(tileOverlaps)),
+      ...((await also?.(now)) ?? []),
+    ];
+    if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
+    await out.click();
+    await settled();
+  }
+}
+
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
   map("map", tilesApart),
+  ...["1", "large"].flatMap((demo): Check[] => [
+    { name: `map-overview-${demo}`, path: `?demo=${demo}`, open: linesBelowThreshold },
+    {
+      name: `map-zoom-${demo}`,
+      path: `?demo=${demo}`,
+      async open(page) {
+        await overviewBelow(page, 0);
+        await readableAtEveryZoom(page);
+      },
+    },
+  ]),
   map("folder-preview", async (page) => {
     await page.evaluate(() => {
       localStorage.setItem(
@@ -319,19 +457,7 @@ const CHECKS: readonly Check[] = [
     } finally {
       await page.evaluate(() => localStorage.removeItem("kitshn-layout-demo"));
     }
-    const folder = page.locator('.world [data-folder="previews"].s3x1');
-    await folder.focus();
-    // Focus restores the full labels even in Overview. The title bar must leave a whole line for each.
-    await folder.evaluate((tile) => {
-      const bottom = tile.querySelector(".tile-titlebar")!.getBoundingClientRect().top;
-      for (const label of tile.querySelectorAll<HTMLElement>(".folder-slot-name")) {
-        if (
-          label.clientHeight < Math.round(parseFloat(getComputedStyle(label).lineHeight)) ||
-          label.getBoundingClientRect().bottom > bottom
-        )
-          throw new Error(`Folder preview clips ${label.textContent}`);
-      }
-    });
+    await readableAtEveryZoom(page);
   }),
   map("palette", async (page) => {
     await page.getByRole("button", { name: "Search cards" }).click();
@@ -536,11 +662,13 @@ const CHECKS: readonly Check[] = [
   // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
   map("lens-marks-placement", async (page) => {
     await openLens(page, "Placement");
-    await tilesApart(page);
+    await page.keyboard.press("Escape");
+    await readableAtEveryZoom(page);
   }),
   map("lens-marks-access", async (page) => {
     await openLens(page, "Access");
-    await tilesApart(page);
+    await page.keyboard.press("Escape");
+    await readableAtEveryZoom(page);
   }),
   map("lens-marks-access-member", async (page) => {
     const menu = await openLens(page, "Access");

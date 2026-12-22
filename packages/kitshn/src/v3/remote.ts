@@ -42,6 +42,7 @@ import {
   configDir,
   isJwt,
   jwtClaims,
+  KeychainUnavailable,
   liveToken,
   openBrowser,
   type LoginStore,
@@ -1493,10 +1494,19 @@ export async function login(
   server: string,
   io: CliIo,
   fetcher: Fetch,
-  store: LoginStore,
+  logins: LoginStore,
   accessLogin: (url: string) => Promise<string>,
   passkey: boolean,
 ) {
+  // A keychain that does not answer must not block the sign-in: `write` then puts the new login into the file.
+  const store: LoginStore = {
+    write: (origin, tokens) => logins.write(origin, tokens),
+    read: (origin) =>
+      logins.read(origin).catch((error: unknown) => {
+        if (error instanceof KeychainUnavailable) return null;
+        throw error;
+      }),
+  };
   const origin = new URL(server).origin;
   io.err(
     `kitshn: signing in to ${origin} in the browser (if no window opens, open the link that cloudflared prints).`,

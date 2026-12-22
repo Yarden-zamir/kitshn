@@ -5,7 +5,6 @@ import {
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
   isSelfReportedSet,
-  LEVELS,
   KITSHN_ROOM_ID,
   childrenOf,
   type Graph,
@@ -44,7 +43,15 @@ import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { RoomsStore } from "../rooms/store.ts";
-import { AsksPicker, EXPIRY_PRESETS, OpsField, WireEditor, passkeyHelps } from "../rooms/WireEditor.tsx";
+import {
+  AsksPicker,
+  EXPIRY_OPTIONS,
+  EXPIRY_PRESETS,
+  LEVEL_OPTIONS,
+  OpsField,
+  WireEditor,
+  passkeyHelps,
+} from "../rooms/WireEditor.tsx";
 import {
   callImpact,
   groupEditImpact,
@@ -675,9 +682,6 @@ function RenameForm(props: {
     </form>
   );
 }
-
-const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
-const EXPIRY_OPTIONS = EXPIRY_PRESETS.map(({ value, label }) => ({ value, label }));
 
 /** The previews of a change: a coral K-105 or graph refusal, or one matrix diff per target. */
 function ImpactBlocks({

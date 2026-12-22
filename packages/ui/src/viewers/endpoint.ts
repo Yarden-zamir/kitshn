@@ -4,6 +4,7 @@
 // `endpoint.contract.test.ts` checks each against the plugin.
 import {
   PROXY_TOKEN_MAX_TTL_MS,
+  proxyRulePathProblem,
   PROXY_TOKEN_PREFIX,
   capabilityConfig,
   cardLook,
@@ -407,29 +408,12 @@ function baseUrlProblem(text: string): string | undefined {
   return undefined;
 }
 
-/**
- * Why a rule path is no route, or undefined. A rule names an exact path or a segment prefix that ends in `/*`; the
- * Worker matches it against the final upstream path, so a path never holds a query, an encoded slash, `;` or a
- * dot segment.
- */
-export function rulePathProblem(path: string): string | undefined {
-  if (path === "") return "Give a path, such as /v1/messages or /v1/*.";
-  if (!path.startsWith("/")) return `${path} does not start with /.`;
-  if (path.length > 512) return "A path has at most 512 characters.";
-  const exact = path.endsWith("/*") ? path.slice(0, -2) : path;
-  if (exact.includes("*")) return `${path}: only a final /* matches a prefix.`;
-  if (/[?#;\s\\]/.test(exact)) return `${path} holds a query, ;, a space or a backslash.`;
-  if (/%(2f|5c|2e)/i.test(exact)) return `${path} holds an encoded slash or dot.`;
-  if (exact.split("/").some((segment) => segment.startsWith(".")))
-    return `${path} holds a segment that starts with a dot.`;
-  return undefined;
-}
-
 export function rulesProblem(rules: readonly RuleRow[]): string | undefined {
   if (rules.length > MAX_PROXY_RULES) return `At most ${MAX_PROXY_RULES} rules.`;
   for (const rule of rules) {
-    const problem = rulePathProblem(rule.path.trim());
-    if (problem !== undefined) return problem;
+    const path = rule.path.trim();
+    const problem = proxyRulePathProblem(path);
+    if (problem !== null) return path === "" ? problem : `${path}: ${problem}`;
     if (rule.methods.length === 0) return `${rule.path.trim()} allows no method.`;
   }
   const keys = rules.map(

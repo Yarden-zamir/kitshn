@@ -10,7 +10,20 @@ import { join } from "node:path";
 import { CliError, fail } from "../cli-error.ts";
 import { HttpAnswerError, hasOidc, serviceToken, type OpClient } from "./client.ts";
 import { dataOf, isRecord, type CliIo } from "./common.ts";
-import { configDir, jwtClaims, tool, type LoginStore, type Tool } from "./login.ts";
+import {
+  configDir,
+  jwtClaims,
+  KeychainMissing,
+  KeychainUnavailable,
+  lookedUp,
+  macSecret,
+  present,
+  secretOf,
+  secretToolSecret,
+  tool,
+  type LoginStore,
+  type ToolRun,
+} from "./login.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -26,38 +39,13 @@ export interface KeychainStore {
   delete(account: string): Promise<void>;
 }
 
-/** The tool of a keychain is missing, so the cache does nothing. */
-export class KeychainMissing extends Error {}
-/** The keychain cannot answer now (locked, no Secret Service running): the cache misses and keeps its file. */
-export class KeychainUnavailable extends Error {}
-
-export type ToolRun = (command: string, args: readonly string[], input?: string) => Promise<Tool>;
-
 const SERVICE = "kitshn-vault-cache";
 /** Accounts and keys are lowercase hex, which is one safe word on a `security -i` line. */
 const HEX = /^[0-9a-f]{1,128}$/;
 
-const present = (done: Tool, command: string): Tool => {
-  if (done.code === -1) throw new KeychainMissing(`${command} is missing`);
-  return done;
-};
-const secretOf = (done: Tool) => (done.code === 0 && done.stdout.trim() !== "" ? done.stdout.trim() : null);
-/** The secret of a lookup, null when `absent` says the item does not exist, else `KeychainUnavailable`. */
-const lookedUp = (done: Tool, command: string, absent: (done: Tool) => boolean): string | null => {
-  present(done, command);
-  if (done.code === 0 || absent(done)) return secretOf(done);
-  throw new KeychainUnavailable(`${command} failed (exit ${done.code})`);
-};
-
 /** macOS: `security`. `-i` reads the command that adds the secret from stdin. */
 export function macKeychain(run: ToolRun = tool): KeychainStore {
-  // Exit 44 is errSecItemNotFound; any other failure, such as a locked keychain, is no answer.
-  const get = async (account: string) =>
-    lookedUp(
-      await run("security", ["find-generic-password", "-s", SERVICE, "-a", account, "-w"]),
-      "security",
-      (done) => done.code === 44,
-    );
+  const get = (account: string) => macSecret(run, SERVICE, account);
   return {
     name: "the macOS keychain",
     get,
@@ -81,14 +69,7 @@ export function secretToolKeychain(run: ToolRun = tool): KeychainStore {
   const key = (account: string) => ["service", SERVICE, "account", account];
   return {
     name: "the Secret Service keyring",
-    async get(account) {
-      // A missing item exits 1 with nothing on stderr; a Secret Service that does not answer says why.
-      return lookedUp(
-        await run("secret-tool", ["lookup", ...key(account)]),
-        "secret-tool",
-        (done) => done.code === 1 && (done.stderr ?? "").trim() === "",
-      );
-    },
+    get: (account) => secretToolSecret(run, SERVICE, account),
     async set(account, secret) {
       const done = present(
         await run("secret-tool", ["store", "--label", "kitshn vault cache", ...key(account)], secret),

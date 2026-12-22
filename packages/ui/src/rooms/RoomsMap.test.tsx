@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { UI_PREFS_KEY, writeUiPrefs } from "../lib/prefs.ts";
 import { demoRoomsSource } from "./demo.ts";
-import { CELL_H, CELL_W, GAP, ROOM_GRID } from "./grid.ts";
+import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, ROOM_GRID } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
 
 beforeEach(() => localStorage.clear());
@@ -376,6 +376,8 @@ describe("Rooms map", () => {
   it("pans and zooms via wheel and pointer drag without re-rendering the map tree", async () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
+    // Left on the map, so the Access Matrix beside it has room to move.
+    await source.saveLayout({ ...EMPTY_LAYOUT, rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } });
     const check = vi.spyOn(source.stores, "checkMany");
     render(
       <Profiler id="app" onRender={onRender}>
@@ -1439,6 +1441,10 @@ describe("room snap to grid", () => {
 
   it("snaps Room, multi-Room and Folder window drags to ROOM_GRID when enabled, and shows the aligned grid", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
+    await source.saveLayout({
+      ...EMPTY_LAYOUT,
+      rooms: { private: { x: 0, y: 20, cols: 4 }, games: { x: 546, y: 20, cols: 3 } },
+    });
     const save = vi.spyOn(source, "saveLayout");
     renderApp(source);
     const games = await room("Games");
@@ -1450,7 +1456,7 @@ describe("room snap to grid", () => {
     expect(map.style.backgroundSize).toBe(`${ROOM_GRID * scale()}px ${ROOM_GRID * scale()}px`);
     expect(map.style.backgroundPosition).not.toBe("");
 
-    // Games starts auto-packed at (546, 20) beside Private (0, 20). A straight downward drag snaps to (560, 40)
+    // Games starts at (546, 20) beside Private (0, 20). A straight downward drag snaps to (560, 40)
     // instead of rounding to x=540 and colliding with Private. Both drag-active and room-dragging survive render.
     dragBy(roomTab(games), 0, 15, false);
     expect(map.classList.contains("drag-active")).toBe(true);

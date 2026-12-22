@@ -2,6 +2,7 @@
 // `kitshn.recipe.ts` compiles to, which the CLI checks before a deploy and the Worker stores. Each app has exactly one
 // plugin field: a typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one.
 import {
+  EMAIL_PATTERN,
   ACTION_NAME,
   validateGatewayRoute,
   DeployStrategySchema,
@@ -723,7 +724,7 @@ const Who = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("member"), name: Text.check(Schema.isMaxLength(80)) }),
   Schema.Struct({
     kind: Schema.Literal("email"),
-    email: Schema.String.check(Schema.isPattern(/^[^\s@]{1,64}@[^\s@]{1,253}$/)),
+    email: Schema.String.check(Schema.isPattern(EMAIL_PATTERN)),
   }),
   Schema.Struct({ kind: Schema.Literal("machine"), name: Text.check(Schema.isMaxLength(80)) }),
   Schema.Struct({
