@@ -620,6 +620,7 @@ export function useSharing(props: Props) {
   const canRevise = editor && intent && !review && !pending;
   const back = () => {
     if (guests.active) {
+      if (guests.busy) return;
       if (guests.sent) refresh();
       guests.back();
       return;

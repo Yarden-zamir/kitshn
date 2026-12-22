@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { demoGraph } from "../rooms/demo.ts";
-import { healthIssues, type HealthInput } from "./health.ts";
 import { UsageSection } from "./UsageSection.tsx";
 
 const NOW = Date.UTC(2026, 11, 21, 12);
@@ -61,7 +60,13 @@ describe("UsageSection", () => {
     expect(within(quotaItem("SQL rows read today")).getByText("102%")).toBeTruthy();
     expect(within(quotaItem("Durable Object requests today")).getByText("82,000 / 100,000")).toBeTruthy();
     expect(within(quotaItem("Durable Object duration today")).getByText("not measured")).toBeTruthy();
-    expect(within(quotaItem("R2 storage")).getByText("0.00 GB / 10.00 GB")).toBeTruthy();
+    expect(within(quotaItem("R2 storage")).getByText("0 B / 10 GB")).toBeTruthy();
+  });
+
+  it("never turns storage coral, since passing the free 10 GB stops nothing", () => {
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    expect(within(quotaItem("R2 storage")).getByText("97.9%")).toBeTruthy();
+    expect(quotaItem("R2 storage").className).toBe("usage-quota warning");
   });
 
   it("marks each amount that only kitshn counted, and explains the mark once", () => {
@@ -78,16 +83,6 @@ describe("UsageSection", () => {
     expect(causes.getAllByRole("listitem")).toHaveLength(5);
     expect(causes.getByText("CLI and agents: check environments")).toBeTruthy();
     expect(causes.getByText("1,020,000 rows read")).toBeTruthy();
-  });
-
-  it("names the culprit of each anomaly, and opens its card", () => {
-    const onOpenCard = vi.fn();
-    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{ onOpenCard }} />);
-    const anomalies = screen.getByRole("list", { name: "Unusual usage" });
-    expect(within(anomalies).getByText("Runaway")).toBeTruthy();
-    expect(within(anomalies).getByText(/52% of today's durable object requests/)).toBeTruthy();
-    fireEvent.click(within(anomalies).getByRole("button", { name: /Trek/i }));
-    expect(onOpenCard).toHaveBeenCalledWith("trek-site");
   });
 
   it("opens the top cards and operations of today, and a card opens on the map", () => {
@@ -131,43 +126,6 @@ describe("UsageSection", () => {
     const note = screen.getByRole("note");
     expect(note.textContent).toContain("Add Account Analytics: Read to it");
     expect(note.textContent).toContain("Add Zone Analytics: Read");
-  });
-});
-
-describe("Health issues of the free plan", () => {
-  const input = (usage: UsageSummary | null): HealthInput => ({
-    graph,
-    now: NOW,
-    pauseMode: "off",
-    cardHealth: {},
-    cardAlerts: {},
-    liveMachines: undefined,
-    machines: null,
-    diagnostics: null,
-    usage,
-    failures: [],
-    waitingRuns: [],
-  });
-
-  it("counts 90% and 100% as critical, 80% on its bar only, and each anomaly as a warning on its card", () => {
-    const issues = healthIssues(
-      input(
-        usageWith(
-          { doRequests: 85_000, sqlRowsWritten: 91_000, sqlRowsRead: 5_000_000 },
-          { anomalies: demoUsage(NOW).anomalies },
-        ),
-      ),
-    ).filter((issue) => issue.area === "usage");
-    expect(issues.map((issue) => [issue.kind, issue.severity, issue.title, issue.cardId])).toEqual([
-      ["usage_quota", "critical", "SQL rows read: free plan limit reached", null],
-      ["usage_quota", "critical", "SQL rows written at 91% of the free plan", null],
-      ["usage_anomaly", "warning", "Runaway usage: Durable Object requests from trek-site", "trek-site"],
-    ]);
-    expect(issues[1]!.detail).toBe(
-      "91,000 of 100,000 today (UTC). It resets at 00:00 UTC. Counted by kitshn itself, so the account may use more.",
-    );
-    expect(issues[2]!.fixes).toEqual([{ kind: "card" }]);
-    expect(healthIssues(input(null)).some((issue) => issue.area === "usage")).toBe(false);
   });
 });
 

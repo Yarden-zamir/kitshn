@@ -1,5 +1,5 @@
 // @vitest-environment node
-// The models of the Activity, Releases and Health views against the demo map, where `you` owns kitshn and sam holds a
+// The models of the Activity and Releases views against the demo map, where `you` owns kitshn and sam holds a
 // temporary control Wire on minecraft.
 import {
   SITE_RELEASE_STATES,
@@ -14,10 +14,8 @@ import {
 } from "@kitshn/core/client";
 import type { HistoryAskItem, HistoryChangeItem, HistoryJobItem } from "@kitshn/core/history";
 import { describe, expect, it } from "vitest";
-import type { PluginsList } from "../panels/source.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { causeOf, recoveryOf } from "./activity.ts";
-import { healthIssues, type HealthInput } from "./health.ts";
 import { releaseRows, releaseStanding, siteRecoveryCommand } from "./releases.ts";
 import { responsibilityFor } from "./responsibility.ts";
 
@@ -227,106 +225,5 @@ describe("releaseStanding", () => {
     const row = releaseRows(graph, [ask], {}).find((each) => each.card.id === "riffle")!;
     expect(releaseStanding(row, "you").text).toMatch(/^A compose\.deploy waits for your answer\./);
     expect(releaseStanding(row, "sam").text).toMatch(/^A compose\.deploy waits for you's answer\./);
-  });
-});
-
-describe("healthIssues", () => {
-  const base = (graph: Graph): HealthInput => ({
-    graph,
-    now: NOW,
-    pauseMode: "off",
-    cardHealth: {},
-    cardAlerts: {},
-    liveMachines: undefined,
-    machines: null,
-    diagnostics: null,
-    failures: [],
-    waitingRuns: [],
-  });
-
-  it("finds the offline machine, the apps, keys and Wires of the map, critical first", () => {
-    const { graph } = demo();
-    const issues = healthIssues({
-      ...base(graph),
-      cardHealth: {
-        riffle: { state: "crash-loop", since: NOW, service: "web", restarts: 4, exitCode: 1 },
-      },
-      cardAlerts: { secrets: { expiring: 1, expired: 0, failing: 0 } },
-    });
-    expect(issues.map((issue) => `${issue.severity} ${issue.title}`)).toEqual([
-      "critical pi is offline",
-      "critical riffle: CrashLoop in web",
-      "warning secrets: Key expiring",
-      "warning family's use on Games ends in 3h",
-      "warning sam's control on minecraft ends in 45m",
-      "warning t3 on studio's control on Machines ends in 50m",
-      "warning dana's view on trip.mp4 ends in 24h",
-    ]);
-  });
-
-  it("flags a Wire of everyone above view as critical", () => {
-    const { input } = demo();
-    const wire = input.wires.find((each) => each.who === "everyone")!;
-    const graph = buildGraph({
-      ...input,
-      wires: input.wires.map((each) => (each.id === wire.id ? { ...each, level: "use" as const } : each)),
-    });
-    const exposed = healthIssues(base(graph)).find((issue) => issue.id === `exposed:${wire.id}`);
-    expect(exposed?.severity).toBe("critical");
-  });
-
-  it("reports the integrations that an owner sees, and one issue per failing Action", () => {
-    const { graph } = demo();
-    const plugins: PluginsList = {
-      edgePlugins: [{ name: "github", scope: "edge", enabled: false, looks: [], ops: [] }],
-      machines: [],
-      runtime: {
-        version: "3",
-        host: null,
-        zone: null,
-        reconcileEnabled: true,
-        daemonUpgradeEnabled: true,
-        storesConfigured: true,
-        backupConfigured: false,
-        githubAppConfigured: true,
-        cloudflareApiConfigured: true,
-        connectedMachines: 1,
-        totalMachines: 1,
-      },
-    };
-    const failures = [
-      job({ kind: "action", state: "failed", jobId: "j1" as JobId, createdAt: NOW - 1000 }),
-      job({ kind: "action", state: "failed", jobId: "j2" as JobId, createdAt: NOW - 500 }),
-    ];
-    const issues = healthIssues({
-      ...base(graph),
-      diagnostics: {
-        plugins,
-        problems: [
-          {
-            kind: "dns",
-            key: "docs.example.com",
-            state: "error",
-            error: "Worker docs holds this address.",
-            attempts: 79,
-            retryAt: NOW,
-          },
-        ],
-      },
-      failures,
-      pauseMode: "lockdown",
-    });
-    expect(issues.find((issue) => issue.kind === "cloudflare_problem")?.detail).toMatch(
-      /^Worker docs holds this address\. 79 attempts\. Next retry at [^{}]+$/,
-    );
-    const titles = issues.filter((issue) => issue.area !== "machines" && issue.area !== "permissions");
-    expect(titles.map((issue) => issue.title)).toEqual([
-      "kitshn is in lockdown",
-      "Cloudflare dns · docs.example.com",
-      "Backup storage is not set up",
-      "The github plugin is off",
-      "An Action failed on riffle",
-    ]);
-    expect(issues.find((issue) => issue.area === "actions")?.id).toBe("job:j2");
   });
 });

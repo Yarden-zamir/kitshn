@@ -141,7 +141,7 @@ import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
-import { healthIssues } from "../views/health.ts";
+import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { ReleasesView } from "../views/ReleasesView.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
@@ -842,26 +842,16 @@ export function App({
   }
 
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
-  /** The critical issues that the map snapshot alone shows, for the Health badge; the view reads the rest. */
-  const criticalCount = useMemo(
-    () =>
-      ready === null || snapshot === null
-        ? 0
-        : healthIssues({
-            graph: ready,
-            now,
-            pauseMode: snapshot.pauseMode,
-            cardHealth: snapshot.cardHealth,
-            cardAlerts: snapshot.cardAlerts,
-            connections: snapshot.connections,
-            liveMachines: snapshot.liveMachines,
-            machines: null,
-            diagnostics: null,
-            failures: [],
-            waitingRuns: [],
-          }).filter((issue) => issue.severity === "critical").length,
-    [ready, snapshot, now],
-  );
+  /** The Health list: its "Fix now" part is the number on the tab. */
+  const health = useHealth({
+    panels: source.panels,
+    graph: ready,
+    snapshot,
+    now,
+    open: route.view === "health",
+    liveTick,
+    systemTick,
+  });
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
 
@@ -1195,7 +1185,7 @@ export function App({
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
-            health={criticalCount}
+            health={health.now.length}
             disabled={ready === null}
           />
           <span className="grow" />
@@ -1416,17 +1406,16 @@ export function App({
             {route.view === "health" && (
               <HealthView
                 key={viewKey}
+                health={health}
                 panels={source.panels}
+                source={source}
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
-                systemTick={systemTick}
-                live={{ text: status.text, online: status.dot === "online" }}
-                liveTick={liveTick}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
-                onOpenReleases={(cardId) => go({ view: "releases", cardId })}
                 onOpenSettings={() => openPanel("settings")}
+                onResume={() => setPauseOpen(true)}
                 onOpenRoom={(roomId) => {
                   toMap();
                   map.current?.focusRoom(roomId);

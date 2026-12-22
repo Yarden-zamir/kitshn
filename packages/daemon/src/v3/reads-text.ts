@@ -121,7 +121,7 @@ export function pluginsText(list: PluginsList): string {
 }
 
 const cfText = (row: CfObject) =>
-  `${row.kind} ${row.key}  ${row.state}${row.error === null ? "" : `: ${row.error}`}${row.attempts > 1 ? ` (${row.attempts} attempts)` : ""}${row.retryAt === null ? "" : ` (retry ${time(row.retryAt)})`}`;
+  `${row.kind} ${row.key}  ${row.state}${row.effect ? ` (${row.effect})` : ""}${row.error === null ? "" : `: ${row.error}`}${row.attempts > 1 ? ` (${row.attempts} attempts)` : ""}${row.retryAt === null ? "" : ` (retry ${time(row.retryAt)})`}`;
 const changeText = (change: Change) =>
   `${time(change.at)}  ${safeText(change.memberName)}: ${change.summary}  (${change.id})${change.undoneBy === null ? "" : ` (undone by ${change.undoneBy})`}`;
 const jobText = (job: Job, cards: ReadonlyMap<string, string>) =>

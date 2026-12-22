@@ -119,6 +119,8 @@ export function useGuestShare(props: {
   };
   const send = async ({ requestId, input, askId }: Request) => {
     const { passkey } = gateFor(input);
+    // The page can reload before the answer. A new request would then have another end and share a second time.
+    remember(requestId, { requestId, input, askId, lost: true });
     const answer = (await runCall(
       { name: "wire.share", input },
       { click: true, quiet: true, ...(passkey && { passkey }), sharing: { requestId } },

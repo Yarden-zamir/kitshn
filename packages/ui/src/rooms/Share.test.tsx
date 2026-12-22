@@ -1114,6 +1114,22 @@ it("sends one request until its outcome is known, also after the view was closed
   expect(screen.queryByText("Resume request")).toBeNull();
 });
 
+it("keeps a request on its way, for a page that reloads before the answer", async () => {
+  const world = fixture();
+  const { open, click, runCall } = world;
+  const first = await reviewGuest(world);
+  runCall.mockReturnValueOnce(new Promise(() => {}));
+  await click(/^(Share|Request approval)$/);
+  first.unmount();
+  open();
+  await click("Resume request");
+  runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+  await click("Try again");
+  await screen.findByText(/Map updated/);
+  expect(runCall.mock.calls[1]).toEqual(runCall.mock.calls[0]);
+  expect(screen.queryByText("Resume request")).toBeNull();
+});
+
 it("starts a new request once the last one was refused", async () => {
   const world = fixture();
   const { click, runCall } = world;

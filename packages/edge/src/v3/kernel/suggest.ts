@@ -266,13 +266,22 @@ export function writeRoom(writer: Writer, graph: Graph, room: ApprovedRoom | nul
 /**
  * The Member ID of the guest at this address. It stays the same when they leave and come back, because the rows and the
  * keys of an Active Site belong to an ID. Apps show it to other visitors, so it follows from the address through the
- * private key of the Ask bindings: a plain hash would let a visitor test an address.
+ * private key of the Ask bindings: a plain hash would let a visitor test an address. `turn` counts the people who had
+ * the address before and still hold their ID.
  */
-export function guestId(key: Uint8Array, address: string): MemberId {
+export function guestId(key: Uint8Array, address: string, turn = 0): MemberId {
   const hex = createHmac("sha256", key)
-    .update(`access/guest id\n${canonicalJson(address)}`)
+    .update(`access/guest id\n${canonicalJson([address, turn])}`)
     .digest("hex");
   return hex.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") as MemberId;
+}
+
+/** The first ID of this address that is free. A former guest who changed their address as a full Member keeps theirs. */
+function freeGuestId(graph: Graph, key: Uint8Array, address: string): MemberId {
+  for (let turn = 0; ; turn++) {
+    const id = guestId(key, address, turn);
+    if (!graph.members.has(id)) return id;
+  }
 }
 
 /**
@@ -289,12 +298,9 @@ export function recipientWriter(sql: SqlStorage, writer: Writer, graph: Graph, k
     const found = findLeaf(graph, verifier, externalId) ?? made.get(`${verifier}:${externalId}`) ?? null;
     if (found !== null) return { memberId: found, created: false };
     if (key === null) throw new Error("These Wires create no Member.");
-    // A repo leaf takes the id and the owner set that its verifier gives it, so its first deploy finds it. A former guest
-    // can still hold the ID of this address: as a full Member they may have changed their address.
-    const guest = verifier === "person" ? guestId(key, externalId) : null;
-    const memberId = (
-      guest === null ? `repo:${externalId}` : graph.members.has(guest) ? crypto.randomUUID() : guest
-    ) as MemberId;
+    // A repo leaf takes the id and the owner set that its verifier gives it, so its first deploy finds it.
+    const memberId =
+      verifier === "person" ? freeGuestId(graph, key, externalId) : (`repo:${externalId}` as MemberId);
     made.set(`${verifier}:${externalId}`, memberId);
     const body = verifier === "person" ? { name: externalId, guest: true } : { name: externalId };
     writer.member(memberId, {

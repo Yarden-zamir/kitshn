@@ -624,19 +624,16 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
   }
   if (shot === "health") {
     await nav.getByRole("button", { name: /^Health/ }).click();
-    await page.getByRole("region", { name: "Machines", exact: true }).waitFor();
-    await page
-      .getByText(/critical|Nothing needs attention/)
-      .first()
-      .waitFor();
+    await page.getByRole("region", { name: "Fix now", exact: false }).waitFor();
+    await page.getByText("Checking…").first().waitFor({ state: "detached" });
     return;
   }
   if (shot === "usage") {
     await nav.getByRole("button", { name: /^Health/ }).click();
-    const area = page.getByRole("region", { name: "Free plan usage", exact: true });
+    const area = page.getByRole("region", { name: "Cloudflare free plan", exact: true });
     await area.getByRole("button", { name: "Top cards & operations today" }).click();
     await area.getByRole("region", { name: "Top operations today" }).waitFor();
-    await area.locator(".usage-card").evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await area.evaluate((element) => element.scrollIntoView({ block: "start" }));
     return;
   }
   if (shot === "releases") {
