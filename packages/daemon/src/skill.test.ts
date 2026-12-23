@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { fetchSkill, skillVersion } from "kitshn/skill";
+import { fetchSkill, skillVersion, versionedSkill } from "kitshn/skill";
 import {
   checkSkill,
   globalSkillPaths,
@@ -150,14 +150,18 @@ describe("kitshn skill (K-618)", () => {
   });
 
   it("refuses user-owned .agents paths before writing either copy", () => {
-    for (const install of [installGlobalSkill, installRepoSkill]) {
+    const installs = [
+      { home: stowedHome, install: (root: string) => installGlobalSkill(root, A, SKILL) },
+      { home: repo, install: (root: string) => installRepoSkill(root, SKILL) },
+    ];
+    for (const { home, install } of installs) {
       for (const folder of [false, true]) {
-        const root = install === installGlobalSkill ? stowedHome() : repo();
+        const root = home();
         const link = join(root, ".agents", "skills", "kitshn");
         mkdirSync(join(root, ".agents", "skills"), { recursive: true });
         if (folder) mkdirSync(link);
         else symlinkSync("../../mine", link);
-        expect(() => install(root, A, SKILL)).toThrow(".agents");
+        expect(() => install(root)).toThrow(".agents");
         expect(existsSync(join(root, ".local/share/kitshn"))).toBe(false);
         expect(existsSync(join(root, ".claude/skills/kitshn"))).toBe(false);
         if (folder) expect(lstatSync(link).isDirectory()).toBe(true);
@@ -172,47 +176,56 @@ describe("kitshn skill (K-618)", () => {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, "SKILL.md");
     writeFileSync(file, SKILL);
-    expect(() => installRepoSkill(root, A, SKILL)).toThrow("not a kitshn copy");
+    expect(() => installRepoSkill(root, SKILL)).toThrow("not a kitshn copy");
     expect(readFileSync(file, "utf8")).toBe(SKILL);
     unlinkSync(file);
     symlinkSync(".claude", join(root, ".agents"));
-    expect(() => installRepoSkill(root, A, SKILL)).toThrow("is a link");
+    expect(() => installRepoSkill(root, SKILL)).toThrow("is a link");
     expect(existsSync(file)).toBe(false);
   });
 
-  it("writes the repo copy, refuses a linked skill folder, and checks both copies against the release", () => {
+  it("points from a repo to the guide, refuses a linked skill folder, and checks the global copy", () => {
     const home = stowedHome();
     const dir = repo();
-    expect(() => installRepoSkill(tmpdir(), A, SKILL)).toThrow("no git repo");
-    installRepoSkill(dir, A, SKILL);
+    expect(() => installRepoSkill(tmpdir(), SKILL)).toThrow("no git repo");
+    installRepoSkill(dir, SKILL);
     const mirror = join(dir, ".agents/skills/kitshn");
     expect(readlinkSync(mirror)).toBe("../../.claude/skills/kitshn");
-    const copy = readFileSync(join(dir, ".claude", "skills", "kitshn", "SKILL.md"), "utf8");
-    expect(readFileSync(join(mirror, "SKILL.md"), "utf8")).toBe(copy);
-    expect(copy).toContain(`<!-- kitshn edge-${A}. Update it with: kitshn skill install --repo -->`);
+    const file = join(dir, ".claude", "skills", "kitshn", "SKILL.md");
+    const pointer = readFileSync(file, "utf8");
+    expect(readFileSync(join(mirror, "SKILL.md"), "utf8")).toBe(pointer);
+    expect(pointer).toContain("Run `kitshn skill show` and follow that guide.");
 
     expect(checkSkill(home, dir, A, SKILL)).toMatchObject({ ok: false });
     installGlobalSkill(home, A, SKILL);
     expect(checkSkill(home, dir, A, SKILL).ok).toBe(true);
     unlinkSync(mirror);
     expect(checkSkill(home, dir, A, SKILL).ok).toBe(false);
-    installRepoSkill(dir, A, SKILL);
+    installRepoSkill(dir, SKILL);
     expect(checkSkill(home, dir, A, SKILL).ok).toBe(true);
-    const old = checkSkill(home, dir, B, SKILL);
-    expect(old.ok).toBe(false);
-    expect(old.lines.join("\n")).toContain("Update it with: kitshn skill install --repo");
 
-    // The daemon start writes an old global copy again, and leaves a current one alone.
+    // The daemon start writes an old global copy again, and leaves a current one alone. The repo never gets old.
+    expect(checkSkill(home, dir, B, SKILL).lines.join("\n")).toContain(
+      "Update it with: kitshn skill install",
+    );
     expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
     expect(refreshGlobalSkill(home, B, SKILL)).not.toBeNull();
-    expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(true);
+    expect(checkSkill(home, dir, B, SKILL).ok).toBe(true);
+
+    // A whole copy that an earlier kitshn committed.
+    writeFileSync(file, versionedSkill(SKILL, A));
+    const old = checkSkill(home, dir, B, SKILL);
+    expect(old.ok).toBe(false);
+    expect(old.lines.join("\n")).toContain("Let it point to the guide with: kitshn skill install --repo");
+    installRepoSkill(dir, SKILL);
+    expect(readFileSync(file, "utf8")).toBe(pointer);
 
     const linked = repo();
     mkdirSync(join(linked, "skill"));
     mkdirSync(join(linked, ".claude", "skills"), { recursive: true });
     symlinkSync("../../skill", join(linked, ".claude", "skills", "kitshn"));
     writeFileSync(join(linked, "skill", "SKILL.md"), SKILL);
-    expect(() => installRepoSkill(linked, A, SKILL)).toThrow("is a link");
+    expect(() => installRepoSkill(linked, SKILL)).toThrow("is a link");
   });
 });
 

@@ -96,16 +96,30 @@ export type SkillScope = keyof typeof SKILL_UPDATE;
 
 const MARK = "<!-- kitshn edge-";
 
-/**
- * The skill with one line after its front matter that names the release and the update command. The front matter
- * stays first, because agents read the skill's name and description from it.
- */
-export function versionedSkill(text: string, version: string, scope: SkillScope) {
+/** The front matter stays first in each copy, because agents read the skill's name and description from it. */
+function frontMatterEnd(text: string): number {
   const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 4) : -1;
   if (end < 0) throw new Error("The kitshn skill has no front matter.");
-  const cut = end + "\n---\n".length;
-  return `${text.slice(0, cut)}${MARK}${version}. Update it with: ${SKILL_UPDATE[scope]} -->\n${text.slice(cut)}`;
+  return end + "\n---\n".length;
 }
+
+/** The skill with one line after its front matter that names the release and the update command. */
+export function versionedSkill(text: string, version: string) {
+  const cut = frontMatterEnd(text);
+  return `${text.slice(0, cut)}${MARK}${version}. Update it with: ${SKILL_UPDATE.global} -->\n${text.slice(cut)}`;
+}
+
+const REPO_MARK = `<!-- Made with: ${SKILL_UPDATE.repo} -->`;
+/** The file of a Git repo. It only points to the guide: nobody updates a committed copy, and agents follow the old one. */
+export const repoSkill = (text: string) => `${text.slice(0, frontMatterEnd(text))}${REPO_MARK}
+
+# kitshn
+
+Run \`kitshn skill show\` and follow that guide. It fits the kitshn that you use now.
+
+Without that command, read https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md
+`;
+export const isRepoSkill = (text: string) => text.includes(REPO_MARK);
 
 /** The release that a copy of the skill names, or null for a copy without the line. */
 export function skillVersion(text: string): string | null {
