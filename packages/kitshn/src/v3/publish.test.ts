@@ -384,6 +384,21 @@ describe("kitshn publish", () => {
     expect(requests).toHaveLength(2);
   });
 
+  it("asks again by itself when the page changed while the request waited", async () => {
+    asks = true;
+    files(REPORT);
+    const reply = (state: string, kind: string) => run({ state, nextAction: { kind, reason: "changed" } });
+    readFailures.push(reply("pending", "wait"), reply("expired", "resubmit"), reply("pending", "wait"));
+    before = (name) => {
+      // The third read belongs to the new request, and somebody approves that one.
+      if (name === "ask.read" && requests.length === 2) decide("staging");
+    };
+    expect(await publish(["report", "--wait-for-approval", "20"]), err.join("\n")).toBe(EXIT.ok);
+    expect(requests.map((request) => request.state)).toEqual(["cancelled", "confirmed"]);
+    expect(out).toEqual(["https://report.example.com"]);
+    expect(cards).toHaveLength(1);
+  });
+
   it("starts a new request for changed files, and reports a declined one", async () => {
     asks = true;
     files(REPORT);

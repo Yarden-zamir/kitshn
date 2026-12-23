@@ -18,6 +18,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import { OpFailure, type Caller } from "./op.ts";
 import { fingerprint } from "./asks.ts";
+import { replacedBy } from "./ask-state.ts";
 import * as store from "../db/store.ts";
 import { pruneAt, reserveSite } from "./release-store.ts";
 
@@ -58,6 +59,12 @@ export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, ro
     .digest("hex");
 }
 
+/** The same page for the same caller, whatever the request ID: `publish` sends a new one with each request. */
+export const sameDrop = (key: Uint8Array, { name, roomId, siteDrop }: Draft) =>
+  createHmac("sha256", key)
+    .update("site.same\n" + canonicalJson({ name, roomId, siteDrop: { ...siteDrop, requestId: null } }))
+    .digest("hex");
+
 export function findDrop(sql: SqlStorage, member: MemberId, id: string) {
   return sql
     .exec<DropRow>("SELECT * FROM site_drops WHERE caller=? AND request_id=?", member, id)
@@ -95,7 +102,11 @@ export function bindDrop(
   )
     throw new OpFailure("refused", "This drop changed or was already accepted. Check Activity.");
   return (card: CardId | null, ask: string | null) => {
-    if (previous && previous.ask_id !== ask)
+    if (
+      previous &&
+      previous.ask_id !== ask &&
+      !(previous.ask_id !== null && ask !== null && replacedBy(sql, previous.ask_id, ask))
+    )
       throw new OpFailure("refused", "Check the original approval in Activity.");
     sql.exec(
       `INSERT INTO site_drops(caller,request_id,room,audience,binding,draft,created,card_id,ask_id,principal)

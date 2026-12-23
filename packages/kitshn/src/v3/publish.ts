@@ -2,6 +2,7 @@
 // `siteDrop`, then `sendRelease`), and remembers on this machine which page it made from which path. It saves each
 // request before it sends it, so the same command continues after a lost answer, and never makes a second page.
 import {
+  askResubmits,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   SESSION_HOST_PREFIX,
@@ -516,6 +517,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
 
   const until = options.approvalMs === null ? null : Date.now() + options.approvalMs;
   let retried = false;
+  let resent = false;
   const approved = new Set<string>();
   let release: SiteRelease | null = null;
   while (release === null) {
@@ -543,9 +545,23 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       if (error.lost) say(ASK_RECOVERY_LIMIT);
       // One approval that does not run the step never starts a loop.
       const left = until === null || approved.has(error.askId) ? 0 : until - Date.now();
-      const { state: answer, problem } =
-        left > 0 ? await pollAsk(remote, error.askId, left) : { state: "pending" };
+      const {
+        state: answer,
+        data,
+        problem,
+        waited,
+      } = left > 0
+        ? await pollAsk(remote, error.askId, left)
+        : { state: "pending", data: null, waited: false };
       if (answer === "denied") return declined(saved);
+      if (askResubmits(data) && (waited || !resent)) {
+        // The request ended because the page changed. The new one shows the current state.
+        same = false;
+        resent = true;
+        row = await inspect(saved.requestId, saved.cardId);
+        saved = await restart(saved);
+        continue;
+      }
       if (answer === "approved") {
         approved.add(error.askId);
         continue;

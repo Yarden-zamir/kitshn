@@ -1332,6 +1332,26 @@ describe("kitshn jobs and asks", () => {
     expect(lines.at(-1)).toBe(`${state}: `);
   });
 
+  it("follows the request that took the place of one that ended after a change", async () => {
+    const ended = (askId?: string) =>
+      run({
+        askId: "a1",
+        state: "expired",
+        next: "Send the same call again.",
+        nextAction: { kind: "resubmit", reason: "changed", ...(askId ? { askId } : {}) },
+      });
+    expect(await waitFor([ended("a2"), answered("pending"), answered("approved")])).toBe(EXIT.ok);
+    expect(server!.calls.filter((call) => call.path === "/op/ask.read").map((call) => call.input)).toEqual([
+      { askId: "a1" },
+      { askId: "a2" },
+      { askId: "a2" },
+    ]);
+    expect(lines[0]).toMatch(/something that it decides on changed.*\/ask\/a2$/);
+    // This command has no call that it could send again.
+    expect(await waitFor([ended()])).toBe(EXIT.failed);
+    expect(lines.at(-1)).toBe("expired: Send the same call again.");
+  });
+
   it("ends with 2 for an unknown Ask", async () => {
     expect(await waitFor([refuse("No Ask a1.", "not-found")])).toBe(EXIT.usage);
     expect(lines).toEqual(["kitshn: No Ask a1."]);

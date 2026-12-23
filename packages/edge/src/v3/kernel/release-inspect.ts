@@ -16,6 +16,7 @@ import { loadGraph } from "./graph.ts";
 import { routeEvidence, activeSiteRevision, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
+import { endOf } from "./ask-state.ts";
 import { dropMatches, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
 
 type Query = { cardId?: CardId; requestId?: string };
@@ -43,6 +44,8 @@ export function inspectReleases(
     if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
     const now = Date.now();
     if (ask.expiresAt <= now) return "expired";
+    if (ask.state === "expired" || (ask.state === "pending" && endOf(sql, graph, ask, spec, now) !== null))
+      return "changed";
     if (
       ask.state === "approved" &&
       !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now, accepted })

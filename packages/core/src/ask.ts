@@ -335,13 +335,25 @@ export async function askBinding(
   return [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * What `ask.read` says of a request that ended because something that it decides on changed: the caller sends the same
+ * call again. `askId`: the request that already took its place.
+ */
+export function askResubmits(data: unknown): { readonly askId: string | null } | null {
+  if (!record(data) || data["state"] !== "expired" || !record(data["nextAction"])) return null;
+  const { kind, askId } = data["nextAction"];
+  return kind === "resubmit" ? { askId: typeof askId === "string" ? askId : null } : null;
+}
+
 /** A client may repeat only its own outstanding call. Older or incomplete replies are observational. */
 export function approvalDecision(data: unknown, askId: string, op: string, now = Date.now()) {
-  const record = (value: unknown): value is Record<string, unknown> =>
-    typeof value === "object" && value !== null && !Array.isArray(value);
   if (!record(data) || data["askId"] !== askId || data["op"] !== op) return "verify";
   if (data["state"] === "pending") return "pending";
   if (data["job"] !== null || data["used"] !== false) return "verify";
+  if (askResubmits(data)) return "resubmit";
   if (data["state"] === "denied" || data["state"] === "expired") return data["state"];
   return data["state"] === "approved" &&
     typeof data["expiresAt"] === "number" &&

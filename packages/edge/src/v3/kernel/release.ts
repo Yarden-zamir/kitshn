@@ -80,6 +80,7 @@ import { askNames } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
+import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { audienceOf, loginOfMember, pageAddresses, pageAsk, pageConsent, pageText } from "./page.ts";
@@ -862,22 +863,27 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                       reference,
                       ask,
                     );
+                    if (!drop) return;
+                    const now = findDrop(sql, caller.memberId, drop.request_id);
                     if (
-                      drop &&
-                      !sql.exec(
-                        "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=? AND draft IS NOT NULL AND (ask_id IS NULL OR ask_id=?)",
-                        ask,
-                        caller.memberId,
-                        drop.request_id,
-                        ask,
-                      ).rowsWritten
+                      !now?.draft ||
+                      (now.ask_id && now.ask_id !== ask && !replacedBy(sql, now.ask_id, ask))
                     )
                       changed();
+                    sql.exec(
+                      "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=?",
+                      ask,
+                      caller.memberId,
+                      drop.request_id,
+                    );
                   },
                 }
               : {}),
             text: page ? pageText(card.name, addresses, !!head) : text,
             bind: { plan, digest, requestId: id ?? null },
+            release: { cardId, live: head },
+            // `plan` holds the state before the release, so the same call later has another binding.
+            sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
             ...(page
               ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) }
               : {
@@ -1270,7 +1276,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       validateFiles(replacement.files);
     }
     const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;
-    const pending = ask?.state === "pending" && ask.expiresAt > Date.now();
+    // The page of a request that ended leads to the next one, so it is not answered here.
+    const pending =
+      ask !== null && ask.state === "pending" && askState(sql, graph, ask, Date.now()) === "pending";
     storage.transactionSync(() => {
       if (pending) store.decideAsk(sql, ask.id, "denied");
       else if (ask?.state === "approved" && decodeSpec(ask.spec).usedAt === null)

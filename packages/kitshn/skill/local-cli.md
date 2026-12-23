@@ -162,6 +162,9 @@ kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
 | `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
 | `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}` | Inspect the target without resubmitting. Do the same if guidance is missing. |
 | `{"state":"approved","nextAction":{"kind":"retryExact"}}` | Only the original client may repeat the unchanged call with the same artifact. |
+| `{"state":"expired","nextAction":{"kind":"resubmit","reason":"changed"}}` | Something that the request decides on changed, and nothing ran. The original client sends the same call again and shares the new link. With an `askId`, wait for that request instead. |
+
+A command that runs with `--wait-for-approval` does this by itself. It prints the new link and waits until its first time limit. `kitshn asks wait` follows the new request, but it has no call that it could send again.
 
 ## On a joined machine
 

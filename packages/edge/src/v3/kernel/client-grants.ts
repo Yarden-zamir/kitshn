@@ -35,7 +35,8 @@ import {
 } from "@kitshn/core";
 import { accountsConfigOf } from "../plugins/accounts.ts";
 import * as store from "../db/store.ts";
-import { askAudience, askState, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
+import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
+import { askState } from "./ask-state.ts";
 import { Writer } from "./changes.ts";
 import { findLeaf, nameOf, reviewMember } from "./graph.ts";
 import { pluginOwnsTunnel } from "./hosts.ts";
@@ -280,7 +281,7 @@ function stateOf(
   if (c.expiresAt <= now) return "expired";
   if (c.askId) {
     const ask = store.getAsk(sql, c.askId);
-    if (!ask || askState(ask, now) === "expired") return "expired";
+    if (!ask || askState(sql, graph, ask, now) === "expired") return "expired";
     if (ask.state !== "pending") return "denied";
   }
   return c.state;

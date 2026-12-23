@@ -154,16 +154,8 @@ import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, fillSite, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
-import {
-  answerableAsks,
-  askAudience,
-  answersAsk,
-  askState,
-  askUrl,
-  askView,
-  callerAsks,
-  sha256Hex,
-} from "./asks.ts";
+import { askAudience, answersAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
+import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
@@ -3331,8 +3323,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private siteAskStateServed(askId: string, leafId: MemberId): store.Ask["state"] | null {
     if (leafId === EVERYONE_MEMBER_ID) return null;
-    const ask = store.getAsk(this.ctx.storage.sql, askId as AskId);
-    return ask === null || ask.caller !== leafId ? null : askState(ask, Date.now());
+    const { sql } = this.ctx.storage;
+    const ask = store.getAsk(sql, askId as AskId);
+    return ask === null || ask.caller !== leafId ? null : askState(sql, loadGraph(sql), ask, Date.now());
   }
 
   /**
@@ -5109,7 +5102,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
     if (path === "/api/asks/mine" && request.method === "GET") {
-      const asks = callerAsks(sql, memberId, now);
+      const asks = callerAsks(sql, graph, memberId, now);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
@@ -5127,6 +5120,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         askView(ask, graph, now, {
           viewer: memberId,
           machineStatus: (id) => this.machineStatus(id),
+          ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now),
           newer:
             newer !== null && (newer.caller === memberId || answersAsk(graph, newer, memberId, now))
               ? newer.id

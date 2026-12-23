@@ -6833,7 +6833,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const changed = await approveOnce(asked);
       expect([changed.status, JSON.stringify(changed.body)]).toEqual([
         403,
-        expect.stringContaining("no longer the one that the Ask showed"),
+        expect.stringContaining("Something that this request decides on changed"),
       ]);
       expect(starts()).toBe(0);
 
@@ -6847,7 +6847,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const gone = await approveOnce(inPause);
       expect([gone.status, JSON.stringify(gone.body)]).toEqual([
         403,
-        expect.stringContaining("no longer holds"),
+        expect.stringContaining("Something that this request decides on changed"),
       ]);
       expect(starts()).toBe(0);
     } finally {

@@ -28,6 +28,7 @@ import {
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { decodeSpec, type AskSpec } from "./asks.ts";
+import { followed } from "./ask-state.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
 import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
 import {
@@ -361,10 +362,11 @@ export function endRequests(sql: SqlStorage, app: string, approvalId: string | u
   replaceApprovals(sql, app, approvalId, now);
 }
 
-/** The newest request for the app of `ask`, or null when this is the newest one. */
+/** The request that took the place of `ask`: the newest one for its app, else the one of the same call. */
 export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null {
-  const { app } = decodeSpec(ask.spec);
-  if (app === undefined) return null;
+  const spec = decodeSpec(ask.spec);
+  const { app } = spec;
+  if (app === undefined) return followed(sql, spec);
   const [row] = sql
     .exec<store.AskRow>(
       "SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",

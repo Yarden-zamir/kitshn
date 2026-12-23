@@ -510,7 +510,11 @@ export function useSharing(props: Props) {
       if (!answer.ok || !("next" in answer.data)) throw Error();
       setStatus(answer.data.next);
       const action = answer.data.nextAction;
-      if (action?.kind === "stop" || (action?.kind === "verify" && action.reason !== "paused")) {
+      if (
+        action?.kind === "stop" ||
+        action?.kind === "resubmit" ||
+        (action?.kind === "verify" && action.reason !== "paused")
+      ) {
         remember(null, id);
         refresh();
       } else if (action?.kind === "retryExact" && cancelling) {

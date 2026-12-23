@@ -162,6 +162,9 @@ kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
 | `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
 | `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}` | Inspect the target without resubmitting. Do the same if guidance is missing. |
 | `{"state":"approved","nextAction":{"kind":"retryExact"}}` | Only the original client may repeat the unchanged call with the same artifact. |
+| `{"state":"expired","nextAction":{"kind":"resubmit","reason":"changed"}}` | Something that the request decides on changed, and nothing ran. The original client sends the same call again and shares the new link. With an `askId`, wait for that request instead. |
+
+A command that runs with `--wait-for-approval` does this by itself. It prints the new link and waits until its first time limit. `kitshn asks wait` follows the new request, but it has no call that it could send again.
 
 ## On a joined machine
 
@@ -401,7 +404,7 @@ A folder with `index.html` becomes a site. A project with `dist/index.html` publ
 
 ### When a page needs an approval
 
-The command prints the request link and exits 3. Run the same command again after the approval, or wait with `--wait-for-approval 300`. One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval, or when the page got another address. **Revoke now** on the request and Lockdown both end the day.
+The command prints the request link and exits 3. Run the same command again after the approval, or wait with `--wait-for-approval 300`. One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval, or when the page got another address. If the page changes while the request waits, the request ends and the command sends a new one. **Revoke now** on the request and Lockdown both end the day.
 
 ### When something goes wrong
 

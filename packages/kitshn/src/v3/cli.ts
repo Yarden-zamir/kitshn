@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  approvalDecision,
   jobSpecHash,
   PLACE_EDGE_ID,
   type SiteRelease,
@@ -72,6 +71,7 @@ import {
   type LoadedRecipe,
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
+import { runApproved, stoppedText } from "./approval.ts";
 import { sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
@@ -104,7 +104,7 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
-import { access } from "./access-cli.ts";
+import { access, type WaitForApproval } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
 import { discover } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
@@ -900,17 +900,28 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
     io.err(`kitshn: ${key}: suggest: not made: ${String(line)}.`);
 }
 
-async function waitForExactApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
-  const { state, data, problem } = await remote.pollAsk(target, askId, approvalMs);
-  if (state === "pending")
-    throw new AskedError(
-      `${name}: ${problem === undefined ? `timed out after ${approvalMs / 1000} s.` : askStaysOpen(problem)} The CLI did not retry the call.`,
-      askId,
-    );
-  if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
-  if (approvalDecision(data, askId, name) !== "retryExact")
-    return fail(`${name} has no usable one-time approval. Check the Ask and any Job before trying again.`);
-}
+/** Waits for the approval of a call and runs it (`runApproved`), or fails with the reason. */
+const waitForApproval =
+  (target: remote.Remote): WaitForApproval =>
+  async (name, answer, options) => {
+    const result = await runApproved(target, name, answer, options);
+    switch (result.stopped) {
+      case null:
+        return result.answer;
+      case "pending":
+      case "aborted":
+        throw new AskedError(
+          `${name}: ${result.problem === undefined ? `timed out after ${options.ms / 1000} s.` : askStaysOpen(result.problem)} The CLI did not retry the call.`,
+          result.askId,
+        );
+      case "verify":
+        return fail(
+          `${name} has no usable one-time approval. Check the Ask and any Job before trying again.`,
+        );
+      default:
+        return fail(stoppedText(name, result.stopped));
+    }
+  };
 
 /** Resolve before building, hashing or asking for consent. Never mutate the saved recipe. */
 function resolveSiteHooks(app: App, deployed: ReadonlyMap<string, string>, preview: boolean, io: CliIo): App {
@@ -1180,10 +1191,10 @@ async function deployApp(
         )
           return dataOf(client, name, answer);
 
-        const { askId } = answer;
-        const link = askLink(client.server, askId);
-        const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
         if (approvalMs === null) {
+          const { askId } = answer;
+          const link = askLink(client.server, askId);
+          const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
           if (cfApp.assets) {
             const note =
               name === FIELD_TARGETS["cf-app"].deploy
@@ -1196,9 +1207,14 @@ async function deployApp(
           }
           return dataOf(client, name, answer);
         }
-        io.err(`kitshn: ${label}${name} waits for approval: ${link}${warning}`);
-        await waitForExactApproval(target, name, askId, approvalMs);
-        const retry = await client.call(name, input);
+        const retry = await waitForApproval(target)(name, answer, {
+          ms: approvalMs,
+          send: () => client.call(name, input),
+          waiting: (askId, recoveryLost) =>
+            io.err(
+              `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
+            ),
+        });
         if (!retry.ok && "askId" in retry)
           throw new AskedError(
             `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}` +
@@ -2125,15 +2141,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       }
       case "access":
-        return await access(
-          client,
-          mcp,
-          io,
-          rest,
-          values,
-          (name, askId, ms) => waitForExactApproval(target, name, askId, ms),
-          identity,
-        );
+        return await access(client, mcp, io, rest, values, waitForApproval(target), identity);
       case "ready":
         return await ready(client, mcp, io, rest, values);
       case "ls":

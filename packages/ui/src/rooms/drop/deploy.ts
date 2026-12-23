@@ -395,7 +395,9 @@ async function step<T>(
         return undoOnFailure(
           ops,
           async () => {
-            if (decision !== "retryExact") throw new PluginOpRefused(`${name} approval ${decision}.`);
+            // After a change the same call makes a new request, and this dialog waits for that one.
+            if (decision !== "retryExact" && decision !== "resubmit")
+              throw new PluginOpRefused(`${name} approval ${decision}.`);
             return step(ops, made, name, send, next);
           },
           made,

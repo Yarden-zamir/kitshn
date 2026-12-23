@@ -1734,6 +1734,41 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(err.join("\n")).toContain(`${server.url}/ask/new`);
     });
 
+    const changed = (askId: string) => ({
+      ...approved(session),
+      askId,
+      state: "expired",
+      answer: null,
+      nextAction: { kind: "resubmit", reason: "changed" },
+    });
+
+    it("sends the call again when its request ended after a change", async () => {
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/ask.read") {
+          const { askId } = call.input as { askId: string };
+          return run(askId === "ask-1" ? changed(askId) : { ...approved(session), askId });
+        }
+        const sent = calls(session).length;
+        if (call.path === `/op/${session}`)
+          return sent <= 2 ? ask(`ask-${sent}`) : run({ jwt: "jwt", buckets: [] });
+        return answer(call);
+      });
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(calls(session)).toHaveLength(3);
+      for (const id of ["ask-1", "ask-2"])
+        expect(err.join("\n")).toContain(`waits for approval: ${server.url}/ask/${id}`);
+    });
+
+    it("does not loop when the new request ended before anyone could read it", async () => {
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/ask.read") return run(changed((call.input as { askId: string }).askId));
+        return call.path === `/op/${session}` ? ask(`ask-${calls(session).length}`) : answer(call);
+      });
+      expect(code).toBe(EXIT.failed);
+      expect(calls(session)).toHaveLength(2);
+      expect(err.join("\n")).toContain("Nothing ran. Run the same command again.");
+    });
+
     it("reports refusal on the approved retry without another attempt", async () => {
       const code = await cli(wait, (call) => {
         if (call.path === "/op/ask.read") return run(approved(session));
