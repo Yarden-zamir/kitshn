@@ -23,6 +23,7 @@ import {
   putWire,
   recentChanges,
   removeMemberEdge,
+  type Card,
   type Wire,
 } from "../src/v3/db/store.ts";
 import { sqlCfKv } from "../src/v3/plugins/sql.ts";
@@ -870,6 +871,181 @@ describe("moving a card to a site (release.deploy)", () => {
     });
     expect((await op(object, ana, "release.activate", ref)).body.ok).toBe(false);
     expect(await deletes(object)).toEqual(retired);
+  });
+});
+
+describe("the addresses that a deploy names", () => {
+  const OLD = "web.example.com";
+  const plant = (object: string, id: string, workload: Record<string, unknown>, more = {}) =>
+    inDb(object, (sql) =>
+      putCard(
+        sql,
+        card(id, {
+          name: `The ${id} app`,
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: workload as never, ...more },
+        }),
+      ),
+    );
+  const worker = { driver: "cf-worker", status: "online" };
+  const config = async (object: string, id: string) =>
+    (await inDb(object, (sql) => getCard(sql, id)))!.capabilities.workload!.config;
+  const deployWorker = (object: string, who: Identity, cardId: string, hostnames?: string[]) =>
+    op(object, who, "cf-app.deploy", {
+      cardId,
+      module: "export default {}",
+      ...(hostnames === undefined ? {} : { hostnames }),
+    });
+  /** What kitshn keeps at Cloudflare for a hostname. */
+  const objectsOf = (object: string, host: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec<{ kind: string }>(
+          "SELECT DISTINCT kind FROM cf_objects WHERE desired IS NOT NULL AND (key LIKE ?1 OR desired LIKE ?1) ORDER BY kind",
+          `%${host}%`,
+        )
+        .toArray()
+        .map((row) => row.kind),
+    );
+
+  it("frees an address of the kitshn 2 copy once a Worker names others, with its DNS record and Access app", async () => {
+    const object = await seed();
+    await plant(object, "web", {
+      ...worker,
+      script: "kitshn-web",
+      address: OLD,
+      hostnames: [OLD],
+      v2: { name: "web", addresses: [OLD] },
+    });
+    await plant(object, "next", { ...worker, script: "kitshn-next" });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-shop-next", { targetId: "next", targetKind: "card", who: "repo:acme/shop" })),
+    );
+    await inDb(object, (sql) => {
+      for (const id of ["w-shop-web", "w-shop-room"]) deleteWire(sql, id);
+    });
+
+    // A deploy that names no address changes nothing.
+    expect((await deployWorker(object, ana, "web")).body.ok).toBe(true);
+    expect(await config(object, "web")).toMatchObject({
+      address: OLD,
+      hostnames: [OLD],
+      v2: { addresses: [OLD] },
+    });
+    await until(async () => (await routeScript(object, OLD)) === "kitshn-web");
+    expect(await objectsOf(object, OLD)).toEqual(expect.arrayContaining(["access_app", "dns"]));
+
+    // The refusal names the card that holds the address, but only to a caller who may see it.
+    const text = `Hostname ${OLD} is already in use.`;
+    expect((await deployWorker(object, ana, "next", [OLD])).body.error?.message).toBe(
+      `${text} The card The web app (web) holds it.`,
+    );
+    expect((await deployWorker(object, shop, "next", [OLD])).body.error?.message).toBe(text);
+    expect((await op(object, ana, "release.deploy", toSite("api", [OLD]))).body.error?.message).toBe(
+      `${text} The card The web app (web) holds it.`,
+    );
+
+    expect((await deployWorker(object, ana, "web", ["new.example.com"])).body.ok).toBe(true);
+    expect(await config(object, "web")).toMatchObject({
+      address: "new.example.com",
+      hostnames: ["new.example.com"],
+    });
+    expect((await config(object, "web"))["v2"]).toEqual({ name: "web" });
+    await until(async () => (await objectsOf(object, OLD)).length === 0);
+    expect((await deployWorker(object, ana, "next", [OLD])).body.ok).toBe(true);
+    await until(async () => (await routeScript(object, OLD)) === "kitshn-next");
+  });
+
+  it("frees the addresses that a Site release leaves out, also those of an imported page", async () => {
+    const object = await seed();
+    const copy = { driver: "site", hostname: OLD, address: OLD, v2: { addresses: [OLD] } };
+    await plant(object, "web", copy, { "external:kitshn2": { type: "page", address: OLD } });
+    await plant(object, "next", { driver: "site" });
+    const { hostnames: _none, ...unnamed } = toSite("web", []).manifest;
+    await publish(object, ana, { ...toSite("web", []), manifest: unnamed as never });
+    expect(await config(object, "web")).toMatchObject({ hostnames: [OLD], v2: { addresses: [OLD] } });
+    expect((await op(object, ana, "release.deploy", toSite("next", [OLD]))).body.error?.code).toBe("refused");
+
+    await publish(object, ana, { ...toSite("web", ["new.example.com"]), requestId: "second" });
+    expect(await config(object, "web")).toEqual({
+      driver: "site",
+      status: "online",
+      appKey: "app",
+      hostnames: ["new.example.com"],
+      address: "new.example.com",
+      v2: {},
+    });
+    await publish(object, ana, toSite("next", [OLD]));
+    expect((await config(object, "next"))["address"]).toBe(OLD);
+  });
+
+  it("frees the addresses that a Compose deploy and a preview leave out, with their DNS records", async () => {
+    const object = await seed();
+    const workload = (host: string) => ({ driver: "compose", address: host, v2: { addresses: [host] } });
+    await inDb(object, (sql) => {
+      const service = { kind: "port", port: 4000 };
+      const report = [
+        { cardId: "api", hostname: "new.example.com", service },
+        { cardId: "api-pr-7", hostname: "pr.example.com", service },
+      ];
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "box/compose",
+        new TextEncoder().encode(JSON.stringify(report)).buffer as ArrayBuffer,
+      );
+      const put = (id: string, host: string, links: Card["links"]) =>
+        putCard(
+          sql,
+          card(id, {
+            roomId: "deployments",
+            placeId: "box",
+            capabilities: { workload: workload(host) },
+            links,
+          }),
+        );
+      put("api", "api.example.com", []);
+      put("api-pr-7", "pr.example.com", [{ relation: "preview_of", toCardId: "api", config: { pr: 7 } }]);
+    });
+    await runInDurableObject(stub(object), (kitshn) => {
+      kitshn.tunnels.set("box", "tunnel-1");
+      kitshn.tunnelZone = "example.com";
+      kitshn.sessionGrant = {
+        kind: "session",
+        jobId: crypto.randomUUID(),
+        placeId: "box",
+        pass: "a".repeat(43),
+        expiresAt: Date.now() + 60_000,
+        direct: "wss://box.example.com",
+        relay: "wss://kit.example.com",
+      } as never;
+    });
+    const deploy = (hostname: string) =>
+      op(object, ana, "deploy.start", {
+        cardId: "api",
+        key: "a".repeat(43),
+        hostnames: [hostname],
+        bundle: {},
+      });
+    expect((await op(object, ana, "card.set_data", { cardId: "api", notes: "x" })).body.ok).toBe(true);
+    await until(async () => (await objectsOf(object, "api.example.com")).includes("dns"));
+
+    expect((await deploy("new.example.com")).body).toMatchObject({ ok: true });
+    expect(await config(object, "api")).toMatchObject({ address: "new.example.com" });
+    expect((await config(object, "api"))["v2"]).toEqual({});
+    await until(async () => (await objectsOf(object, "api.example.com")).length === 0);
+
+    const preview = { cardId: "api", pr: 7, hostname: "pr-7.example.com" };
+    expect((await op(object, ana, "deploy.preview_ensure", preview)).body).toMatchObject({ ok: true });
+    expect(await config(object, "api-pr-7")).toEqual({
+      driver: "compose",
+      status: "online",
+      address: "pr-7.example.com",
+      hostnames: ["pr-7.example.com"],
+      project: "api-pr-7",
+      v2: {},
+    });
   });
 });
 
@@ -1863,7 +2039,7 @@ it("keeps cancellation available during Pause and retains only the empty head", 
   expect((await op(object, ana, "pause.set", { paused: true })).body.ok).toBe(true);
   expect((await op(object, ana, "release.cancel", { requestId })).body.ok).toBe(true);
   const state = await (await call(object, ana, "/api/state")).json();
-  expect(state).toMatchObject({ reservedSites: expect.arrayContaining([cardId]) });
+  expect(state).toMatchObject({ emptySites: expect.arrayContaining([cardId]) });
 });
 
 it("requires domain access before creating a Card and reports a later address conflict", async () => {

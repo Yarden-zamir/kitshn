@@ -381,6 +381,46 @@ describe("the service driver", () => {
     expect(host.exposures()).toEqual([]);
   });
 
+  it("keeps its addresses when a deploy names none, and closes all of them for an empty list (#799)", async () => {
+    const { host } = serviceHost();
+    const cardId = C("web");
+    const settings = { command: ["sleep", "30"], port: 4567 };
+    const apply = (more: object = {}) => call(host, "service.apply", "web", { ...settings, ...more });
+    const source = tempFolder();
+    writeFileSync(join(source, "note.txt"), "source");
+    const archive = execFileSync("tar", ["-czf", "-", "-C", source, "note.txt"]);
+    const route = host.session("service.publish");
+    if (route.kind !== "builtIn") throw new Error("Expected service plugin");
+    const publish = async (more: object = {}) =>
+      (
+        await route.open(
+          { cardId, caller: owner, input: { ...settings, ...more } },
+          {
+            signal: new AbortController().signal,
+            write: async () => {},
+            stdin: (async function* () {
+              yield Buffer.from(JSON.stringify({ env: {}, secretKeys: [] }) + "\n");
+              yield archive;
+            })(),
+          },
+        )
+      ).code;
+    const open = () => host.exposures().flatMap((each) => (each.kind === "tunnel" ? [each.hostname] : []));
+
+    await apply({ hostnames: ["web.example.com"] });
+    await apply();
+    expect(open()).toEqual(["web.example.com"]);
+    expect(await publish()).toBe(0);
+    expect(open()).toEqual(["web.example.com"]);
+    expect(await publish({ hostnames: ["next.example.com"] })).toBe(0);
+    await apply();
+    expect(open()).toEqual(["next.example.com"]);
+    await apply({ hostnames: [] });
+    expect(open()).toEqual([]);
+    expect(await publish()).toBe(0);
+    expect(open()).toEqual([]);
+  });
+
   it("starts a service that should run again with the daemon, and not one that an op stopped", async () => {
     const data = tempFolder();
     const first = serviceHost(data);

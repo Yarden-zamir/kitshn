@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
@@ -531,6 +532,8 @@ export default defineApps({
       cardId: "new-1",
       command: ["rclone", "sync", "a", "b"],
       restart: "always",
+      // The recipe has no `hostname`, so the service gives up every address.
+      hostnames: [],
       env: { MODE: "fast", TOKEN: "fixture" },
       secretKeys: ["TOKEN"],
       recipeKey: "sync",
@@ -863,6 +866,7 @@ describe("kitshn deploy", () => {
     expect(op("service.publish")?.input).toMatchObject({
       cardId: "web",
       command: ["web"],
+      hostnames: [],
       key: expect.any(String),
     });
     expect(op("service.publish")?.input).not.toHaveProperty("env");
@@ -953,6 +957,7 @@ describe("kitshn deploy", () => {
         LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info" },
         BUILT: { kind: "literal", value: "now" },
       },
+      given: { params: [], bagged: [] },
       previewStores: { flags: null },
     });
     expect(op("compose.deploy")?.input).toEqual({
@@ -1298,23 +1303,25 @@ export default defineApps({
     expect(op("release.deploy")).toBeUndefined();
   });
 
-  it.each([
-    ["routing", "is active on board, but kitshn has not confirmed its route yet", "previous release"],
-    ["activating", "is not active (activating). Any previous release remains in place", "serves its files"],
-  ])("distinguishes activation from route confirmation in %s", async (state, says, never) => {
+  /** Deploys a Site whose release has the state `stateAt(ms)` after so much waiting. */
+  async function deployUntil(stateAt: (waited: number) => string) {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
       "dist/index.html": "hi",
     });
+    let waited = 0;
+    const release = { revision: "rev-1", placeId: "place-edge" };
     server = await fakeKitshn((call) =>
       call.path === "/op/deploy.context"
         ? run(CONTEXT)
         : call.path === "/op/subscriptions.list"
           ? run({ subscriptions: [] })
           : call.path === "/op/release.deploy"
-            ? run({ revision: "rev-1", placeId: "place-edge", state: "staging" })
+            ? run({ ...release, state: "staging" })
             : call.path === "/op/release.activate"
-              ? run({ revision: "rev-1", placeId: "place-edge", state })
+              ? stateAt(waited) === "refused"
+                ? refuse("The approved release changed.", "refused")
+                : run({ ...release, state: stateAt(waited) })
               : run({}),
     );
     const code = await runCli(["deploy"], {
@@ -1323,16 +1330,50 @@ export default defineApps({
       out: (line) => out.push(line),
       err: (line) => err.push(line),
       write: () => {},
-      sleep: async () => {},
+      sleep: async (ms) => void (waited += ms),
     });
+    const tries = server.calls.filter((call) => call.path === "/op/release.activate").length;
+    return { code, waited, tries, message: err.join("\n") };
+  }
+  const WAITS = "Waiting up to a minute for its address to answer.";
+
+  it("ends green when the address of a live release answers after 30 seconds (#800)", async () => {
+    const { code, waited, message } = await deployUntil((ms) => (ms < 30_000 ? "routing" : "confirmed"));
+    expect([code, message.split(WAITS).length - 1]).toEqual([EXIT.ok, 1]);
+    expect(waited).toBeLessThan(35_000);
+  });
+
+  it("says nothing of a wait when the address answers at once, and passes a refusal on at once", async () => {
+    const quick = await deployUntil((ms) => (ms < 3000 ? "routing" : "confirmed"));
+    expect([quick.code, quick.message.includes(WAITS)]).toEqual([EXIT.ok, false]);
+    await server.close();
+    const refused = await deployUntil((ms) => (ms < 20_000 ? "routing" : "refused"));
+    expect(refused.code).toBe(EXIT.failed);
+    expect(refused.message).toContain("The approved release changed.");
+    expect(refused.waited).toBeLessThan(25_000);
+  });
+
+  it.each([
+    ["routing", "is active on board, but kitshn has not confirmed its route yet", "previous release", 60_000],
+    [
+      "activating",
+      "is not active (activating). Any previous release remains in place",
+      "serves its files",
+      7000,
+    ],
+    ["staging", "is not active (staging). Any previous release remains in place", "serves its files", 7000],
+  ])("distinguishes activation from route confirmation in %s", async (state, says, never, wait) => {
+    const { code, waited, tries, message } = await deployUntil(() => state);
     expect(code).toBe(EXIT.failed);
-    const message = err.join("\n");
     expect(message).toContain(says);
     expect(message).not.toContain(never);
     expect(message).not.toContain("The previous app stays");
     expect(message).toContain("Run the same command again");
     expect(message).not.toContain("kitshn op ");
-    expect(server.calls.filter((call) => call.path === "/op/release.activate")).toHaveLength(8);
+    expect(message.split(WAITS).length - 1).toBe(state === "routing" ? 1 : 0);
+    expect(waited).toBeGreaterThanOrEqual(wait);
+    expect(waited).toBeLessThan(wait + 4000);
+    if (state !== "routing") expect(tries).toBe(8);
   });
 
   it.each([
@@ -1362,6 +1403,82 @@ export default defineApps({
         .map((call) => call.path.slice("/op/".length))
         .filter((name) => /^release\.(?!deploy)/.test(name)),
     ).toEqual(calls);
+  });
+
+  it("publishes a file app as a page of one file, and asks like every page", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ menu: file({ card: "menu", path: "out/menu.pdf" }) }`),
+      "out/menu.pdf": "lunch",
+      "out/draft.pdf": "private",
+    });
+    const sha256 = createHash("sha256").update("lunch").digest("hex");
+    const release = { revision: "rev-1", placeId: "place-edge", hostnames: ["menu.example.com"] };
+    const deploy = (approved: boolean) =>
+      cli(["deploy"], (call) =>
+        call.path === "/op/release.deploy"
+          ? approved
+            ? run({ ...release, state: "staging" })
+            : ask("ask-file")
+          : call.path === "/op/release.activate"
+            ? run({ ...release, state: "confirmed" })
+            : answer(call),
+      );
+    expect(await deploy(false), err.join("\n")).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("/ask/ask-file");
+    expect(op("release.upload")).toBeUndefined();
+    await server.close();
+    expect(await deploy(true)).toBe(EXIT.ok);
+    expect(op("release.deploy")?.input).toMatchObject({
+      cardId: "menu",
+      manifest: {
+        key: "site",
+        move: false,
+        files: [{ path: "menu.pdf", contentType: "application/pdf", sha256 }],
+      },
+    });
+    expect(op("release.upload")?.input).toEqual({ cardId: "menu", revision: "rev-1", path: "menu.pdf" });
+    expect(op("release.upload")?.body.toString()).toBe("lunch");
+    expect(op("files.publish")).toBeUndefined();
+    expect(out.join("\n")).toMatch(/https:\/\/menu\.example\.com(\s|$)/);
+  });
+
+  it("sends a file app to a machine without the other files of its folder", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ menu: file({ card: "menu", path: "out/-menu.pdf" }) }`),
+      "out/-menu.pdf": "lunch",
+      "out/private.pdf": "private",
+      "out/notes/more.txt": "private",
+    });
+    const open = vi
+      .spyOn(remote, "openSession")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
+    const sent: string[] = [];
+    const runSession = vi.spyOn(remote, "runJobSession").mockImplementation(async (_io, _session, stdin) => {
+      if (typeof stdin === "boolean") throw new Error("expected the bundle");
+      const chunks = [];
+      for await (const chunk of stdin) chunks.push(chunk);
+      const input = Buffer.concat(chunks.slice(1));
+      sent.push(...execFileSync("tar", ["-tzf", "-"], { input, encoding: "utf8" }).trim().split("\n"));
+      return 0;
+    });
+    try {
+      const release = { revision: "rev-1", placeId: "box", hostnames: ["menu.example.com"] };
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/release.deploy"
+          ? run({ ...release, state: "staging" })
+          : call.path === "/op/release.bundle"
+            ? run({ kind: "session", jobId: "j", placeId: "box", pass: "p", direct: "d", relay: "r" })
+            : call.path === "/op/release.activate"
+              ? run({ ...release, state: "confirmed" })
+              : answer(call),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(sent).toEqual(["./-menu.pdf"]);
+      expect(out.join("\n")).toContain("https://menu.example.com/-menu.pdf");
+    } finally {
+      open.mockRestore();
+      runSession.mockRestore();
+    }
   });
 
   it("asks for the first deploy of an app without card", async () => {
@@ -1812,6 +1929,145 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     });
   });
 
+  it("tells a preview that misses a key to name the production card, and never sends it a production param", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web-prod", file: "compose.yml", hostname: "web", previews: true, env: { TOKEN: secret.string(), OVER: secret.string({ preview: "override" }) } }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(paramsFile, JSON.stringify({ vars: {}, secrets: { KITSHN_OVER: "prod-param" } }));
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: "web-pr-42", skipped: [] })
+          : call.path === "/op/stores.env"
+            ? run({ values: {}, missing: ["TOKEN", "OVER"], reasons: {}, problems: [] })
+            : run({}),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile, KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code).toBe(EXIT.failed);
+    // The keys of the card of the preview itself, which is gone with the pull request, are no advice.
+    expect(op("stores.env")?.input).toMatchObject({ cardId: "web-pr-42" });
+    expect(err.join("\n")).toContain(
+      'To share TOKEN, OVER with previews, add from: "web-prod" to it in the recipe.',
+    );
+    expect(err.join("\n")).not.toContain("#card/");
+    expect(op("compose.deploy")).toBeUndefined();
+  });
+
+  it("tells the server which keys the params and the bags give, so the card of the app gives only the rest", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "compose.yml", hostname: "web", stores: ["flags"], env: { PARAM: secret.string(), BAG: secret.string({ optional: true }), NEEDED: secret.string(), OWN: secret.string() } }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(paramsFile, JSON.stringify({ vars: {}, secrets: { KITSHN_PARAM: "param" } }));
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/secrets.inject"
+          ? run({ values: { BAG: "bag", NEEDED: "bag" } })
+          : call.path === "/op/stores.env"
+            ? run({
+                values: { NEEDED: "card", OWN: "card" },
+                missing: ["PARAM", "BAG"],
+                reasons: {},
+                problems: [],
+              })
+            : run({}),
+      { KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    // A key that the app needs takes a source of its own, never only a bag (K-808).
+    expect(op("stores.env")?.input).toMatchObject({ given: { params: ["PARAM"], bagged: ["BAG"] } });
+    expect(op("compose.deploy")?.input).toMatchObject({
+      env: { PARAM: "param", BAG: "bag", NEEDED: "card", OWN: "card" },
+    });
+  });
+
+  describe("a key of the app in stores.env", () => {
+    const env = (body: string, more = "") => ({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "compose.yml", hostname: "web", env: { ${body} }${more} }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const params = (secrets: Record<string, string>) => {
+      const file = join(dir, "params.json");
+      writeFileSync(file, JSON.stringify({ vars: {}, secrets }));
+      return { KITSHN_PARAMS_JSON: file };
+    };
+    const answers = (data: object) => (call: Recorded) =>
+      run(call.path === "/op/stores.env" ? { values: {}, missing: [], problems: [], ...data } : {});
+
+    it("says in one line that the param wins over the card, and how to use the card", async () => {
+      files(env("API_KEY: secret.string(), OTHER: secret.string()"));
+      const API_KEY = "KITSHN_API_KEY of the workflow gives it, so API_KEY of web is not used";
+      const code = await cli(
+        ["deploy"],
+        answers({ missing: ["API_KEY", "OTHER"], reasons: { API_KEY } }),
+        params({ KITSHN_API_KEY: "from-param", KITSHN_OTHER: "other-param" }),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(err.filter((line) => line.startsWith("kitshn:") && /API_KEY|OTHER/.test(line))).toEqual([
+        `kitshn: web: API_KEY: ${API_KEY}.`,
+      ]);
+      expect(op("compose.deploy")?.input).toMatchObject({ env: { API_KEY: "from-param" } });
+    });
+
+    it("gives the advice of an older server, which takes no key from the card of the app", async () => {
+      files(env("TOKEN: secret.string()"));
+      expect(await cli(["deploy"], answers({ missing: ["TOKEN"] }))).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain(
+        "TOKEN is missing. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.",
+      );
+      expect(err.join("\n")).not.toMatch(/#card|vault set|deploy again/);
+    });
+
+    it("names the card and the key of from, and the app card only for the other keys", async () => {
+      files(
+        env(
+          'STRIPE_KEY: secret.string({ from: "shop", key: "OTHER" }), MODE: value.string({ from: "flags" }), OWN: secret.string()',
+        ),
+      );
+      const reasons = { STRIPE_KEY: "shop has no key OTHER", MODE: "flags has no key MODE" };
+      expect(await cli(["deploy"], answers({ missing: ["STRIPE_KEY", "MODE", "OWN"], reasons }))).toBe(
+        EXIT.failed,
+      );
+      const [, ...help] = err.join("\n").split("\n");
+      expect(help).toEqual([
+        `Add OTHER under "Secrets & values" on the card shop, then deploy again: ${server.url}/#card/shop`,
+        "For OTHER you can also pipe the value into: kitshn vault set shop OTHER",
+        `Add MODE under "Secrets & values" on the card flags, then deploy again: ${server.url}/#card/flags`,
+        `Add OWN under "Secrets & values" on the card of the app, then deploy again: ${server.url}/#card/web`,
+        "For OWN you can also pipe the value into: kitshn vault set web OWN",
+      ]);
+    });
+
+    it("reads the env of a Worker before its build, its storage and its assets", async () => {
+      files({
+        "kitshn.recipe.ts": recipe(
+          `{ web: cfApp({ card: "web", main: "worker.js", compatibilityDate: "2026-10-20", hostname: "web", build: "touch built", kv: ["CACHE"], assets: "public", env: { TOKEN: secret.string() } }) }`,
+        ),
+        "worker.js": "export default {};\n",
+        "public/index.html": "hi",
+      });
+      expect(await cli(["deploy"], answers({ missing: ["TOKEN"], reasons: {} }))).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("TOKEN is missing");
+      expect(existsSync(join(dir, "built"))).toBe(false);
+      expect(server.calls.map((call) => call.path).filter((path) => path.startsWith("/op/cf-app."))).toEqual(
+        [],
+      );
+    });
+  });
+
   it("asks the server to leave out the keys that a preview may not read", async () => {
     files({
       "kitshn.recipe.ts": recipe(
@@ -2021,7 +2277,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     ).toBe(EXIT.ok);
     expect(out.join("\n")).toContain("skipped (app-web-1-prod still runs a cf-worker app)");
     expect(op("deploy.preview_ensure")).toBeUndefined();
-    expect(op("files.publish")).toBeUndefined();
+    expect(op("release.deploy")).toBeUndefined();
 
     // 3. Its close removes a preview that the old recipe made, with the ops of the Worker it still runs.
     writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 8 } }));
@@ -2261,26 +2517,17 @@ describe("kitshn share", () => {
 });
 
 describe("kitshn op", () => {
-  it.each([
-    [null, "kitshn publish <file or folder> --to clip"],
-    ["index.html", "kitshn publish <file or folder> --to clip"],
-  ])(
-    "keeps the card ID and next step in the last line after a refused raw upload to %s",
-    async (path, next) => {
-      files({ "data.bin": "data" });
-      const payload = { cardId: "clip", path, contentType: "application/octet-stream" };
-      expect(
-        await cli(["op", "files.publish", JSON.stringify(payload), "--body", "data.bin"], () =>
-          refuse("A one-time approval cannot verify the uploaded bytes. This upload needs direct access."),
-        ),
-      ).toBe(EXIT.failed);
-      expect(server.calls).toHaveLength(1);
-      const last = err.join("\n").trim().split("\n").at(-1);
-      expect(last).toContain("clip");
-      expect(last).toContain(next);
-      expect(last).toContain("refused");
-    },
-  );
+  it("shows an older command that kitshn retired what to run now", async () => {
+    files({ "data.bin": "data" });
+    const payload = { cardId: "clip", path: null, contentType: "application/octet-stream" };
+    const gone =
+      "files.publish is gone. Update kitshn, then run: kitshn publish <file or folder> --to <card>";
+    expect(
+      await cli(["op", "files.publish", JSON.stringify(payload), "--body", "data.bin"], () => refuse(gone)),
+    ).toBe(EXIT.failed);
+    expect(server.calls).toHaveLength(1);
+    expect(err.join("\n")).toContain("kitshn publish <file or folder> --to");
+  });
 
   it.each(["wire.set", "member.set"])("warns before overlapping access approvals for %s", async (name) => {
     expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
@@ -2341,7 +2588,7 @@ describe("kitshn op", () => {
   it("refuses --input with a JSON argument, with --body - on stdin, with no stdin, and with a missing file", async () => {
     const refused: Array<[string[], string]> = [
       [["op", "card.move", "{}", "--input", "-"], "not both"],
-      [["op", "files.publish", "--input", "-", "--body", "-"], "--body - cannot"],
+      [["op", "release.upload", "--input", "-", "--body", "-"], "--body - cannot"],
       [["op", "card.move", "--input", "missing.json"], "does not exist"],
     ];
     for (const [argv, message] of refused) {

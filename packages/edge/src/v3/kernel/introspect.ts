@@ -98,7 +98,6 @@ export interface Deployment {
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
   readonly inspectRelease?: import("./release.ts").InspectRelease;
-  readonly fileDestination?: ReturnType<typeof import("./file-destination.ts").fileDestination>;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
   readonly registry: () => Registry;
@@ -239,7 +238,7 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 interface Scope {
   readonly map?: PolicyMap;
   /** The Sites without a file. */
-  readonly empty?: ReadonlyMap<string, boolean>;
+  readonly empty?: ReadonlySet<string>;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -883,42 +882,6 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
       kind: "state",
       ops: {
         readiness: readiness(source),
-        file_destination: callOp({
-          description:
-            "Check whether a file supports verified upload: replacement of an imported file, or the first version of an ordinary file.",
-          level: "view",
-          read: "caller",
-          passive: true,
-          requires: () => [],
-          input: Schema.Struct({ cardId: CardIdSchema, _passive: Schema.Literal(true) }),
-          output: Schema.Union([
-            // Without revision and binding, an ordinary file accepts only direct uploads.
-            Schema.Struct({
-              kind: Schema.Literal("ordinary"),
-              cardId: CardIdSchema,
-              revision: Schema.optionalKey(Schema.Number),
-              binding: Schema.optionalKey(Schema.String),
-              address: Schema.optionalKey(Schema.String),
-            }),
-            Schema.Struct({
-              kind: Schema.Literal("unsupported"),
-              cardId: CardIdSchema,
-              reason: Schema.String,
-            }),
-            Schema.Struct({
-              kind: Schema.Literal("imported"),
-              cardId: CardIdSchema,
-              address: Schema.String,
-              revision: Schema.Number,
-              binding: Schema.String,
-            }),
-          ]),
-          async run(context, { cardId }) {
-            if (!source.fileDestination || !source.registry().ops.has("files.publish"))
-              throw new PluginError("refused", "File destination lookup unavailable.");
-            return source.fileDestination(cardId, context.caller, context.now);
-          },
-        }),
         access: callOp({
           description:
             "Read visible access to a Card or Room and its visible descendants, or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",

@@ -215,8 +215,9 @@ function refuse(site: Site, need: Level): Response {
 // A precondition, never an authorization grant. Recompute it for the actual write.
 function saveScope(site: Site) {
   const { leafId, principalId, signedIn } = site.caller;
+  // The person counts: another login of the same identity keeps the editor.
   return createHash("sha256")
-    .update(JSON.stringify([site.cardId, leafId, principalId, signedIn]))
+    .update(JSON.stringify([site.cardId, principalId ?? leafId, principalId, signedIn]))
     .digest("base64url");
 }
 function me(site: Site, url: URL, edge: boolean): Response {
@@ -1725,7 +1726,9 @@ async function routeFeature(
     (keyPath === "state" || keyPath.startsWith("kv/")) &&
     request.headers.get("x-kitshn-scope") !== saveScope(site)
   )
-    return fail(409, "identity-changed", "The Site or account changed. Open a new editor.");
+    return site.caller.signedIn
+      ? fail(409, "identity-changed", "The Site or account changed. Open a new editor.")
+      : signIn(site, "Sign in to go on with this editor.");
   if (keyPath === "state")
     return config.state === true
       ? kv(request, url, site, backend(), { personal: false, key: STATE_KEY, state: true })

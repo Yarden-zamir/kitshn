@@ -457,6 +457,21 @@ describe("kitshn publish", () => {
     expect(requests[1]!.files).toMatchObject([{ path: "clip.mp4", contentType: "video/mp4" }]);
   });
 
+  it("lists the files of a folder without index.html on a start page", async () => {
+    files({ "menus/lunch menu.txt": "soup", "menus/hours/<summer>.txt": "9 to 5", "one/menu.txt": "tea" });
+    expect(await publish(["menus"])).toBe(EXIT.ok);
+    const { sent } = requests[0]!;
+    expect([...sent.keys()].sort()).toEqual(["hours/<summer>.txt", "index.html", "lunch menu.txt"]);
+    expect(sent.get("index.html")).toContain('<a href="lunch%20menu.txt">lunch menu.txt</a>');
+    expect(sent.get("index.html")).toContain('<a href="hours/%3Csummer%3E.txt">hours/&lt;summer&gt;.txt</a>');
+    expect(err).toContain("The folder has no index.html, so its address shows a list of the files.");
+    expect(await publish(["menus"])).toBe(EXIT.ok);
+    expect(err).toEqual(['No changes. Version 1 of "menus".']);
+    // The address of a page of one file shows that file.
+    expect(await publish(["one"])).toBe(EXIT.ok);
+    expect(requests[1]!.files.map((file) => file.path)).toEqual(["menu.txt"]);
+  });
+
   it("takes the build folder of a project and names the page after the project", async () => {
     files({ "shop/dist/index.html": "built", "shop/src/main.ts": "source" });
     expect(await publish(["shop"])).toBe(EXIT.ok);

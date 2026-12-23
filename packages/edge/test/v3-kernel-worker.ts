@@ -1,6 +1,5 @@
-import { libraryUpload } from "../src/v3/kernel/library.ts";
-import { siteFileWrites } from "../src/v3/kernel/site-file.ts";
-import { uploadRevision } from "../src/v3/kernel/release-store.ts";
+import { forgetPublished } from "../src/v3/kernel/site-file.ts";
+import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
@@ -285,11 +284,14 @@ export class TestKitshnV3 extends KitshnV3 {
   /** Runs inside each daemon call of a deploy op, as another op that lands while the call waits. */
   duringMachineCall: (() => void) | null = null;
 
+  /** The Pass that a machine answers to a deploy. null: the real bridge, which has no daemon here. */
+  sessionGrant: Awaited<ReturnType<NonNullable<DeployPluginConfig["bridge"]>["sessionOp"]>> | null = null;
   protected override deployBridge(): DeployPluginConfig["bridge"] {
     const real = super.deployBridge();
     return {
       sendJob: (...args) => real!.sendJob(...args),
-      sessionOp: (...args) => real!.sessionOp(...args),
+      sessionOp: (...args) =>
+        this.sessionGrant ? Promise.resolve(this.sessionGrant) : real!.sessionOp(...args),
       machineCall: async (placeId, cardId, op, _memberId, input) => {
         this.machineCalls.push(`${placeId} ${cardId} ${op} ${JSON.stringify(input)}`);
         this.duringMachineCall?.();
@@ -476,13 +478,10 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
-        publications: this.publications,
-        library: (id) => libraryUpload(sql, id, "files.example.com"),
-        siteFile: (id) => siteFileWrites(sql, id),
         bucket: this.bucket,
         cards,
-        revision: (id) => uploadRevision(sql, id),
-        arrived: (id) => this.fileArrived(id),
+        revision: (id) => activeSiteRevision(sql, id),
+        deleted: (id) => forgetPublished(sql, id),
       }),
       cfAppPlugin({
         accountId: "acct",
@@ -509,12 +508,16 @@ export class TestKitshnV3 extends KitshnV3 {
         },
         cards,
         scriptOwners: sqlWorkerScriptOwners(sql),
+        validateHostnames: (cardId, hostnames, claimant) =>
+          this.validateDeployHostnames(cardId, hostnames, claimant),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       }),
     ];
   }
 
   offlineZones = false;
+  /** The DNS zone of machines. null: only a daemon exposure gives a machine an address. */
+  tunnelZone: string | null = null;
   protected override createConnect() {
     return this.offlineZones
       ? {
@@ -537,7 +540,7 @@ export class TestKitshnV3 extends KitshnV3 {
         placeMachines(loadGraph(this.ctx.storage.sql)).get(placeId)?.tunnelId ??
         null,
       teamName: "team",
-      zone: null,
+      zone: this.tunnelZone,
       reservedHosts: new Set(),
     };
   }

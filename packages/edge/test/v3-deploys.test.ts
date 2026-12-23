@@ -239,6 +239,19 @@ describe("config drift", () => {
     expect((await bodyOf(object))["configDrift"]).toMatchObject({ stores: ["other"] });
   });
 
+  it("counts a key that the app takes from its own card with no mention in the recipe", async () => {
+    const object = await seed();
+    await data(object, ana, "secrets.delete", { cardId: "web-secrets", key: "DB", preview: false });
+    const set = (value: string) =>
+      data(object, ana, "secrets.set", { cardId: "web", key: "DB", value, preview: false });
+    await set("on-the-card");
+    await deployed(object);
+    await set("rotated");
+    expect((await bodyOf(object))["configDrift"]).toMatchObject({ stores: ["web"] });
+    await set("on-the-card");
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+  });
+
   it("ignores preview values and stores that the app does not read, and counts a bindings change", async () => {
     const object = await seed();
     await deployed(object);
@@ -348,6 +361,61 @@ describe("deploy.redeploy", () => {
     // With no param, the card's own key is the value, and the machine path runs (offline in these tests).
     await data(object, shop, "deploy.recipe_save", recipe([]));
     expect((await op(object, ana, "deploy.redeploy", { cardId: "web" })).error?.code).toBe("offline");
+  });
+
+  it("gives an app the key of its own card only for a Member that may read it", async () => {
+    const object = await seed();
+    await data(object, ana, "secrets.delete", { cardId: "web-secrets", key: "DB", preview: false });
+    await data(object, ana, "secrets.set", { cardId: "web", key: "DB", value: "own", preview: false });
+    await deployed(object);
+    // ana reads the key, so the machine starts the app again (offline in these tests).
+    expect((await op(object, ana, "deploy.redeploy", { cardId: "web" })).error?.code).toBe("offline");
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "bob",
+        kind: "leaf",
+        verifier: "person",
+        externalId: bob.externalId,
+        body: { name: "bob" },
+      });
+      // Every deploy op, and no read of a key: the release never starts with a key that bob may not read.
+      const ops = ["deploy.*", "compose.*", "stores.*"];
+      putWire(sql, wire("w-bob", { targetKind: "card", targetId: "web", who: "bob", ops }));
+      putWire(sql, wire("w-bob-store", { targetKind: "card", targetId: "web-secrets", who: "bob" }));
+      putWire(sql, wire("w-bob-other", { targetKind: "card", targetId: "other", who: "bob" }));
+    });
+    expect((await data(object, bob, "deploy.redeploy", { cardId: "web" }))["mode"]).toBe("github-dispatch");
+  });
+
+  it("sends a rollback for a key of a param to the workflow, not to the card that holds it too", async () => {
+    const object = await seed();
+    await data(object, ana, "secrets.delete", { cardId: "web-secrets", key: "DB", preview: false });
+    await data(object, ana, "secrets.set", { cardId: "web", key: "DB", value: "own", preview: false });
+    await data(object, shop, "deploy.recipe_save", {
+      source: { commit: "abc1234", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: {
+        app: {
+          compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
+          env: { DB: { kind: "secret" } },
+        },
+      },
+      cards: { app: "web" },
+      params: ["DB"],
+    });
+    await deployed(object);
+    // The kernel tests have no machine plugins, so this asks for the env that `compose.rollback` starts with.
+    const env = await runInDurableObject(stub(object), (instance) =>
+      instance["appEnvOf"]("web" as CardId, { memberId: "ana" as MemberId, passkey: false }),
+    );
+    expect(env).toEqual({
+      elsewhere:
+        "No store gives DB (KITSHN_DB of the workflow gives it, so DB of web is not used: remove the parameter to take it from the card) of web. Run kitshn rollback from its workflow.",
+    });
   });
 
   it("refuses a caller that may not use a store of the app, and never runs the workflow for it", async () => {

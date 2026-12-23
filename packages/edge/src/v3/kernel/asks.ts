@@ -171,7 +171,6 @@ const AskSpec = Schema.Struct({
   /** Number of scoped command references reserved while this Ask was pending. */
   requestReferences: Schema.optionalKey(Schema.Number),
   releaseRequest: Schema.optionalKey(Schema.String),
-  verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
   personPasskey: Schema.optionalKey(Schema.Boolean),

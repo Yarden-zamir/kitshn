@@ -413,7 +413,9 @@ export const StoreConsumers = Schema.Struct({
       message: Schema.NullOr(Schema.String),
     }),
   ),
-  /** Keys that an app wants from this store: it is wired to the app or is its convention store, and lacks the key. */
+  /** The apps that take every key of this card, whatever its name (`secrets` and `stores` of the recipe). */
+  all: Schema.Array(Schema.Struct({ cardId: Schema.String, appKey: Schema.NullOr(Schema.String) })),
+  /** Keys that an app wants from this card and that it lacks: a wired store, a convention store or the app itself. */
   wanted: Schema.Array(
     Schema.Struct({
       cardId: Schema.String,

@@ -1,6 +1,13 @@
 // kitshn came back from a copy: an owner sees who can control everything and takes somebody out, resumes with the
 // passkey, and finds what is left in Health until nothing is.
-import { buildGraph, type GraphInput, type MemberId, type OpResult } from "@kitshn/core/client";
+import {
+  buildGraph,
+  type GraphInput,
+  type MemberId,
+  type OpResult,
+  type ReturnedMember,
+  type WireId,
+} from "@kitshn/core/client";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +15,7 @@ import { App } from "../app/App.tsx";
 import { decodeState } from "../lib/state.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { ReturnState } from "../rooms/demo-returned.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { httpReturned, takeOut } from "./returned.ts";
 
 beforeEach(() => localStorage.clear());
@@ -73,7 +81,7 @@ describe("before the first Resume", () => {
     // Nothing of it can run yet.
     await userEvent.click(work.getByRole("button", { name: /^2 webhooks/ }));
     expect(work.getByText("Reindex, riffle")).toBeTruthy();
-    expect(work.queryByRole("button", { name: "New token" })).toBeNull();
+    expect(work.queryByRole("button", { name: /^New token/ })).toBeNull();
   });
 
   it("warns only about a file that nobody could check", async () => {
@@ -115,19 +123,126 @@ describe("before the first Resume", () => {
     expect(screen.getByRole("heading", { name: "Can control everything 4" })).toBeTruthy();
   });
 
-  it("names everybody who loses control with an agent", async () => {
-    const { call } = open("everything");
+  it("revokes an agent, which ends all its access and nothing of its group", async () => {
+    const { source, call } = open("everything");
+    const revoke = vi.spyOn(source.devices, "revoke");
     await dialog(CLOSED);
     await userEvent.click(await screen.findByRole("button", { name: "Take out build agent" }));
-    expect(screen.getByText(/^build agent loses full control\. So does night agent/)).toBeTruthy();
+    expect(screen.getByText("build agent loses all access.")).toBeTruthy();
     await click("Take out build agent");
+    await waitFor(() => expect(screen.queryByText("build agent")).toBeNull());
+    expect(revoke.mock.calls).toEqual([["build-agent"]]);
+    expect(call).not.toHaveBeenCalled();
+    expect(screen.getByText("night agent")).toBeTruthy();
+    // The others too, but a machine only after Resume.
+    await click("Show names");
+    expect(screen.getByText("Machines can go after Resume.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take out t3 on studio" })).toBeNull();
+    await click("Take out claude-laptop");
+    await click("Take out claude-laptop");
+    await waitFor(() => expect(revoke.mock.calls).toEqual([["build-agent"], ["claude-laptop"]]));
+  });
+
+  it("ends only the control when kitshn refuses the revoke, after another question", async () => {
+    const { source, call } = open("everything");
+    vi.spyOn(source.devices, "revoke").mockRejectedValue(
+      new PluginOpRefused("build agent approves the Wires w-far.", false, "invalid"),
+    );
+    await dialog(CLOSED);
+    await userEvent.click(await screen.findByRole("button", { name: "Take out build agent" }));
+    await click("Take out build agent");
+    expect(
+      await screen.findByText(
+        "build agent cannot go completely before Resume. build agent loses full control. So does night agent, through the same group. Other access stays. Change that after Resume.",
+      ),
+    ).toBeTruthy();
+    expect(call).not.toHaveBeenCalled();
+    await click("Take out build agent");
+    await waitFor(() =>
+      expect(call.mock.calls).toEqual([["wire.delete", { wireId: "w-back-helpers" }, { passkey: false }]]),
+    );
+  });
+
+  it("keeps the revoke after a passkey that somebody closed", async () => {
+    const { source } = open("everything");
+    const revoke = vi
+      .spyOn(source.devices, "revoke")
+      .mockRejectedValueOnce(new PluginOpRefused("Passkey confirmation cancelled.", true, "passkey"));
+    await dialog(CLOSED);
+    await userEvent.click(await screen.findByRole("button", { name: "Take out build agent" }));
+    await click("Take out build agent");
+    expect((await screen.findByRole("alert")).textContent).toBe("Passkey confirmation cancelled.");
+    expect(screen.getByText("build agent loses all access.")).toBeTruthy();
+    await click("Take out build agent");
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("build agent")).toBeNull());
+  });
+
+  it("keeps Resume and Close waiting until a removal has its answer", async () => {
+    const { source } = open("everything");
+    const answer = Promise.withResolvers<never>();
+    vi.spyOn(source.devices, "revoke").mockReturnValue(answer.promise);
+    await dialog(CLOSED);
+    await userEvent.click(await screen.findByRole("button", { name: "Take out build agent" }));
+    await click("Take out build agent");
+    expect(button("Resume kitshn")).toHaveProperty("disabled", true);
+    expect(button("Close")).toHaveProperty("disabled", true);
+    answer.reject(new Error("The connection broke."));
+    expect((await screen.findByRole("alert")).textContent).toBe("The connection broke.");
+    expect(button("Resume kitshn")).toHaveProperty("disabled", false);
+  });
+
+  it("tries again with what is still there, and takes what is gone for done", async () => {
+    const { source, call } = open("unchecked");
+    await dialog(CLOSED);
+    await userEvent.click(await screen.findByRole("button", { name: "Take out t3 on studio" }));
+    // The first try works, and only its answer gets lost.
+    const real = call.getMockImplementation()!;
+    call.mockImplementationOnce(async (name, input, options) => {
+      await real(name, input, options);
+      throw new Error("The connection broke.");
+    });
+    const read = vi.spyOn(source.panels.returned, "read").mockRejectedValue(new Error("no answer"));
+    await click("Take out t3 on studio");
+    expect(await screen.findByText("The connection broke.")).toBeTruthy();
+    expect(await screen.findByText("t3 on studio is out already.")).toBeTruthy();
+    call.mockClear();
+    read.mockRestore();
+    await click("Take out t3 on studio");
+    await waitFor(() => expect(screen.queryByText("t3 on studio is out already.")).toBeNull());
+    expect(call).not.toHaveBeenCalled();
+    // A server that no longer knows it means the same.
+    call.mockResolvedValueOnce(refusal("not-found", "No member alex.") as never);
+    await click("Take out Alex");
+    await click("Take out Alex");
+    await waitFor(() => expect(screen.queryByText("Alex loses all access.")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Keep" })).toBeNull();
+  });
+
+  it("gives the focus back to Take out after Keep, and adds no empty line to a row", async () => {
+    open("everything");
+    await dialog(CLOSED);
+    await userEvent.click(await screen.findByRole("button", { name: "Take out Alex" }));
+    expect(document.activeElement).toBe(button("Keep"));
+    await click("Keep");
+    expect(document.activeElement).toBe(button("Take out Alex"));
+    expect(document.querySelector(".return-dialog .row-status")).toBeNull();
+  });
+
+  it("names everybody who loses control with a machine", async () => {
+    const { call } = open("unchecked");
+    await dialog(CLOSED);
+    await userEvent.click(await screen.findByRole("button", { name: "Take out t3 on studio" }));
+    expect(
+      screen.getByText(/^t3 on studio loses full control\. So do build agent and night agent, through/),
+    ).toBeTruthy();
+    await click("Take out t3 on studio");
     await waitFor(() => expect(screen.queryByText("night agent")).toBeNull());
     expect(call.mock.calls).toEqual([["wire.delete", { wireId: "w-back-helpers" }, { passkey: false }]]);
     // They lost control, not their place.
     expect(screen.getByRole("heading", { name: "Others 10" })).toBeTruthy();
     await click("Show names");
     expect(screen.getByText("build agent")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Take out build agent" })).toBeNull();
     expect(button("Take out sam")).toBeTruthy();
   });
 
@@ -139,8 +254,12 @@ describe("before the first Resume", () => {
     call.mockResolvedValueOnce(refusal("k105", "kitshn needs an owner."));
     await click("Take out Alex");
     await click("Take out Alex");
-    expect(await screen.findByText("kitshn needs an owner.")).toBeTruthy();
+    // Another question first, because the second way does less.
+    expect(await screen.findByText(/^Alex cannot go completely before Resume\./)).toBeTruthy();
     expect(call.mock.calls.map(([, , options]) => options)).toEqual([{ passkey: false }, { passkey: true }]);
+    call.mockResolvedValueOnce(refusal("k105", "kitshn needs an owner."));
+    await click("Take out Alex");
+    expect((await screen.findByRole("alert")).textContent).toBe("kitshn needs an owner.");
     expect(screen.getByText("alex@example.com")).toBeTruthy();
   });
 
@@ -158,6 +277,56 @@ describe("before the first Resume", () => {
     await dialog(CLOSED);
   });
 
+  it("shows an ordinary Pause to anybody but an owner", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
+    const load = source.load;
+    vi.spyOn(source, "load").mockImplementation(async () => ({
+      ...(await load()),
+      viewer: "sam" as MemberId,
+    }));
+    render(<App demo source={source} />);
+    expect(await screen.findByText(/^Changes and new requests wait/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await click("Resume…");
+    await dialog("kitshn is paused");
+  });
+
+  it("takes a read without an answer for failed after 10 seconds, and can resume then", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
+      vi.spyOn(source.panels.returned, "read").mockReturnValue(new Promise(() => {}));
+      render(<App demo source={source} />);
+      const seconds = async (count: number) => {
+        for (let each = 0; each < count; each++) await act(() => vi.advanceTimersByTimeAsync(1_000));
+      };
+      await seconds(9);
+      expect(button("Resume kitshn")).toHaveProperty("disabled", true);
+      await seconds(3);
+      expect(screen.getByText("Could not load what came back: kitshn did not answer.")).toBeTruthy();
+      expect(button("Retry")).toBeTruthy();
+      expect(button("Resume kitshn")).toHaveProperty("disabled", false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says that nobody knows about combined approvals apart from the work, and names no empty address", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
+    const read = source.panels.returned.read;
+    vi.spyOn(source.panels.returned, "read").mockImplementation(async () => ({
+      ...(await read())!,
+      combinedApprovals: "unknown",
+      from: { address: "", sameAccount: false },
+    }));
+    render(<App demo source={source} />);
+    const view = await dialog(CLOSED);
+    const know = within(await view.findByRole("region", { name: "Good to know" }));
+    expect(know.getByText("Combined approvals are off")).toBeTruthy();
+    expect(view.getAllByText("Combined approvals are off")).toHaveLength(1);
+    expect(view.getByText(/It is from another Cloudflare account\./)).toBeTruthy();
+  });
+
   it("resumes also when the list does not load", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
     vi.spyOn(source.panels.returned, "read").mockRejectedValue(new Error("no answer"));
@@ -171,9 +340,19 @@ describe("before the first Resume", () => {
 describe("how to take somebody out", () => {
   const NOW = Date.now();
   async function with_(change: (graph: GraphInput) => GraphInput) {
-    const loaded = await demoRoomsSource({ latencyMs: 0, live: false, returned: "everything" }).load();
+    const loaded = await demoRoomsSource({ latencyMs: 0, live: false, returned: "unchecked" }).load();
     const snapshot = { ...loaded, graph: change(loaded.graph) };
-    return (id: string) => takeOut(buildGraph(snapshot.graph), snapshot, id as MemberId, NOW);
+    return (id: string, fullControl: ReturnedMember["fullControl"] = "yes") => {
+      const name = snapshot.graph.members.find((each) => each.id === id)?.name ?? id;
+      const member = {
+        memberId: id as MemberId,
+        name,
+        kind: "person",
+        email: null,
+        machineId: null,
+      } as const;
+      return takeOut(buildGraph(snapshot.graph), snapshot, { ...member, fullControl }, NOW);
+    };
   }
 
   it("never ends the control of the viewer", async () => {
@@ -186,10 +365,10 @@ describe("how to take somebody out", () => {
       ),
       wires: graph.wires.filter((each) => each.id !== "w-owner"),
     }));
-    expect(out("build-agent")).toEqual({
+    expect(out("t3-studio")).toEqual({
       refusal: "You have full control through the same group. Change the group after Resume.",
     });
-    expect(out("you")).toBeNull();
+    expect(out("you")).toEqual({ refusal: "This can only change after Resume." });
   });
 
   it("ends only the control of a person who approves for others", async () => {
@@ -203,8 +382,36 @@ describe("how to take somebody out", () => {
       calls: [{ name: "wire.delete", input: { wireId: "w-back-alex" } }],
       all: false,
       others: [],
+      asks: [],
+      approves: true,
     });
     expect(out("sam")).toMatchObject({ all: true });
+  });
+
+  it("says who then needs an approval each time, and who cannot go at all", async () => {
+    const out = await with_((graph) => ({
+      ...graph,
+      wires: [
+        ...graph.wires.map((each) =>
+          each.id === "w-back-release-agent" ? { ...each, asks: "helpers" as MemberId } : each,
+        ),
+        {
+          ...graph.wires.find((each) => each.id === "w-back-alex")!,
+          id: "w-asks" as WireId,
+          who: "night-agent" as MemberId,
+          asks: "you" as MemberId,
+        },
+      ],
+    }));
+    expect(out("t3-studio")).toMatchObject({
+      others: ["build agent"],
+      asks: ["night agent"],
+      approves: true,
+    });
+    expect(out("dana", "no")).toEqual({
+      refusal: "dana approves requests for others. Change that after Resume.",
+    });
+    expect(out("nobody")).toMatchObject({ calls: [], all: true });
   });
 });
 
@@ -261,12 +468,30 @@ describe("after Resume", () => {
       return dialog(LEFT);
     };
     const row = async (name: string) => within((await (await again()).findByText(name)).closest("li")!);
-    await userEvent.click((await row("pi")).getByRole("button", { name: "Connect again…" }));
+    await userEvent.click((await row("pi")).getByRole("button", { name: "Connect again: pi" }));
     await screen.findByRole("dialog", { name: /Connect pi again/ });
     await userEvent.keyboard("{Escape}");
-    await userEvent.click((await row("secrets")).getByRole("button", { name: "Open" }));
+    await userEvent.click((await row("secrets")).getByRole("button", { name: "Open: secrets" }));
     expect(screen.queryByRole("dialog", { name: LEFT })).toBeNull();
     expect(await screen.findByRole("dialog", { name: "secrets" })).toBeTruthy();
+  });
+
+  it("shows a new token where the person tapped, with the focus, and keeps the order of the list", async () => {
+    open("left");
+    await screen.findByRole("region", { name: "Room Games" });
+    await openHealth();
+    await click("Open the list");
+    const row = (await screen.findByText("2 webhooks without a token")).closest<HTMLElement>(".row")!;
+    await userEvent.click(within(row).getByRole("button", { name: "New token: Reindex, riffle" }));
+    const token = await within(row).findByRole("group", { name: "New token: Reindex, riffle" });
+    expect(document.activeElement).toBe(token);
+    expect(await within(row).findByText("1 webhook without a token")).toBeTruthy();
+    expect([...row.querySelectorAll(".return-item")].map((each) => each.textContent)).toEqual([
+      "Reindex, riffle",
+      "Sync the photos, studio",
+    ]);
+    expect(document.activeElement).toBe(token);
+    expect(within(row).getByRole("button", { name: "New token: Sync the photos, studio" })).toBeTruthy();
   });
 
   it("gives a new webhook token, which stays when that was the last thing left, and Health forgets the return", async () => {
@@ -290,11 +515,11 @@ describe("after Resume", () => {
     expect(screen.getByText("1 thing is left to do.")).toBeTruthy();
     await click("Open the list");
     await dialog(LEFT);
-    await userEvent.click(await screen.findByRole("button", { name: "New token" }));
-    const made = within(await screen.findByRole("region", { name: "New token for Reindex, riffle" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New token: Reindex, riffle" }));
+    const made = within(await screen.findByRole("group", { name: "New token: Reindex, riffle" }));
     expect(made.getByText(/\/join\/hooks\/actions\/riffle\/reindex$/)).toBeTruthy();
     expect(await screen.findByText("kitshn runs again. Nothing is left to do.")).toBeTruthy();
-    expect(made.getByRole("button", { name: "Copy the token" })).toBeTruthy();
+    expect(made.getByRole("button", { name: "Copy the token: Reindex, riffle" })).toBeTruthy();
     await click("Close");
     await waitFor(() => expect(screen.queryByText(HEALTH)).toBeNull());
   });

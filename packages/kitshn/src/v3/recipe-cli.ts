@@ -21,9 +21,12 @@ import {
   pluginKindOf,
   validateRecipe,
   queryLevel,
+  secretsCardsOf,
+  type App,
   type Apps,
 } from "./recipe.ts";
 import { siteTypes } from "./site-types.ts";
+import { localEnvValue } from "./env.ts";
 import { buildRecipeDeclarations } from "./recipe-dts-build.ts";
 
 /** The `.d.ts` of the `kitshn` module, which every build of the CLI and the daemon defines (scripts/recipe-defines.ts). */
@@ -189,8 +192,43 @@ export function jsonDiff(before: unknown, after: unknown): string[] {
   return lines.flatMap((line, index) => (near[index] ? [`${line.mark} ${line.text}`] : []));
 }
 
-/** `kitshn check`: the apps, and with a server their plugin configs, env values and the diff to the stored recipe. */
-export async function check(dir: string, io: CliIo, client: OpClient | null): Promise<boolean> {
+/**
+ * The optional keys of an app that a card gives of which it takes every key (`secrets` and `stores`), by name only. A
+ * deploy keeps them before the card of the app (`givenByBag`).
+ */
+async function baggedKeys(key: string, app: App, cardId: string, io: CliIo, client: OpClient) {
+  const optional = Object.entries(app.env ?? {}).flatMap(([name, spec]) =>
+    spec.kind !== "literal" && spec.optional === true ? [name] : [],
+  );
+  const bags = [
+    ...(app.secrets === undefined ? [] : [...secretsCardsOf(app), cardId]),
+    ...(app.stores ?? []),
+  ];
+  const found = new Set<string>();
+  if (optional.length === 0) return [];
+  for (const bag of new Set(bags)) {
+    const answer = await client.call("secrets.list", { cardId: bag });
+    const keys = answer.ok ? (answer.data as { keys?: readonly { key: string }[] }).keys : undefined;
+    if (keys === undefined)
+      io.err(
+        `kitshn: warning: ${key}: cannot list the keys of ${bag}, which may give ${optional.join(", ")}.`,
+      );
+    for (const each of keys ?? []) found.add(each.key);
+  }
+  return optional.filter((name) => found.has(name));
+}
+
+/**
+ * `kitshn check`: the apps, and with a server their plugin configs, env values and the diff to the stored recipe.
+ * `params`: the `KITSHN_<KEY>` params of the workflow. null: this run does not see them, so the names of the last deploy
+ * stand in, which kitshn stores.
+ */
+export async function check(
+  dir: string,
+  io: CliIo,
+  client: OpClient | null,
+  params: Readonly<Record<string, string>> | null = null,
+): Promise<boolean> {
   const context = client === null ? null : await deployContext(client);
   if (context !== null) await warnUntrusted(dir, io, context);
   const loaded = loadRecipe(dir, io, context === null ? offlineZones(io.env) : contextZones(context, io));
@@ -258,11 +296,32 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   if (preflight.errors.length > 0) ok = false;
   for (const [key, app] of Object.entries(loaded.apps)) {
     const cardId = cardOf(key, app) ?? current?.cards[key] ?? null;
-    if (cardId === null || app.env === undefined) continue;
+    if (app.env === undefined) continue;
+    if (cardId === null) {
+      const needed = Object.entries(app.env).flatMap(([name, spec]) =>
+        spec.kind === "literal" ||
+        spec.optional === true ||
+        spec.from !== undefined ||
+        (spec.kind === "value" && spec.default !== undefined)
+          ? []
+          : [name],
+      );
+      if (needed.length > 0)
+        io.out(
+          `${key}: not checked yet: ${needed.join(", ")}. kitshn holds no finished deploy of this app. The first deploy makes its card, then stops with a link to add each key that no store and no KITSHN_<KEY> parameter gives.`,
+        );
+      continue;
+    }
     const checked = await client.call("stores.check", {
       cardId,
       env: app.env,
       previewStores: app.previews?.stores ?? {},
+      given: {
+        params: (params === null ? (current?.params ?? []) : Object.keys(params)).filter((name) =>
+          Object.hasOwn(app.env!, name),
+        ),
+        bagged: await baggedKeys(key, app, cardId, io, client),
+      },
     });
     if (!checked.ok) {
       io.err(
@@ -273,11 +332,23 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
     const result = Schema.decodeUnknownSync(AppEnvCheck)(checked.data);
     for (const each of result.keys) {
       const where =
-        each.source === null ? "" : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via})`;
-      const preview = each.previewStatus === each.status ? "" : `; previews: ${each.previewStatus}`;
+        each.source === null
+          ? ""
+          : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via === "own" ? "the card of the app" : each.source.via})`;
+      const preview =
+        app.previews === undefined || each.previewStatus === each.status
+          ? ""
+          : `; previews: ${each.previewStatus}${each.previewMessage === null ? "" : ` – ${each.previewMessage}`}`;
       io.out(
         `${key}.env.${each.key}: ${each.status}${where}${each.message === null ? "" : ` – ${each.message}`}${preview}`,
       );
+      // kitshn holds no param, so only this run can check its value.
+      const spec = app.env[each.key];
+      if (each.status !== "given" || spec === undefined || params === null) continue;
+      const local = localEnvValue(spec, params[each.key], false);
+      if (!("problem" in local)) continue;
+      ok = false;
+      io.err(`kitshn: ${key}.env.${each.key}: KITSHN_${each.key} ${local.problem}`);
     }
     if (result.keys.some((each) => blocks(each.status))) ok = false;
   }

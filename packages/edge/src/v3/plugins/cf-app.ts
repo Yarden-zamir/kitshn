@@ -14,12 +14,12 @@ import {
   type AskNames,
   type Shows,
   TARGET,
-  addresses,
   decides,
   detail,
   details,
   targetOf,
   inside,
+  keptAddresses,
   leftOut,
   parts,
   said,
@@ -174,6 +174,13 @@ export interface CfKvStore {
   removeExact?(cardId: CardId, name: string, namespaceId: string): void;
 }
 
+export interface DeployedWorker {
+  readonly script: string;
+  readonly hostnames: readonly string[];
+  /** The deploy named `hostnames`, so the card gives up every other address. Else they are those that it had. */
+  readonly named: boolean;
+}
+
 export interface CfAppConfig {
   readonly accountId: string;
   readonly api: CloudflareApi;
@@ -193,10 +200,7 @@ export interface CfAppConfig {
     claimant?: HostClaimant,
   ) => void;
   /** Called after a deploy succeeds to persist `script`, `hostnames`, and upgrade `site.static` → `cf-app`. */
-  readonly onDeploy?: (
-    cardId: CardId,
-    deployed: { readonly script: string; readonly hostnames: readonly string[] },
-  ) => void;
+  readonly onDeploy?: (cardId: CardId, deployed: DeployedWorker) => void;
 }
 
 const LogLine = Schema.Struct({ at: Schema.Number, source: Schema.String, text: Schema.String });
@@ -272,9 +276,7 @@ const assetShows: Shows<typeof AssetsInput.Type> = {
 const cfDeployShows: Shows<typeof DeployInput.Type> = {
   cardId: TARGET,
   module: decides.content("Code"),
-  hostnames: parts((hosts: readonly string[] | undefined, input: unknown, names) =>
-    addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
-  ),
+  hostnames: keptAddresses,
   crons: decides.line((crons: readonly string[] | undefined, input: unknown, names: AskNames) =>
     names.preview(targetOf(input))
       ? said`It is a preview, so it never starts by itself.`
@@ -616,7 +618,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             if (isNew) await teardown(script);
             throw error;
           }
-          config.onDeploy?.(input.cardId, { script, hostnames: nextHostnames });
+          config.onDeploy?.(input.cardId, {
+            script,
+            hostnames: nextHostnames,
+            named: input.hostnames !== undefined,
+          });
           const observed = etag && input.module ? await observedVersion(config.api, path, etag) : undefined;
           return observed ? { script, observedVersion: observed } : { script };
         },

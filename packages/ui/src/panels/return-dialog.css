@@ -113,7 +113,23 @@
   font-size: 0.85rem;
 }
 .return-token {
+  display: grid;
+  flex: 1 0 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   justify-items: start;
+  min-width: 0;
+}
+.return-token:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+/* A long name wraps, so neither the sentence nor a button leaves the list, which clips. */
+.return-dialog .row-status {
+  grid-template-columns: minmax(0, 1fr);
+}
+.return-dialog .row-status > span {
+  overflow-wrap: anywhere;
 }
 .return-token .ops-secret {
   justify-self: stretch;

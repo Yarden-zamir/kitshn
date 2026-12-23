@@ -16,7 +16,7 @@ import {
 } from "./op.ts";
 import { holdWhile } from "./reload.ts";
 
-/** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
+/** The JSON input of an op with a raw body, such as `release.upload` (`INPUT_HEADER` of the Worker). */
 const INPUT_HEADER = "x-kitshn-input";
 
 /**
@@ -152,29 +152,15 @@ export async function callExecOp<K extends ExecOpName>(
 export class PluginOpRefused extends Error {
   /** It needs a passkey: a view shows `Locked` with its button. */
   readonly locked: boolean;
-  constructor(message: string, locked = false) {
+  /** Why kitshn said no. null: it waits for an approval, or another part of this page refused. */
+  readonly code: string | null;
+  constructor(message: string, locked = false, code: string | null = null) {
     super(message);
     this.locked = locked;
+    this.code = code;
   }
 }
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
-
-/** Older Workers can return an Ask for files.publish. Approval cannot replay the file body. */
-class UploadAsk extends PluginOpRefused {
-  readonly askId: string;
-
-  constructor(askId: string) {
-    super(
-      "Approval cannot upload this file. Check the destination and file contents, then upload again with direct access.",
-    );
-    this.askId = askId;
-  }
-}
-
-export function publishData(result: PluginOpResult) {
-  if (!result.ok && "askId" in result) throw new UploadAsk(result.askId);
-  return pluginData(result);
-}
 
 export interface UploadNotice {
   readonly message: string;
@@ -208,5 +194,6 @@ export const resultNotice = (result: PluginOpResult): string | null =>
 /** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
-  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result));
+  const code = "error" in result ? result.error.code : null;
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code);
 }

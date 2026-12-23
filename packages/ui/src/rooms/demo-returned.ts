@@ -72,7 +72,12 @@ function withMembers(graph: GraphInput, state: ReturnState): GraphInput {
         kind: "set",
         id: "helpers" as MemberId,
         name: "helpers",
-        memberIds: ["build-agent", "night-agent"] as MemberId[],
+        // A machine cannot go as a whole, so its removal ends the control of the group.
+        memberIds: [
+          "build-agent",
+          "night-agent",
+          ...(state === "unchecked" ? ["t3-studio"] : []),
+        ] as MemberId[],
       },
     );
     wires.push(

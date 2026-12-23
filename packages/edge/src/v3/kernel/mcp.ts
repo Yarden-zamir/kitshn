@@ -20,9 +20,10 @@ import {
   execOpNames,
   isRecord,
 } from "@kitshn/core";
+import { retiredOp } from "../plugins/registry.ts";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
-import { INTENT_ARG, INTENT_MAX_CHARS } from "@kitshn/core";
+import { INTENT_ARG, INTENT_MAX_CHARS, RAW_BODY_META } from "@kitshn/core";
 import type { AnyOpResult, OpOutcome } from "./op.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -48,7 +49,7 @@ export const MCP_PASSKEY_MESSAGE =
 
 export interface McpTool {
   readonly name: string;
-  readonly _meta?: { readonly "kitshn.com/passive": 1 };
+  readonly _meta?: { readonly "kitshn.com/passive"?: 1; readonly [RAW_BODY_META]?: true };
   readonly description: string;
   readonly inputSchema: object;
   readonly annotations: {
@@ -165,6 +166,18 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
     ),
 ];
 
+/** The ops with a raw body, for `kitshn ops`: the command line sends the file that JSON-RPC cannot. */
+export const rawBodyTools = (registry: Registry | null): readonly McpTool[] =>
+  [...(registry?.ops.values() ?? [])]
+    .filter(({ op }) => op.body === "bytes")
+    .map(({ name, op }) => ({
+      ...tool(name, op.input, {
+        description: `${op.description} Send the file with kitshn op ${name} --body <file>.`,
+        read: op.read !== undefined,
+      }),
+      _meta: { [RAW_BODY_META]: true },
+    }));
+
 /** Classify the same envelope as handleMcp before resolving a new identity. Notifications run no tool. */
 export function mcpCall(body: unknown) {
   const request = Schema.decodeUnknownOption(JsonRpcRequest)(body);
@@ -201,6 +214,8 @@ export function discoveryScope(graph: Graph, memberId: MemberId, now: number): s
 }
 export interface McpRun {
   readonly discoveryScope?: () => string | null;
+  /** The ops that `tools/list` adds for a request with `RAW_BODY_META`. A tool call never reaches them. */
+  readonly rawBodyTools?: () => readonly McpTool[];
   /** Runs an op for the verified caller of the request. */
   call(name: string, input: unknown, hint: McpAskHint): Promise<OpOutcome>;
   /** The Approval page of an Ask. */
@@ -254,6 +269,7 @@ export async function handleMcp(
   return handleMcpMessage(body, tools, {
     instructions: INSTRUCTIONS,
     discoveryScope: () => run.discoveryScope?.() ?? null,
+    rawBodyTools: () => run.rawBodyTools?.() ?? [],
     async call(name, args) {
       if (!tools.some((each) => each.name === name)) return null;
       const split = splitArguments(args ?? {});
@@ -274,6 +290,7 @@ export async function handleMcpMessage(
     instructions: string;
     negotiate?: (params: unknown) => string;
     discoveryScope?: () => string | null;
+    rawBodyTools?: () => readonly McpTool[];
     call(name: string, args: unknown): Promise<object | null>;
   },
 ): Promise<object | null> {
@@ -294,14 +311,21 @@ export async function handleMcpMessage(
       return success(id, {});
     case "tools/list": {
       const scope = run.discoveryScope?.();
-      return success(id, { tools, ...(scope ? { _meta: { "kitshn.com/discovery-scope": scope } } : {}) });
+      const meta = isRecord(params) ? params["_meta"] : null;
+      const raw = isRecord(meta) && meta[RAW_BODY_META] === true ? (run.rawBodyTools?.() ?? []) : [];
+      return success(id, {
+        tools: [...tools, ...raw],
+        ...(scope ? { _meta: { "kitshn.com/discovery-scope": scope } } : {}),
+      });
     }
     case "tools/call": {
       const decoded = Schema.decodeUnknownOption(CallParams)(params);
       if (Option.isNone(decoded)) return failure(id, -32602, "tools/call needs a tool name.");
       const name = decoded.value.name;
       const result = await run.call(name, decoded.value.arguments);
-      return result === null ? failure(id, -32602, `Unknown tool ${name}.`) : success(id, result);
+      return result === null
+        ? failure(id, -32602, retiredOp(name) ?? `Unknown tool ${name}.`)
+        : success(id, result);
     }
     default:
       return failure(id, -32601, `Unknown method ${method}.`);

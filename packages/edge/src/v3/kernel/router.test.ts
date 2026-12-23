@@ -80,7 +80,7 @@ describe("the CSRF guard of kernel writes (C1)", () => {
       });
     }
     expect(
-      await route(post("/op/files.publish", { ...browser, "content-type": "application/octet-stream" })),
+      await route(post("/op/release.upload", { ...browser, "content-type": "application/octet-stream" })),
     ).toMatchObject({ forwarded: true });
     expect(
       await route(new Request("https://kit.example.com/api/push", { method: "DELETE", headers: browser })),

@@ -914,11 +914,13 @@ export function demoRoomsSource({
         revision: "20261201134000000-239b468ac1f0b6774de752",
         state: "routing",
         active: "20261201134000000-239b468ac1f0b6774de752",
+        page: true,
       },
       handbook: {
         revision: "20261129125700000-66b4828751e90c716edd1c",
         state: "confirmed",
         active: "20261129125700000-66b4828751e90c716edd1c",
+        page: true,
       },
     },
     cardAlerts: demoAlerts(graph0, Date.now()),
@@ -1189,17 +1191,23 @@ export function demoRoomsSource({
         expiresAt: Date.now() + DEVICE_INVITE_TTL_MS,
       };
     },
+    // It only takes access away, so it runs during a Pause too, as on the Worker.
     async revoke(memberId) {
       await wait();
-      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
       const { graph } = snapshot;
       const found = graph.members.find((each) => each.id === memberId);
       if (found?.kind !== "leaf" || found.verifier !== "token")
-        throw new PluginOpRefused(`Member ${memberId} is no token.`);
+        throw new PluginOpRefused(
+          `Member ${memberId} is no token.`,
+          false,
+          found === undefined ? "not-found" : "invalid",
+        );
       const approves = graph.wires.filter((each) => each.asks === memberId);
       if (approves.length > 0)
         throw new PluginOpRefused(
           `${found.name} approves the Wires ${approves.map((each) => each.id).join(", ")}. Change their approver first.`,
+          false,
+          "invalid",
         );
       const members = graph.members
         .filter((each) => each.id !== memberId)
@@ -1654,9 +1662,10 @@ export function demoRoomsSource({
         return found ? cardFace(found).address : null;
       }, wait),
     ),
-    async upload() {
-      // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
+    async upload(cardId) {
+      // The demo keeps no bytes: the panel previews the files and shows how a new version ends.
       await wait();
+      return { cardIds: [cardId] };
     },
   };
 }

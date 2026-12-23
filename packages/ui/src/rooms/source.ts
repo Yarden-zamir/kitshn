@@ -26,13 +26,12 @@ import type {
   OpResult,
   PauseMode,
 } from "@kitshn/core/client";
-import { contentType } from "@kitshn/core/media";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
-import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
@@ -44,6 +43,8 @@ import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpActionSchedules, httpRunAction, type ActionSchedulesSource, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
 import { httpDevices, type DevicesSource } from "./devices.ts";
+import type { SitePage } from "./drop/deploy.ts";
+import type { DropOps, DropResult } from "./drop/types.ts";
 import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
 import { httpEvents, type EventsSource } from "./events.ts";
@@ -66,9 +67,8 @@ export interface RoomsSnapshot {
   /** The viewer may turn combined approvals on or off (`identity.set`), perhaps with a passkey. */
   readonly canSwitchIdentity?: boolean;
   readonly graph: GraphInput;
-  /** The Sites without a file. `reservedSites`: those that only a release can fill. */
+  /** The Sites without a file. */
   readonly emptySites?: readonly string[];
-  readonly reservedSites?: readonly string[];
   readonly placements?: KernelState["placements"];
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
@@ -185,8 +185,8 @@ export interface RoomsSource {
   readonly stores: StoresSource;
   /** The compiled recipes that production deploys stored. */
   readonly recipes: RecipesSource;
-  /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
-  readonly upload: (cardId: CardId, file: File, path: "index.html" | null) => Promise<void>;
+  /** A new version of a page over the version `live`: a release with exactly these files. */
+  readonly upload: (cardId: CardId, live: string | null, pages: readonly SitePage[]) => Promise<DropResult>;
   /** The metadata of each card's web address, cached for the page. */
   readonly siteMeta: SiteMetaStore;
   /** Device invites and revokes (the `device` kernel plugin). */
@@ -231,7 +231,6 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
       }
     : {}),
   emptySites: state.emptySites ?? [],
-  reservedSites: state.reservedSites ?? [],
   placements: state.placements,
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
@@ -382,12 +381,9 @@ export const httpRoomsSource: RoomsSource = {
   async linkRepo(cardId, repo) {
     pluginData(await callPluginOp("github.link_repo", { cardId, repo }));
   },
-  async upload(cardId, file, path) {
-    const input = {
-      cardId,
-      path,
-      contentType: path === null ? contentType(file.name, file.type) : "text/html; charset=utf-8",
-    };
-    publishData(await callPluginOp("files.publish", input, file));
+  async upload(cardId, live, pages) {
+    const drop = await import("./drop/pipeline.ts");
+    const kernel: DropOps["kernel"] = (name, input) => httpRoomsSource.call(name, input);
+    return drop.deployVersion(cardId, live, pages, drop.httpDropOps(kernel));
   },
 };
