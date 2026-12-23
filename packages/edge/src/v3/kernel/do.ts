@@ -92,6 +92,7 @@ import {
   type Member,
   type Wire,
   signedInOpen,
+  withHostnames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
@@ -369,6 +370,7 @@ import {
   unchanged,
   commit,
   PAUSED_MESSAGE,
+  hostTakenText,
   pauseModeOf,
   retainedSiteHosts,
   requestsPassive,
@@ -393,6 +395,7 @@ import {
   type JoinContext,
 } from "./join.ts";
 import { KERNEL_NAMESPACES as KERNEL_OP_NAMESPACES } from "@kitshn/core";
+import type { DeployedWorker } from "../plugins/cf-app.ts";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
@@ -2075,7 +2078,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Refuses a hostname that `cardId` may not claim: outside the zones, a host of kitshn, held by another card, or, with
-   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op.
+   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op. `viewer`: who reads the
+   * refusal (`hostTakenText`).
    */
   protected validateDeployHostnames(
     cardId: CardId,
@@ -2083,6 +2087,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     claimant?: HostClaimant,
     siteRelease = false,
     lan?: boolean,
+    viewer: MemberId | undefined = claimant?.memberId,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -2096,7 +2101,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.validateCardHostname(host, !external, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
-        throw new PluginError("refused", `Hostname ${host} is already in use.`);
+        throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
     }
     if (claimant === undefined) return;
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
@@ -2638,10 +2643,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Updates the `cf-worker` workload of a card after a deploy, and schedules Cloudflare reconciliation. An imported
    * kitshn 2 static site (`external:kitshn2`) becomes a `cf-worker` workload here.
    */
-  protected deployCardUpdated(
-    cardId: CardId,
-    deployed: { readonly script: string; readonly hostnames: readonly string[] },
-  ): void {
+  protected deployCardUpdated(cardId: CardId, { script, hostnames, named }: DeployedWorker): void {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
@@ -2652,18 +2654,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (card.capabilities[legacy] !== undefined) writeDeployedCapability(sql, cardId, legacy, null);
       writeDeployedCapability(sql, cardId, "workload", {
         config: {
-          ...rest,
+          ...(named ? withHostnames(rest, hostnames) : rest),
           driver: "cf-worker",
-          script: deployed.script,
-          hostnames: [...deployed.hostnames],
-          ...(deployed.hostnames[0] === undefined ? {} : { address: deployed.hostnames[0] }),
+          script,
+          hostnames: [...hostnames],
+          ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
           status: "online",
         },
         grantedBy: card.capabilities.workload?.grantedBy ?? null,
       });
     });
-    this.clearWorkerRouteBackoff(deployed.hostnames);
-    for (const hostname of deployed.hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
+    this.clearWorkerRouteBackoff(hostnames);
+    for (const hostname of hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     if (this.cloudflare() !== null) {
       this.reconcileAgain = true;
@@ -2713,8 +2715,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -2739,8 +2741,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant, lan) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),

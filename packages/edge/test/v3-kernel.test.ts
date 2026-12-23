@@ -2607,7 +2607,7 @@ describe("card.set_capability", () => {
     });
     expect([taken.status, taken.body.error?.message]).toEqual([
       403,
-      "Hostname app.example.com is already in use.",
+      "Hostname app.example.com is already in use. The card app.txt (app) holds it.",
     ]);
     const created = await op(object, "ana", "card.create", {
       kind: "site",
@@ -2615,7 +2615,9 @@ describe("card.set_capability", () => {
       placeId: null,
       body: { hostname: "app.example.com" },
     });
-    expect(created.body.error?.message).toBe("Hostname app.example.com is already in use.");
+    expect(created.body.error?.message).toBe(
+      "Hostname app.example.com is already in use. The card app.txt (app) holds it.",
+    );
     // The card that holds it keeps it, and a free hostname goes through.
     expect((await setConfig(object, "ana", "app", { hostname: "app.example.com" })).body.ok).toBe(true);
     expect(

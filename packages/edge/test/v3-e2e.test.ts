@@ -1,6 +1,6 @@
 import { copiedRows } from "./copy.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
-import { cardTarget, machinePolicy } from "@kitshn/core";
+import { cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
@@ -5862,6 +5862,74 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions)).toBeUndefined();
     } finally {
       await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("holds exactly the addresses that a machine deploy names, and never one of another card (#799)", async () => {
+    const plugin = (name: string, driver: string, ops: object[]) => ({
+      plugin: name,
+      version: "3.0.0",
+      external: false,
+      capability: { workload: [driver] },
+      ops,
+    });
+    const daemon = await execDaemon([
+      plugin("compose", "compose", [{ name: "compose.deploy", mode: "call", level: "control" }]),
+      plugin("service", "service", [
+        { name: "service.apply", mode: "call", level: "control" },
+        { name: "service.publish", mode: "session", level: "control" },
+      ]),
+    ]);
+    let fail = false;
+    daemon.onRequest((message) => (message.type === "op" && !fail ? {} : new Error("no")));
+    const put = (id: string, driver: string, host: string) =>
+      inObject((sql) =>
+        putCard(sql, {
+          ...legacyCard({ id, kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: {
+            workload: {
+              version: 1,
+              config: { driver, hostname: host, address: host, v2: { addresses: [host] } },
+              grantedBy: null,
+            },
+          },
+        }),
+      );
+    const held = async (id: string) => cardHostnames((await inObject((sql) => getCard(sql, id)))!);
+    try {
+      await waitDaemonStatus("vps-1");
+      await put("svc", "service", "svc.example.com");
+      await put("app", "compose", "app.example.com");
+      const command = ["sleep", "10"];
+      const apply = (more: object) => op("owner", "service.apply", { cardId: "svc", command, ...more });
+
+      expect((await apply({})).status).toBe(200);
+      fail = true;
+      expect((await apply({ hostnames: ["failed.example.com"] })).status).not.toBe(200);
+      fail = false;
+      expect(await held("svc")).toEqual(["svc.example.com"]);
+      expect((await apply({ hostnames: ["app.example.com", "New.example.com"] })).status).toBe(200);
+      expect(await held("svc")).toEqual(["new.example.com"]);
+      const { thumbprint } = await sessionKey();
+      const publish = { cardId: "svc", command, key: thumbprint, hostnames: ["next.example.com"] };
+      expect((await op("owner", "service.publish", publish)).status).toBe(200);
+      expect(await held("svc")).toEqual(["next.example.com"]);
+
+      const deploy = (more: object) =>
+        op("owner", "compose.deploy", { cardId: "app", compose: "services: {}", ...more });
+      expect((await deploy({ hostname: "svc.example.com" })).status).toBe(200);
+      expect(await held("app")).toEqual(["svc.example.com"]);
+      const two = ["two.example.com", "one.example.com"];
+      expect((await deploy({ hostname: two[0], hostnames: two })).status).toBe(200);
+      expect(await held("app")).toEqual(two);
+      // The same deploy again writes nothing.
+      const version = () => inObject((sql) => getCard(sql, "app")?.capabilities.workload?.version);
+      const before = await version();
+      expect((await deploy({ hostname: two[0], hostnames: two })).status).toBe(200);
+      expect(await version()).toBe(before);
+    } finally {
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id IN ('svc', 'app')"));
       daemon.socket.close();
     }
   });

@@ -67,6 +67,8 @@ import {
   UNSTATED,
   afterOf,
   isRecord,
+  withHostnames,
+  workloadIngress,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -577,6 +579,13 @@ const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
 const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
+/** The addresses that a machine deploy names, as `compose.deploy` and the ops of a service spell them. */
+const decodeAddresses = Schema.decodeUnknownOption(
+  Schema.Struct({
+    hostname: Schema.optionalKey(Schema.String),
+    hostnames: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -2337,7 +2346,7 @@ export class ConnectBridge {
                   input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },
                 });
               }
-              return !plugin.external && name === COMPOSE_DEPLOY_OP
+              const result = await (!plugin.external && name === COMPOSE_DEPLOY_OP
                 ? this.composeDeploy(
                     placeId,
                     cardId,
@@ -2352,7 +2361,10 @@ export class ConnectBridge {
                 : this.call(placeId, {
                     ...message(context.caller.memberId),
                     ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
-                  });
+                  }));
+              if (name === COMPOSE_DEPLOY_OP || name === SERVICE_APPLY_OP)
+                this.nameAddresses(placeId, cardId, rawInput);
+              return result;
             },
           })
         : callOp({
@@ -2386,6 +2398,10 @@ export class ConnectBridge {
                       ? {}
                       : { commandId: context.caller.commandId }),
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
+                  }).then((grant) => {
+                    // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
+                    if (name === SERVICE_PUBLISH_OP) this.nameAddresses(placeId, cardId, rawInput);
+                    return grant;
                   }),
           });
     return { kind, ops: { [short]: op } };
@@ -2611,6 +2627,39 @@ export class ConnectBridge {
     )
       this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return result;
+  }
+
+  /**
+   * After a machine deploy that names its addresses, the workload names exactly those, so an address that it left out
+   * is free for another card. A new address follows the rules of a daemon exposure (`acceptExposures`): one that the
+   * machine may not claim stays out. A deploy that names none changes nothing.
+   */
+  private nameAddresses(placeId: CardId, cardId: CardId, rawInput: unknown): void {
+    const input = Option.getOrNull(decodeAddresses(rawInput));
+    const named = input?.hostnames ?? (input?.hostname === undefined ? null : [input.hostname]);
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const card = graph.cards.get(cardId);
+    const workload = card?.capabilities.workload;
+    if (named === null || card === undefined || workload === undefined) return;
+    const claimed = claimedHostnames(sql, graph);
+    const lan = workloadIngress(graph, card) === "lan";
+    const reserved = this.reservedHosts();
+    const mayHold = (host: string) => {
+      const holder = claimed.get(host);
+      if (holder !== undefined) return holder === cardId;
+      if (lan) return !reserved.has(host) && !isSessionHost(host);
+      const claim = { cardId, hostnames: [host] };
+      return (
+        tunnelHostProblem(host, this.config.zone || null, reserved, this.config.extraZones ?? []) === null &&
+        machineZoneRefusal(graph, claimed, placeId, claim, "zone.expose", Date.now()) === null
+      );
+    };
+    const hostnames = [...new Set(named.map((host) => host.toLowerCase()))].filter(mayHold);
+    const config = withHostnames(workload.config, hostnames);
+    if (!writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy })) return;
+    this.mapChanged();
+    this.exposuresChanged();
   }
 
   serviceActions(placeId: CardId): boolean {
