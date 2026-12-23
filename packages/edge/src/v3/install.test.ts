@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { stampRelease } from "../../scripts/release.ts";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HOST,
   appId,
@@ -916,6 +916,42 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+/**
+ * Debian 12 and Ubuntu 22.04 bring jq 1.6, and Ubuntu 24.04 brings 1.7. Both take less syntax than a newer one, and an
+ * error in one program stops the installer after its first changes. `KITSHN_OLDEST_JQ` is a folder with jq 1.6. It
+ * starts slowly, so only whole runs of the installer use it.
+ */
+describe("the oldest jq that the installer supports", () => {
+  const oldest = process.env["KITSHN_OLDEST_JQ"];
+  afterEach(() => vi.unstubAllEnvs());
+  // CI has to name it.
+  it.skipIf(!oldest && !process.env["CI"]).each([
+    ["a new account", freshRoutes],
+    ["an installed kitshn", migratedRoutes],
+    // An earlier run made the Access applications and stopped before the Worker.
+    [
+      "an account where a run stopped",
+      {
+        ...migratedRoutes,
+        "GET /accounts/acc/workers/scripts": freshRoutes["GET /accounts/acc/workers/scripts"],
+        "GET /accounts/acc/workers/scripts/kitshn/settings":
+          freshRoutes["GET /accounts/acc/workers/scripts/kitshn/settings"],
+      },
+    ],
+  ])(
+    "finishes on %s",
+    (_, routes) => {
+      vi.stubEnv("PATH", `${oldest}:${process.env["PATH"]}`);
+      expect(spawnSync("jq", ["--version"], { encoding: "utf8" }).stdout).toBe("jq-1.6\n");
+      const { run, metadata } = bootstrap(routes);
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).not.toContain("jq: error");
+      expect(metadata.bindings).toContainEqual({ type: "plain_text", name: "KITSHN_HOST", text: HOST });
+    },
+    60_000,
+  );
+});
 
 describe("a second bootstrap run on a migrated account (K-1205)", () => {
   const { run, calls, metadata, plain, secrets, bodies } = bootstrap(migratedRoutes, {

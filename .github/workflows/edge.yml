@@ -88,7 +88,16 @@ jobs:
       - *bun
       - *install
       - run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
+      # The oldest jq that the installer supports. The jq of this runner takes more syntax.
+      - run: |
+          mkdir "$KITSHN_OLDEST_JQ"
+          curl -fsSL https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64 -o "$KITSHN_OLDEST_JQ/jq"
+          echo "af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44  $KITSHN_OLDEST_JQ/jq" | sha256sum -c
+          chmod +x "$KITSHN_OLDEST_JQ/jq"
+        env: &oldest-jq
+          KITSHN_OLDEST_JQ: ${{ runner.temp }}/oldest-jq
       - run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
+        env: *oldest-jq
 
   workers:
     strategy:
