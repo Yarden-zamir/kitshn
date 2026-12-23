@@ -166,6 +166,66 @@ const siteObjectExists = async (cardId: string) => {
   return (await listDurableObjectIds(v3Env.SITE_DO!)).some((id) => id.equals(target));
 };
 
+describe("plain HTTP (K-1116)", () => {
+  const plain = (host: string, path: string, init: RequestInit = {}) =>
+    worker.fetch(new Request(`http://${host}${path}`, { redirect: "manual", ...init }), v3Env);
+
+  it("sends every request of a Site to HTTPS before anything else answers it (#806)", async () => {
+    const active = await board("plain-http", { state: true });
+    const files = (await board("plain-http-files", null)).host;
+    const hidden = "plain-http-private.example.com";
+    const body = { hostname: hidden };
+    await made("card.create", { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body }, "cardId");
+    for (const host of [active.host, files, hidden])
+      for (const [method, path] of [
+        ["GET", "/a%20b/%2Fc//d?x=1&y=a+b&z=%2F%3F"],
+        ["HEAD", "/?"],
+        ["POST", "/form"],
+        ["GET", "/_kitshn/me"],
+        ["GET", "/_kitshn/login?next=%2Fa"],
+        ["PUT", "/_kitshn/state"],
+      ] as const) {
+        const response = await plain(host, path, { method, ...(method === "PUT" ? { body: "1" } : {}) });
+        expect([response.status, response.headers.get("location")], method + path).toEqual([
+          308,
+          `https://${host}${path}`,
+        ]);
+        expect(response.headers.get("strict-transport-security")).toBeNull();
+        expect((await visit(host, path, null, { method: "GET", redirect: "manual" })).status).not.toBe(308);
+      }
+    expect((await json(await visit(active.host, "/_kitshn/state", null))).body).toMatchObject({
+      value: null,
+    });
+  });
+
+  it("sends a new Site to HTTPS that the kept lookup of its host does not know yet", async () => {
+    await dev("/api/state");
+    const host = "plain-http-new.example.com";
+    const origin = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("nothing"));
+    expect((await plain(host, "/")).status).toBe(200);
+    origin.mockRestore();
+    stubAccessCerts();
+    expect((await board("plain-http-new", { state: true })).host).toBe(host);
+    const response = await plain(host, "/_kitshn/me?a=1");
+    expect([response.status, response.headers.get("location")]).toEqual([
+      308,
+      `https://${host}/_kitshn/me?a=1`,
+    ]);
+  });
+
+  it("leaves an app on a machine on HTTP, because a device may call it", async () => {
+    await dev("/api/state");
+    const origin = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("app"));
+    try {
+      const response = await plain("machine-app.example.com", "/hook?a=1", { method: "POST", body: "x" });
+      expect([response.status, await response.text()]).toEqual([200, "app"]);
+      expect((origin.mock.calls[0]![0] as Request).url).toBe("http://machine-app.example.com/hook?a=1");
+    } finally {
+      origin.mockRestore();
+    }
+  });
+});
+
 describe("a plain static site", () => {
   it("keeps a forwarded address restricted after a reviewed share, revocation and expiry", async () => {
     await dev("/api/state");
@@ -339,7 +399,7 @@ describe("an Active Site", () => {
     }
   });
 
-  it("rejects delayed saves across account and leaf changes", async () => {
+  it("takes delayed saves of the same person only, also from another login of theirs (#803)", async () => {
     const { host, emails } = await board("save-bound", { state: true, kv: true });
     const scope = (await json(await visit(host, "/_kitshn/me", emails.ana))).body.saveScope as string;
     expect(scope).toBeTruthy();
@@ -347,9 +407,14 @@ describe("an Active Site", () => {
     for (const path of ["state", "kv/shared", "kv/me/draft"]) {
       const target = "/_kitshn/autosave/" + path;
       expect((await write(host, target, emails.ana, "PUT", 1, header)).status).toBe(200);
-      for (const who of [emails.bob, emails.anaPhone, null])
-        expect((await write(host, target, who, "PUT", 2, header)).status).toBe(409);
+      const refused = async (who: Who) =>
+        (await json(await write(host, target, who, "PUT", 2, header))).body.error;
+      expect(await refused(emails.bob)).toMatchObject({ code: "identity-changed" });
+      // The session ended: the person learns to sign in, not that the account changed.
+      expect(await refused(null)).toMatchObject({ code: "sign-in" });
       expect((await json(await visit(host, "/_kitshn/" + path, emails.ana))).body.value).toBe(1);
+      expect((await write(host, target, emails.anaPhone, "PUT", 3, header)).status).toBe(200);
+      expect((await json(await visit(host, "/_kitshn/" + path, emails.ana))).body.value).toBe(3);
     }
   });
   it("checks revisions, permissions and Pause on guarded reads and writes", async () => {

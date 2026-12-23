@@ -330,3 +330,7 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
+/** The same for a deploy that keeps the addresses of the app when it names none. */
+export const keptAddresses = parts((hosts: readonly string[] | undefined, input: unknown, names) =>
+  addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
+);

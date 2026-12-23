@@ -496,6 +496,8 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
   while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
   const settled = async () => {
     await page.locator(".world:not(.glide)").waitFor({ state: "attached" });
+    // A slow browser starts the movement a few frames late, so it lasts longer than its class.
+    await page.waitForFunction(() => document.querySelector(".world")!.getAnimations().length === 0);
     await page.waitForTimeout(250);
   };
   await settled();
