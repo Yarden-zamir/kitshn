@@ -2,6 +2,7 @@ import { copiedRows } from "./copy.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
 import { cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
+import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -6034,6 +6035,109 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         }
       },
     );
+
+    it("keeps the old address of a service open while nobody redeems the Pass of a publish with another one", async () => {
+      const { daemon, deploy, close } = await deploys();
+      const report = async (hostname: string) => {
+        const seen = daemon.messages.length;
+        const service = { kind: "port", port: 4567 };
+        const exposures = [{ kind: "tunnel", cardId: "svc", hostname, service }];
+        daemon.send({ type: "exposures", plugin: "service", exposures });
+        expect(await daemon.next("exposure-result", seen)).toMatchObject({ dropped: [] });
+      };
+      const cf = new FakeCloudflare();
+      // The rows of earlier tests come back at the end, so this run sees and removes only its own.
+      const others = await inObject((sql) => {
+        const rows = sql.exec("SELECT * FROM cf_objects").toArray();
+        sql.exec("DELETE FROM cf_objects");
+        return rows;
+      });
+      /** What kitshn wants at Cloudflare for the service alone, with the claims of the whole map. */
+      const reconciled = () =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), async (_, durable) => {
+          const { sql } = durable.storage;
+          const graph = loadGraph(sql);
+          const cards = new Map([...graph.cards].filter(([id]) => id === "vps-1" || id === "svc"));
+          await reconcileCloudflare({
+            sql,
+            graph: { ...graph, cards },
+            registry: createRegistry([]),
+            config: {
+              client: cf,
+              zoneId: "zone-1",
+              edgeScript: "kitshn",
+              tunnelOf: () => "tunnel-1",
+              teamName: "team",
+              zone: "example.com",
+              reservedHosts: new Set(),
+            },
+            now: Date.now(),
+            expired: [],
+          });
+          const ingress = cf.calls.findLast((call) => call.op === "put" && call.kind === "tunnel_ingress");
+          return {
+            claims: [...claimedHostnames(sql, graph)]
+              .flatMap(([host, id]) => (id === "svc" ? [host] : []))
+              .sort(),
+            routes: (ingress as unknown as { body: { ingress: { hostname: string }[] } }).body.ingress.map(
+              (rule) => rule.hostname,
+            ),
+            objects: sql
+              .exec<{ id: string }>(
+                "SELECT kind || ' ' || key AS id FROM cf_objects WHERE desired IS NOT NULL AND key LIKE '%svc.example.com' ORDER BY id",
+              )
+              .toArray()
+              .map((row) => row.id),
+            removed: cf.calls.filter((call) => call.op === "remove").length,
+          };
+        });
+      try {
+        await report("svc.example.com");
+        const objects = ["access_app svc:svc.example.com", "dns svc.example.com"];
+        const before = await reconciled();
+        expect(before).toEqual({
+          claims: ["svc.example.com"],
+          routes: ["svc.example.com"],
+          objects,
+          removed: 0,
+        });
+
+        expect((await deploy["service.publish"]("owner", ["next.example.com"])).status).toBe(200);
+        expect(await held("svc")).toEqual(["next.example.com"]);
+        const both = ["next.example.com", "svc.example.com"];
+        expect(await reconciled()).toEqual({ claims: both, routes: both, objects, removed: 0 });
+        const taken = await deploy["compose.deploy"]("owner", ["svc.example.com"]);
+        expect([taken.status, text(taken)]).toEqual([403, expect.stringContaining("(svc) holds it.")]);
+        // The tunnel gate of the machine lets both addresses in.
+        await until(
+          () =>
+            daemon.messages.some(
+              (message) => message.type === "grants" && JSON.stringify(message).includes(both[0]!),
+            ),
+          "the grants of the new address",
+        );
+        const grants = daemon.messages.findLast((message) => message.type === "grants")!;
+        expect(JSON.stringify(grants)).toContain(both[1]);
+
+        // Only the report of the finished publish gives the old address up.
+        await report("next.example.com");
+        const after = await reconciled();
+        expect([after.claims, after.routes, after.objects]).toEqual([[both[0]], [both[0]], []]);
+      } finally {
+        await inObject((sql) => {
+          sql.exec("DELETE FROM cf_objects");
+          for (const row of others)
+            sql.exec(
+              `INSERT INTO cf_objects (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row)
+                .map(() => "?")
+                .join(", ")})`,
+              ...Object.values(row),
+            );
+          sql.exec("DELETE FROM plugin_kv WHERE scope_key = 'vps-1/service'");
+        });
+        await close();
+      }
+    });
 
     it("lets a preview take an address in a zone of its app, and a LAN card one outside of the zones", async () => {
       const { deploy, close } = await deploys();
