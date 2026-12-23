@@ -97,7 +97,8 @@ export function ReturnDialog(props: ReturnDialogProps) {
       heading={waits ? "kitshn came back from a copy" : "After the return"}
       footer={
         <>
-          {failed !== null && (
+          {/* An answer can get lost after kitshn opened, so the map decides whether this still holds. */}
+          {waits && failed !== null && (
             <p className="return-failed" role="alert">
               {failed} kitshn is still closed.
             </p>

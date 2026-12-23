@@ -1,7 +1,7 @@
 // kitshn came back from a copy: an owner sees who can control everything and takes somebody out, resumes with the
 // passkey, and finds what is left in Health until nothing is.
 import { buildGraph, type GraphInput, type MemberId, type OpResult } from "@kitshn/core/client";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
@@ -235,6 +235,18 @@ describe("Resume", () => {
     await click("Resume kitshn");
     expect(await screen.findByText("kitshn runs again. Nothing is left to do.")).toBeTruthy();
   });
+});
+
+it("no longer says that kitshn is closed once it is open, although the answer got lost", async () => {
+  const { source, call } = open("nothing");
+  await dialog(CLOSED);
+  await waitFor(() => expect(button("Resume kitshn")).toHaveProperty("disabled", false));
+  call.mockRejectedValueOnce(new Error("The connection broke."));
+  await click("Resume kitshn");
+  await screen.findByRole("alert");
+  await act(() => source.call("pause.set", { paused: false }, { passkey: true }));
+  await dialog(LEFT);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 describe("after Resume", () => {
