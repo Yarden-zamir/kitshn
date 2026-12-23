@@ -198,6 +198,21 @@ describe("plain HTTP (K-1116)", () => {
     });
   });
 
+  it("sends a new Site to HTTPS that the kept lookup of its host does not know yet", async () => {
+    await dev("/api/state");
+    const host = "plain-http-new.example.com";
+    const origin = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("nothing"));
+    expect((await plain(host, "/")).status).toBe(200);
+    origin.mockRestore();
+    stubAccessCerts();
+    expect((await board("plain-http-new", { state: true })).host).toBe(host);
+    const response = await plain(host, "/_kitshn/me?a=1");
+    expect([response.status, response.headers.get("location")]).toEqual([
+      308,
+      `https://${host}/_kitshn/me?a=1`,
+    ]);
+  });
+
   it("leaves an app on a machine on HTTP, because a device may call it", async () => {
     await dev("/api/state");
     const origin = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("app"));
