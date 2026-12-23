@@ -2978,6 +2978,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
+                validateHostnames: (cardId, hostnames, viewer) =>
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
               },
               (events) => this.publish(events),
               () =>
@@ -3084,13 +3086,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * An edge plugin or a kernel op of the same name always wins. In a namespace of an edge plugin (`site`: an Active
    * Site on the edge, a site on a machine), only a built-in plugin of the daemon serves the ops that the edge has not.
    */
-  private registryFor(name: string, input: unknown): Registry {
+  private registryFor(name: string, input: unknown, caller: Caller): Registry {
     const edge = this.registry();
     if (isOpName(name) || isExecOp(name) || isStatsOp(name) || isEventOpName(name) || edge.ops.has(name))
       return edge;
     const builtInOnly = edge.plugins.has(name.slice(0, name.indexOf(".")));
     const machine =
-      this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, builtInOnly) ?? null;
+      this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, caller, builtInOnly) ?? null;
     if (machine === null) return edge;
     try {
       return createRegistry([machine]);
@@ -5657,7 +5659,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
-    const registry = this.registryFor(name, input);
+    const registry = this.registryFor(name, input, caller);
     let recipeCapabilityDropped = false;
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
