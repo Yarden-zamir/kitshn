@@ -255,7 +255,6 @@ export const ProxyTokenBodySchema = Schema.Struct({
   issuedBy: Schema.String,
   rules: Schema.optionalKey(ProxyRouteRules),
 });
-export type ProxyTokenBody = typeof ProxyTokenBodySchema.Type;
 export const decodeProxyTokenBody = Schema.decodeUnknownOption(ProxyTokenBodySchema);
 
 /** One issued token as `proxy.list_tokens` shows it: never its nonce or the token. */

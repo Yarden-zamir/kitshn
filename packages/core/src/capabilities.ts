@@ -152,7 +152,6 @@ export const KeyMetaSchema = Schema.Struct({
   rotateAction: Schema.optionalKey(ActionName),
   testAction: Schema.optionalKey(ActionName),
 });
-export type KeyMetaConfig = typeof KeyMetaSchema.Type;
 
 /**
  * The preview policy of the values of a card. `allowInPreviews` defaults to true: the `github` actor gate already keeps

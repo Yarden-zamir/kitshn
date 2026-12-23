@@ -38,7 +38,6 @@ export const quotaOf = (metric: UsageMetric): UsageQuota =>
 
 /** The highest warning tier that a quota reached today. */
 export type UsageTier = 0 | 80 | 90 | 100;
-export const USAGE_TIERS: readonly Exclude<UsageTier, 0>[] = [80, 90, 100];
 
 export const tierOf = (used: number, limit: number): UsageTier => {
   const percent = (used / limit) * 100;
