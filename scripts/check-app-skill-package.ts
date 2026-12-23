@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { showSkill, skillText, versionedSkill } from "../packages/kitshn/src/skill.ts";
+import { repoSkill, showSkill, skillText, versionedSkill } from "../packages/kitshn/src/skill.ts";
 
 const home = mkdtempSync(join(tmpdir(), "kitshn-app-skill-"));
 const cli = join(home, "kitshn.mjs");
@@ -93,7 +93,7 @@ try {
   assert.match(await read("machines"), /kitshn skill show remote/);
   await run(binary, ["skill", "install"], options);
   const global = join(home, ".local/share/kitshn/skills/kitshn");
-  assert.equal(readFileSync(join(global, "SKILL.md"), "utf8"), versionedSkill(expected, version, "global"));
+  assert.equal(readFileSync(join(global, "SKILL.md"), "utf8"), versionedSkill(expected, version));
   for (const name of [".claude", ".agents"]) {
     const link = join(home, name, "skills/kitshn");
     assert.ok(lstatSync(link).isSymbolicLink());
@@ -105,11 +105,11 @@ try {
   await run(binary, ["skill", "install", "--repo"], repo);
   const link = join(repo.cwd, ".agents/skills/kitshn");
   assert.equal(readlinkSync(link), join("..", "..", ".claude", "skills", "kitshn"));
-  assert.equal(readFileSync(join(link, "SKILL.md"), "utf8"), versionedSkill(expected, version, "repo"));
+  assert.equal(readFileSync(join(link, "SKILL.md"), "utf8"), repoSkill(expected));
   await run(binary, ["skill", "check"], repo);
   await new Promise<void>((resolve) => server.close(() => resolve()));
   const offline = await run(binary, ["skill", "show"], options);
-  assert.equal(offline.stdout, versionedSkill(expected, version, "global"));
+  assert.equal(offline.stdout, versionedSkill(expected, version));
   assert.match(offline.stderr, /showing the installed copy/);
   await assert.rejects(read("machines"), /guide is unavailable/);
   console.log(`Checked the CLI package and native ${target} skill installation.`);

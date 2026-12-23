@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:v3": "wrangler dev -c wrangler.v3.jsonc",
+    "dev:v3": "pnpm --filter @kitshn/ui build && wrangler dev -c wrangler.v3.jsonc",
+    "dev-start": "node scripts/dev-start.ts",
     "build": "node scripts/bundle-v3.ts",
     "typecheck": "bun check --no-script -p tsconfig.json && bun check --no-script -p scripts/tsconfig.e2e.json",
     "test": "node scripts/test.mjs"

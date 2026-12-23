@@ -19,6 +19,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import {
   ADDRESS_IN_USE,
   RELEASE_CHANGED,
+  filesPage,
   isPublished,
   markdownPage,
   sendRelease,
@@ -70,7 +71,19 @@ interface Source {
   readonly body: (path: string) => Promise<Blob>;
   /** What stays on this machine: hidden and skipped names, and links. */
   readonly leftOut: readonly string[];
+  /** kitshn made the start page, because the folder has none. */
+  readonly listed?: boolean;
 }
+
+/** A page that kitshn makes from the name, so it lies in no folder. */
+const madePage = (html: string) => ({
+  body: new Blob([html]),
+  file: {
+    path: "index.html",
+    contentType: contentType("index.html"),
+    sha256: createHash("sha256").update(html).digest("hex"),
+  },
+});
 
 async function sha256(file: string): Promise<string> {
   const hash = createHash("sha256");
@@ -102,14 +115,8 @@ async function readSource(target: string, name: string): Promise<Source> {
   if (statSync(target).isFile()) {
     const extension = extname(target).toLowerCase();
     if (extension === ".md" || extension === ".markdown") {
-      const page = markdownPage(name, readFileSync(target, "utf8"));
-      const digest = createHash("sha256").update(page).digest("hex");
-      return {
-        kind: "markdown",
-        files: [{ path: "index.html", contentType: contentType("index.html"), sha256: digest }],
-        body: async () => new Blob([page]),
-        leftOut: [],
-      };
+      const { file, body } = madePage(markdownPage(name, readFileSync(target, "utf8")));
+      return { kind: "markdown", files: [file], body: async () => body, leftOut: [] };
     }
     const html = extension === ".html" || extension === ".htm";
     const path = html ? "index.html" : basename(target);
@@ -139,11 +146,16 @@ async function readSource(target: string, name: string): Promise<Source> {
   const files: Files[number][] = [];
   for (const path of paths.sort())
     files.push({ path, contentType: contentType(path), sha256: await sha256(join(folder, path)) });
+  // The address of a page of one file shows that file. Without a start page, the address of several shows "Not found."
+  const listed = paths.length > 1 && paths.length < SITE_DROP_LIMIT && !paths.includes("index.html");
+  const start = listed ? madePage(filesPage(name, paths)) : null;
   return {
     kind: dist ? "dist" : "folder",
-    files,
-    body: (path) => openAsBlob(join(folder, path)),
+    files: start ? [start.file, ...files] : files,
+    body: async (path) =>
+      start && path === "index.html" ? start.body : await openAsBlob(join(folder, path)),
     leftOut: leftOut.sort(),
+    listed,
   };
 }
 
@@ -648,7 +660,8 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     );
   if (phase !== "confirmed" && phase !== "cleanup")
     say("kitshn still connects the address. It can take a minute.");
-  const { leftOut } = source;
+  const { leftOut, listed } = source;
+  if (listed && !same) say("The folder has no index.html, so its address shows a list of the files.");
   if (leftOut.length)
     say(
       `Left out: ${leftOut.slice(0, 10).join(", ")}${leftOut.length > 10 ? ` and ${leftOut.length - 10} more` : ""}. A page takes no hidden files, links or dependencies.`,

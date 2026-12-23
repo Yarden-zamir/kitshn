@@ -178,7 +178,7 @@ For `kitshn skill show [guide]`, the CLI reads from `KITSHN_SERVER` or the joine
 
 On a joined machine, `kitshn skill install` fetches the entry guide from that installation and links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon checks for changes when it connects, then hourly. A failed read preserves the last copy. Network retries start after five minutes and back off to an hour. If the server has no guides, the daemon waits for the next connection.
 
-To share the guide in a Git repo, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. Run `kitshn skill check` inside the repo to check the links and compare both copies with the installation. Only the global copy refreshes automatically. Run `kitshn skill install --repo` again to update a committed copy.
+To tell agents in a Git repo about kitshn, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. The file only points to `kitshn skill show`, so it never gets old. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. `kitshn skill check` checks the links, compares the global copy with the installation, and names a whole copy that an earlier kitshn left in the repo.
 
 ## Tab completion
 

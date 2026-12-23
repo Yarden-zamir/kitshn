@@ -360,7 +360,8 @@ test("check exercises the packed CLI, native daemon and offline examples before 
     expect(index(daemon, cwd)).toBeLessThan(verify);
     if (job === "packaging") {
       const browser = index("pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts");
-      expect(index("pnpm --filter @kitshn/ui build")).toBeLessThan(browser);
+      // It builds the UI for the browser, and nothing else in CI starts the entry of the Worker itself.
+      expect(index("pnpm --filter @kitshn/edge dev-start")).toBeLessThan(browser);
       expect(index("pnpm --filter @kitshn/ui exec playwright install --only-shell chromium")).toBeLessThan(
         browser,
       );

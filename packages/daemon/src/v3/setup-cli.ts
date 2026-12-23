@@ -412,7 +412,7 @@ async function skillCommand(args: readonly string[]) {
     if (action === "install")
       console.log(
         args.includes("--repo")
-          ? installRepoSkill(process.cwd(), version, text)
+          ? installRepoSkill(process.cwd(), text)
           : installGlobalSkill(home, version, text),
       );
     else if (action === "check") {
