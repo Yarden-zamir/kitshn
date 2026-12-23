@@ -345,6 +345,28 @@ describe("what is there before the copy", { timeout: 240_000 }, () => {
     expect(readFileSync(cloudflare.modes, "utf8").split("\n")).toEqual(["-g", "-echo", "saved", ""]);
   });
 
+  it("asks for a missing token first, and shows neither", async () => {
+    await account();
+    const nobody = await cloudflare.install({ CLOUDFLARE_API_TOKEN: "" });
+    expect(nobody.status).toBe(1);
+    expect(nobody.text).toContain("set CLOUDFLARE_API_TOKEN");
+    const typed = `typed-token\n${KEY}\n`;
+    const run = await cloudflare.install({ KITSHN_IMPORT: COPY, CLOUDFLARE_API_TOKEN: "" }, typed);
+    expect(run.status, run.text).toBe(0);
+    expect(run.text).toContain("Cloudflare account API token (hidden): ");
+    expect(run.text).not.toContain("typed-token");
+    expect(run.text).not.toContain(KEY);
+    expect(readFileSync(cloudflare.modes, "utf8").split("\n")).toEqual([
+      "-g",
+      "-echo",
+      "saved",
+      "-echo",
+      "saved",
+      "",
+    ]);
+    expect(await status()).toEqual({ state: "done", code: null });
+  });
+
   it("asks nothing about a copy in an ordinary update", async () => {
     await account();
     await cloudflare.install({});

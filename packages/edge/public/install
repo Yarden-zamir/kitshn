@@ -3,7 +3,8 @@
 # Requires sh, curl, jq 1.6 or newer, tar and base64. Guided setup also needs a terminal and stty.
 #
 #   curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive
-# Automation supplies CLOUDFLARE_API_TOKEN, KITSHN_HOST and KITSHN_OWNER_EMAILS without --interactive.
+# Automation supplies CLOUDFLARE_API_TOKEN, KITSHN_HOST and KITSHN_OWNER_EMAILS without --interactive. On a terminal the
+# script asks for the token when it is missing.
 #
 # Optional: KITSHN_ACCOUNT_ID (when the token sees more than one account), KITSHN_BUNDLE (a URL or a
 # local path of kitshn-edge.tar.gz), KITSHN_SET_TOKEN=1 (store a new API token in the Worker),
@@ -122,8 +123,9 @@ if [ "$(command -v curl)" != curl ]; then
   curl() { command curl --max-time 60 "$@"; }
 fi
 # Read only from the controlling terminal. Standard input may still contain the rest of this script.
-# terminal: opens it as 3, or fails when there is none.
+# terminal: opens it as 3, once, or fails when there is none.
 terminal() {
+  [ -z "${tty_state:-}" ] || return 0
   command -v stty >/dev/null && ( : </dev/tty ) 2>/dev/null || return 1
   exec 3</dev/tty
   tty_state=$(stty -g <&3)
@@ -169,6 +171,12 @@ normalize_login() {
 if [ "${1:-}" = --google-login ]; then
   KITSHN_HOST=$(normalize_login "${KITSHN_HOST:-}")
   KITSHN_OWNER_EMAILS=$(normalize_login "${KITSHN_OWNER_EMAILS:-}")
+fi
+# In the command it would stay in the history of the shell.
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] && terminal; then
+  printf 'Make an API token with this link, and give its Zone permissions all zones of the account:\n%s\n' "$TOKEN_LINK" >&2
+  hidden 'Cloudflare account API token (hidden): '
+  CLOUDFLARE_API_TOKEN=$answer
 fi
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
 [ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kitshn.example.com."
