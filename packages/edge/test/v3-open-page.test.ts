@@ -167,6 +167,15 @@ it("ends with the next release, and works in the same way when an earlier versio
   expect(await got("/assets/part-BxQmZkLp.js")).toBe(404);
 });
 
+it("ends at once with a second release of the same files", async () => {
+  const { release, got } = await site("open-clean");
+  await release({ ...v1, "assets/leak-DiwrgTda.js": "a key" });
+  await release(v2);
+  expect(await got("/assets/leak-DiwrgTda.js")).toBe("a key");
+  await release(v2);
+  expect(await got("/assets/leak-DiwrgTda.js")).toBe(404);
+});
+
 it("behaves as before for a release that does not name the version before", async () => {
   const { cardId, release, got } = await site("open-older");
   await release(v1);

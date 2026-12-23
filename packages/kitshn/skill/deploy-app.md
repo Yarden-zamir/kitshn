@@ -209,7 +209,12 @@ A page that is open in a browser belongs to the version that it came from. A mod
 - The access of the Site decides, as it is now. When you close the Site, the old files close too. When you open it to more people, they can also load these files of the version before.
 - On a machine this starts with the first release after its daemon has this version of kitshn.
 
-**A script held a key or a private address.** Replace the key first, because anybody can have a copy of the script. Then release the Site without it. The old script stays at its old address for up to a day. To end that at once, release the Site once more: only the version directly before counts, and that one is clean now.
+**A script held a key or a private address.** Replace the key first, because anybody can have a copy of the script. Then release the Site without it. The old script stays at its old address for up to a day. To end that at once, release the Site once more, because only the version directly before counts. That must be a new release:
+
+- With GitHub Actions, start a new workflow run. Running the same run again changes nothing.
+- With `kitshn deploy` or `kitshn publish`, change a file first, for example add a small text file. The same files answer that they are already live, and the old script stays.
+
+Then open the old address of the script. It must answer 404.
 
 ## Deploy a Worker locally with approval
 
