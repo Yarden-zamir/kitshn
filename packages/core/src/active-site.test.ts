@@ -26,7 +26,10 @@ import {
   ruleAllows,
   rulesOf,
   safeContentType,
+  contentDisposition,
   safeFilename,
+  shownFilename,
+  uploadKey,
   sortBy,
   sqlProblem,
   hookBody,
@@ -374,6 +377,68 @@ describe("collection, query and upload configs", () => {
       { uploads: { enabled: true, delete: "use" } },
     ])
       expect(decode(bad), JSON.stringify(bad).slice(0, 80)).toBe("None");
+  });
+
+  it("keeps the letters, spaces and emoji of a file name, and nothing that can break a page or a header", () => {
+    for (const name of [
+      "תמונה 1.jpg",
+      "Café.jpg",
+      "صورة.png",
+      "Фото (2).mov",
+      "写真、東京.heic",
+      "👩‍👩‍👧 क्षत्रिय.jpg",
+      "a+b%20#1;x,y.txt",
+      "file",
+    ])
+      expect(shownFilename(name)).toBe(name);
+    for (const [name, shown] of [
+      ["../../etc/passwd", "passwd"],
+      ["C:\\photos\\my cat.jpg", "my cat.jpg"],
+      [`"a'b\`<c>&d=.jpg`, "abcd.jpg"],
+      ["a\0b\r\nc\u0085d\u2028e\x7f.jpg", "abcde.jpg"],
+      ["photo\u202egpj.exe", "photogpj.exe"],
+      ["\u2066\u200f.htaccess", "htaccess"],
+      [" . ..env ", "env"],
+      ["half \ud83d.jpg", "half .jpg"],
+      ["..", "file"],
+      ["", "file"],
+      [null, "file"],
+    ] as const) {
+      expect(shownFilename(name), String(name)).toBe(shown);
+      expect(shownFilename(shown)).toBe(shown);
+    }
+  });
+
+  it("cuts a long file name between two letters, and before its extension", () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    for (const [letter, size] of [
+      ["a", 1],
+      ["ת", 2],
+      ["写", 3],
+      ["e\u0301", 3],
+      ["👩‍👩‍👧", 18],
+    ] as const) {
+      const name = shownFilename(letter.repeat(300) + ".jpeg");
+      expect(name).toBe(letter.repeat(Math.floor(195 / size)) + ".jpeg");
+      expect(bytes(name)).toBeLessThanOrEqual(200);
+      expect(shownFilename(name)).toBe(name);
+    }
+    expect(shownFilename("a." + "b".repeat(300))).toBe("a." + "b".repeat(198));
+    expect(shownFilename("a" + "\u0301".repeat(300) + ".jpg")).toBe("file.jpg");
+    expect(shownFilename("x".repeat(195) + "  y.jpg")).toBe("x".repeat(195) + ".jpg");
+  });
+
+  it("names a download in ASCII for old clients and in its own letters for the others", () => {
+    expect(contentDisposition("inline", "תמונה 1.jpg")).toBe(
+      `inline; filename="______1.jpg"; filename*=UTF-8''%D7%AA%D7%9E%D7%95%D7%A0%D7%94%201.jpg`,
+    );
+    const odd = contentDisposition("attachment", `a'(*)!;"\r\nx.txt`);
+    expect(odd).toBe(
+      `attachment; filename="a_________x.txt"; filename*=UTF-8''a%27%28%2A%29%21%3B%22%0D%0Ax.txt`,
+    );
+    expect(() => new Headers({ "content-disposition": odd })).not.toThrow();
+    // The key in R2 and the path on a machine.
+    expect(uploadKey("site", "id", "תמונה 1.jpg")).toBe("files/site/_uploads/id/______1.jpg");
   });
 
   it("reads sort keys, file names and media types safely", () => {

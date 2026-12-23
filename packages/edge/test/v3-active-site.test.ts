@@ -2159,7 +2159,7 @@ describe("Active Site uploads", () => {
     expect(sent.status).toBe(201);
     const upload = (await sent.json()) as Record<string, unknown>;
     expect(upload).toMatchObject({
-      filename: "my_cat.png",
+      filename: "my cat.png",
       contentType: "image/png",
       sizeBytes: 7,
       createdBy: identity,
