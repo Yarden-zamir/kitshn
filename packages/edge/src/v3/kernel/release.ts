@@ -1,8 +1,10 @@
-// A release records the approved intent before dispatch. The client resends the manifest at activation,
-// so the command record holds digests and resource identities, never hook inputs or header values.
+// A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
+// record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
+// answers (`Serves`), so the page of the next one says what changes.
 import {
   fresh,
   askBinding,
+  askText,
   dropManifest,
   SiteHostnameSchema,
   SiteDropSchema,
@@ -62,9 +64,17 @@ import {
 } from "../plugins/cf-app.ts";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
+import {
+  SERVES_NOTHING,
+  releaseLines,
+  servesAfter,
+  type ReleaseView,
+  type Serves,
+} from "../plugins/release-shows.ts";
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
+import { askNames } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -74,6 +84,7 @@ import { audienceOf, loginOfMember, pageAddresses, pageAsk, pageConsent, pageTex
 import { libraryAddress } from "./library.ts";
 import {
   askableVerdict,
+  cardLabel,
   commit,
   gateDeployEnsure,
   PAUSED_MESSAGE,
@@ -134,6 +145,8 @@ interface Plan {
   principal?: string;
   cancelled?: boolean | number | "ended";
   fallback?: string;
+  /** How a machine answers with this release. A setting that kitshn does not know is missing. */
+  serves?: Partial<Serves>;
   routedService?: string | null;
   placeId: CardId;
   tunnelId: string | null;
@@ -195,6 +208,15 @@ const isPage = (manifest: Manifest) =>
   canonicalJson({ ...manifest, files: [], hostnames: [] }) ===
   canonicalJson({ key: "site", move: false, files: [], hostnames: [] });
 
+/** What the live release serves. A release from before kitshn kept its files has none here. */
+function servedBy(live: ReleaseRow | undefined): NonNullable<ReleaseView["before"]> {
+  if (live === undefined) return { files: null, serves: {} };
+  const { placeId, fallback = null, serves = {} } = planOf(live);
+  return {
+    files: live.files === null ? null : (JSON.parse(live.files) as Manifest["files"]),
+    serves: placeId === PLACE_EDGE_ID ? { ...SERVES_NOTHING, spa: fallback } : serves,
+  };
+}
 function validateFiles(files: Manifest["files"]) {
   const problem = fileProblem(files);
   if (problem) throw new PluginError("invalid", problem);
@@ -723,6 +745,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         "New files keep the addresses that the page has now. Leave hostnames out, and change the addresses on the map.",
       );
     const addresses = pageAddresses(hostnames, library);
+    const previousMachineSite =
+      placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null);
+    // A rollback on the machine changes no row here.
+    const liveRelease = previousMachineSite ?? head;
+    const live = liveRelease ? findRow(cardId, liveRelease) : undefined;
+    const now = !moving && (head !== "" || previousMachineSite !== null) ? servedBy(live) : null;
+    const serves = servesAfter(manifest, placeId === PLACE_EDGE_ID ? null : (now?.serves ?? SERVES_NOTHING));
     const plan: Plan = {
       ...(page
         ? {
@@ -735,8 +764,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       principal: releasePrincipal(graph, caller.memberId, digest),
       ...(fallback ? { fallback } : {}),
       managesData: manifest.active !== undefined,
-      previousMachineSite:
-        placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null),
+      ...(placeId === PLACE_EDGE_ID ? {} : { serves }),
+      previousMachineSite,
       before: beforeDigest,
       tunnelId: tunnelOf(graph, placeId, card),
       ...(retire && manifest.runsOn !== undefined ? { runsOn: manifest.runsOn } : {}),
@@ -787,6 +816,26 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       files: manifest.files,
       live: liveApproval(cardId),
     };
+    const render = (shown: string) => {
+      const what = retire
+        ? `move ${shown} to a Site`
+        : `${now === null ? "publish" : "release a new version of"} ${shown}`;
+      const more = hostnames.length > 1 ? ` and ${hostnames.length - 1} more` : "";
+      return hostnames[0] === undefined ? what : `${what} at https://${hostnames[0]}${more}`;
+    };
+    const shown = cardLabel(graph, cardId);
+    const { text, spots } = askText(render(shown), [{ shown, is: "card", render }]);
+    const view: ReleaseView = {
+      cardId,
+      machine: placeId === PLACE_EDGE_ID ? null : placeId,
+      moves: moving,
+      before: now,
+      hostnamesBefore: now === null && !moving ? [] : present,
+      hostnames,
+      serves,
+      manifest,
+      artifactDigest,
+    };
     const consentId =
       page && id && !caller.noAsk
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
@@ -830,11 +879,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                   },
                 }
               : {}),
-            text: page
-              ? pageText(card.name, addresses, !!head)
-              : `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
+            text: page ? pageText(card.name, addresses, !!head) : text,
             bind: { plan, digest, requestId: id ?? null },
-            ...(page ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) } : {}),
+            ...(page
+              ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) }
+              : {
+                  spots,
+                  inputs: (approver: MemberId) =>
+                    releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId)),
+                }),
             ...(repoRun ? { repoRun } : {}),
             ...(caller.noAsk ? { noAsk: true } : {}),
             ...(transition
@@ -1063,9 +1116,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       // A version from before pages had numbers counts as the first.
       const version = plan.page ? (live ? (planOf(live).version ?? 1) + 1 : 1) : undefined;
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
-      sql.exec("UPDATE site_releases SET current=0 WHERE card_id=? AND current=1", card.id);
+      // Only the live release keeps its files, for the page of the next one.
+      sql.exec("UPDATE site_releases SET current=0,files=NULL WHERE card_id=? AND current=1", card.id);
       sql.exec(
-        "UPDATE site_releases SET current=1,state=?,data_ready=?,files=NULL,plan=?,activated=?,socket=? WHERE revision=?",
+        "UPDATE site_releases SET current=1,state=?,data_ready=?,plan=?,activated=?,socket=? WHERE revision=?",
         hostlessStatic(plan) ? "confirmed" : "routing",
         plan.managesData ? 0 : 1,
         JSON.stringify({ ...plan, ...rules, liveAt: now, previous, ...(version ? { version } : {}) }),

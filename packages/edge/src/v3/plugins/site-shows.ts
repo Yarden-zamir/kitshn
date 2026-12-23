@@ -20,7 +20,6 @@ import {
   type AskNames,
 } from "@kitshn/core";
 import {
-  ActiveConfigSchema,
   DEFAULT_HOOK_BODY_BYTES,
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_NOTIFY_RATE_LIMIT,
@@ -42,7 +41,6 @@ import {
   type RateLimit,
   type UploadsConfig,
 } from "@kitshn/core/active-site";
-import { Option, Schema } from "effect";
 import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
 const WHO = {
@@ -477,7 +475,6 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
   ),
 };
 
-const decodeActive = Schema.decodeUnknownOption(ActiveConfigSchema);
 /** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call. */
 const stored = (active: ActiveConfig, by: string): ActiveConfig => {
   const stamped = <E extends object>(entries: Readonly<Record<string, E>>) =>
@@ -490,24 +487,24 @@ const stored = (active: ActiveConfig, by: string): ActiveConfig => {
   };
 };
 /** What a call changes about the features of a Site. `undefined`: it names none, so all of them stay. */
-export function featureLines(
+export function featureChanges(
   active: ActiveConfig | undefined,
   cardId: string,
   names: AskNames,
-): readonly AskLine[] {
-  const before = Option.getOrElse(decodeActive(names.config(cardId, "data") ?? {}), (): ActiveConfig => ({}));
+): FeatureChange {
+  const before = names.features(cardId);
   const after = active === undefined ? before : stored(active, names.caller());
   const all = (Object.keys(FEATURES) as (keyof ActiveConfig)[]).map((key) =>
     (FEATURES[key] as Feature<never>)(before[key] as never, after[key] as never, names),
   );
-  return [...all.flatMap(({ lines }) => lines), ...stays(all.flatMap(({ same }) => same))];
+  return { lines: all.flatMap(({ lines }) => lines), same: all.flatMap(({ same }) => same) };
 }
 /** The call names the whole set of features (`site.configure`). */
 export const siteFeatures = parts((active: ActiveConfig, input: unknown, names) => {
-  const lines = featureLines(active, targetOf(input), names);
-  if (lines.some(({ kind }) => kind !== "detail")) return lines;
-  return lines.length > 0
-    ? [deciding(said`Changes nothing: the features of the app stay as they are.`), ...lines]
+  const { lines, same } = featureChanges(active, targetOf(input), names);
+  if (lines.length > 0) return [...lines, ...stays(same)];
+  return same.length > 0
+    ? [deciding(said`Changes nothing: the features of the app stay as they are.`), ...stays(same)]
     : [deciding(said`The site keeps no feature: it only shows its files.`)];
 });
 

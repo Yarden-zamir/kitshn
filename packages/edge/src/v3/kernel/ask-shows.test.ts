@@ -47,6 +47,7 @@ const NAMES: AskNames = {
   member: (id) => said`${id}`,
   author: () => "bob",
   caller: () => "alice",
+  features: () => ({}),
   storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
   config: () => null,
@@ -139,7 +140,8 @@ describe("the page of a request", () => {
       const old = sample(Schema.toType(op.input).ast, name, turn + 1) as Readonly<Record<string, never>>;
       const had = {
         ...NAMES,
-        config: (_id: string, what: string) => old[what === "data" ? "active" : what] ?? null,
+        features: () => old["active"] ?? {},
+        config: (_id: string, what: string) => old[what] ?? null,
       };
       for (const [titled, names] of [
         [true, NAMES],

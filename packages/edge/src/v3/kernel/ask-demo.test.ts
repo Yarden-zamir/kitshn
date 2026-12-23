@@ -38,6 +38,7 @@ const names: AskNames = {
   member: (id) => said`${id}`,
   author: () => "bob",
   caller: () => "alice",
+  features: () => ({}),
   storedActions: (_cardId, actions) => actions,
   open: (id) => id === "status-page",
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),

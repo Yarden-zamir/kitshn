@@ -23,6 +23,7 @@ import {
   type Said,
   type Target,
 } from "@kitshn/core";
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
@@ -169,6 +170,10 @@ export function askNames(
     open(id) {
       const card = graph.cards.get(id as CardId);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
+    },
+    features(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return (card && activeConfigOf(card)) ?? {};
     },
     config(cardId, capability) {
       const card = graph.cards.get(cardId as CardId);

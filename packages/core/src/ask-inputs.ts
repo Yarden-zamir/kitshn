@@ -4,6 +4,7 @@
 //
 // Two rules hold by type. An op that leaves out one of its inputs does not compile (`Shows`). And text of the caller
 // reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
+import type { ActiveConfig } from "./active-site.ts";
 import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
 import { storageText } from "./size.ts";
 
@@ -109,6 +110,8 @@ export interface AskNames {
     cardId: string,
     actions: Readonly<Record<string, A>>,
   ): Readonly<Record<string, A>>;
+  /** The Active Site features of the card as kitshn stores them. */
+  features(cardId: string): ActiveConfig;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
   /** The config of a capability of a card, or null. For what the call changes about it. */
