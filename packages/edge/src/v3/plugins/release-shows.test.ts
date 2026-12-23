@@ -1,5 +1,5 @@
 import { inputLines, said, type AnyShows, type AskLine, type AskNames } from "@kitshn/core";
-import type { ActiveConfig } from "@kitshn/core/active-site";
+import { DEFAULT_ROW_RULES, type ActiveConfig } from "@kitshn/core/active-site";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
 import { contracts } from "../../../scripts/operations.ts";
@@ -172,7 +172,7 @@ describe("the page of a release", () => {
       active: {
         state: false,
         uploads: { enabled: false },
-        collections: { notes: { createRateLimit: false } },
+        collections: { notes: { createRateLimit: false, rules: DEFAULT_ROW_RULES } },
       },
     };
     const old = { ...plain, active: { collections: { notes: {} } } };

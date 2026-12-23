@@ -200,21 +200,34 @@ describe("the page of a release", () => {
   });
 
   it("ends its approval when the app is another one by then, so what stays is what the page said", async () => {
-    const site = await seed();
-    await live(site, PAGE, { active: shared("control") });
-    const manifest = await manifestOf({ "index.html": "two" });
-    const started = async (requestId: string) => (await deploy(site, agent, manifest, requestId)).askId;
-    const askId = await started("run-1");
-    expect((await pageOf(site, askId)).first[0]).toMatch(/^Only files change/);
-    const approved = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await op(site.object, ana, "ask.answer", { askId, ...approved })).toMatchObject({ ok: true });
+    const approved = async () => {
+      const site = await seed();
+      await live(site, PAGE, { active: shared("control") });
+      const manifest = await manifestOf({ "index.html": "two" });
+      const { askId } = await deploy(site, agent, manifest, "run-1");
+      expect((await pageOf(site, askId)).first[0]).toMatch(/^Only files change/);
+      const answer = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect(await op(site.object, ana, "ask.answer", { askId, ...answer })).toMatchObject({ ok: true });
+      return { site, askId, again: () => deploy(site, agent, manifest, "run-1") };
+    };
+    // The same app: the release runs on the approval.
+    const same = await approved();
+    expect(await same.again()).toMatchObject({ ok: true, data: { revision: expect.any(String) } });
     // Somebody opens the entries to every visitor meanwhile.
-    await inDb(site.object, (sql) =>
-      putCard(sql, withCapability(getCard(sql, site.cardId)!, "data", shared("view"))),
+    const opened = await approved();
+    await inDb(opened.site.object, (sql) =>
+      putCard(sql, withCapability(getCard(sql, opened.site.cardId)!, "data", shared("view"))),
     );
-    const again = await started("run-1");
-    expect(again).toEqual(expect.any(String));
-    expect(again).not.toBe(askId);
-    expect((await pageOf(site, again)).details.join()).toContain("Stays as it is: the collections entries");
+    const { askId } = await opened.again();
+    expect(askId).not.toBe(opened.askId);
+    expect((await pageOf(opened.site, askId)).details.join()).toContain(
+      "Stays as it is: the collections entries",
+    );
+    // Another version goes live meanwhile, so other files change than the page said.
+    const newer = await approved();
+    await live(newer.site, { "index.html": "one", "new.html": "new" });
+    const next = await newer.again();
+    expect(next.askId).not.toBe(newer.askId);
+    expect((await pageOf(newer.site, next.askId)).first.join()).toContain("1 changed, 1 gone");
   });
 });
