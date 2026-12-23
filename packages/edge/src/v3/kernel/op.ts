@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { askPerson, isPerson } from "./person-gate.ts";
+import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
@@ -237,6 +238,7 @@ import {
   nameOf,
   serviceTokenIdOf,
   toWire,
+  wholeGraph,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
@@ -930,7 +932,8 @@ async function run(
     });
     if (outcome) return outcome;
   }
-  const graph = loadGraph(sql);
+  // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
+  const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
   if (route && route.revision !== store.getMeta(sql, "graph_revision"))
     throw invalid("The map changed. Review gateway routes again.");
   if (
@@ -939,7 +942,10 @@ async function run(
   )
     throw invalid("The Room changed. Review this Site again.");
   const paused = isPaused(sql);
-  if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
+  if (paused && !allowedWhilePaused(call)) {
+    if (awaitsResume(sql) === null) throw new OpFailure("paused", PAUSED_MESSAGE);
+    if (!takesAwayOnly(graph, call)) throw new OpFailure("paused", WAITS_MESSAGE);
+  }
   if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
     const guard = reviewed["reviewedWire"];
     const id = call.input.wireId;
@@ -3938,9 +3944,12 @@ export function commit(
   undoBlocked: string | null = null,
 ): ChangeId {
   writer.dropGuestsWithoutShare();
-  const graph = loadGraph(sql);
-  const k105 = checkK105(graph, now);
-  if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  const graph = wholeGraph(sql);
+  // Before Resume, one of the owners that the installer named has to stay too.
+  for (const each of new Set([graph, loadGraph(sql)])) {
+    const k105 = checkK105(each, now);
+    if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  }
   const oauth = checkOAuthChanges(graph, writer.patch);
   if (oauth === "invalid") throw invalid(oauthRefusal);
   if (oauth === "reduced") undoBlocked ??= "Undo cannot restore OAuth access.";
@@ -4536,6 +4545,7 @@ function execute(
         throw new OpFailure("refused", "kitshn went into lockdown meanwhile. Nothing changed.");
       store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
       if (lockdown) endDayApprovals(sql);
+      if (!paused) endReturn(sql, now);
       return { paused };
     }
     case "change.undo":
@@ -4632,7 +4642,7 @@ function memberSet(
         : { id: memberId, kind: input.kind, body },
     memberIds: childrenOf(next),
   });
-  const lost = lostApprovals(sql, graph, loadGraph(sql), now);
+  const lost = lostApprovals(sql, graph, wholeGraph(sql), now);
   if (lost.length > 0)
     throw invalid(
       `With this change, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
@@ -4717,7 +4727,7 @@ function memberDelete(
     });
   }
   writer.member(memberId, null);
-  const lost = lostApprovals(sql, graph, loadGraph(sql), now);
+  const lost = lostApprovals(sql, graph, wholeGraph(sql), now);
   if (lost.length > 0)
     throw invalid(
       `Without ${member.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,

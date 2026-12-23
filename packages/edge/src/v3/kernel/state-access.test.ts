@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildGraph, type Wire } from "@kitshn/core";
+import { buildGraph, type Graph, type Wire } from "@kitshn/core";
 import { M, card, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { encodeSpec } from "./asks.ts";
@@ -35,8 +35,13 @@ const pending = JSON.stringify(
 
 afterEach(() => vi.restoreAllMocks());
 
+function graphIs(next: Graph) {
+  vi.spyOn(graph, "loadGraph").mockReturnValue(next);
+  vi.spyOn(graph, "wholeGraph").mockReturnValue(next);
+}
+
 function fixture(extra: Wire[] = [], pause = "off") {
-  vi.spyOn(graph, "loadGraph").mockReturnValue(buildGraph(world([owner, inherited, direct, ...extra])));
+  graphIs(buildGraph(world([owner, inherited, direct, ...extra])));
   const sql = {
     exec(query: string, key: string) {
       if (query.startsWith("SELECT value FROM meta") && key === "pause_mode")
@@ -93,7 +98,7 @@ describe("passive state.access", () => {
       partial: false,
       descendants: [{ target: onRoom("proj") }, { target: onCard("app") }, { target: onCard("doc") }],
     });
-    vi.mocked(graph.loadGraph).mockReturnValue(buildGraph(world([owner, direct])));
+    graphIs(buildGraph(world([owner, direct])));
     const limited = await run({ roomId: "work" }, "bob");
     expect(limited).toMatchObject({
       kind: "room",
@@ -106,7 +111,7 @@ describe("passive state.access", () => {
     expect(JSON.stringify(limited)).not.toMatch(/"doc"|"owner"/);
     expect(await run({ roomId: "home" }, "bob")).toEqual(await run({ roomId: "missing" }, "bob"));
     const control = wire("manage", onRoom("work"), "bob", { level: "control" });
-    vi.mocked(graph.loadGraph).mockReturnValue(buildGraph(world([owner, control, direct])));
+    graphIs(buildGraph(world([owner, control, direct])));
     const review = await run({ call: { ...grant, input: { ...grant.input, ...onRoom("work") } } }, "bob");
     expect(review).toMatchObject({
       kind: "direct",
@@ -133,7 +138,7 @@ describe("passive state.access", () => {
         },
       },
     });
-    vi.mocked(graph.loadGraph).mockReturnValue(
+    graphIs(
       buildGraph(
         world([owner, inherited, wire("public", onCard("reportsite"), "everyone", { level: "use" })], {
           cards: [app],

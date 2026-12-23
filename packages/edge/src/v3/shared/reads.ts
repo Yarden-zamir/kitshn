@@ -127,6 +127,44 @@ export interface InstallationRead {
     readonly keySeen: boolean;
   };
 }
+const CardName = { cardId: Schema.String, name: Schema.String };
+/** The answer of `copies.returned`. `ReturnedCopy` of the core says what each field means. */
+export const ReturnedCopyView = Schema.Struct({
+  madeAt: Schema.Number,
+  returnedAt: Schema.Number,
+  from: Schema.Struct({ address: Schema.String, sameAccount: Schema.Boolean }),
+  checked: Schema.Boolean,
+  before: Schema.NullOr(Schema.String),
+  owners: Schema.Array(
+    Schema.Struct({ memberId: Schema.String, email: Schema.String, added: Schema.Boolean }),
+  ),
+  members: Schema.Array(
+    Schema.Struct({
+      memberId: Schema.String,
+      name: Schema.String,
+      kind: Schema.Literals(["person", "agent", "machine", "repository", "token"]),
+      email: Schema.NullOr(Schema.String),
+      machineId: Schema.NullOr(Schema.String),
+      fullControl: Schema.Literals(["yes", "asks", "no"]),
+    }),
+  ),
+  machines: Schema.Array(
+    Schema.Struct({
+      ...CardName,
+      state: Schema.Literals(["connected", "waiting", "connect-again"]),
+      sshAgain: Schema.Boolean,
+    }),
+  ),
+  webhooks: Schema.Array(Schema.Struct({ ...CardName, action: Schema.String, title: Schema.String })),
+  keySeen: Schema.Boolean,
+  combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
+  secrets: Schema.Array(Schema.Struct({ ...CardName, keys: Schema.Array(Schema.String) })),
+  sites: Schema.Array(Schema.Struct(CardName)),
+  addresses: Schema.Struct({
+    state: Schema.Literals(["closed", "closing", "unmanaged"]),
+    unknown: Schema.Array(Schema.String),
+  }),
+});
 export const PluginsList = Schema.Struct({
   edgePlugins: Schema.Array(EdgePlugin),
   machines: Schema.Array(MachineInfo),

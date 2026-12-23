@@ -39,6 +39,61 @@ const KEPT = [
 ] as const satisfies readonly Exclude<keyof ReleaseRow, "files">[];
 type KeptRelease = Pick<ReleaseRow, (typeof KEPT)[number]>;
 
+const KEPT_KIND = "site-kept";
+/** A version of a Site, or null for a Site without one, and the copy of kitshn that is worth little without it. */
+interface KeptVersion {
+  readonly revision: string | null;
+  readonly copy: string;
+}
+
+function keptOf(sql: SqlStorage, cardId: string): readonly KeptVersion[] {
+  const blob = store.getPluginKv(sql, KEPT_KIND, cardId);
+  return blob === null ? [] : (JSON.parse(new TextDecoder().decode(blob)) as KeptVersion[]);
+}
+
+function putKept(sql: SqlStorage, cardId: string, kept: readonly KeptVersion[]): void {
+  if (kept.length === 0) return store.deletePluginKv(sql, KEPT_KIND, cardId);
+  const blob = new TextEncoder().encode(JSON.stringify(kept)).buffer as ArrayBuffer;
+  store.putPluginKv(sql, KEPT_KIND, cardId, blob);
+}
+
+/**
+ * An older copy of kitshn takes the place of a state that lives on only in the safety copy `copy` (return.ts). As long as
+ * that one is in the bucket, the version of the Site that it needs stays, and no purge of a deleted Site starts.
+ */
+export const keepSite = (sql: SqlStorage, cardId: string, revision: string | null, copy: string): void =>
+  putKept(sql, cardId, [...keptOf(sql, cardId), { revision, copy }]);
+
+/** The versions that no clean-up of a Site may touch. */
+export const keptVersions = (sql: SqlStorage, cardId: string): ReadonlySet<string | null> =>
+  new Set(keptOf(sql, cardId).map(({ revision }) => revision));
+
+/** Lets go of each version whose copy is not among `copies`, the ones that are left in the bucket. */
+export function releaseSites(sql: SqlStorage, copies: ReadonlySet<string>, now: number): void {
+  for (const { scope_key } of sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", KEPT_KIND)
+    .toArray()) {
+    const kept = keptOf(sql, scope_key);
+    const left = kept.filter(({ copy }) => copies.has(copy));
+    if (left.length === kept.length) continue;
+    putKept(sql, scope_key, left);
+    pruneAt(sql, scope_key, now);
+  }
+}
+
+/** Every Site that has files or data here: on the map, deleted and not purged yet, or kept. */
+export const siteIds = (sql: SqlStorage): readonly string[] =>
+  sql
+    .exec<{ id: string }>(
+      `SELECT card_id AS id FROM card_capabilities WHERE capability = 'workload' AND json_extract(config, '$.driver') = 'site'
+       UNION SELECT card_id FROM site_heads
+       UNION SELECT scope_key FROM plugin_kv WHERE plugin_kind IN (?, ?)`,
+      DELETED_SITES_KIND,
+      KEPT_KIND,
+    )
+    .toArray()
+    .map(({ id }) => id);
+
 export interface DeletedSite {
   readonly cardId: string;
   readonly deletedAt: number;
@@ -145,15 +200,19 @@ export function canRestoreSite(sql: SqlStorage, cardId: string): boolean {
   }
 }
 
+/** A purge that began goes on, because its files are gone in part. */
+const purgeAt = (sql: SqlStorage, site: DeletedSite) =>
+  site.retryAt ?? (keptOf(sql, site.cardId).length > 0 ? Infinity : site.deletedAt + SITE_RETENTION_MS);
+
 export function nextSitePurge(sql: SqlStorage): number | null {
-  const times = deletedSites(sql).map((site) => site.retryAt ?? site.deletedAt + SITE_RETENTION_MS);
-  return times.length ? Math.min(...times) : null;
+  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)));
+  return next === Infinity ? null : next;
 }
 
 /** Claim before the first external delete. Partial deletion or a lost response can never reopen Undo. */
 export function claimSitePurge(sql: SqlStorage, cardId: string, now: number): boolean {
   const site = marker(sql, cardId);
-  if (site === null || (site.retryAt ?? site.deletedAt + SITE_RETENTION_MS) > now) return false;
+  if (site === null || purgeAt(sql, site) > now) return false;
   if (store.getCard(sql, cardId) !== null) {
     forgetDeletedSite(sql, cardId);
     return false;
@@ -169,3 +228,9 @@ export function claimSitePurge(sql: SqlStorage, cardId: string, now: number): bo
 
 export const forgetDeletedSite = (sql: SqlStorage, cardId: string) =>
   store.deletePluginKv(sql, DELETED_SITES_KIND, cardId);
+
+/** Everything of a deleted Site is gone. */
+export function forgetPurgedSite(sql: SqlStorage, cardId: string): void {
+  forgetDeletedSite(sql, cardId);
+  store.deletePluginKv(sql, KEPT_KIND, cardId);
+}

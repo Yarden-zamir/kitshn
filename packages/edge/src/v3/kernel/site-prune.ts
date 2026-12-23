@@ -10,6 +10,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { pagesPending } from "./public-pages.ts";
+import { keptVersions } from "./site-retention.ts";
 import { approvalEnds, decodeSpec } from "./asks.ts";
 import { PRUNE_KIND, VIEW_MS, activeSiteRevision, isEmptySite, revisionPrefix } from "./release-store.ts";
 
@@ -197,6 +198,11 @@ function choose(
     if (before !== undefined)
       gone.push(...[...stored].filter((revision) => !known.has(revision) && revision !== before));
   }
+  // A Site that came back without its files needs none that no release names. Only a copy of kitshn kept them.
+  if (live === undefined) {
+    const known = new Set([...versions, ...drafts.map(({ row }) => row)].map((row) => row.revision));
+    gone.push(...[...stored].filter((revision) => !known.has(revision)));
+  }
   let open = false;
   for (const { row, ends } of drafts) {
     if (ends > now) continue;
@@ -220,9 +226,10 @@ function choose(
     }
     gone.push(row.revision);
   }
+  const kept = keptVersions(sql, cardId);
   return {
-    files: gone.filter((revision) => stored.has(revision)),
-    rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now),
+    files: gone.filter((revision) => stored.has(revision) && !kept.has(revision)),
+    rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now && !kept.has(revision)),
     open,
   };
 }

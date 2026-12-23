@@ -41,7 +41,7 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
     devicePlugin(inert),
     ...introspectionPlugins(inert),
     identityPlugin(inert),
-    new Copies({ sql: () => storage.sql } as never).plugin(),
+    new Copies({ sql: () => storage.sql } as never).plugin(() => null),
   ]);
   for (const kind of EDGE_BUILT_IN_PLUGINS)
     if (!registry.plugins.has(kind)) throw new Error(`Missing edge provider ${kind}`);

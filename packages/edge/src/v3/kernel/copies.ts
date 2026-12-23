@@ -2,10 +2,11 @@
 // before a new version changes the form of the stored data. Copies older than 30 days go, but never the newest.
 // Nothing here may stop a start or the alarm: a bucket that fails or hangs only leaves a note for Settings.
 import { ACCESS_WINDOW_MS, checkK105, utcTime, type MemberId } from "@kitshn/core";
+import type { ReturnedCopy } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
-import type { InstallationRead } from "../shared/reads.ts";
+import { ReturnedCopyView, type InstallationRead } from "../shared/reads.ts";
 import { captureCopy, CopyError, sealCopy, type Captured, type CopyOrigin } from "./copy.ts";
 import { loadGraph } from "./graph.ts";
 
@@ -16,15 +17,15 @@ export const COPY_WAIT_MS = 10_000;
 /** So many unknown entries the note names. */
 const UNKNOWN_SHOWN = 20;
 const STATE_KEY = "installation_copy";
-const SEEN_KEY = "recovery_key_seen";
+export const RECOVERY_KEY_SEEN = "recovery_key_seen";
 
 export type CopyBucket = Pick<R2Bucket, "put" | "get" | "list" | "delete">;
 
 /** Why kitshn made a copy. It is part of the name. */
-const REASONS = ["daily", "update", "asked"] as const;
+const REASONS = ["daily", "update", "asked", "return"] as const;
 type Reason = (typeof REASONS)[number];
 const Name = Schema.String.check(
-  Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-(daily|update|asked)\.json$/),
+  Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-(daily|update|asked|return)\.json$/),
 );
 const isName = Schema.is(Name);
 const nameOf = (at: number, reason: Reason) =>
@@ -72,6 +73,8 @@ export interface CopiesSource {
   /** KITSHN_STORES_KEY, which is the recovery key. */
   masterKey(): string | null;
   origin(): CopyOrigin;
+  /** Takes the names of the copies that are in the bucket after the clean-up of a day. */
+  left(names: ReadonlySet<string>): void;
   /** Keeps the object awake for work that nobody waits for. */
   background(work: Promise<void>): void;
   /** Writes into History what an owner did. */
@@ -81,12 +84,12 @@ export interface CopiesSource {
 }
 
 /** The answer of the bucket, or an error after `COPY_WAIT_MS`. */
-export const within = <T>(work: Promise<T>): Promise<T> => {
+export const within = <T>(work: Promise<T>, waitMs = COPY_WAIT_MS): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new CopyError(`The storage did not answer within ${COPY_WAIT_MS / 1000} seconds.`)),
-      COPY_WAIT_MS,
+      () => reject(new CopyError(`The storage did not answer within ${waitMs / 1000} seconds.`)),
+      waitMs,
     );
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
@@ -141,14 +144,21 @@ export class Copies {
   }
 
   /** Seals and stores a captured copy. A write that ends after the wait still counts. */
-  private async keep(captured: Captured, reason: Reason, at: number): Promise<StoredCopy> {
+  private async keep(
+    captured: Captured,
+    reason: Reason,
+    at: number,
+    waitMs = COPY_WAIT_MS,
+  ): Promise<StoredCopy> {
     const needs = this.needs();
     if (needs === null) throw new CopyError("This kitshn has no storage or no recovery key.");
     const chunks = await sealCopy(captured, needs.masterKey, at);
     const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
     const copy = { name: nameOf(at, reason), at, bytes, reason };
+    // The start of the object holds back the events that a stream waits for, so a copy during a start goes as a whole.
+    const body = reason === "return" ? new Blob([...chunks]) : streamOf(chunks, bytes);
     const stored = needs.bucket
-      .put(COPIES_PREFIX + copy.name, streamOf(chunks, bytes), {
+      .put(COPIES_PREFIX + copy.name, body, {
         httpMetadata: { contentType: "application/json" },
       })
       .then(() => {
@@ -164,7 +174,7 @@ export class Copies {
           problem: problem !== null && problem.at > at ? { ...problem, since: problem.at } : null,
         });
       });
-    await within(stored);
+    await within(stored, waitMs);
     return copy;
   }
 
@@ -202,6 +212,16 @@ export class Copies {
     }
   }
 
+  /** The present state, just before an older copy takes its place. Its name, once it is in the bucket. */
+  async beforeReturn(waitMs: number): Promise<string> {
+    try {
+      const captured = captureCopy(this.source.sql(), this.source.origin());
+      return (await this.keep(captured, "return", Date.now(), waitMs)).name;
+    } catch (error) {
+      throw new CopyError(`No copy of the present state: ${String(error)}`, "safety-copy");
+    }
+  }
+
   private failed(error: unknown, at: number, beforeUpdate = false): void {
     console.error("v3 no copy of the installation", error);
     try {
@@ -227,6 +247,7 @@ export class Copies {
       // The bucket takes 1,000 names in one call.
       const gone = old.filter(({ at }) => at < now - COPIES_KEPT_MS).slice(0, 1000);
       if (gone.length > 0) await within(needs.bucket.delete(gone.map(({ name }) => COPIES_PREFIX + name)));
+      this.source.left(new Set(copies.filter((copy) => !gone.includes(copy)).map(({ name }) => name)));
     } catch (error) {
       this.failed(error, now);
     }
@@ -256,7 +277,7 @@ export class Copies {
         this.source.bucket() === null ? "storage" : this.source.masterKey() === null ? "recovery-key" : null,
       last: last && { at: last.at, bytes: last.bytes, unknown: last.unknown },
       problem: problem && { ...problem, since: problem.since ?? problem.at },
-      keySeen: store.getMeta(this.source.sql(), SEEN_KEY) !== null,
+      keySeen: store.getMeta(this.source.sql(), RECOVERY_KEY_SEEN) !== null,
     };
   }
 
@@ -274,7 +295,7 @@ export class Copies {
     });
   }
 
-  plugin(): Plugin {
+  plugin(returned: () => ReturnedCopy | null): Plugin {
     const sql = this.source.sql();
     /**
      * Only an owner in person with a fresh passkey. It reads who owns kitshn and never what a Wire of the call would
@@ -319,6 +340,21 @@ export class Copies {
     return {
       kind: "copies",
       ops: {
+        returned: callOp({
+          description:
+            "Read what a copy brought back. Before Resume: who comes back and who controls everything, for the owners that the installer named. Before and after it: what each machine, Action, secret and Site still needs. null: nothing waits and nothing is left. Only an owner can call it.",
+          input: Schema.Struct({}),
+          output: Schema.Struct({ returned: Schema.NullOr(ReturnedCopyView) }),
+          level: "control",
+          read: "caller",
+          requires: () => [],
+          run: async ({ caller, authorized }) => {
+            const owners = checkK105(loadGraph(sql), Date.now());
+            if (authorized?.() === false || !owners.ok || !owners.owners.includes(caller.memberId))
+              throw new PluginError("refused", "Only an owner of kitshn reads this.");
+            return { returned: returned() };
+          },
+        }),
         list: callOp({
           ...inPerson,
           description:
@@ -374,7 +410,7 @@ export class Copies {
             const memberId = owner(context);
             const key = this.source.masterKey();
             if (key === null) throw new PluginError("offline", "This kitshn has no recovery key.");
-            store.putMetaIfAbsent(sql, SEEN_KEY, String(Date.now()));
+            store.putMetaIfAbsent(sql, RECOVERY_KEY_SEEN, String(Date.now()));
             this.source.record(memberId, "Looked at the recovery key of this kitshn");
             this.source.tellOwners(memberId, "looked at the recovery key of this kitshn");
             return { key };

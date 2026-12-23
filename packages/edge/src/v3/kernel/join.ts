@@ -7,6 +7,7 @@ import {
   cardTarget,
   evaluateRule,
   isJsonObject,
+  type JsonObject,
   line,
   roomTarget,
   type AskLine,
@@ -202,6 +203,13 @@ const orphan = (sql: SqlStorage, id: string, now: number) =>
 /** Puts any other credential on the queue of the alarm. */
 const retire = (sql: SqlStorage, id: string, kind: Retired["kind"], now: number) =>
   store.putPluginKv(sql, RETIRED_KIND, id, encode({ attempts: 0, retryAt: now, kind }));
+
+/** Ends the credentials of a machine that a copy brought back without. */
+export function retireMachine(sql: SqlStorage, machine: JsonObject, now: number): void {
+  const { serviceTokenId, tunnelId } = machine;
+  if (typeof serviceTokenId === "string") retire(sql, serviceTokenId, "token", now);
+  if (typeof tunnelId === "string") retire(sql, tunnelId, "tunnel", now);
+}
 
 /** Drops a join code that ends unused; its pre-made service token goes to the alarm for deletion. */
 function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type, now: number) {

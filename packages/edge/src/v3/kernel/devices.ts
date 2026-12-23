@@ -33,7 +33,7 @@ import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { approvedWires, lostApprovals, Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
 import type { Broadcast } from "./events.ts";
-import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf, wholeGraph } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type JoinAnswer, sweep } from "./join.ts";
 import { commit, pauseModeOf } from "./op.ts";
@@ -325,12 +325,13 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         requires: onTopRoom,
         lowersAccess: true,
         oneTimeReview: ({ memberId }) => [
-          line.change(`${showValue(nameOf(loadGraph(sql), memberId))} loses its access.`),
+          line.change(`${showValue(nameOf(wholeGraph(sql), memberId))} loses its access.`),
         ],
         shows: { memberId: leftOut("A line of its own names the device.") },
         after: lost("The token stops for good. The device must pair again."),
         async run(context, input) {
-          const graph = loadGraph(sql);
+          // Before Resume a named owner takes away a token that the closed graph does not show (closed.ts).
+          const graph = wholeGraph(sql);
           const leafId = input.memberId as MemberId;
           const leaf = graph.members.get(leafId);
           if (leaf === undefined) throw new PluginError("not-found", `No member ${input.memberId}.`);
@@ -362,7 +363,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               });
             }
             writer.member(leafId, null);
-            const lost = lostApprovals(sql, graph, loadGraph(sql), context.now);
+            const lost = lostApprovals(sql, graph, wholeGraph(sql), context.now);
             if (lost.length > 0)
               throw new PluginError(
                 "invalid",

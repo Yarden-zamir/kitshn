@@ -531,7 +531,9 @@ export async function reconcile({
       if (!(error instanceof CfApiError) || error.status !== 404) throw error;
       if (beforeCreate) throw new OutOfCalls();
       row.gone = true;
-      return write(null);
+      // Somebody made it again since, for example before an older copy of kitshn came back. Two on one domain fail.
+      const again = request.kind === "access_app" ? listedApp(request.body, kitshnApps, rows) : undefined;
+      return write(again?.id ?? null);
     }
   };
   const remove = async (row: Row, applied: Applied) => {
@@ -951,12 +953,18 @@ function adopt(store: CfObjectStore, row: Row) {
  * (including legacy v2 names such as `kitshn climbing`), so it changes in place and keeps its AUD (as `adopt` does).
  * Its name and policies are updated to the plan's on the next write.
  */
-function adoptListed(
-  row: Row,
+function adoptListed(row: Row, ...search: Parameters<typeof listedApp>) {
+  const app = listedApp(...search);
+  if (app === undefined) return;
+  row.applied = { id: app.id, aud: app.aud, body: { name: app.name, domain: app.domain }, revoke: false };
+}
+
+/** The application of a domain that no row owns. */
+function listedApp(
   body: Pick<Extract<DesiredCfObject, { kind: "access_app" }>["body"], "name" | "domain">,
   listed: readonly KitshnAppListing[],
   rows: ReadonlyMap<string, Row>,
-) {
+): KitshnAppListing | undefined {
   const owned = new Set(
     [...rows.values()].flatMap((each) => (each.applied === null ? [] : [each.applied.id])),
   );
@@ -965,9 +973,7 @@ function adoptListed(
     (each) =>
       each.name.startsWith(ACCESS_NAME_PREFIX) && each.domain.toLowerCase() === domain && !owned.has(each.id),
   );
-  const app = candidates.find((each) => each.name === body.name) ?? candidates[0];
-  if (app === undefined) return;
-  row.applied = { id: app.id, aud: app.aud, body: { name: app.name, domain: app.domain }, revoke: false };
+  return candidates.find((each) => each.name === body.name) ?? candidates[0];
 }
 
 /** The part of an expired Wire that says which cards it reached. */

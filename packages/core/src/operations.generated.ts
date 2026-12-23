@@ -357,7 +357,7 @@ export type AdapterOperations = {
         readonly name: string;
         readonly at: number;
         readonly bytes: number;
-        readonly reason: "daily" | "update" | "asked";
+        readonly reason: "daily" | "update" | "asked" | "return";
       }>;
     };
   };
@@ -367,7 +367,7 @@ export type AdapterOperations = {
       readonly name: string;
       readonly at: number;
       readonly bytes: number;
-      readonly reason: "daily" | "update" | "asked";
+      readonly reason: "daily" | "update" | "asked" | "return";
     };
   };
   readonly "copies.read": {
@@ -375,6 +375,55 @@ export type AdapterOperations = {
     readonly output: { readonly name: string };
   };
   readonly "copies.recovery_key": { readonly input: {}; readonly output: { readonly key: string } };
+  readonly "copies.returned": {
+    readonly input: {};
+    readonly output: {
+      readonly returned: {
+        readonly madeAt: number;
+        readonly returnedAt: number;
+        readonly from: { readonly address: string; readonly sameAccount: boolean };
+        readonly checked: boolean;
+        readonly before: string | null;
+        readonly owners: globalThis.ReadonlyArray<{
+          readonly memberId: string;
+          readonly email: string;
+          readonly added: boolean;
+        }>;
+        readonly members: globalThis.ReadonlyArray<{
+          readonly memberId: string;
+          readonly name: string;
+          readonly kind: "person" | "agent" | "machine" | "repository" | "token";
+          readonly email: string | null;
+          readonly machineId: string | null;
+          readonly fullControl: "yes" | "asks" | "no";
+        }>;
+        readonly machines: globalThis.ReadonlyArray<{
+          readonly cardId: string;
+          readonly name: string;
+          readonly state: "connected" | "waiting" | "connect-again";
+          readonly sshAgain: boolean;
+        }>;
+        readonly webhooks: globalThis.ReadonlyArray<{
+          readonly cardId: string;
+          readonly name: string;
+          readonly action: string;
+          readonly title: string;
+        }>;
+        readonly keySeen: boolean;
+        readonly combinedApprovals: "on" | "off" | "unknown";
+        readonly secrets: globalThis.ReadonlyArray<{
+          readonly cardId: string;
+          readonly name: string;
+          readonly keys: globalThis.ReadonlyArray<string>;
+        }>;
+        readonly sites: globalThis.ReadonlyArray<{ readonly cardId: string; readonly name: string }>;
+        readonly addresses: {
+          readonly state: "closed" | "closing" | "unmanaged";
+          readonly unknown: globalThis.ReadonlyArray<string>;
+        };
+      } | null;
+    };
+  };
   readonly "deploy.context": {
     readonly input: {};
     readonly output: {
