@@ -365,9 +365,11 @@ export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
  * The relay that the browser uses too. A person who sees no machine cannot sign in to a session host, because its
  * address names the machine, so `login` stores no token for one.
  */
-async function personRelay({ client: { server }, io, login, fetch }: Remote): Promise<SessionRoute | null> {
+async function personRelay({ client, io, login, fetch }: Remote): Promise<SessionRoute | null> {
+  const { server } = client;
   const tokens = await login.read(new URL(server).origin);
   if (tokens === null || tokens.sessions !== null || liveToken(tokens.kitshn) === null) return null;
+  if (!seesNoMachine(await readState(client))) return null;
   return {
     kind: "relay",
     path: SESSION_PATH,
@@ -1650,6 +1652,10 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
   return hosts;
 }
 
+/** Who has an app on a machine and may see no machine. Their Sessions go through kitshn (`personRelay`). */
+const seesNoMachine = ({ places, cards }: Awaited<ReturnType<typeof readState>>) =>
+  places.length === 0 && cards.some((card) => card.placeId === HIDDEN_PLACE_ID);
+
 /**
  * `kitshn login [--passkey]`: the Access login of a person to the kitshn host, then to the `kitshn sessions` app (one
  * app for every session host, so one token opens a Session to each), and with `--passkey` to the passkey route
@@ -1728,9 +1734,7 @@ export async function login(
   io.out(
     `kitshn: signed in to ${origin}${account ? ` as ${account}` : ""}. Tokens saved in ${where}.${passkeyLeft}`,
   );
-  // Their Sessions go through kitshn (`personRelay`).
-  const guest = state.cards.some((card) => card.placeId === HIDDEN_PLACE_ID);
-  if (hosts.length === 0 && !guest)
+  if (hosts.length === 0 && !seesNoMachine(state))
     io.err(
       "kitshn: you reach no machine with a session host yet. Run kitshn login again once you do, to open Sessions.",
     );
