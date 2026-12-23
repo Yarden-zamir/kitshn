@@ -126,8 +126,8 @@ export default defineApps(({ repo }) => {
 ```
 
 - `needs` puts `web` first. If it fails or needs approval, `api` waits for another deploy.
-- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A label gets the zone suffix. A full hostname stays as written.
-- An address belongs to one card. To hand it over, first deploy the old app with its other hostnames, then the new app with this one. If the address is in use, kitshn names the card that holds it when you may see that card.
+- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A service without `hostname` gives up its address with the next deploy. A label gets the zone suffix. A full hostname stays as written.
+- An address belongs to one card. To hand it over, first deploy the old app with its other hostnames, then the new app with this one. If the address is in use, kitshn names the card that holds it when you may see that card. An address that the card does not have yet also needs `use` on the card of its domain, whichever way you deploy.
 - Keep secret values out of recipes. For each `env` key, kitshn checks `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, then the default. A secret has no default. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
 - Name each required key in the Compose service, for example `environment: [DB_PASSWORD]`. Workers receive secrets as secret bindings.
 - Mount `${KITSHN_SOCKET_DIR}` and serve HTTP on `default.sock` there, or set `port` in the recipe. With `strategy: "blue-green"` and a port, listen on `${KITSHN_PORT}`. Both slots share named volumes. Avoid a fixed `container_name`. The slots use the Docker project names `<card>-b` and `<card>-g`. kitshn refuses a blue/green deploy while another app on the machine has one of them as its Card ID.

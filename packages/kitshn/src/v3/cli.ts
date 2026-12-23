@@ -686,7 +686,8 @@ function serviceInput(
     ...(service.cwd === undefined ? {} : { cwd: service.cwd }),
     ...(service.restart === undefined ? {} : { restart: service.restart }),
     ...(service.port === undefined ? {} : { port: service.port }),
-    ...(service.hostname === undefined ? {} : { hostnames: [...hostnamesOf(service.hostname)] }),
+    // The recipe says all of a service. Without a `hostname`, the service gives up every address.
+    hostnames: service.hostname === undefined ? [] : [...hostnamesOf(service.hostname)],
     env: at.env.values,
     secretKeys: [...at.env.secretKeys],
     recipeKey: at.key,

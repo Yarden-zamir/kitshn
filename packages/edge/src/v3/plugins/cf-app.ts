@@ -14,12 +14,12 @@ import {
   type AskNames,
   type Shows,
   TARGET,
-  addresses,
   decides,
   detail,
   details,
   targetOf,
   inside,
+  keptAddresses,
   leftOut,
   parts,
   said,
@@ -276,9 +276,7 @@ const assetShows: Shows<typeof AssetsInput.Type> = {
 const cfDeployShows: Shows<typeof DeployInput.Type> = {
   cardId: TARGET,
   module: decides.content("Code"),
-  hostnames: parts((hosts: readonly string[] | undefined, input: unknown, names) =>
-    addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
-  ),
+  hostnames: keptAddresses,
   crons: decides.line((crons: readonly string[] | undefined, input: unknown, names: AskNames) =>
     names.preview(targetOf(input))
       ? said`It is a preview, so it never starts by itself.`

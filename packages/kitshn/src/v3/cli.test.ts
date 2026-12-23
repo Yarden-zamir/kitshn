@@ -531,6 +531,8 @@ export default defineApps({
       cardId: "new-1",
       command: ["rclone", "sync", "a", "b"],
       restart: "always",
+      // The recipe has no `hostname`, so the service gives up every address.
+      hostnames: [],
       env: { MODE: "fast", TOKEN: "fixture" },
       secretKeys: ["TOKEN"],
       recipeKey: "sync",
@@ -863,6 +865,7 @@ describe("kitshn deploy", () => {
     expect(op("service.publish")?.input).toMatchObject({
       cardId: "web",
       command: ["web"],
+      hostnames: [],
       key: expect.any(String),
     });
     expect(op("service.publish")?.input).not.toHaveProperty("env");
