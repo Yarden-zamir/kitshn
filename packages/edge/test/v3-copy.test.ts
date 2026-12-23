@@ -41,7 +41,7 @@ async function changed(bytes: Uint8Array, change: (copy: Record<string, unknown>
   const { seal: _, at, ...rest } = JSON.parse(textOf(bytes)) as Record<string, unknown> & Copy;
   const content = JSON.stringify(change({ ...rest, at } as never)).slice(0, -1);
   return joined(
-    await sealCopy({ chunks: [new TextEncoder().encode(content)], digest: "" }, RECOVERY_KEY, Date.parse(at)),
+    await sealCopy({ chunks: [new TextEncoder().encode(content)] }, RECOVERY_KEY, Date.parse(at)),
   );
 }
 const dump = (sql: SqlStorage) =>
@@ -73,7 +73,7 @@ describe.each([
       // kitshn counts these up or draws them anew, on purpose.
       const own = ({ meta, trust_settings, ...rest }: typeof rows) => ({
         ...rest,
-        meta: meta.filter(({ key }) => key !== "machine-policy:box"),
+        meta: meta.filter(({ key }) => !String(key).startsWith("machine-policy:")),
         trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
       });
       expect(own(rows)).toEqual(own(before.rows));
@@ -103,7 +103,10 @@ describe.each([
         { card_id: "page", revision: "" },
         { card_id: "site", revision: "r-site" },
       ]);
-      expect(sql.exec("SELECT revision FROM site_releases").toArray()).toEqual([{ revision: "r-site" }]);
+      // No route of the old account can confirm its version any more.
+      expect(sql.exec("SELECT revision, state FROM site_releases").toArray()).toEqual([
+        { revision: "r-site", state: "confirmed" },
+      ]);
     });
   });
 
@@ -128,12 +131,21 @@ it("says for each table and each entry of a full installation whether it moves",
     expect(keys.filter(({ key }) => fateOfMeta(key) === null)).toEqual([]);
     const kinds = sql.exec<{ plugin_kind: string }>("SELECT DISTINCT plugin_kind FROM plugin_kv").toArray();
     expect(kinds.filter(({ plugin_kind }) => fateOfKind(plugin_kind) === null)).toEqual([]);
+    expect(captureCopy(sql, ORIGIN).unknown).toEqual([]);
     const rows = copiedRows(sql);
     expect(Object.keys(rows).sort()).toEqual(
       Object.entries(TABLE_FATES)
         .flatMap(([name, fate]) => (fate === "by kind" || isCopied(fate) ? [name] : []))
         .sort(),
     );
+  }));
+
+it("names an entry that it does not know, instead of leaving it out in silence", () =>
+  filled(false, ({ sql }) => {
+    sql.exec("INSERT INTO meta VALUES ('of-an-older-kitshn', 'x')");
+    sql.exec("INSERT INTO plugin_kv VALUES ('old-kind', 'shop', x'00'), ('z-kind', 'shop', x'00')");
+    const { unknown } = captureCopy(sql, ORIGIN);
+    expect(unknown).toEqual(["plugin_kv old-kind", "plugin_kv z-kind", "meta of-an-older-kitshn"]);
   }));
 
 it("never copies what lets somebody in or signs for kitshn, whatever else changes in the lists", () => {
@@ -183,8 +195,10 @@ it("makes again what a copy leaves out", async () => {
     expect(
       sql.exec("SELECT scope_key FROM plugin_kv WHERE plugin_kind = 'site-prune'").toArray(),
     ).toHaveLength(2);
-    // A daemon takes only rules with a higher number than its last ones, and it may have had many since the copy.
-    expect(Number(store.getMeta(sql, "machine-policy:box"))).toBe(1_000_007_000_000);
+    // A daemon takes only rules with a higher number than its last ones, and it may have had many since the copy. The
+    // copy has no number of the second machine.
+    for (const id of ["box", "nas"] as const)
+      expect(Number(store.getMeta(sql, `machine-policy:${id}`)), id).toBe(COPIED_AT * 1000);
     // Later edits find every trigger in place.
     store.putMember(sql, {
       id: "new",
@@ -197,6 +211,19 @@ it("makes again what a copy leaves out", async () => {
     expect(() => sql.exec("DELETE FROM cards WHERE id = 'place-edge'")).toThrow("stays");
     expect(migrateV3(storage)).toBe(IDENTITY_SCHEMA_VERSION);
   });
+});
+
+it("gives each machine a higher number at each return, whatever the machines had in between", async () => {
+  const copy = await filled(false, ({ sql }) => copyOf(sql));
+  const numberAfter = (now: number) =>
+    inEmpty(async (storage) => {
+      await returnInto(storage, copy, ORIGIN.account, now);
+      return Number(store.getMeta(storage.sql, "machine-policy:box"));
+    });
+  const first = await numberAfter(COPIED_AT);
+  // A machine that connected a thousand times within an hour got a million more each time.
+  expect(await numberAfter(COPIED_AT + 3_600_000)).toBeGreaterThan(first + 1_000 * 1_000_000);
+  expect(await numberAfter(Date.UTC(2200, 0))).toBeLessThan(Number.MAX_SAFE_INTEGER);
 });
 
 it("comes back only into an empty database, whole or not at all", async () => {
@@ -289,6 +316,7 @@ it("differs between two copies of one state only in the time and the seal", () =
   }));
 
 it("takes along the tables of kitshn 2 that kitshn still reads", async () => {
+  let withoutAddress: Uint8Array;
   const copy = await filled(false, async ({ sql }) => {
     sql.exec(
       "CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT, file_name TEXT, size INTEGER, content_type TEXT, current_slot INTEGER)",
@@ -296,11 +324,17 @@ it("takes along the tables of kitshn 2 that kitshn still reads", async () => {
     sql.exec("CREATE TABLE library_addresses (kind TEXT, name TEXT, item_id TEXT)");
     sql.exec("CREATE TABLE tunnel_objects (machine_id TEXT PRIMARY KEY, applied TEXT)");
     sql.exec("INSERT INTO library VALUES ('page', 'page', NULL, 1, 'text/html', 1)");
+    // kitshn reads this table together with the one before, also while it has no row.
+    withoutAddress = await copyOf(sql);
     sql.exec(
       "INSERT INTO library_addresses VALUES ('page', 'z-first', 'page'), ('page', 'a-newest', 'page')",
     );
     sql.exec("INSERT INTO tunnel_objects VALUES ('box', ?)", OLD);
     return copyOf(sql);
+  });
+  await inEmpty(async (storage) => {
+    await returnInto(storage, withoutAddress!);
+    expect(storage.sql.exec("SELECT kind, name, item_id FROM library_addresses").toArray()).toEqual([]);
   });
   await inEmpty(async (storage) => {
     await returnInto(storage, copy);

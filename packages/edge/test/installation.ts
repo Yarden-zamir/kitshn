@@ -9,7 +9,7 @@ import {
   type WireRequirement,
 } from "@kitshn/core/client";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
-import { KV_FATES, META_FATES, TABLE_FATES, type KvKind, type MetaKey } from "../src/v3/db/moves.ts";
+import { KV_FATES, META_FATES, type KvKind, type MetaKey } from "../src/v3/db/moves.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -211,7 +211,15 @@ async function decisions(sql: SqlStorage) {
       revision,
       state,
       current,
-      JSON.stringify({ placeId: place }),
+      JSON.stringify(
+        place === PLACE_EDGE_ID
+          ? { placeId: place }
+          : {
+              placeId: place,
+              tunnelId: `tunnel-nas-${OLD}`,
+              retire: { kind: "cf-worker", accountId: `account-${OLD}`, script: "site" },
+            },
+      ),
     );
   sql.exec("INSERT INTO site_heads VALUES ('page','r-page'), ('site','r-site')");
   sql.exec(
@@ -401,8 +409,6 @@ export const tablesOf = (sql: SqlStorage): string[] =>
     )
     .toArray()
     .map(({ name }) => name);
-
-export const knownTables = Object.keys(TABLE_FATES);
 
 const OPS = [null, "secrets.read.TOKEN", "compose.deploy", "card.read", "proxy.call"];
 /**

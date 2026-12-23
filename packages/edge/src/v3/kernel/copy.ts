@@ -102,7 +102,7 @@ type Row = Record<string, SqlStorageValue>;
  * connection or a proxy token, and each Wire that it holds or approves. So an old copy cannot open again what somebody
  * disconnected.
  */
-function reader(sql: SqlStorage) {
+function reader(sql: SqlStorage, unknown: string[]) {
   const delegated = new Set<SqlStorageValue>();
   const isDelegated = (id: SqlStorageValue | undefined) => id !== undefined && delegated.has(id);
   const select = (table: CopiedTable) =>
@@ -121,8 +121,11 @@ function reader(sql: SqlStorage) {
   /** The row as the copy holds it, or null. */
   const keep = (table: CopiedTable, row: Row): Row | null => {
     switch (table) {
-      case "meta":
-        return isCopied(fateOfMeta(row["key"] as string)) ? row : null;
+      case "meta": {
+        const fate = fateOfMeta(row["key"] as string);
+        if (fate === null) unknown.push(`meta ${row["key"]}`);
+        return isCopied(fate) ? row : null;
+      }
       case "members":
         if (row["verifier"] !== "oauth" && row["verifier"] !== "proxy_token") return row;
         delegated.add(row["id"]!);
@@ -151,11 +154,17 @@ function reader(sql: SqlStorage) {
     }
   };
 
-  return function* rows(table: CopiedTable): Generator<Row> {
-    for (const row of table === "wire_requirements" ? requirements : select(table)) {
-      const kept = keep(table, row);
-      if (kept !== null) yield kept;
-    }
+  return (table: CopiedTable) => {
+    const cursor = select(table);
+    return {
+      columns: cursor.columnNames,
+      *rows(): Generator<Row> {
+        for (const row of table === "wire_requirements" ? requirements : cursor) {
+          const kept = keep(table, row);
+          if (kept !== null) yield kept;
+        }
+      },
+    };
   };
 }
 
@@ -175,7 +184,7 @@ class Chunks {
       if (read === rest.length) return this;
       rest = rest.slice(read);
       this.full.push(this.last.subarray(0, this.used));
-      if (this.full.length * CHUNK > COPY_MAX_BYTES)
+      if ((this.full.length + 1) * CHUNK > COPY_MAX_BYTES)
         throw new CopyError(
           `This kitshn is too large for a copy of itself. A copy holds at most ${COPY_MAX_BYTES / 1_000_000} MB.`,
         );
@@ -198,7 +207,22 @@ export interface Captured {
   readonly chunks: readonly Uint8Array<ArrayBuffer>[];
   /** Equal for equal states. */
   readonly digest: string;
+  /** Entries that this code does not know, so the copy does not hold them. An older version may have left them. */
+  readonly unknown: readonly string[];
 }
+
+/** Each kind in `plugin_kv`, by one step in the index for each. */
+const kindsOf = (sql: SqlStorage) =>
+  sql
+    .exec<{ kind: string }>(
+      `WITH RECURSIVE kinds (kind) AS (
+         SELECT min(plugin_kind) FROM plugin_kv
+         UNION ALL
+         SELECT (SELECT min(plugin_kind) FROM plugin_kv WHERE plugin_kind > kind) FROM kinds WHERE kind IS NOT NULL
+       ) SELECT kind FROM kinds WHERE kind IS NOT NULL`,
+    )
+    .toArray()
+    .map(({ kind }) => kind);
 
 /**
  * Reads the installation. It never waits, so nothing changes between its first row and its last. The database can be
@@ -208,25 +232,27 @@ export function captureCopy(sql: SqlStorage, { address, account }: CopyOrigin): 
   const text = new Chunks().add(
     `{"form":${COPY_FORM},"schema":${Number(store.getMeta(sql, V3_VERSION_KEY))},"address":${JSON.stringify(address)},"account":${JSON.stringify(account)},"tables":{`,
   );
-  const rows = reader(sql);
-  let first = true;
-  for (const table of TABLES) {
-    if (!store.hasTable(sql, table)) continue;
-    text.add(`${first ? "" : ","}\n${JSON.stringify(table)}:`);
-    first = false;
-    let columns: string[] | null = null;
-    for (const row of rows(table)) {
-      text.add(
-        columns === null ? `{"columns":${JSON.stringify((columns = Object.keys(row)))},"rows":[\n` : ",\n",
-      );
-      text.add(JSON.stringify(columns.map((column) => encodeValue(row[column]!))));
+  const unknown = store.hasTable(sql, "plugin_kv")
+    ? kindsOf(sql).flatMap((kind) => (fateOfKind(kind) === null ? [`plugin_kv ${kind}`] : []))
+    : [];
+  const read = reader(sql, unknown);
+  let table = "";
+  for (const name of TABLES) {
+    if (!store.hasTable(sql, name)) continue;
+    const { columns, rows } = read(name);
+    text.add(`${table}\n${JSON.stringify(name)}:{"columns":${JSON.stringify(columns)},"rows":[`);
+    table = ",";
+    let row = "\n";
+    for (const values of rows()) {
+      text.add(row + JSON.stringify(columns.map((column) => encodeValue(values[column]!))));
+      row = ",\n";
     }
-    text.add(columns === null ? '{"columns":[],"rows":[]}' : "]}");
+    text.add("]}");
   }
   const chunks = text.add("}").list;
   const hash = createHash("sha256");
   for (const chunk of chunks) hash.update(chunk);
-  return { chunks, digest: hash.digest("hex") };
+  return { chunks, digest: hash.digest("hex"), unknown };
 }
 
 const encoder = new TextEncoder();
@@ -241,7 +267,7 @@ function sealOf(key: Uint8Array, content: readonly Uint8Array[]): string {
 
 /** The finished document, in the chunks of its content and one more. */
 export async function sealCopy(
-  { chunks }: Captured,
+  { chunks }: Pick<Captured, "chunks">,
   masterKey: string,
   at: number,
 ): Promise<readonly Uint8Array<ArrayBuffer>[]> {
@@ -301,9 +327,6 @@ function fateOf(table: string, kind: Value): Fate | null {
 /** The rows that a new database starts with, each table before the ones that it points at. The copy has its own. */
 const SEEDED = ["card_capabilities", "cards", "rooms", "member_edges", "members", "trust_settings"];
 
-/** Far above every number that a machine can have seen since the copy: it counts one million for each connection. */
-const POLICY_LEAD = 1_000_000_000_000;
-
 /**
  * Brings a copy back into an empty database, in one transaction: the database starts in the form that it had when the
  * copy was made, takes the rows, and then goes through the later changes as an update does. In another Cloudflare
@@ -352,9 +375,9 @@ function insertRows(
   rows: Copy["tables"][string]["rows"],
   sameAccount: boolean,
 ): void {
-  if (rows.length === 0) return;
   if (Object.hasOwn(OLD_TABLE_FATES, table)) {
-    // This code never made these tables, so they take the columns of the copy.
+    // This code never made these tables, so they take the columns of the copy, also without a row: kitshn reads two of
+    // them together.
     if (!columns.every((column) => /^[a-z_]+$/.test(column))) throw new CopyError(NEWER);
     sql.exec(`CREATE TABLE "${table}" (${columns.map((column) => `"${column}"`).join(", ")})`);
   } else {
@@ -401,6 +424,11 @@ function leaveAccount(sql: SqlStorage, now: number): void {
   const edgeSites = `SELECT c.id FROM cards c JOIN card_capabilities w ON w.card_id = c.id AND w.capability = 'workload'
     WHERE c.place_id = '${PLACE_EDGE_ID}' AND json_extract(w.config, '$.driver') = 'site'`;
   sql.exec(`DELETE FROM site_releases WHERE card_id IN (${edgeSites})`);
+  // A machine still has the files of its Sites, so their versions stay. The tunnel and the Worker that a version names
+  // stayed in the old account, and no route there can confirm it any more.
+  sql.exec(
+    "UPDATE site_releases SET state = 'confirmed', plan = json_set(plan, '$.tunnelId', NULL, '$.retire', NULL)",
+  );
   sql.exec("DELETE FROM site_file_publications");
   sql.exec(`INSERT OR REPLACE INTO site_heads (card_id, revision) ${edgeSites.replace("c.id", "c.id, ''")}`);
 }
@@ -414,9 +442,15 @@ function makeAgain(sql: SqlStorage, now: number): void {
     );
     sql.exec("UPDATE trust_settings SET revision = hex(randomblob(16))");
   }
+  // A daemon refuses rules with a lower number than its last ones. That number grows by a million for each connection.
+  // This one grows by a million each second, so it is ahead of all of them, also after a second return.
   sql.exec(
-    "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + CAST(? AS INTEGER) AS TEXT) WHERE key GLOB 'machine-policy:*'",
-    POLICY_LEAD,
+    `INSERT INTO meta (key, value)
+     SELECT 'machine-policy:' || card_id, CAST(CAST(? AS INTEGER) * 1000 AS TEXT) FROM card_capabilities
+     WHERE capability = 'place' AND json_extract(config, '$.kind') = 'machine'
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value
+     WHERE CAST(meta.value AS INTEGER) < CAST(excluded.value AS INTEGER)`,
+    now,
   );
   for (const row of sql
     .exec<{ card_id: string; capability: CapabilityKey; version: number }>(

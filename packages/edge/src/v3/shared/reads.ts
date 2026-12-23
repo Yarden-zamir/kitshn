@@ -90,8 +90,12 @@ export interface InstallationRead {
   readonly copies: {
     /** What this installation lacks to keep copies, or null. */
     readonly missing: "storage" | "recovery-key" | null;
-    /** The last one that reached the storage. */
-    readonly last: { readonly at: number; readonly bytes: number } | null;
+    /** The last one that reached the storage. `unknown`: entries that this version does not know, so it left them out. */
+    readonly last: {
+      readonly at: number;
+      readonly bytes: number;
+      readonly unknown: readonly string[];
+    } | null;
     /** Why a later one did not. `beforeUpdate`: the data has a new form since, and no copy holds the old one. */
     readonly problem: {
       readonly at: number;

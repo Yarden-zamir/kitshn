@@ -32,7 +32,7 @@ import {
   identitySwitchDue,
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
-import { Copies } from "./copies.ts";
+import { Copies, within } from "./copies.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -2917,7 +2917,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Before the calls: a bucket that does not answer waits for the next day and never spins the alarm.
     store.putMeta(sql, store.BUCKET_MEASURED_KEY, String(now));
     try {
-      const { bytes, ...parts } = await measureBucket(bucket);
+      // Schedules and the daily copy wait for this, so a bucket that hangs holds them up for seconds only.
+      const { bytes, ...parts } = await measureBucket({ list: (options) => within(bucket.list(options)) });
       store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
       store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
     } catch (error) {

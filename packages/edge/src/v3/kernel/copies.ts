@@ -14,6 +14,8 @@ export const COPIES_PREFIX = "installation-copies/";
 export const COPIES_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 /** The longest wait for the bucket. The write goes on, and its end still counts. */
 export const COPY_WAIT_MS = 10_000;
+/** So many unknown entries the note names. */
+const UNKNOWN_SHOWN = 20;
 const STATE_KEY = "installation_copy";
 const SEEN_KEY = "recovery_key_seen";
 
@@ -30,6 +32,12 @@ const nameOf = (at: number, reason: Reason) =>
   `${new Date(at).toISOString().replace(/[:.]/g, "-")}-${reason}.json`;
 const timeOf = (name: string) =>
   Date.parse(name.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z.*$/, "T$1:$2:$3.$4Z"));
+/** When and why kitshn made a copy of this name. null: it never gives such a name, for example for a 99th month. */
+function made(name: string): Pick<StoredCopy, "at" | "reason"> | null {
+  const at = timeOf(name);
+  const reason = REASONS.find((each) => name.endsWith(`-${each}.json`));
+  return reason && Number.isFinite(at) && nameOf(at, reason) === name ? { at, reason } : null;
+}
 
 const StoredCopy = Schema.Struct({
   name: Name,
@@ -39,7 +47,13 @@ const StoredCopy = Schema.Struct({
 });
 type StoredCopy = typeof StoredCopy.Type;
 const State = Schema.Struct({
-  last: Schema.NullOr(Schema.Struct({ ...StoredCopy.fields, digest: Schema.String })),
+  last: Schema.NullOr(
+    Schema.Struct({
+      ...StoredCopy.fields,
+      digest: Schema.String,
+      unknown: Schema.Array(Schema.String),
+    }),
+  ),
   problem: Schema.NullOr(
     Schema.Struct({ at: Schema.Number, beforeUpdate: Schema.Boolean, message: Schema.String }),
   ),
@@ -61,7 +75,8 @@ export interface CopiesSource {
   tellOwners(memberId: MemberId, did: string): void;
 }
 
-const within = <T>(work: Promise<T>): Promise<T> => {
+/** The answer of the bucket, or an error after `COPY_WAIT_MS`. */
+export const within = <T>(work: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -130,9 +145,17 @@ export class Copies {
         httpMetadata: { contentType: "application/json" },
       })
       .then(() => {
-        // One that took long can end after a newer one.
-        if ((this.state().last?.at ?? 0) <= at)
-          this.write({ last: { ...copy, digest: captured.digest }, problem: null });
+        // One that took long can end after a newer one, or after a newer one failed.
+        const { last, problem } = this.state();
+        if (last !== null && last.at > at) return;
+        this.write({
+          last: {
+            ...copy,
+            digest: captured.digest,
+            unknown: captured.unknown.slice(0, UNKNOWN_SHOWN).map((name) => name.slice(0, 80)),
+          },
+          problem: problem !== null && problem.at > at ? problem : null,
+        });
       });
     await within(stored);
     return copy;
@@ -141,7 +164,8 @@ export class Copies {
   /**
    * Just before a new version changes the form of the stored data. It reads the old form at once, so the start waits
    * for nothing: call the result after the change, and the copy goes into the bucket in the background. Until it is there,
-   * the note says that it is missing, also when the object stops in between.
+   * the note says that it is missing, also when the object stops in between. It never looks whether an older copy holds
+   * the same, because only the bucket knows whether that one is still there.
    */
   beforeUpdate(): (() => void) | null {
     const sql = this.source.sql();
@@ -152,17 +176,19 @@ export class Copies {
       )
         return null;
       const captured = captureCopy(sql, this.source.origin());
-      // The last copy holds exactly this already.
-      if (captured.digest === this.state().last?.digest) return null;
       return () => {
         const at = Date.now();
-        this.note("It did not reach the storage.", at, true);
-        this.source.background(
-          this.keep(captured, "update", at).then(
-            () => {},
-            (error: unknown) => this.failed(error, at, true),
-          ),
-        );
+        try {
+          this.note("It did not reach the storage.", at, true);
+          this.source.background(
+            this.keep(captured, "update", at).then(
+              () => {},
+              (error: unknown) => this.failed(error, at, true),
+            ),
+          );
+        } catch (error) {
+          this.failed(error, at, true);
+        }
       };
     } catch (error) {
       return () => this.failed(error, Date.now(), true);
@@ -207,9 +233,8 @@ export class Copies {
       const page = await bucket.list({ prefix: COPIES_PREFIX, ...(cursor === undefined ? {} : { cursor }) });
       for (const { key, size } of page.objects) {
         const name = key.slice(COPIES_PREFIX.length);
-        if (!isName(name)) continue;
-        const reason = REASONS.find((each) => name.endsWith(`-${each}.json`))!;
-        found.push({ name, at: timeOf(name), bytes: size, reason });
+        const by = made(name);
+        if (by !== null) found.push({ name, bytes: size, ...by });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
@@ -222,7 +247,7 @@ export class Copies {
     return {
       missing:
         this.source.bucket() === null ? "storage" : this.source.masterKey() === null ? "recovery-key" : null,
-      last: last && { at: last.at, bytes: last.bytes },
+      last: last && { at: last.at, bytes: last.bytes, unknown: last.unknown },
       problem,
       keySeen: store.getMeta(this.source.sql(), SEEN_KEY) !== null,
     };

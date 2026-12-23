@@ -267,7 +267,7 @@ describe("the daily copy", () => {
     expect(first!.name).toBe("2026-12-22T03-00-00-000Z-daily.json");
     expect(await settings(object)).toEqual({
       missing: null,
-      last: { at: NOW, bytes: first!.bytes.length },
+      last: { at: NOW, bytes: first!.bytes.length, unknown: [] },
       problem: null,
       keySeen: false,
     });
@@ -299,6 +299,24 @@ describe("the daily copy", () => {
     expect((await inBucket(object)).map(({ name }) => name.slice(0, 10))).toEqual(["2027-07-11"]);
   });
 
+  it("knows only names that it gives itself, so an odd one never takes the place of the newest", async () => {
+    const object = await seed();
+    await daily(object, NOW);
+    // The second one reads as a day in March.
+    const odd = ["0000-99-99", "2027-02-31"].map((day) => `${COPIES_PREFIX}${day}T00-00-00-000Z-daily.json`);
+    const inOwn = <R>(use: (bucket: R2Bucket) => Promise<R>) =>
+      runInDurableObject(stub(object), (_, { id }) =>
+        use(ownPages((testEnv as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET, id)),
+      );
+    await inOwn((bucket) => Promise.all(odd.map((key) => bucket.put(key, "x"))));
+    await daily(object, NOW + 31 * DAY);
+    expect((await op(object, "ana", "copies.list")).data).toMatchObject({
+      copies: [{ name: "2026-12-22T03-00-00-000Z-daily.json" }],
+    });
+    // They are not kitshn's, so they stay.
+    for (const key of odd) expect(await inOwn(async (bucket) => (await bucket.get(key))?.text())).toBe("x");
+  });
+
   it("writes one again when somebody emptied the bucket", async () => {
     const object = await seed();
     await daily(object, NOW);
@@ -328,6 +346,19 @@ describe("the daily copy", () => {
       store.putMeta(sql, store.BUCKET_MEASURED_KEY, String(Number(measured) - 2 * DAY));
       await instance.alarm();
       expect(daily).toHaveBeenCalledTimes(2);
+
+      // A bucket that never answers holds up the alarm for seconds, and the copy says so itself.
+      store.putMeta(sql, store.BUCKET_MEASURED_KEY, String(Number(measured) - 2 * DAY));
+      const asked = vi.fn(() => new Promise<never>(() => {}));
+      instance["backupBucket"] = () => ({ list: asked }) as never;
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const run = instance.alarm();
+      while (asked.mock.calls.length === 0) await scheduler.wait(1);
+      vi.advanceTimersByTime(COPY_WAIT_MS);
+      await run;
+      vi.useRealTimers();
+      expect(daily).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -395,8 +426,25 @@ describe("the daily copy", () => {
     await vi.waitFor(async () => expect(await inBucket(object)).toHaveLength(3));
     expect(await settings(object)).toMatchObject({ last: { at: NOW + 3 * DAY } });
 
+    // Nor does an older one that ends late hide that a newer one failed.
+    const slow = hanging();
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      store.putLayout(storage.sql, "map", { zoom: 3 });
+      void instance["copies"].daily(NOW + 4 * DAY);
+      while (!slow.state.reached) await scheduler.wait(1);
+    });
+    testBucket.wrap = failing();
+    await daily(object, NOW + 5 * DAY);
+    slow.go();
+    await vi.waitFor(async () =>
+      expect(await settings(object)).toMatchObject({
+        last: { at: NOW + 4 * DAY },
+        problem: { at: NOW + 5 * DAY, message: "The storage refused the copy." },
+      }),
+    );
+
     testBucket.wrap = () => null;
-    await daily(object, NOW + 4 * DAY);
+    await daily(object, NOW + 6 * DAY);
     expect(await settings(object)).toMatchObject({ missing: "storage" });
     expect(await op(object, "ana", "copies.make")).toMatchObject({ error: { code: "offline" } });
   });
@@ -426,12 +474,27 @@ describe("the copy before an update", () => {
     const copies = await inBucket(object);
     expect(copies.map(({ name }) => name)).toEqual([expect.stringMatching(/-update\.json$/)]);
     expect(roomsOf(await openCopy(copies[0]!.bytes, TEST_MASTER_KEY))).toContain("of-the-old-form");
-    // The same state needs no second one.
+    // The same state needs no second one on that day.
     await daily(object, Date.now());
+    expect(await inBucket(object)).toHaveLength(1);
+    // Before an update there is always a new one, because the last one may be gone from the bucket.
     await inDb(object, (sql) => sql.exec("UPDATE meta SET value = 'older' WHERE key = 'v3_additions'"));
     await evictDurableObject(stub(object));
     await settings(object);
-    expect(await inBucket(object)).toHaveLength(1);
+    await vi.waitFor(async () => expect(await inBucket(object)).toHaveLength(2));
+  });
+
+  it("starts also when the database takes no note", async () => {
+    const object = await seed();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await inDb(object, (sql) =>
+      sql.exec(
+        `CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key = 'installation_copy'
+         BEGIN SELECT RAISE(ABORT, 'storage full'); END`,
+      ),
+    );
+    await update(object, 3);
+    expect(await settings(object)).toMatchObject({ last: null });
   });
 
   it("never stops a start, and kitshn says that it is missing", async () => {
