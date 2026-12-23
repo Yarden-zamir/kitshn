@@ -215,13 +215,13 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
   expect(screen.queryByText(/private/)).toBeNull();
 });
 
-it("requires the verification callback and a new gesture after a code mismatch", async () => {
+it("requires the verification callback and a new gesture after a failed verification", async () => {
   const { source } = fixture();
   source.load.mockResolvedValue({
     ...account,
     requests: [{ ...request, rows: [{ ...approval, kind: "verification", actions: ["verify"] }] }],
   });
-  source.verify.mockRejectedValueOnce(new Error("wrong code"));
+  source.verify.mockRejectedValueOnce(new Error("cancelled"));
   render(<RequestInbox source={source} opened="one" />);
   await enabled("Verify");
   click("Verify");
@@ -232,33 +232,6 @@ it("requires the verification callback and a new gesture after a code mismatch",
   click("Close");
   expect(approve()).toBeNull();
   expect(source.verify).toHaveBeenCalledOnce();
-});
-
-it("holds Verify until the host has the matching code, and can be closed without an answer", async () => {
-  const onRespond = vi.fn(async () => {});
-  const onClose = vi.fn();
-  const verify = {
-    ...request,
-    rows: [{ ...approval, kind: "verification", actions: ["verify"] }],
-  } as RequestView;
-  const show = (ready: boolean) => (
-    <RequestPrompt
-      request={verify}
-      verification={{ field: <input aria-label="Code" />, ready }}
-      onRespond={onRespond}
-      onClose={onClose}
-    />
-  );
-  const { rerender } = render(show(false));
-  expect(screen.getByLabelText("Code")).toBeTruthy();
-  click("Verify");
-  expect(onRespond).not.toHaveBeenCalled();
-  click("Close");
-  expect(onClose).toHaveBeenCalledOnce();
-  rerender(show(true));
-  await enabled("Verify");
-  click("Verify");
-  expect(onRespond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "verify" });
 });
 
 it("refreshes on focus and retries reads without submitting", async () => {

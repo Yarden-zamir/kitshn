@@ -1,5 +1,5 @@
 import { wantWords, type RequestAction, type RequestResponse, type RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -18,11 +18,9 @@ import "./request.css";
 
 export interface RequestPromptProps {
   readonly request: RequestView;
-  /** The authenticated host revalidates the review and handles challenges, including device code matching. */
+  /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
-  /** What the host needs before it can verify, such as a matching code. */
-  readonly verification?: { readonly field: ReactNode; readonly ready: boolean } | undefined;
   /** It follows another screen: its buttons rest first. */
   readonly arriving?: boolean;
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
@@ -101,7 +99,7 @@ export function RequestPrompt(props: RequestPromptProps) {
 }
 
 function Review(props: RequestPromptProps) {
-  const { request, onRespond, onClose, verification, arriving, onLookAgain, next } = props;
+  const { request, onRespond, onClose, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const locked = useRef(false);
@@ -222,13 +220,11 @@ function Review(props: RequestPromptProps) {
               ? { key: "busy", content: "Checking your response…" }
               : null
       }
-      field={verifies && verification?.field}
       actions={rows.flatMap((row) =>
         row.choices.map((action) => ({
           label: labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
-          disabled: action === "verify" && verification?.ready === false,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
       )}
@@ -279,11 +275,7 @@ function Review(props: RequestPromptProps) {
         </>
       }
     >
-      {verifies && (
-        <p className="decision-note">
-          Only verify a request you started. Check the code on the originating device when prompted.
-        </p>
-      )}
+      {verifies && <p className="decision-note">Only verify a request that you started.</p>}
     </Decision>
   );
 }

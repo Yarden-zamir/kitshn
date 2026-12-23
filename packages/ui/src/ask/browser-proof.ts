@@ -56,9 +56,9 @@ export async function prove(
   client: Identity,
   response: RequestResponse,
   signal: AbortSignal,
-  { purpose, code, requirement }: { purpose: string; code?: string; requirement?: string },
+  { purpose, requirement }: { purpose: string; requirement?: string },
 ) {
-  const extra = { ...(code && { code }), ...(requirement && { requirement }) };
+  const extra = requirement ? { requirement } : {};
   const { nonce, expires } = await client.challenge(purpose, response, extra, signal);
   const body = { nonce, purpose, response, ...extra };
   if (purpose === "access") {

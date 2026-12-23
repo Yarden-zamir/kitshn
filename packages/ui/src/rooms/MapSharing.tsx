@@ -5,7 +5,6 @@ import { Button } from "../primitives/Button.tsx";
 import { SharingClient, type Receipt } from "./sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
-import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 
 const empty: Receipt[] = [];
@@ -33,11 +32,6 @@ export function useMapSharing(
       item.state !== "stale" &&
       (!item.parent || !connection?.pending.includes(item.parent)),
   ).length;
-  // Only this page knows the matching code. A receipt that is ready needs it no more.
-  useHold(
-    receipts.some((item) => item.code !== undefined && item.state !== "ready"),
-    ASK_HOLD_MS,
-  );
   useEffect(() => {
     if (!client || !(login instanceof Identity)) return;
     const unseen = whenVisible(client.recover);
@@ -157,7 +151,7 @@ export function SharingReceipts() {
   return (
     <section className="identity-stack sharing-receipts" aria-label="Sharing changes">
       <h3>Sharing changes</h3>
-      {receipts.map(({ id, state, effects, code }) => (
+      {receipts.map(({ id, state, effects }) => (
         <div className="identity-row identity-stack" key={id}>
           <strong>Change {id.slice(0, 8)}</strong>
           {effects?.map((text, i) => (
@@ -177,11 +171,6 @@ export function SharingReceipts() {
               }[state]
             }
           </p>
-          {state === "waiting" && code && (
-            <p>
-              To verify on another device, enter <strong className="mono">{code}</strong> there.
-            </p>
-          )}
           {(state === "resume" || state === "ready") && (
             <Button variant="primary" onClick={() => void client.retry(id, map)}>
               {state === "resume" ? "Resume review" : "Retry reviewed change"}

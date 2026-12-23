@@ -44,7 +44,7 @@ import { passiveEnvInputs } from "../plugins/stores.ts";
 import { envStoreIds } from "../shared/store-env.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
-import { emptySites } from "./release-store.ts";
+import { siteHeads } from "./release-store.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
@@ -387,7 +387,7 @@ export function readState(
   const storesRevision = digest(
     JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
   );
-  const empty = emptySites(sql);
+  const heads = siteHeads(sql);
   return {
     rooms,
     cards: shownCards,
@@ -407,7 +407,7 @@ export function readState(
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
-    emptySites: shownCards.filter((card) => empty.has(card.id)).map((card) => card.id),
+    emptySites: shownCards.filter((card) => heads.get(card.id) === "").map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards, releases),
     placements: Object.fromEntries(
       [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [

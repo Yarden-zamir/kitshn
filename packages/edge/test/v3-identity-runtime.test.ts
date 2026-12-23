@@ -1,5 +1,4 @@
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { isoCBOR } from "@simplewebauthn/server/helpers";
+import { generateKeyPairSync } from "node:crypto";
 // The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
 import "../src/v3/identity/browser-ceremony.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
@@ -67,7 +66,6 @@ async function fixture(state: DurableObjectState) {
   putWire(sql, owner);
   sql.exec("CREATE TABLE staged(payload TEXT)");
   const flags = {
-    floor: false,
     enabled: true,
     fail: false,
     writes: true,
@@ -76,7 +74,6 @@ async function fixture(state: DurableObjectState) {
   };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
-    floors: (op) => (flags.floor && op === "room.rename" ? [verification] : []),
     stage(change) {
       sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify(change));
       if (flags.fail) throw Error("outbox unavailable");
@@ -467,11 +464,6 @@ scenario("a limited owner may still change the default verification time", async
 
 scenario("a review of the default says when it limits the shares that follow it", async (f) => {
   const browser = await f.login("owner", true);
-  // Any enrolled browser passkey lets the owner plan this change. Nothing signs with it here.
-  f.sql.exec(
-    "INSERT INTO verification_keys SELECT 'key',member,authority,'browser',?,0,0 FROM auth_sessions WHERE member='owner' LIMIT 1",
-    JSON.stringify({ id: "key", publicKey: "key" }),
-  );
   const { revision } = await f.snapshot();
   const effects = async (defaultAgeMs: number) => {
     const trust = { defaultAgeMs, providers: [] };
@@ -590,8 +582,9 @@ scenario(
     const run = (parent?: string) => sam.op("room.rename", input, parent);
     const first = await run();
     expect(first.status).toBe(202);
-    const pending = await first.json<{ askId: string; code: string }>();
+    const pending = await first.json<{ askId: string }>();
     expect(pending).toMatchObject({ identityRequest: true, ok: false });
+    expect(pending).not.toHaveProperty("code");
     const id = pending.askId;
     expect(await jo.inbox(id)).toEqual([]);
     const response = await admin.action(id, "approve");
@@ -599,10 +592,9 @@ scenario(
     expect(await (await admin.post("requirements", { response })).json()).toEqual({ requirements: [] });
     expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
     expect((await admin.post("respond", { response })).status).toBe(409);
-    const { code } = pending;
-    expect(code).toMatch(/^[0-9a-f]{8}$/);
-    const verify = { purpose: "access", response: await other.action(id, "verify"), code };
-    expect((await other.post("challenge", { ...verify, code: "wrong" })).status).toBe(409);
+    // Any login of the same person verifies, here a browser for a request of the command line.
+    const verify = { purpose: "access", response: await other.action(id, "verify") };
+    expect((await jo.post("challenge", verify)).status).toBe(409);
     const { nonce } = await (await other.post("challenge", verify)).json<{ nonce: string }>();
     expect(await (await other.post("/op/passkey/identity/respond", { ...verify, nonce })).json()).toEqual({
       accepted: true,
@@ -807,17 +799,17 @@ scenario(
 );
 
 scenario(
-  "operation floors and live method capability survive neither opt-out nor policy drift",
-  async ({ flags, admin, sql, room }) => {
-    flags.floor = true;
-    expect((await admin.legacy("/op/room.rename", input)).status).toBe(403);
-    const first = await admin.op("room.rename", input);
+  "a pending verification and the live methods do not survive policy drift",
+  async ({ flags, admin, login, grant, sql, room }) => {
+    await grant([verification]);
+    const sam = await login("sam");
+    const first = await sam.op("room.rename", input);
     expect(first.status).toBe(202);
     const { askId } = await first.json<{ askId: string }>();
-    expect(await admin.inbox(askId)).toMatchObject([{ state: "pending", rows: [{ kind: "verification" }] }]);
+    expect(await sam.inbox(askId)).toMatchObject([{ state: "pending", rows: [{ kind: "verification" }] }]);
     flags.confirmed = false;
-    expect(await admin.inbox(askId)).toMatchObject([{ state: "stale" }]);
-    expect((await admin.op("room.rename", input, askId)).ok).toBe(false);
+    expect(await sam.inbox(askId)).toMatchObject([{ state: "stale" }]);
+    expect((await sam.op("room.rename", input, askId)).ok).toBe(false);
     expect(room()).toBe("Garden");
     flags.confirmed = true;
     sql.exec(
@@ -1387,7 +1379,7 @@ scenario(
       ],
     };
     const review = await (await jo.post("sharing/review", proposal)).json<Record<string, unknown>>();
-    const first = await (await jo.post("sharing/commit", review)).json<{ parent: string; code: string }>();
+    const first = await (await jo.post("sharing/commit", review)).json<{ parent: string }>();
     expect(first.parent).toBeTruthy();
     const response = await admin.action(first.parent, "approve");
     expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
@@ -1414,10 +1406,8 @@ scenario(
     expect(await (await post("sharing/commit", { ...review, effects: [] })).json()).toEqual({
       state: "stale",
     });
-    const retry = await (await post("sharing/commit", review)).json<{ parent: string; code: string }>();
+    const retry = await (await post("sharing/commit", review)).json<{ parent: string }>();
     expect(retry.parent).toBe(first.parent);
-    expect(retry.code).toBeTruthy();
-    expect(retry.code).not.toBe(first.code);
     expect(
       (
         await jo.post("/op/passkey/identity/respond", {
@@ -1429,7 +1419,7 @@ scenario(
     ).toBe(409);
     const fresh = await active.action(first.parent, "verify");
     expect(fresh.nonce).not.toBe(old.nonce);
-    const challenge = { purpose: "access", response: fresh, code: retry.code };
+    const challenge = { purpose: "access", response: fresh };
     const { nonce } = await (await active.post("challenge", challenge)).json<{ nonce: string }>();
     expect(await (await active.post("/op/passkey/identity/respond", { ...challenge, nonce })).json()).toEqual(
       { accepted: true },
@@ -1564,28 +1554,28 @@ scenario(
 );
 
 scenario(
-  "a gated trust change requires both the owner Wire and fresh independent verification",
+  "an owner whose share asks for nothing changes the default at once",
+  async ({ sql, login, snapshot }) => {
+    const browser = await login("owner", true);
+    const review = await browser.post("sharing/review", {
+      viewer: "owner",
+      requestId: crypto.randomUUID(),
+      revision: (await snapshot()).revision,
+      trust: { defaultAgeMs: 3600000, providers: [] },
+    });
+    expect(review.status).toBe(200);
+    expect(await (await browser.post("sharing/commit", await review.json())).json()).toEqual({
+      state: "committed",
+    });
+    expect(sql.exec("SELECT default_age_ms FROM trust_settings").one().default_age_ms).toBe(3600000);
+  },
+);
+
+scenario(
+  "a change of the default asks for exactly what the share of the owner asks for",
   async ({ sql, login }) => {
     const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
     const jwk = key.publicKey.export({ format: "jwk" });
-    const cose = isoCBOR.encode(
-      new Map<number, number | Uint8Array>([
-        [1, 2],
-        [3, -7],
-        [-1, 1],
-        [-2, new Uint8Array(Buffer.from(jwk.x!, "base64url"))],
-        [-3, new Uint8Array(Buffer.from(jwk.y!, "base64url"))],
-      ]),
-    );
-    const id = randomBytes(32).toString("base64url");
-    const keyId = createHash("sha256")
-      .update(JSON.stringify(["browser", id]))
-      .digest("base64url");
-    sql.exec(
-      "INSERT INTO verification_keys SELECT ?,member,authority,'browser',?,0,0 FROM auth_sessions WHERE member='owner'",
-      keyId,
-      JSON.stringify({ id, publicKey: Buffer.from(cose).toString("base64url") }),
-    );
     putWire(sql, { ...owner, needsPasskey: true });
     const browser = await login("owner", true);
     const provider = {
@@ -1625,41 +1615,17 @@ scenario(
     const [view] = await browser.inbox(parent);
     expect(JSON.stringify([snapshot, body, view])).not.toMatch(/hidden-ci|private.example/);
     expect(view?.op).toBe("identity.trust");
-    expect(view?.rows).toHaveLength(2);
-    for (const row of view!.rows) {
-      const access = row.label.includes("Cloudflare");
-      const challenge = {
-        purpose: access ? "access" : "key:" + keyId,
-        response: { requestId: parent, rowId: row.id, nonce: row.nonce, action: "verify" },
-      };
-      const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
-      expect(nonce).toBeTruthy();
-      if (access) {
-        expect((await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).status).toBe(
-          200,
-        );
-      } else {
-        const sha = (data: string | Buffer) => createHash("sha256").update(data).digest();
-        const client = Buffer.from(
-          JSON.stringify({ origin, type: "webauthn.get", challenge: nonce, crossOrigin: false }),
-        );
-        const auth = Buffer.concat([sha(new URL(origin).hostname), Buffer.from([5, 0, 0, 0, 1])]);
-        const signature = sign("sha256", Buffer.concat([auth, sha(client)]), key.privateKey);
-        const credential = {
-          type: "public-key",
-          id,
-          rawId: id,
-          clientExtensionResults: {},
-          response: {
-            clientDataJSON: client.toString("base64url"),
-            authenticatorData: auth.toString("base64url"),
-            signature: signature.toString("base64url"),
-          },
-        };
-        expect((await browser.post("respond", { ...challenge, nonce, credential })).status).toBe(200);
-      }
-      expect(sql.exec("SELECT default_age_ms FROM trust_settings").one().default_age_ms).toBe(600000);
-    }
+    expect(view?.rows).toMatchObject([
+      { kind: "verification", label: expect.stringContaining("Cloudflare") },
+    ]);
+    const [row] = view!.rows;
+    const challenge = {
+      purpose: "access",
+      response: { requestId: parent, rowId: row!.id, nonce: row!.nonce, action: "verify" },
+    };
+    const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
+    expect((await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).status).toBe(200);
+    expect(sql.exec("SELECT default_age_ms FROM trust_settings").one().default_age_ms).toBe(600000);
     expect(await commit()).toEqual({ state: "committed" });
     expect(sql.exec("SELECT default_age_ms, providers FROM trust_settings").one()).toEqual({
       default_age_ms: 3600000,

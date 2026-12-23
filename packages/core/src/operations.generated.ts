@@ -673,6 +673,7 @@ export type AdapterOperations = {
             readonly ingress?: "lan" | "tunnel";
             readonly publicView: boolean;
             readonly empty?: "publish" | "view";
+            readonly release?: string;
             readonly capabilities: {
               readonly [x: string]: {
                 readonly version: number;
@@ -3362,6 +3363,7 @@ export type AdapterOperations = {
         readonly ingress?: "lan" | "tunnel";
         readonly publicView: boolean;
         readonly empty?: "publish" | "view";
+        readonly release?: string;
         readonly capabilities: {
           readonly [x: string]: {
             readonly version: number;

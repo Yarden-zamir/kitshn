@@ -280,15 +280,15 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(count("request_receipts")).toBe(0);
 });
 
-test("a verification floor cannot be discharged by caller.passkey and review stores no note or intent", async ({
+test("a verification cannot be discharged by caller.passkey and review stores no note or intent", async ({
   run,
   allow,
   hooks,
   login,
   sql,
 }) => {
-  allow("sam");
-  const options = { identityRequest: { ...hooks, login: await login(), floors: () => [verification] } };
+  allow("sam", verification);
+  const options = { identityRequest: { ...hooks, login: await login() } };
   pending(
     await run(
       "sam",
@@ -417,7 +417,6 @@ test("legacy verification with approval becomes a single extended request, even 
   expect(await run("sam", options)).toMatchObject({
     identityRequest: true,
     askId: id,
-    code: expect.stringMatching(/^[0-9a-f]{8}$/),
   });
 });
 

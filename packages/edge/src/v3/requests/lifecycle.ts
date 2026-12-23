@@ -483,10 +483,11 @@ export class Requests {
         const bound = review.attempt ? review : this.setAttempt(review, this.attempt(login));
         if (bound !== review) this.changed(review, bound, []);
         if (bound.attempt?.sessionRef !== login.sessionRef) return { state: "pending" };
-        if (status === "pending" && pending) {
-          // Give the originating session its matching code even while approvals are outstanding.
-          pending(bound, canVerify(bound) ? bound.rows.filter((row) => verifies(row) && !complete(row)) : []);
-        }
+        if (status === "pending" && pending && canVerify(bound))
+          pending(
+            bound,
+            bound.rows.filter((row) => verifies(row) && !complete(row)),
+          );
       }
       if (status === "ready" && needsRetry(review))
         return { state: "consumed", receipt: this.consume(review) };

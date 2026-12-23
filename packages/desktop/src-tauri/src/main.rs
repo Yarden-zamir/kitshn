@@ -160,7 +160,6 @@ enum Action {
     Respond {
         reviewed: Box<Request>,
         response: Answer,
-        code: Option<String>,
     },
 }
 #[derive(Deserialize)]
@@ -170,23 +169,12 @@ struct Challenge {
     expires: u64,
 }
 impl Login {
-    async fn sign(
-        &self,
-        purpose: String,
-        response: Option<&Answer>,
-        code: Option<&str>,
-    ) -> Result<Value> {
+    async fn sign(&self, purpose: String, response: Option<&Answer>) -> Result<Value> {
         let key = self.key.clone().ok_or(VERIFY)?;
-        let mut body = json!({
+        let body = json!({
             "purpose": purpose, "response": response,
             "key": {"algorithm": key.algorithm, "spki": key.spki}
         });
-        if let Some(value) = code {
-            if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(INVALID);
-            }
-            body["code"] = json!(value);
-        }
         let c: Challenge = self.call("challenge", body).await?;
         if c.purpose != purpose || c.expires <= now() || c.expires > self.expires_at {
             return Err(INVALID);
@@ -198,12 +186,7 @@ impl Login {
         if c.expires <= now() {
             return Err(INVALID);
         }
-        let mut proof =
-            json!({"nonce":c.nonce,"purpose":purpose,"signature":signature,"response":response});
-        if let Some(value) = code {
-            proof["code"] = json!(value);
-        }
-        Ok(proof)
+        Ok(json!({"nonce":c.nonce,"purpose":purpose,"signature":signature,"response":response}))
     }
 }
 #[tauri::command]
@@ -356,7 +339,7 @@ async fn act(
         Action::Enroll { fingerprint: fp }
             if Some(&fp) == fingerprint.as_ref() && inbox.bound.is_none() =>
         {
-            let proof = l.sign(format!("register-native:{fp}"), None, None).await?;
+            let proof = l.sign(format!("register-native:{fp}"), None).await?;
             #[derive(Deserialize)]
             struct Review {
                 review: String,
@@ -372,7 +355,7 @@ async fn act(
                 && inbox.bound.is_none()
                 && inbox.devices.iter().any(|d| d.id == fp) =>
         {
-            l.commit("bind", l.sign(format!("bind:{fp}"), None, None).await?)
+            l.commit("bind", l.sign(format!("bind:{fp}"), None).await?)
                 .await?;
         }
         Action::Revoke { kind, target } => {
@@ -390,7 +373,6 @@ async fn act(
         Action::Respond {
             reviewed,
             response,
-            code,
         } => {
             review(&inbox, &reviewed, &response)?;
             if response.action == "verify"
@@ -408,7 +390,6 @@ async fn act(
                     l.sign(
                         format!("key:{}", inbox.bound.ok_or(VERIFY)?),
                         Some(&response),
-                        code.as_deref(),
                     )
                     .await?
                 }

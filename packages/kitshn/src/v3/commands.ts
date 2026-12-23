@@ -1079,9 +1079,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "kitshn requests read request-123",
       "kitshn requests answer request-123 row-1 approve",
     ],
-    notes: [
-      "For caller verification, open the request link on your signed-in device and enter the code from the initiating terminal.",
-    ],
+    notes: ["To verify a request of your own, open its link on a device where you are signed in."],
   },
   {
     name: "asks",
