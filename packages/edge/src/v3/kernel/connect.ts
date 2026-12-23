@@ -580,9 +580,10 @@ const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as At
  * accepts.
  */
 function keep(socket: WebSocket, report: Attachment): Attachment {
-  const { update, plugins } = report;
-  const unnamed = update ? { ...report, update: { ...update, open: [] } } : report;
-  const smaller = [unnamed, { ...unnamed, plugins: stripAccepts(plugins) }];
+  const smaller: ((report: Attachment) => Attachment)[] = [
+    (each) => (each.update ? { ...each, update: { ...each.update, open: [] } } : each),
+    (each) => ({ ...each, plugins: stripAccepts(each.plugins) }),
+  ];
   for (let next = report; ;) {
     try {
       socket.serializeAttachment(next);
@@ -591,7 +592,7 @@ function keep(socket: WebSocket, report: Attachment): Attachment {
       const less = smaller.shift();
       if (less === undefined) throw error;
       console.warn("The report of a machine passes the socket attachment budget; storing less of it", error);
-      next = less;
+      next = less(next);
     }
   }
 }
