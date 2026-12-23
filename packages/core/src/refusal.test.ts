@@ -13,6 +13,7 @@ const refusal = (reason: string) =>
     predicate: "built",
     problem: "Not here.",
     state: "denied",
+    limit: "Your share allows no changes.",
   }) as unknown as Refusal;
 const visible = () => "Dana";
 

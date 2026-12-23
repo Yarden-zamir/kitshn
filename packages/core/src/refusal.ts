@@ -101,6 +101,26 @@ const REASONS = {
   paused: says("kitshn is paused.", "Resume it, then try again."),
   changed: says("Somebody changed access while you edited this.", "Review it again."),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
+  // A share that the ordinary rules leave out (`limited-share.ts`).
+  "limited-share": own<{ readonly limit: string }>(({ limit }) => ({ message: limit, next: null })),
+  "share-is-off": says(
+    "You hold a share here, but it gives no access while combined approvals are off.",
+    null,
+  ),
+  "ask-in-map": says(
+    "You hold a share here, but this call cannot ask for its approvals.",
+    "Make this change in the map.",
+  ),
+  "ask-owner-to-share": says(
+    "You hold a share here, but this call cannot ask for its approvals.",
+    "Ask an owner to share this.",
+  ),
+  "ask-owner-to-add": own<{ readonly inMap: boolean }>(({ inMap }) => ({
+    message: "You hold a share here, but it cannot add a person to kitshn.",
+    next:
+      "Ask an owner to share this." +
+      (inMap ? " In the map you can share it with somebody whom you see there." : ""),
+  })),
   "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),
   "needs-control": says("You need control here to share it.", "Ask somebody with control to share it."),
   "more-than-you-hold": says(

@@ -1,3 +1,4 @@
+import { reasonFor } from "./identity.ts";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHold } from "../lib/reload.ts";
@@ -176,8 +177,8 @@ function Inbox({ source, opened, children }: Props) {
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
-    } catch {
-      setNotice("Response unconfirmed. Review the latest status before trying again.");
+    } catch (error) {
+      setNotice(reasonFor(error, "Response unconfirmed. Review the latest status before trying again."));
     } finally {
       if (attempted && session === connection.current) refresh();
       setSending(false);

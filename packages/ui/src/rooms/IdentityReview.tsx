@@ -4,7 +4,7 @@ import { canonicalJson } from "@kitshn/core/client";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
-import { Refusal } from "../ask/identity.ts";
+import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
 type Stage =
@@ -61,11 +61,7 @@ export function useIdentityReview(
         return failed("The review did not match this change. Check access again.");
       setStage({ kind: "review", review });
     } catch (error) {
-      failed(
-        error instanceof Refusal
-          ? error.message
-          : "Could not review this change. Check your connection and try again.",
-      );
+      failed(reasonFor(error, "Could not review this change. Check your connection and try again."));
     } finally {
       lock.current = false;
     }
@@ -85,6 +81,7 @@ export function useIdentityReview(
     } catch (error) {
       if (error instanceof RecoveryUnavailable)
         failed("Nothing sent. Allow browser storage to recover this change.");
+      else if (error instanceof Refusal) failed(reasonFor(error, "Access changed. Review it again."));
       else setStage({ kind: "pending", proposal });
     } finally {
       lock.current = false;

@@ -1,8 +1,9 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { fingerprint } from "../src/v3/identity/enrollment.ts";
 // The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
 import "../src/v3/identity/browser-ceremony.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { IdentityUnavailable } from "../src/v3/identity/session.ts";
+import { Refused } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -103,7 +104,7 @@ async function fixture(state: DurableObjectState) {
           return flags.confirmed;
         },
         preparePolicy: async () => {
-          if (flags.outage) throw new IdentityUnavailable();
+          if (flags.outage) throw new Refused({ reason: "provider-unreachable" });
         },
         runtime,
       };
@@ -1552,6 +1553,61 @@ scenario(
     expect(await (await sam.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
   },
 );
+
+scenario("an approver whose own share asks for a trusted device verifies there, then approves", async (f) => {
+  const { sql, login, grant, room } = f;
+  const jo = await login("jo");
+  const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const spki = pair.publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+  const key = { algorithm: "ES256" as const, spki };
+  const keyId = fingerprint(key);
+  // The login of Kitshn Desktop, with its device trusted and linked.
+  sql.exec(
+    "INSERT INTO verification_keys SELECT ?,member,authority,'native',?,0,0 FROM auth_sessions WHERE member='jo'",
+    keyId,
+    JSON.stringify(key),
+  );
+  sql.exec("UPDATE auth_sessions SET device=? WHERE member='jo'", keyId);
+  await grant([{ kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 }], "jo");
+  await grant([second]);
+  const sam = await login("sam");
+  const run = (parent?: string) => sam.op("room.rename", input, parent);
+  const { askId } = await (await run()).json<{ askId: string }>();
+  const response = await jo.action(askId, "approve");
+  const early = await jo.post("respond", { response });
+  expect(early.status).toBe(409);
+  expect(await early.json()).toMatchObject({
+    error: { reason: "verify-first", next: "Verify, then approve." },
+  });
+  const { requirements } = await (
+    await jo.post("requirements", { response })
+  ).json<{
+    requirements: { id: string }[];
+  }>();
+  expect(requirements).toHaveLength(1);
+  const step = { purpose: "key:" + keyId, response, requirement: requirements[0]!.id };
+  const { nonce } = await (await jo.post("challenge", { ...step, key })).json<{ nonce: string }>();
+  const signed = (by: typeof pair) =>
+    sign("sha256", Buffer.from(nonce, "base64url"), {
+      key: by.privateKey.export({ type: "pkcs8", format: "pem" }),
+      dsaEncoding: "ieee-p1363",
+    }).toString("base64url");
+  const forged = await jo.post("respond", {
+    ...step,
+    nonce,
+    signature: signed(generateKeyPairSync("ec", { namedCurve: "P-256" })),
+  });
+  expect(await forged.json()).toMatchObject({ error: { reason: "wrong-key" } });
+  expect((await jo.post("respond", { ...step, nonce, signature: signed(pair) })).status).toBe(200);
+  expect(room()).toBe("Garden");
+  expect(await (await jo.post("respond", { response })).json()).toEqual({ accepted: true });
+  expect(await (await run(askId)).json()).toMatchObject({ ok: true });
+  expect(room()).toBe("Orchard");
+  const late = await jo.post("respond", { response });
+  expect(await late.json()).toMatchObject({
+    error: { reason: "request-closed", message: "This request already ran." },
+  });
+});
 
 scenario(
   "a refused share says why, and names nobody whom the reader cannot see",

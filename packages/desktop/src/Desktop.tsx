@@ -109,8 +109,6 @@ function Connection({
         settings.current?.close();
         setFallback(action.type === "respond" ? action.reviewed.id : undefined);
         setError(message(e));
-        if (action.type !== "refresh" && action.type !== "reconnect" && action.type !== "signOut")
-          setNotice("The result is unconfirmed. Refresh before trying again.");
         if (action.type === "respond") throw e;
       } finally {
         running.current = false;

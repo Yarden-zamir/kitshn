@@ -95,13 +95,16 @@ function devices(value: unknown): value is Device[] {
 
 const api = "/api/identity/";
 const protectedApi = "/op/passkey/identity/";
-class Refused extends Error {}
-/** kitshn said no and why. Views show the message as it is. */
+/** kitshn said no and why, and changed nothing. Views show the message as it is. */
 export class Refusal extends Error {}
+/** The login itself no longer counts. */
+class Refused extends Refusal {}
+/** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
+export const reasonFor = (error: unknown, unknown: string) =>
+  error instanceof Refusal && error.message !== "" ? error.message : unknown;
 
 /** The reason that kitshn sent, in one text, or null. */
-async function reasonOf(result: Response) {
-  const data: unknown = await result.json().catch(() => null);
+export function reasonIn(data: unknown) {
   if (!isRecord(data) || !isRecord(data.error)) return null;
   const { message, next } = data.error;
   return string(message) ? message + (string(next) ? " " + next : "") : null;
@@ -123,9 +126,9 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   });
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"));
-  if (result.status === 401 || result.status === 403) throw new Refused();
-  if (result.status === 409) {
-    const reason = await reasonOf(result);
+  if ([401, 403, 409].includes(result.status)) {
+    const reason = reasonIn(await result.json().catch(() => null));
+    if (result.status !== 409) throw new Refused(reason ?? "");
     if (reason !== null) throw new Refusal(reason);
   }
   check(result.ok && !result.redirected);

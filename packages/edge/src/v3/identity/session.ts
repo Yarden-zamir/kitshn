@@ -4,9 +4,8 @@ import { base64url, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 export const randomId = () => randomBytes(32).toString("base64url");
 export const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
-export class IdentityUnavailable extends Error {}
-/** A refusal that says why (`refusal.ts` in core). */
-export class Refused extends IdentityUnavailable {
+/** The only way to refuse: with a reason of `refusal.ts` in core. */
+export class Refused extends Error {
   constructor(readonly refusal: Refusal) {
     super(refusal.reason);
   }
@@ -110,7 +109,7 @@ export class Sessions {
       const subject = this.subject(row.external_id, this.now());
       return subject.member === member ? subject.authority : null;
     } catch (error) {
-      if (error instanceof IdentityUnavailable) return null;
+      if (error instanceof Refused) return null;
       throw error;
     }
   }
@@ -157,7 +156,7 @@ export class Sessions {
     try {
       await this.auth.preparePolicy?.();
     } catch (error) {
-      if (!(error instanceof IdentityUnavailable) || !this.auth.passkeyPolicyPossible) throw error;
+      if (!(error instanceof Refused) || !this.auth.passkeyPolicyPossible) throw error;
     }
   }
   canPlanPasskey() {

@@ -61,7 +61,7 @@ mod platform {
             )
         };
         if n <= 91 {
-            return Err(VERIFY);
+            return Err(VERIFY.into());
         }
         Ok(("ES256", out[..91].to_vec(), B64.encode(&out[91..n])))
     }
@@ -78,7 +78,7 @@ mod platform {
             )
         };
         if n != 64 {
-            return Err(VERIFY);
+            return Err(VERIFY.into());
         }
         Ok(out.to_vec())
     }
@@ -118,7 +118,7 @@ mod platform {
             Ok(spki) => Ok(("RS256", spki, name)),
             Err(_) => {
                 let _ = remove(&name);
-                Err(VERIFY)
+                Err(VERIFY.into())
             }
         }
     }

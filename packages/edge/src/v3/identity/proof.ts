@@ -1,6 +1,6 @@
 import { pending, take, type Attempt } from "./challenge.ts";
 import { ceremony, verifyNative, type BrowserVerifier, type NativeKey } from "./enrollment.ts";
-import { IdentityUnavailable, accessWindow, randomId, type Sessions, allow, steady } from "./session.ts";
+import { Refused, accessWindow, randomId, type Sessions, allow, steady } from "./session.ts";
 
 type Method = "native" | "browser" | "access";
 export type Verification = Attempt & {
@@ -176,7 +176,7 @@ export function reusableProof(s: Sessions, a: Verification) {
     try {
       return { id, ...checkProof(s, a, id) };
     } catch (error) {
-      if (!(error instanceof IdentityUnavailable)) throw error;
+      if (!(error instanceof Refused)) throw error;
     }
   }
   return null;

@@ -5,15 +5,7 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
-import {
-  allow,
-  digest,
-  IdentityUnavailable,
-  Refused,
-  wellFormed,
-  type Session,
-  type Sessions,
-} from "./session.ts";
+import { allow, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { distinctName, refusalText, type MemberId, type Refusal } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -281,7 +273,7 @@ export async function identityHttp(
         try {
           byHandle(s, client.handle);
         } catch (error) {
-          if (!(error instanceof IdentityUnavailable)) throw error;
+          if (!(error instanceof Refused)) throw error;
           active = false;
         }
         allow(!active, { reason: "another-account" });
@@ -331,9 +323,10 @@ export async function identityHttp(
     }
     if (!passkey && path.startsWith("sharing/")) {
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
-      const result = await requests.sharing(actor, path, body);
+      const result = (await requests.sharing(actor, path, body)) as { refusal?: Refusal };
       if (path === "sharing/commit") changed();
-      return json(result);
+      const { refusal, ...rest } = result;
+      return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
     }
     if (!passkey && path === "inbox") return inbox(runtime, actor, body);
     if (!passkey && path === "challenge" && body.response === null) {

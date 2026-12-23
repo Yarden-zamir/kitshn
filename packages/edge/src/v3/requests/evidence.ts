@@ -7,7 +7,7 @@ import {
   type VerificationRow,
 } from "@kitshn/core";
 import { checkProof, consumeProof, reusableProof, type Verification } from "../identity/proof.ts";
-import { digest, IdentityUnavailable, type Sessions, steady } from "../identity/session.ts";
+import { digest, Refused, type Sessions, steady } from "../identity/session.ts";
 import { rowId, type Plan } from "./planning.ts";
 import type { Answer, Review, Row } from "./authority.ts";
 
@@ -20,7 +20,7 @@ export function live(s: Sessions, ref: string, leaf: string) {
   try {
     return s.current(ref).member === leaf;
   } catch (e) {
-    if (e instanceof IdentityUnavailable) return false;
+    if (e instanceof Refused) return false;
     throw e;
   }
 }
@@ -74,7 +74,7 @@ export function callerProof(s: Sessions, plan: Plan, review: Review, row: Row, a
     const proof = checkProof(s, a, answer.evidenceRef);
     return proof.expires >= answer.validUntil ? { proof, a, id: answer.evidenceRef } : null;
   } catch (e) {
-    if (e instanceof IdentityUnavailable) return null;
+    if (e instanceof Refused) return null;
     throw e;
   }
 }
@@ -120,7 +120,7 @@ export function answerProofs(
         }
         return true;
       } catch (e) {
-        if (e instanceof IdentityUnavailable) return false;
+        if (e instanceof Refused) return false;
         throw e;
       }
     }

@@ -1,15 +1,8 @@
 import { createHmac } from "node:crypto";
-import { ASK_BINDING_KEY_BYTES, canonicalJson, RECEIPT_TTL, type MemberId } from "@kitshn/core";
+import { ASK_BINDING_KEY_BYTES, canonicalJson, RECEIPT_TTL, type MemberId, type Refusal } from "@kitshn/core";
 import { changeIdentity, identitySnapshot } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
-import {
-  allow,
-  IdentityUnavailable,
-  type Sessions,
-  Refused,
-  steady,
-  wellFormed,
-} from "../identity/session.ts";
+import { allow, type Sessions, Refused, steady, wellFormed } from "../identity/session.ts";
 import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
@@ -36,7 +29,12 @@ type Ticket = {
   session: string;
   frozen?: { binding: string; revisionProof: string };
 };
-type Result = { state: "committed" | "stale" | "pending"; parent?: string; resume?: boolean };
+type Result = {
+  state: "committed" | "stale" | "pending";
+  parent?: string;
+  resume?: boolean;
+  refusal?: Refusal;
+};
 const stale: Result = { state: "stale" };
 const who = (memberId: MemberId): Identity => ({ memberId, plugin: null, preview: false });
 function enabled(s: Sessions, h: SharingHooks) {
@@ -200,7 +198,7 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
       try {
         return owner(s, h, t.proposal.viewer) === t.subject ? who(t.proposal.viewer) : null;
       } catch (error) {
-        if (error instanceof IdentityUnavailable) return null;
+        if (error instanceof Refused) return null;
         throw error;
       }
     },
@@ -215,7 +213,7 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
           ? result.operation
           : null;
       } catch (e) {
-        if (e instanceof IdentityUnavailable) return null;
+        if (e instanceof Refused) return null;
         throw e;
       }
     },
@@ -334,10 +332,10 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       try {
         fresh = plan(s, h, ticket);
       } catch (e) {
-        if (e instanceof IdentityUnavailable) return stale;
+        if (e instanceof Refused) return { ...stale, refusal: e.refusal };
         throw e;
       }
-      if (fresh.binding !== binding) return stale;
+      if (fresh.binding !== binding) return { ...stale, refusal: { reason: "changed" } };
       if (prior && prior.session !== session) {
         // The lifecycle independently retires the ended attempt, rotates its nonces
         // and binds the new login in this same transaction.

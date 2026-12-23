@@ -1,6 +1,7 @@
 import { line, type RequestView } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { Refusal } from "./identity.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import { RequestPrompt } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
@@ -232,6 +233,16 @@ it("requires the verification callback and a new gesture after a failed verifica
   click("Close");
   expect(approve()).toBeNull();
   expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("shows the reason of kitshn for a refused answer", async () => {
+  const { source } = fixture();
+  source.respond.mockRejectedValueOnce(new Refusal("Somebody denied this request."));
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Approve once");
+  click("Approve once");
+  await screen.findByText("Somebody denied this request.");
+  expect(screen.queryByText(/unconfirmed/)).toBeNull();
 });
 
 it("refreshes on focus and retries reads without submitting", async () => {

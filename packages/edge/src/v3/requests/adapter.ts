@@ -208,12 +208,11 @@ class Authority implements RequestAuthority {
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;
     if (actor.leaf === review.origin.caller && actor.principal === review.origin.principal) return true;
+    // Whoever answered may read the end of it, also after its effects changed what it was about.
+    if (review.rows.some((row) => row.answer?.leaf === actor.leaf)) return true;
     if (!this.plans.has(review.origin) && !this.current(review)) return false;
     const plan = this.plan(review);
-    return review.rows.some(
-      (row) =>
-        row.answer?.leaf === actor.leaf || recipients(plan, review, row).some((leaf) => leaf === actor.leaf),
-    );
+    return review.rows.some((row) => recipients(plan, review, row).some((leaf) => leaf === actor.leaf));
   }
   eligible(review: Review, row: Row, actor: Actor, action: RequestAction) {
     return recipients(this.plan(review), review, row, action).some((leaf) => leaf === actor.leaf);

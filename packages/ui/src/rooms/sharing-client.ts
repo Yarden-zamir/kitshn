@@ -6,7 +6,7 @@ import {
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { check, type Identity } from "../ask/identity.ts";
+import { check, type Identity, reasonIn, Refusal } from "../ask/identity.ts";
 import {
   matchesSource,
   type IdentityReview,
@@ -219,8 +219,11 @@ export class SharingClient {
       const result = await this.send("commit", review);
       const state = await this.apply(id, result);
       this.client.invalidate();
+      const reason = reasonIn(result);
+      if (state === "stale" && reason !== null) throw new Refusal(reason);
       return state;
-    } catch {
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
       this.update({ id, state: "unknown" });
       return "pending";
     }

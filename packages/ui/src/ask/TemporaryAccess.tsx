@@ -1,3 +1,4 @@
+import { reasonFor } from "./identity.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -119,9 +120,9 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
           data.suggestions.every((v) => entry(v) && Number.isInteger(v.count) && v.count >= 2),
       );
       if (token === generation.current) setList(data);
-    } catch {
+    } catch (error) {
       if (token === generation.current)
-        message("Could not confirm temporary access. Refresh to check the current state.");
+        message(reasonFor(error, "Could not confirm temporary access. Refresh to check the current state."));
     } finally {
       if (token === generation.current) setBusy(false);
     }
@@ -156,9 +157,9 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
         },
         token,
       );
-    } catch {
+    } catch (error) {
       if (token === generation.current)
-        message("This change is unavailable. Refresh and check your permissions.");
+        message(reasonFor(error, "Could not review this change. Check your connection and try again."));
     } finally {
       if (token === generation.current) setBusy(false);
     }
