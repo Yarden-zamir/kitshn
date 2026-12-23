@@ -237,8 +237,8 @@ jobs:
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.
   #
-  # release/native-daemons: `--aot` compiles a daemon only for the platform that runs it, so each platform builds on
-  # its own runner (docs/internals/machines.md).
+  # release/native-daemons: `--aot` compiles a daemon only for the platform that runs it, so each of these platforms
+  # builds on its own runner (docs/internals/machines.md). build-release builds those for Macs.
   daemon:
     if: >-
       needs.plan.outputs.rebuild == 'true' &&
@@ -255,9 +255,6 @@ jobs:
             runner: ubuntu-24.04
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
-          # GitHub's last Intel Mac image. It retires on 2027-11-29 (actions/runner-images#15456).
-          - platform: darwin-x64
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     permissions:
@@ -265,7 +262,7 @@ jobs:
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
       PLATFORM: ${{ matrix.platform }}
-    steps: &daemon
+    steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.source.outputs.sha }}
@@ -286,27 +283,6 @@ jobs:
           path: packages/daemon/dist/release/
           if-no-files-found: error
           compression-level: 0
-
-  # GitHub often has no free arm64 Mac, so no job needs this one. build-release takes its daemon if it is there and
-  # otherwise builds one with the JIT. mac-stop ends it, because a run that still waits holds back the next release.
-  mac:
-    if: >-
-      needs.plan.outputs.rebuild == 'true' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [source, plan]
-    name: daemon darwin-arm64
-    runs-on: macos-15
-    timeout-minutes: 25
-    concurrency: &mac
-      group: edge-mac-${{ github.run_id }}
-      cancel-in-progress: true
-    permissions:
-      contents: read
-    env:
-      KITSHN_SHA: ${{ needs.source.outputs.sha }}
-      PLATFORM: darwin-arm64
-    steps: *daemon
 
   # Optional: build the Windows daemon on an owner's machine through kitshn (docs/operations/windows-builder.md).
   # Off until the repository variable KITSHN_WINDOWS_BUILDER names a machine. The job holds no GitHub write token and runs no
@@ -499,22 +475,19 @@ jobs:
         with:
           pattern: kitshn-daemon-*
           path: ${{ runner.temp }}/daemons
-      - name: Build the arm64 Mac daemon here if no Mac has built it
+      # GitHub often has no free Mac, so no job waits for one. These two keep the JIT.
+      - name: Build the daemons for Macs
         if: needs.plan.outputs.rebuild == 'true'
         run: |
-          # This machine cannot run the daemon, so look for the version inside it. "Rerun all jobs" for a pull request can
-          # leave a daemon of an older head behind.
-          built() { gzip -dc "$1" > "$RUNNER_TEMP/mac" && grep -aqF "${KITSHN_SHA:0:12}" "$RUNNER_TEMP/mac"; }
-          name=kitshn-darwin-arm64
-          for daemon in "$RUNNER_TEMP"/daemons/kitshn-daemon-darwin-arm64-*/$name.gz; do
-            if [ -f "$daemon" ] && built "$daemon"; then exit 0; fi
+          for platform in darwin-arm64 darwin-x64; do
+            (cd packages/daemon && node scripts/build.ts "$platform")
+            built="packages/daemon/dist/v3/kitshn-$platform"
+            # This machine cannot run it, so look for the version inside it.
+            grep -aqF "${KITSHN_SHA:0:12}" "$built" || { echo "$built is not ${KITSHN_SHA:0:12}"; exit 1; }
+            dir="$RUNNER_TEMP/daemons/kitshn-daemon-$platform-$GITHUB_RUN_ATTEMPT"
+            mkdir -p "$dir"
+            gzip -9 -n -c "$built" > "$dir/kitshn-$platform.gz"
           done
-          echo "::notice::No arm64 Mac finished in time, so this release has the JIT build of $name."
-          (cd packages/daemon && node scripts/build.ts darwin-arm64)
-          daemon="$RUNNER_TEMP/daemons/kitshn-daemon-darwin-arm64-$GITHUB_RUN_ATTEMPT/$name.gz"
-          mkdir -p "${daemon%/*}"
-          gzip -9 -n -c "packages/daemon/dist/v3/$name" > "$daemon"
-          built "$daemon" || { echo "The JIT build of $name is not ${KITSHN_SHA:0:12}"; exit 1; }
       - name: Collect the release files
         env:
           REBUILD: ${{ needs.plan.outputs.rebuild }}
@@ -827,17 +800,3 @@ jobs:
               --title "kitshn v3 edge" --notes "$notes"
           fi
           verify_tag edge
-
-  # The last job of a release. It enters the group of the Mac job, which cancels that job if it still waits or builds.
-  # A new try of any release job runs this again, because it needs deploy.
-  mac-stop:
-    if: >-
-      always() && needs.plan.outputs.rebuild == 'true' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [plan, deploy]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    concurrency: *mac
-    steps:
-      - run: echo "This release no longer waits for an arm64 Mac."
