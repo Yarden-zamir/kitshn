@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { HIDDEN_PLACE_ID } from "@kitshn/core";
+import { HIDDEN_PLACE_ID, PLACE_EDGE_ID } from "@kitshn/core";
 import { discoverySupport, supportsPassive } from "./discover.ts";
 import { EXIT, runCli } from "./cli.ts";
 import { ask, fakeKitshn, run, type FakeKitshn } from "./testkit.ts";
@@ -352,6 +352,7 @@ describe("scoped Action discovery", () => {
     sites = [
       { ...card, id: "app", name: "App", look: "compose", placeId: HIDDEN_PLACE_ID },
       { ...card, id: "idle", name: "Idle", look: "compose", placeId: null },
+      { ...card, id: "page", name: "Page", look: "site", placeId: PLACE_EDGE_ID },
     ];
     const lines = [...(await cli("ls", "--kind", "card")).out, ...(await cli("show", "app")).out];
     expect(lines.filter((each) => each.includes("App (app)"))).toEqual([
@@ -359,6 +360,7 @@ describe("scoped Action discovery", () => {
       expect.stringMatching(/ {2}on a machine that you can't see$/),
     ]);
     expect(lines.find((each) => each.includes("Idle (idle)"))).not.toContain("machine");
+    expect(lines.find((each) => each.includes("Page (page)"))).toContain("Cloudflare edge (place-edge)");
     expect(lines.join("\n")).not.toContain(HIDDEN_PLACE_ID);
   });
   it("uses only visible machines for ls, show and completion", async () => {

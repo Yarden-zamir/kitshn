@@ -1,7 +1,7 @@
 // Pure reads over a single caller's snapshot. A match says nothing about authority to run an operation.
 import { ACTION_NAME, externalPluginOf, isJsonObject } from "./card.ts";
 import { addressConfigs, cardLook, configHostnames, hostOf } from "./card-look.ts";
-import { HIDDEN_PLACE, HIDDEN_PLACE_ID } from "./model.ts";
+import { HIDDEN_PLACE, HIDDEN_PLACE_ID, PLACE_EDGE_ID } from "./model.ts";
 import type { HasCapabilities } from "./card.js";
 
 type Named = { readonly id: string; readonly name: string };
@@ -80,13 +80,17 @@ const title = (card: VisibleCard) => ("title" in card ? card.title : card.name) 
 
 function contextOf(visible: VisibleState) {
   const rooms = new Map(visible.rooms.map(({ id, name }) => [id, { id, label: name }]));
-  const places = new Map((visible.places ?? []).map(({ placeId: id, name }) => [id, { id, label: name }]));
+  // Two places that a caller can read about without their card (`map/hidden-machine`).
+  const places = new Map([
+    [HIDDEN_PLACE_ID as string, { id: HIDDEN_PLACE_ID as string, label: HIDDEN_PLACE }],
+    [PLACE_EDGE_ID, { id: PLACE_EDGE_ID, label: "Cloudflare edge" }],
+  ]);
+  for (const { placeId: id, name } of visible.places ?? []) places.set(id, { id, label: name });
   // The map has no separate list of places. state.read lists only machines there, excluding the edge.
   for (const card of visible.cards) {
     if ("configs" in card ? card.look === "place" : card.capabilities.place !== undefined)
       places.set(card.id, { id: card.id, label: title(card) });
   }
-  places.set(HIDDEN_PLACE_ID, { id: HIDDEN_PLACE_ID, label: HIDDEN_PLACE });
   return (card: VisibleCard): CardMatch => ({
     kind: "card",
     id: card.id,

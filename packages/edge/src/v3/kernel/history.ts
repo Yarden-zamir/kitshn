@@ -539,7 +539,8 @@ function askItems(
       if (spec === null) return null;
       const mine = ownRequest(ask, spec, viewer);
       const target = mine === null ? askTarget(spec) : undefined;
-      const cardId = target?.targetKind === "card" ? target.targetId : null;
+      const whole = target?.targetKind === "card" ? target.targetId : null;
+      const cardId = hidden.place(whole);
       const roomId = target?.targetKind === "room" ? target.targetId : null;
       const text = mine?.text ?? hidden.text(spec.text);
       const callerName = hidden.name(ask.caller);

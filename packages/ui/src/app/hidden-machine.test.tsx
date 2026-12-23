@@ -77,8 +77,10 @@ it("names no machine in the search and in History", async () => {
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   const find = await screen.findByRole("combobox", { name: /^Find a Room/ });
   fireEvent.change(find, { target: { value: "riffle" } });
-  expect((await screen.findByRole("listbox", { name: "Results" })).textContent).toContain(
-    "a machine that you can't see",
-  );
+  // The card, and each of its Actions.
+  const rows = (await screen.findAllByRole("option")).map((each) => each.textContent!);
+  const riffle = rows.filter((row) => /riffle · Home lab/.test(row));
+  expect(riffle.length).toBeGreaterThan(1);
+  for (const row of riffle) expect(row).toContain("a machine that you can't see");
   expect(document.body.innerHTML).not.toContain(HIDDEN_PLACE_ID);
 });

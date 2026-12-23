@@ -48,6 +48,8 @@ const nothing = (graph: Graph): Hidden => ({
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** An id stands between characters that no id holds. */
 const asWord = (id: string) => new RegExp(`(?<![\\w-])${escaped(id)}(?![\\w-])`, "g");
+/** The words that a text puts before the id, such as "The machine", go with it. */
+const withWords = (id: string) => new RegExp(`((?:\\b(?:the|its) )?\\bmachine )?${asWord(id).source}`, "gi");
 
 /** Whether one of several readers of the same text may not see this machine. */
 export const hiddenFromAny = (graph: Graph, readers: Iterable<MemberId>, placeId: string, now: number) =>
@@ -62,7 +64,10 @@ export function hiddenFrom(graph: Graph, viewer: MemberId | undefined, now: numb
       machines.set(card.id, card);
   if (machines.size === 0) return nothing(graph);
   const has = (placeId: string | null | undefined) => placeId != null && machines.has(placeId);
-  const withoutId = (text: string, id: string) => text.replace(asWord(id), () => HIDDEN_PLACE);
+  const withoutId = (text: string, id: string) =>
+    text.replace(withWords(id), (_, words?: string) =>
+      /^[TIM]/.test(words ?? "") ? HIDDEN_PLACE[0]!.toUpperCase() + HIDDEN_PLACE.slice(1) : HIDDEN_PLACE,
+    );
   const text = (from: string, known = "") =>
     [...machines.keys()].filter((id) => !asWord(id).test(known)).reduce(withoutId, from);
   return {

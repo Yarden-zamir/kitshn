@@ -31,7 +31,7 @@ If the service reports a daily limit, wait until the displayed local reset time 
 
 ## Find a card or Action
 
-Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. Use `kitshn ls --kind machine` to list machines. For a Member or Room, `kitshn show` accepts its unique name or the printed `name (id)`. Use the ID to choose between duplicate names. A partial match is only a suggestion.
+Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. Use `kitshn ls --kind machine` to list machines. For a Member or Room, `kitshn show` accepts its unique name or the printed `name (id)`. Use the ID to choose between duplicate names. A partial match is only a suggestion. An app whose machine you may not see shows `on a machine that you can't see`. Commands that work on the app itself, such as `kitshn logs`, still work.
 
 For a card called Groceries with a search Action, you could run these reads.
 

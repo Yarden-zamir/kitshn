@@ -10974,6 +10974,20 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     const deliveries = (listed.body.data?.["deliveries"] ?? []) as { state: string }[];
     expect(deliveries.map((each) => each.state)).toEqual(["succeeded"]);
     expect((await op(object, "bob", "deliveries.list", {})).body.data).toEqual({ deliveries: [] });
+    // Who controls the app and not its machine reads the delivery without the machine.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-agent-svc", { targetKind: "card", targetId: "svc", who: "agent" })),
+    );
+    await inDb(object, (sql) => deleteWire(sql, "w-agent"));
+    const theirs = (await op(object, "agent", "deliveries.list", {})).body.data?.["deliveries"];
+    expect(theirs).toMatchObject([
+      {
+        placeId: HIDDEN_PLACE_ID,
+        executions: [{ owner: HIDDEN_PLACE_ID }],
+        event: { source: `place:${HIDDEN_PLACE_ID}` },
+      },
+    ]);
+    expect(JSON.stringify(theirs)).not.toMatch(/\bmac\b/);
     // bob cannot even see it, and a delivery that succeeded runs no more.
     expect(
       (await op(object, "bob", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.error?.code,
@@ -11879,6 +11893,13 @@ describe("external app consent", () => {
       putWire(sql, wire("remote-ask", { targetKind: "card", targetId: "studio-b", who: "bob", asks: "ana" }));
     });
     await propose();
+    // bob may open the Cards and not see their machines (`map/hidden-machine`).
+    const asked = await review();
+    for (const name of [
+      asked?.entryName,
+      ...((asked?.targets ?? []) as { name: string }[]).map((each) => each.name),
+    ])
+      expect(name).toMatch(/ · a machine that you can't see$/);
     expect((await grant({ preview: true })).body.data).toMatchObject({
       decision: "refuse",
       reason: expect.stringContaining("No common approver"),
