@@ -1084,6 +1084,7 @@ describe("what R2 keeps of a Site", () => {
     await release(object, cardId, "v1");
     const { changeId } = (await op(object, ana, "card.delete", { cardId })).data;
     expect((await op(object, ana, "change.undo", { changeId })).ok).toBe(true);
+    await inDb(object, (sql) => sql.exec("DELETE FROM site_releases WHERE card_id=?", cardId));
     await release(object, cardId, "v2");
     await inDb(object, (sql) =>
       sql.exec("UPDATE site_releases SET plan=json_remove(plan,'$.previous') WHERE card_id=?", cardId),
