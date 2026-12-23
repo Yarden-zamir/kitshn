@@ -12,6 +12,7 @@ import {
 } from "@kitshn/core/client";
 import {
   inspect,
+  lostAnswer,
   PendingSite,
   prepareSite,
   resumeSite,
@@ -24,7 +25,7 @@ import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { isPublished, markdownPage, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
-import { OpTransportError, type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
+import { type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
 import { callPluginOp, pluginData, PluginOpRefused } from "../../lib/plugin-op.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
@@ -207,8 +208,9 @@ export async function deploySite(
       return await resumeSite(ops, row, bytes);
     } catch (error) {
       if (error instanceof PendingSite) throw error;
+      const lost = lostAnswer(error);
+      if (lost !== null) throw new PendingSite(lost, made);
       const message = error instanceof Error ? error.message : "Check the deployment in Activity.";
-      if (error instanceof OpTransportError) throw new PendingSite(message, made);
       // This request cannot go on, so nothing here may start another one.
       throw new DropFailed(message, made);
     }

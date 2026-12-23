@@ -28,6 +28,13 @@ export class PendingSite extends Error {
     this.askId = askId;
   }
 }
+
+/** What to tell about a call that got no usable answer, or null for any other error. `fetch` rejects with a TypeError. */
+export function lostAnswer(error: unknown): string | null {
+  if (error instanceof TypeError) return "The connection was lost.";
+  return error instanceof OpTransportError ? error.message : null;
+}
+
 export async function sha256(data: Blob) {
   const hash = await crypto.subtle.digest("SHA-256", await data.arrayBuffer());
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -181,9 +188,10 @@ function finish(ops: SiteOps, cardId: CardId, release: SiteRelease) {
 
 /** A lost connection or an overloaded server. Each path is written once, so an upload can repeat. */
 const transient = (error: unknown) => {
-  if (error instanceof OpTransportError && (error.status === 429 || error.status >= 500))
-    return error.message;
-  throw error;
+  const lost = lostAnswer(error);
+  if (lost === null || (error instanceof OpTransportError && error.status < 500 && error.status !== 429))
+    throw error;
+  return lost;
 };
 
 /** One release of a Site. Every step repeats safely with the same `requestId`. */
@@ -228,7 +236,12 @@ export async function sendPage(
   askId?: string,
 ): Promise<DropResult> {
   try {
-    if (askId) await requireApproval(ops, askId as AskId, cardId);
+    if (askId)
+      await requireApproval(ops, askId as AskId, cardId).catch((error: unknown) => {
+        const lost = lostAnswer(error);
+        // The next try has to look at the same request again.
+        throw lost === null ? error : new PendingSite(lost, [cardId], askId);
+      });
     return await sendVersion(
       ops,
       { cardId, requestId, manifest: { key: "site", move: false, files } },
@@ -283,7 +296,7 @@ export async function sendSite(
 
 const paused = (error: unknown, cardId?: CardId | null) =>
   new PendingSite(
-    error instanceof Error ? error.message : "Deployment unconfirmed.",
+    lostAnswer(error) ?? (error instanceof Error ? error.message : "Deployment unconfirmed."),
     cardId ? [cardId] : [],
     error instanceof PendingSite ? error.askId : undefined,
   );

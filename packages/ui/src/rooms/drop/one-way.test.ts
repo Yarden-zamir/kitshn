@@ -126,13 +126,17 @@ function server({ lose, asks = false }: { lose?: Loss; asks?: boolean } = {}) {
     }
     return done({});
   };
+  const line = { down: false };
   const send = async (name: string, body: unknown, bytes?: Blob | null) => {
     calls.push(name);
+    // As a browser does when no answer comes.
+    const offline = new TypeError("Failed to fetch");
+    if (line.down) throw offline;
     const lost = open?.step === name ? open : undefined;
     if (lost) open = undefined;
-    if (lost?.at === "request") throw new Error("offline");
+    if (lost?.at === "request") throw offline;
     const result = answer(name, body, bytes);
-    if (lost) throw new Error("offline");
+    if (lost) throw offline;
     return result;
   };
   const ops = {
@@ -141,7 +145,15 @@ function server({ lose, asks = false }: { lose?: Loss; asks?: boolean } = {}) {
     deployBundle: async () => {},
     sleep: async () => {},
   } as unknown as DropOps;
-  return { ops, cards, versions, requests, calls, lost: () => lose !== undefined && open === undefined };
+  return {
+    ops,
+    line,
+    cards,
+    versions,
+    requests,
+    calls,
+    lost: () => lose !== undefined && open === undefined,
+  };
 }
 
 /** Runs a drop as a person does: every time it stops, they press the button of the dialog. */
@@ -206,8 +218,34 @@ describe("a lost connection leads to one page, and the next try goes on", () => 
     expect(online(kitshn)).toEqual([live("card1", "index.html")]);
   });
 
+  it.each(["page", "several files", "new version"])(
+    "%s: goes on after a try without a connection",
+    async (kind) => {
+      const kitshn = server({ lose: { step: "release.deploy", at: "answer" } });
+      const run = {
+        page: () => deploySite([page("a.txt", "a")], input, kitshn.ops),
+        "several files": () => deployFiles(payload([file("a.txt")]).files, input, kitshn.ops),
+        "new version": () => deployVersion("card1" as CardId, "v0", [page("a.txt", "a")], kitshn.ops),
+      }[kind]!;
+      const messages: string[] = [];
+      await untilDone(run, async ({ message }) => {
+        messages.push(message);
+        kitshn.line.down = messages.length < 3;
+      });
+      expect(messages).toHaveLength(3);
+      for (const message of messages) expect(message).toContain("The connection was lost.");
+      expect(online(kitshn)).toEqual([live("card1", "a.txt")]);
+    },
+  );
+
+  it("an upload repeats by itself after a lost connection", async () => {
+    const kitshn = server({ lose: { step: "release.upload", at: "answer" } });
+    await deploySite([page("a.txt", "a")], input, kitshn.ops);
+    expect(online(kitshn)).toEqual([live("card1", "a.txt")]);
+  });
+
   it("a new version goes on in another tab, and other files or another live version start a new one", async () => {
-    const kitshn = server({ lose: { step: "release.upload", at: "request" } });
+    const kitshn = server({ lose: { step: "release.missing", at: "request" } });
     const send = (live: string, text: string) =>
       deployVersion("lunch" as CardId, live, [page("index.html", text)], kitshn.ops);
     await expect(send("v0", "new")).rejects.toBeInstanceOf(DropPaused);
@@ -269,7 +307,11 @@ describe("somebody who must ask gets one request for exactly these files", () =>
     const first = await drops["new version"](kitshn.ops).catch((error: unknown) => error);
     if (!(first instanceof DropPaused)) throw new Error("Missing request");
     [...kitshn.requests.values()][0]!.state = "denied";
-    await expect(first.check()).rejects.toThrow("Review the request");
+    kitshn.line.down = true;
+    const second = await first.check().catch((error: unknown) => error);
+    if (!(second instanceof DropPaused)) throw new Error("The request is lost");
+    kitshn.line.down = false;
+    await expect(second.check()).rejects.toThrow("Review the request");
     expect(kitshn.calls.filter((name) => name === "release.deploy")).toHaveLength(1);
     expect(kitshn.versions.size).toBe(0);
   });
