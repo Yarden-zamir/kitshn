@@ -65,8 +65,11 @@ import { Schema } from "effect";
  *
  * Minor 4.9 adds the file of an event: a run of `site.uploaded` waits for a daemon of 4.9 or later, which downloads the
  * file before it starts the handler (`speaksEventFiles`). An older one would run the handler with no file.
+ *
+ * Minor 4.10 adds the receipt of an update: the daemon says at once that it has the `update` job (`jobProgress` with
+ * `updateVersion`), and the Worker counts it as sent only then (`speaksUpdateReceipt`).
  */
-export const V3_PROTOCOL = "4.9.0";
+export const V3_PROTOCOL = "4.10.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /** 4.8 validates the identity projection across the entire lease, including future views. */
@@ -111,6 +114,9 @@ export const speaksEvents = (protocol: string) => atLeast(protocol, 4, 3);
 
 /** Whether a daemon that named `protocol` downloads the file of a run (4.9 or later). */
 export const speaksEventFiles = (protocol: string) => atLeast(protocol, 4, 9);
+
+/** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
+export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);
 
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -1075,6 +1081,8 @@ export const DaemonV3Message = Schema.Union([
     type: Schema.Literal("jobProgress"),
     id: Schema.Int,
     chunk: Schema.String,
+    /** The daemon has the `update` job to this release, and ends it by itself, also without a connection. */
+    updateVersion: Schema.optionalKey(Text),
   }),
   Schema.Struct({
     type: Schema.Literal("jobResult"),

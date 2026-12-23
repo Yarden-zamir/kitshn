@@ -404,7 +404,12 @@ export class JobHub {
     if (this.#active === connection) this.#active = null;
   }
 
-  enqueue(jobs: JobRunner, id: number, command: JobCommand) {
+  protected tell(message: Extract<DaemonV3Message, { type: "jobProgress" }>) {
+    this.#active?.sendJobMessage(message);
+  }
+
+  /** `again`: the job did not end and goes on elsewhere, so nobody hears of an end. */
+  enqueue(jobs: JobRunner, id: number, command: JobCommand, again: () => boolean = () => false) {
     if (this.#queued.has(id) || this.#pendingResults.has(id)) return;
     this.#queued.add(id);
     this.#queue = this.#queue.then(async () => {
@@ -425,6 +430,7 @@ export class JobHub {
         result = { ok: false, output: errorText(error) };
       }
       this.#queued.delete(id);
+      if (again()) return;
       const message: ResultMessage = {
         type: "jobResult",
         id,
