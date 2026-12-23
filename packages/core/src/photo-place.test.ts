@@ -16,6 +16,7 @@ import {
   riff,
   segment,
   webp,
+  wide,
   xmp,
 } from "./photo-samples.ts";
 
@@ -196,6 +197,7 @@ describe("a file that it cannot read", () => {
       ),
       join(box("ftyp", "heic"), longIndex(), box("mdat", new Uint8Array(1_000_000).fill(0x3c))),
       join(box("ftyp", "isom"), many(box("free"))),
+      join(box("ftyp", "heic"), many(box("mdat"))),
       join(Uint8Array.of(0xff, 0xd8), many(segment(0xe1, ""))),
       join(Uint8Array.of(0xff, 0xd8), many(Uint8Array.of(0xff))),
       join(PNG_START, many(chunk("tEXt", ""))),
@@ -224,6 +226,22 @@ it("lets the end of a picture wait for an index that comes last, and changes onl
     expect(same(through(file(false), size, 1280 * 1024), file(true))).toBe(true);
 });
 
+it("finds the first index behind a picture, with a long size and behind a part with one", () => {
+  const files = (gone: boolean) => {
+    const file = indexed("heic", gone, true);
+    const at = latin1(file).lastIndexOf("meta") - 4;
+    const [data, index] = [file.subarray(0, at), file.subarray(at + 8)];
+    return [
+      join(data, wide("meta", index)),
+      join(data, wide("free", new Uint8Array(9)), box("meta", index)),
+      join(file, box("meta", u32(0), box("free"))),
+    ];
+  };
+  const gone = files(true);
+  for (const [n, file] of files(false).entries())
+    for (const size of [1, 65_536]) expect(latin1(through(file, size))).toBe(latin1(gone[n]!));
+});
+
 it("changes nothing in the data of a picture without an index, and of a video", () => {
   const data = box("mdat", LOOKS, new Uint8Array(1_100_000), LOOKS);
   for (const kind of ["heic", "isom"]) {
@@ -248,6 +266,21 @@ it("finds the place in a movie behind a cover that is longer than a look", () =>
       ),
     );
   expect(same(through(file("+52.3731+004.8922/")), file("\0".repeat(18)))).toBe(true);
+});
+
+it("changes no value of a movie for a name outside of the list", () => {
+  const file = join(box("ftyp", "isom"), box("moov", metadata([["location", "Hello"]], false)));
+  const list = latin1(file).indexOf("keys");
+  // How many names there are, and how long the first is.
+  for (const [at, value] of [
+    [list + 11, 0],
+    [list + 15, 99],
+  ] as const) {
+    const wrong = new Uint8Array(file);
+    wrong[at] = value;
+    expect(latin1(through(wrong))).toBe(latin1(wrong));
+  }
+  expect(latin1(through(file))).not.toContain("Hello");
 });
 
 it("reaches the end of a PNG of 100 MB, whose place can come after the picture", () => {

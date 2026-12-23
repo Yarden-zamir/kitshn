@@ -200,11 +200,14 @@ export class XmpPlaces {
 // ── Boxes ────────────────────────────────────────────────────────────────────
 
 /** The whole boxes in `b` from `at` to `end`. */
-export function* boxesIn(b: Uint8Array, at: number, end: number) {
+export function* boxesIn(b: Uint8Array, at: number, end: number, step: () => void) {
   while (at + 8 <= end) {
-    const size = u32(b, at);
-    if (size < 8 || at + size > end) return;
-    yield { type: textAt(b, at + 4, 4), at: at + 8, end: at + size };
+    step();
+    // The size 1 says that a longer one follows.
+    const begin = u32(b, at) === 1 ? 16 : 8;
+    const size = begin === 8 ? u32(b, at) : at + 16 <= end ? u64(b, at + 8) : 0;
+    if (size < begin || at + size > end) return;
+    yield { type: textAt(b, at + 4, 4), at: at + begin, end: at + size };
     at += size;
   }
 }
@@ -215,13 +218,16 @@ const PLACE_KEY = /(?:^|[^a-z]|geo)location|gps|latitude|longitude/i;
 /** The numbers of the keys that name a place. `b` holds the children of the box `meta` of a video. */
 export function placeKeys(b: Uint8Array, step: () => void): Set<number> {
   const found = new Set<number>();
-  for (const { type, at, end } of boxesIn(b, 0, b.length)) {
-    if (type !== "keys") continue;
-    let number = 0;
-    for (let key = at + 8; key + 8 <= end; key += Math.max(8, u32(b, key))) {
+  for (const { type, at, end } of boxesIn(b, 0, b.length, step)) {
+    if (type !== "keys" || at + 8 > end) continue;
+    const count = u32(b, at + 4);
+    let next = at + 8;
+    for (let number = 1; number <= count && next + 8 <= end; number++) {
       step();
-      number++;
-      if (PLACE_KEY.test(textAt(b, key + 8, Math.min(u32(b, key), end - key) - 8))) found.add(number);
+      const key = next;
+      next += u32(b, key);
+      if (next < key + 8 || next > end) break;
+      if (PLACE_KEY.test(textAt(b, key + 8, next - key - 8))) found.add(number);
     }
   }
   return found;
@@ -231,17 +237,17 @@ export function placeKeys(b: Uint8Array, step: () => void): Set<number> {
 export interface Part {
   readonly at: number;
   readonly size: number;
-  readonly kind: "exif" | "xmp";
+  /** The XMP that goes on here, or null for EXIF. */
+  readonly xmp: XmpPlaces | null;
 }
 
 /** Where the EXIF and XMP of a HEIC or AVIF file lie. `b` holds the children of the box `meta`, which begin at `base`. */
 export function picturePlaces(b: Uint8Array, base: number, step: () => void): Part[] {
-  const boxes = new Map([...boxesIn(b, 0, b.length)].map((box) => [box.type, box]));
+  const boxes = new Map([...boxesIn(b, 0, b.length, step)].map((box) => [box.type, box]));
   const [names, places, data] = [boxes.get("iinf"), boxes.get("iloc"), boxes.get("idat")];
   if (names === undefined || places === undefined) return [];
-  const kinds = new Map<number, Part["kind"]>();
-  for (const { type, at, end } of boxesIn(b, names.at + (b[names.at] === 0 ? 6 : 8), names.end)) {
-    step();
+  const kinds = new Map<number, "exif" | "xmp">();
+  for (const { type, at, end } of boxesIn(b, names.at + (b[names.at] === 0 ? 6 : 8), names.end, step)) {
     const version = b[at]!;
     if (type !== "infe" || version < 2 || at + 12 > end) continue;
     const item = version === 2 ? u16(b, at + 4) : u32(b, at + 4);
@@ -292,13 +298,14 @@ export function picturePlaces(b: Uint8Array, base: number, step: () => void): Pa
       at += extents * (index + offset + length);
       continue;
     }
+    const xmp = kind === "xmp" ? new XmpPlaces() : null;
     for (let i = 0; i < extents; i++) {
       at += index;
       const position = start + read(offset);
       const size = read(length);
       // The EXIF of a camera is one part. A part of it alone does not say where its values lie.
-      if (size > 0 && (kind === "xmp" || extents === 1))
-        found.push({ at: position + (method === 1 ? base + data!.at : 0), size, kind });
+      if (size > 0 && (xmp !== null || extents === 1))
+        found.push({ at: position + (method === 1 ? base + data!.at : 0), size, xmp });
     }
   }
   return found.sort((a, b) => a.at - b.at);

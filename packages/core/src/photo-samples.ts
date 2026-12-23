@@ -187,7 +187,7 @@ export const box = (type: string, ...data: readonly (Uint8Array | string)[]) => 
   const body = join(...data);
   return join(big(body.length + 8), type, body);
 };
-const wide = (type: string, data: Uint8Array) => join(big(1), type, big(data.length + 16, 8), data);
+export const wide = (type: string, data: Uint8Array) => join(big(1), type, big(data.length + 16, 8), data);
 const NO_FLAGS = new Uint8Array(4);
 
 /**
@@ -203,14 +203,24 @@ export function indexed(
   const heic = brand === "heic";
   const place = join(big(heic ? 6 : 0), heic ? "Exif\0\0" : "", exif("MM", gone));
   const info = xmp(gone);
+  // The second part begins in the middle of a name.
+  const cut = new TextDecoder("latin1").decode(info).indexOf("Latitude=");
   const entry = (id: number, type: string, more = "") =>
     box("infe", Uint8Array.of(heic ? 2 : 3, 0, 0, 0), big(id, heic ? 2 : 4), big(0, 2), type, "\0", more);
   const start = box("ftyp", brand, big(0), "mif1", brand);
   const pictures = box("mdat", shot, place, heic ? info : "");
   const build = (indexSize: number) => {
     const data = start.length + (last ? 0 : indexSize) + 8;
-    const at = (id: number, method: number, base: number, offset: number, size: number) =>
-      join(big(id, heic ? 2 : 4), big(method, 2), big(0, 2), big(base), big(1, 2), big(offset), big(size));
+    const at = (id: number, method: number, base: number, ...parts: readonly [at: number, size: number][]) =>
+      join(
+        big(id, heic ? 2 : 4),
+        big(method, 2),
+        big(0, 2),
+        big(base),
+        big(parts.length, 2),
+        ...parts.flat().map((value) => big(value)),
+      );
+    const behind = shot.length + place.length;
     return box(
       "meta",
       NO_FLAGS,
@@ -229,9 +239,11 @@ export function indexed(
         "iloc",
         Uint8Array.of(heic ? 1 : 2, 0, 0, 0, 0x44, 0x40),
         big(3, heic ? 2 : 4),
-        at(1, 0, 0, data, shot.length),
-        at(2, 0, data, shot.length, place.length),
-        heic ? at(3, 0, data, shot.length + place.length, info.length) : at(3, 1, 0, 0, info.length),
+        at(1, 0, 0, [data, shot.length]),
+        at(2, 0, data, [shot.length, place.length]),
+        heic
+          ? at(3, 0, data, [behind, cut], [behind + cut, info.length - cut])
+          : at(3, 1, 0, [0, info.length]),
       ),
     );
   };
@@ -247,12 +259,19 @@ const blank = (gone: boolean, value: string) => (gone ? "\0".repeat(value.length
 const placeBox = (gone: boolean, type: string, value: string) =>
   box(gone ? "free" : type, blank(gone, value));
 
-/** The names and values of a movie. `last`: the names come behind the values. */
-export function metadata(values: readonly (readonly [string, string])[], quicktime: boolean, last = false) {
+/** The names of a movie and the texts of each. `last`: the names come behind the texts. */
+export function metadata(
+  values: readonly (readonly [name: string, ...texts: string[]])[],
+  quicktime: boolean,
+  last = false,
+) {
   const keys = box("keys", NO_FLAGS, big(values.length), ...values.map(([name]) => key(name)));
   const list = box(
     "ilst",
-    ...values.map(([, value], n) => join(big(dataBox(value).length + 8), big(n + 1), dataBox(value))),
+    ...values.map(([, ...texts], n) => {
+      const data = join(...texts.map(dataBox));
+      return join(big(data.length + 8), big(n + 1), data);
+    }),
   );
   return box(
     "meta",
@@ -272,7 +291,7 @@ function movie(gone: boolean, quicktime: boolean): Uint8Array<ArrayBuffer> {
   const values = [
     // This looks like a position, and is none.
     ["com.apple.quicktime.title", "+44-207-555-0100 (office)"],
-    ["com.apple.quicktime.location.ISO6709", place],
+    ["com.apple.quicktime.location.ISO6709", place, place],
     ["allocation", "Studio A"],
     ["com.apple.quicktime.location.name", blank(gone, "Oude Kerk")],
   ] as const;

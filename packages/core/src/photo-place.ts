@@ -65,7 +65,6 @@ const code = (type: string) =>
     0,
   );
 const codes = (...types: string[]) => new Set(types.map(code));
-const DATA = code("data");
 const EXIF = code("eXIf");
 const ILST = code("ilst");
 const IEND = code("IEND");
@@ -104,12 +103,12 @@ class Walker extends Reader {
   *pass(length: number): Walk {
     const to = this.at + length;
     while (this.#parts.length > 0 && this.#parts[0]!.at < to) {
-      const { at, size, kind } = this.#parts.shift()!;
+      const { at, size, xmp } = this.#parts.shift()!;
       // It overlaps what passed.
       if (at < this.at) continue;
       this.at = at;
-      if (kind === "exif") yield* this.exif(size);
-      else yield* this.xmp(size, new XmpPlaces());
+      if (xmp === null) yield* this.exif(size);
+      else yield* this.xmp(size, xmp);
     }
     if (this.at < to) this.at = to;
   }
@@ -129,9 +128,13 @@ class Walker extends Reader {
     yield* this.pass(Math.max(0, end - TAIL - this.at));
     const size = end - this.at;
     const behind = (yield* this.look(size + HOLD)).subarray(size);
-    for (const { type, at, end: to } of boxesIn(behind, 0, behind.length))
+    for (const { type, at, end: to } of boxesIn(behind, 0, behind.length, this.step)) {
+      if (type !== "meta") continue;
       // Its version comes first.
-      if (type === "meta") this.#parts = picturePlaces(behind.subarray(at + 4, to), end + at + 4, this.step);
+      this.#parts = picturePlaces(behind.subarray(at + 4, to), end + at + 4, this.step);
+      this.#unindexed = false;
+      return;
+    }
   }
 
   *xmp(size: number, xmp: XmpPlaces): Walk {
@@ -295,7 +298,7 @@ class Walker extends Reader {
     const start = yield* this.read(Math.min(end - this.at, HOLD));
     if (parent === FILE) {
       this.#unindexed = false;
-      this.#parts = picturePlaces(start, this.at, this.step);
+      if (this.#parts.length === 0) this.#parts = picturePlaces(start, this.at, this.step);
     }
     return placeKeys(start, this.step);
   }
@@ -307,13 +310,15 @@ class Walker extends Reader {
     for (let at = 0; at < FREE.length; at++) this.wipe([[4 + at, 5 + at]], FREE.charCodeAt(at));
   }
 
-  /** A value of `ilst`, without what says how to read it: its type and its language. */
+  /** The texts of a value of `ilst`, without what says how to read each: its type and its language. */
   *place(size: number): Walk {
     if (size > HOLD) return;
     const box = yield* this.read(size);
     if (box.length < size) return;
-    const kept = size >= 24 && u32(box, 12) === DATA ? 24 : 8;
-    this.wipe([[kept, size]], ZERO);
+    const texts: Range[] = [];
+    for (const { type, at, end } of boxesIn(box, 8, size, this.step))
+      if (type === "data" && at + 8 <= end) texts.push([at + 8, end]);
+    this.wipe(texts.length > 0 ? texts : [[8, size]], ZERO);
   }
 
   /** Each value of `ilst` is a box whose type is the number of its key. */
