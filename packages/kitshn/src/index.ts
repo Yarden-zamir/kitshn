@@ -54,7 +54,10 @@ interface EnvCommon<Store extends string, Key extends string> {
   readonly description?: string;
   /** The app deploys without it. */
   readonly optional?: boolean;
-  /** A store card that gives the key, instead of the stores that the map binds to the app. */
+  /**
+   * A card that gives the key, for a key that several apps or the previews share. Without it, the app takes the key from
+   * the stores that the map binds to it, and last from its own card.
+   */
   readonly from?: Store;
   /** The key in that store, when it differs from the env key. */
   readonly key?: Key;

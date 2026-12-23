@@ -114,6 +114,7 @@ export interface CardEnv {
   readonly env: EnvSchemaType;
   /** `previews.stores` of the app: a store swapped for another one, or left out, in previews. */
   readonly previewStores: Readonly<Record<string, string | null>>;
+  readonly previews: boolean;
   /** The cards of `secrets` whose every key goes to the app, the later winning a key: its vault cards, then itself. */
   readonly secrets: readonly string[];
   /** The `stores` bags of the app: every key of each goes to the app, over the `secrets` cards and the params. */
@@ -147,6 +148,7 @@ function recipeEnv(current: RecipeSnapshot, prodId: string): CardEnv | null {
     appKey: entry[0],
     env: decoded._tag === "Some" ? decoded.value : {},
     previewStores: swap._tag === "Some" ? swap.value : {},
+    previews: fields["previews"] !== undefined,
     secrets: fields["secrets"] === undefined ? [] : [...strings(fields["secrets"]), prodId],
     stores: strings(fields["stores"]),
     params: strings(current.params),
@@ -189,6 +191,10 @@ export function recipeMap(sql: SqlStorage, cards: readonly Card[]) {
       env: stored.env,
       bindings: envBindings(card),
       previewSwap: stored.previewStores,
+      previewCard: prodId !== card.id,
+      previews: stored.previews,
+      given: { params: stored.params, bagged: [] },
+      bags: [...stored.secrets, ...stored.stores],
       candidate: null,
     };
   }

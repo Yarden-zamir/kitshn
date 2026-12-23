@@ -29,6 +29,7 @@ export * from "./session.ts";
 export * from "./size.ts";
 export * from "./json-schema.ts";
 export * from "./health.ts";
+export * from "./returned.ts";
 export * from "./http-rules.ts";
 export * from "./key-meta.ts";
 export * from "./proxy-rules.ts";

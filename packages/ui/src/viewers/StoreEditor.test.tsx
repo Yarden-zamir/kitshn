@@ -1,4 +1,5 @@
 import { buildGraph, type CardId } from "@kitshn/core/client";
+import type { StoreConsumers } from "@kitshn/edge/reads";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +11,12 @@ import { StoreEditor } from "./StoreEditor.tsx";
 
 beforeEach(() => localStorage.clear());
 
-function renderStore(cardId: string) {
+function renderStore(cardId: string, usage = (answer: StoreConsumers) => answer) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { consumers: askConsumers } = source.stores;
+  const consumers = vi
+    .spyOn(source.stores, "consumers")
+    .mockImplementation(async (...args) => usage(await askConsumers(...args)));
   const now = Date.now();
   const graph = buildGraph(demoGraph(now));
   const card = graph.cards.get(cardId as CardId)!;
@@ -40,6 +45,7 @@ function renderStore(cardId: string) {
   );
   const { rerender } = render(editor());
   return {
+    consumers,
     start: (secret: boolean) => rerender(editor(secret)),
     setBindings,
     read,
@@ -81,6 +87,42 @@ describe("Store editor consumers", () => {
     expect(wanted.textContent).toContain("notes wants MAIL_PASS (min 8)");
     await userEvent.click(within(wanted).getByRole("button", { name: "Add MAIL_PASS here" }));
     expect((screen.getByLabelText("Key") as HTMLInputElement).value).toBe("MAIL_PASS");
+  });
+
+  it("shows a key on the card of an app as read by that app, not as unused", async () => {
+    renderStore("notes-api");
+    const own = await key("WEBHOOK_SECRET");
+    expect(await within(own).findByText("ok for 1 app")).toBeTruthy();
+    expect(within(own).queryByText("unused")).toBeNull();
+    expect(within(own).getByRole("list", { name: "Apps that read WEBHOOK_SECRET" }).textContent).toContain(
+      "its own card, not in previews",
+    );
+  });
+
+  it("says that a key of the card is not used while the workflow gives it, also before a save", async () => {
+    renderStore("notes-api");
+    const mailer = await key("MAILER_TOKEN");
+    expect(await within(mailer).findByText("not used")).toBeTruthy();
+    expect(within(mailer).queryByText(/^ok for/)).toBeNull();
+    expect(within(mailer).getByRole("list", { name: "Apps that read MAILER_TOKEN" }).textContent).toContain(
+      "KITSHN_MAILER_TOKEN of the workflow gives it, so MAILER_TOKEN of notes-api is not used",
+    );
+    await userEvent.click(within(mailer).getByRole("button", { name: "Edit" }));
+    await userEvent.type(within(mailer).getByLabelText("Value"), "mail_new_value");
+    expect(await within(mailer).findByText("No app takes this value:")).toBeTruthy();
+    expect(within(mailer).getByRole("button", { name: "Save" })).toBeTruthy();
+  });
+
+  it("calls no key unused on a card whose every key an app takes, and names that app", async () => {
+    const { consumers } = renderStore("unused-secrets", (answer) => ({
+      ...answer,
+      all: [{ cardId: "notes", appKey: "web" }],
+    }));
+    const pass = await key("MAIL_PASS");
+    await waitFor(() => expect(consumers).toHaveBeenCalled());
+    expect(await screen.findByText("Read by")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "notes" })).toBeTruthy();
+    expect(within(pass).queryByText("unused")).toBeNull();
   });
 
   it("makes this store win a key that another wired store gives too", async () => {

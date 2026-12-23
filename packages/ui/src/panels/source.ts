@@ -16,6 +16,7 @@ import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { httpCopies, type CopiesSource } from "./copies.ts";
+import { httpReturned, type ReturnedSource } from "./returned.ts";
 
 export interface Change {
   readonly id: string;
@@ -183,6 +184,8 @@ export interface PanelsSource {
   readonly installation: () => Promise<InstallationRead>;
   /** The copies of kitshn itself, for an owner in person. */
   readonly copies: CopiesSource;
+  /** After kitshn came back from a copy. */
+  readonly returned: ReturnedSource;
   readonly library: () => Promise<readonly LibraryItem[]>;
   /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
   readonly deleteFiles: (cardId: CardId) => Promise<void>;
@@ -560,6 +563,7 @@ export const httpPanelsSource: PanelsSource = {
     return body as unknown as InstallationRead;
   },
   copies: httpCopies,
+  returned: httpReturned,
   library: async () =>
     listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
       id: str,

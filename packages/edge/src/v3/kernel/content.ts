@@ -44,7 +44,7 @@ import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { isEmptySite, revisionPrefix } from "./release-store.ts";
 import { howToPublish } from "@kitshn/core/publish";
 import { FilesData, cardPrefix, siteHostnames } from "../plugins/files.ts";
-import { isRelativePath, validFallback } from "@kitshn/core/paths";
+import { OLD_ASSET_MS, isHashedAsset, isRelativePath, validFallback } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -74,6 +74,8 @@ export type ContentAnswer =
       readonly fallbackKey?: string;
       readonly headersFile?: string;
       readonly redirectsFile?: string;
+      /** The same script or style in the version before. It answers until `until` when no key of the live version does. */
+      readonly before?: { readonly key: string; readonly until: number };
       readonly contentType: string | null;
       readonly fileName: string | null;
       readonly public: boolean;
@@ -101,6 +103,8 @@ type HostSource =
       readonly fallbackKey?: string;
       readonly headersFile?: string;
       readonly redirectsFile?: string;
+      /** The version before, for a page that was open when the live one replaced it (`OLD_ASSET_MS`). */
+      readonly before?: { readonly prefix: string; readonly until: number };
     };
 
 type HostAnswer =
@@ -307,8 +311,10 @@ function hostContent(
             redirects: string | null;
             fallback: string | null;
             only: string | null;
+            live_at: number | null;
+            previous: string | null;
           }>(
-            `SELECT h.revision, json_extract(r.plan,'$.only') AS only, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects
+            `SELECT h.revision, json_extract(r.plan,'$.only') AS only, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects, json_extract(r.plan,'$.liveAt') AS live_at, json_extract(r.plan,'$.previous') AS previous
   FROM site_heads h LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id WHERE h.card_id=?`,
             card.id,
           )
@@ -327,6 +333,15 @@ function hostContent(
           ...(head?.fallback && validFallback(head.fallback) ? { fallbackKey: prefix + head.fallback } : {}),
           ...(head?.headers ? { headersFile: head.headers } : {}),
           ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
+          // Also after its end, which the Worker checks. The public copy of the page would change once more otherwise.
+          ...(head?.previous && head.live_at
+            ? {
+                before: {
+                  prefix: revisionPrefix(card.id, head.previous),
+                  until: head.live_at + OLD_ASSET_MS,
+                },
+              }
+            : {}),
         }
       : { key: singleFileKey(sql, card.id, data.file), fileName: data.file };
   return {
@@ -389,8 +404,15 @@ export function hostObjects(
 ): Extract<ContentAnswer, { kind: "objects" }> {
   const common = { kind: "objects", contentType: null, public: isPublic } as const;
   if ("key" in source) return { ...common, keys: [source.key], fileName: source.fileName };
-  const { prefix, ...rules } = source;
-  return { ...rules, ...common, keys: siteKeys(prefix, pathname), fileName: null };
+  const { prefix, before, ...rules } = source;
+  const old = before && siteKeys(before.prefix, pathname).find(isHashedAsset);
+  return {
+    ...rules,
+    ...common,
+    keys: siteKeys(prefix, pathname),
+    ...(old ? { before: { key: old, until: before.until } } : {}),
+    fileName: null,
+  };
 }
 
 type LibraryRow = {

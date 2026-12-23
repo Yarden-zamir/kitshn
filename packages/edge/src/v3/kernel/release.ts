@@ -1124,7 +1124,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.request_id,
         row.card_id,
       );
-      // Undo restores a Card without its releases, so the head also names a version that has no row.
+      // Undo of an older kitshn left a Card without its releases, so the head can name a version that has no row.
       const head = activeSiteRevision(sql, card.id);
       const previous = head && head !== "detached" ? head : null;
       const live = liveRow(card.id);

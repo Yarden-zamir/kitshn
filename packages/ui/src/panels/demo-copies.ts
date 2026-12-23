@@ -55,6 +55,7 @@ export function demoCopies(wait: () => Promise<unknown>, state: CopyState = stat
           ),
           copy(night(1) - 9 * HOUR, "update"),
           copy(night(2) - 6 * HOUR, "asked"),
+          ...(state === "many" ? [copy(night(1) - 6 * HOUR, "return")] : []),
         ]
           .filter(({ at }) => !failing || at <= night(4))
           .toSorted((a, b) => b.at - a.at);

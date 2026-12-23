@@ -31,7 +31,10 @@ const StoreText = Schema.String.check(Schema.isMaxLength(32 * 1024));
 const common = {
   description: Schema.optionalKey(Description),
   optional: Schema.optionalKey(Schema.Boolean),
-  /** A store card that gives the key, instead of the stores that the map binds to the app. */
+  /**
+   * A card that gives the key, for a key that several apps or the previews share. Without it, the app takes the key from
+   * the stores that the map binds to it, and last from its own card.
+   */
   from: Schema.optionalKey(StoreId),
   /** The key in that store, when it differs from the env key. */
   key: Schema.optionalKey(EnvKey),

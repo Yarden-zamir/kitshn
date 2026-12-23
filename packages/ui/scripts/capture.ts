@@ -54,7 +54,7 @@ interface View {
  * `activity`: the Activity view. `activity-recovery`: its Problems with the failed backfill of riffle open.
  * `deploys`: its Deploys lane with "Live now". `site-release`: the same with trek-site open, and the command that
  * finishes its release. `health`: the Health view of the demo map. `take-over`: its review before a Worker loses an address. `usage`: its Free plan usage area with the top cards and
- * operations open.
+ * operations open. `returned`: kitshn after it came back from a copy, with everything to do.
  */
 type Shot =
   | "fit"
@@ -63,6 +63,7 @@ type Shot =
   | "settings"
   | "installation"
   | "copies"
+  | "returned"
   | "ask"
   | "why"
   | "actions"
@@ -200,6 +201,7 @@ const VIEWS: readonly View[] = [
       "settings",
       "installation",
       "copies",
+      "returned",
       ...EXEC_SHOTS,
       "history",
       "history-split",
@@ -223,6 +225,7 @@ const VIEWS: readonly View[] = [
       "fit",
       "installation",
       "copies",
+      "returned",
       ...EXEC_SHOTS,
       "history",
       "who",
@@ -670,6 +673,7 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
 }
 
 async function shoot(page: Page, shot: Shot) {
+  if (shot === "returned") return page.locator(".return-dialog .rows").first().waitFor();
   if ((VIEW_SHOTS as readonly Shot[]).includes(shot)) {
     await shootView(page, shot as (typeof VIEW_SHOTS)[number]);
     return page.waitForTimeout(400);
@@ -750,7 +754,7 @@ try {
           await page.goto(`${server.url}ask/ask-prune?demo=1`);
           await page.getByText(/^\d+ of \d+$/).waitFor();
         } else {
-          await page.goto(`${server.url}?demo=1`);
+          await page.goto(`${server.url}?demo=1${shot === "returned" ? "&returned=everything" : ""}`);
           await page.getByRole("application", { name: "Rooms map" }).waitFor();
         }
         await page.waitForLoadState("networkidle");

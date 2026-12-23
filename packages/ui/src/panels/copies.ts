@@ -12,8 +12,11 @@ export interface StoredCopy {
   readonly name: string;
   readonly at: number;
   readonly bytes: number;
-  /** `update`: before a new version changed the form of the data. */
-  readonly reason: "daily" | "update" | "asked";
+  /**
+   * `update`: before a new version changed the form of the data. `return`: before an older copy replaced everything. A
+   * newer kitshn can name another one.
+   */
+  readonly reason: "daily" | "update" | "asked" | "return" | (string & {});
 }
 
 /** Each call needs a passkey, asks for it by itself and never becomes a request. */
@@ -78,7 +81,7 @@ const isCopy = (value: unknown): value is StoredCopy =>
   typeof value.name === "string" &&
   typeof value.at === "number" &&
   typeof value.bytes === "number" &&
-  ["daily", "update", "asked"].includes(String(value.reason));
+  typeof value.reason === "string";
 
 /** The login can end between two calls. The Worker then names a route, which tells an owner nothing. */
 const inWords = (error: unknown): never => {

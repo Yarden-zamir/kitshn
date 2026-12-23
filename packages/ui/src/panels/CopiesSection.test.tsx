@@ -146,8 +146,9 @@ describe("Copies", () => {
     const list = within(await screen.findByRole("list", { name: "Older copies" }));
     expect(list.getAllByRole("listitem")).toHaveLength(6);
     expect(list.getByText(/, before an update$/)).toBeTruthy();
+    expect(list.getByText(/, before a return$/)).toBeTruthy();
     await userEvent.click(button(/^Show \d+ more$/));
-    expect(list.getAllByRole("listitem")).toHaveLength(31);
+    expect(list.getAllByRole("listitem")).toHaveLength(32);
     await userEvent.click(list.getAllByRole("button", { name: "Download" })[0]!);
     await waitFor(() => expect(saved).toHaveLength(1));
   });
@@ -293,6 +294,12 @@ describe("the calls behind it", () => {
       "/op/passkey/copies.read",
       { method: "POST", body: JSON.stringify({ name: copy.name }) },
     ]);
+  });
+
+  it("lists a copy whose reason it does not know", async () => {
+    const copies = ["return", "moon"].map((reason) => ({ ...copy, reason }));
+    answer(Response.json({ ok: true, data: { copies } }));
+    expect(await httpCopies.list()).toEqual(copies);
   });
 
   it("never takes a part of a copy for the copy", async () => {

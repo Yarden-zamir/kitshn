@@ -16,10 +16,12 @@ import "./copies.css";
 
 /** The list shows this many older copies until somebody opens the rest. */
 const OLDER_ROWS = 6;
-const REASON: Record<StoredCopy["reason"], string> = {
+/** An unknown reason shows no words. */
+const REASON: Readonly<Record<string, string | undefined>> = {
   daily: "",
   update: ", before an update",
   asked: ", made by hand",
+  return: ", before a return",
 };
 
 export interface CopiesSectionProps {
@@ -308,7 +310,7 @@ function Copies({
                   icon="file"
                   tone="plain"
                   name={copyTime(copy.at, now)}
-                  text={`${copySize(copy.bytes)}${REASON[copy.reason]}`}
+                  text={`${copySize(copy.bytes)}${REASON[copy.reason] ?? ""}`}
                   action={button(copy.name, "Download", () => void download(copy.name, async () => copy))}
                   status={answer(copy.name)}
                 />

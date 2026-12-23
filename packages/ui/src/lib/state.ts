@@ -3,6 +3,7 @@
 import {
   ISSUE_SEVERITIES,
   PAUSE_MODES,
+  RETURNED_STATES,
   SITE_RELEASE_STATES,
   type GraphInput,
   isRecord,
@@ -44,6 +45,8 @@ export interface KernelState {
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
+  /** kitshn came back from a copy, and the owner still has something to look at (`copies.returned`). */
+  readonly returned?: import("@kitshn/core/client").ReturnedState;
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
@@ -123,6 +126,8 @@ export function decodeState(body: unknown): KernelState {
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
+  if (body.returned !== undefined && !RETURNED_STATES.some((state) => state === body.returned))
+    throw new Error(`${where}: invalid returned state`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")
