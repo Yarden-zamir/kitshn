@@ -94,6 +94,8 @@ export interface AskNames {
   card(id: string): Said;
   room(id: string): Said;
   member(id: string): Said;
+  /** Whom a write of this call records as its author, or null for a caller who did not sign in. */
+  author(): string | null;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
   /** The config of a capability of a card, or null. For what the call changes about it. */

@@ -362,7 +362,7 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(status, err).toBe(0);
     expect(waited).toBe(0);
     expect(out).toContain(
-      "checked: the map works, connected machines: 2, public pages that answer as before: 3\n",
+      "checked: the map works, machines that reported to it: 2, public pages that answer as before: 3\n",
     );
     expect(out).not.toMatch(/waiting|note: {4}this update/);
     expect(cloud.backs()).toEqual([]);
@@ -477,8 +477,9 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       old: () => ({ connected: 1, reached: 1 }),
       fresh: () => ({ connected: 0, reached: 1 }),
     });
-    const { status, err } = await update(cloud);
+    const { status, out, err } = await update(cloud);
     expect(status, err).toBe(0);
+    expect(out).toContain("machines that reported to it: 1,");
   });
 
   it("does not count a page that was broken before, that somebody closed, or that a bot check hides", async () => {

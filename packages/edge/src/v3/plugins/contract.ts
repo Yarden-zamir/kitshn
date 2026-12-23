@@ -169,7 +169,9 @@ export interface PluginCaller {
 export interface OpContext {
   /** Consume the exact approval inside the Site config transaction, after validation. */
   readonly authorizeSiteCommit?: (commit: () => string) => string;
-  /** Whether the caller, and the approval of this call if it has one, still allow it. For a write after an `await`. */
+  /**
+   * Whether the caller, the approval of this call if it has one, and Pause still allow it. For a write after an `await`.
+   */
   readonly authorized?: () => boolean;
   /** Check authority again after staging bytes, immediately before switching the active slot. */
   readonly canActivate?: () => boolean;

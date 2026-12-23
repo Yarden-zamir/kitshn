@@ -138,7 +138,7 @@ export async function runStats(
       hash,
       requirements,
       after: READS,
-      inputs: inputsOf(sql, graph, now, statsOps[name], input),
+      inputs: inputsOf(sql, graph, now, statsOps[name], input, caller.memberId),
     },
     paused,
     now,

@@ -41,6 +41,7 @@ const NAMES: AskNames = {
   card: (id) => said`${id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
+  author: () => "bob",
   open: () => true,
   config: () => null,
   hostnames: () => [],
@@ -230,6 +231,7 @@ describe("the page of a request", () => {
         "site.rows_mutate.data{}.value",
         "site.rows_mutate.patch",
         "site.sql.params{}.value",
+        "site.upload_add.contentType",
         "stores.check.candidate.value",
         "stores.check.env{}.value.default",
         "stores.check.env{}.value.description",
@@ -523,6 +525,21 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     "backup.restore",
     { runId: "run-1", paths: ["data"] },
     ["Backup of: 21 Dec 2026, 10:00:00 UTC (run-1)", "Replaces what is there now at: data"],
+  ],
+  [
+    "site.upload_add",
+    { filename: "a b.txt", contentType: "text/plain", sizeBytes: 7, sha256: "0" },
+    ['Name of the file: "a b.txt", which the app stores as a_b.txt', "Size: 7 B", "Author: bob"],
+  ],
+  [
+    "site.upload_add",
+    { filename: "a.txt", contentType: "text/plain", sizeBytes: 7, sha256: "0", createdBy: "nobody" },
+    ["Name of the file: a.txt", "Author: nobody"],
+  ],
+  [
+    "site.upload_add",
+    { filename: "a.txt", contentType: "text/plain", sizeBytes: 7, sha256: "0", createdBy: null },
+    ["The file has no author."],
   ],
   ["files.delete", { path: "a/b.txt" }, ["Deletes the file: a/b.txt"]],
   [

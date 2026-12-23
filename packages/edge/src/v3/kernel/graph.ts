@@ -1,5 +1,7 @@
 // The bridge from the v3 store (plain string ids) to a validated `@kitshn/core` Graph (branded ids).
 import {
+  EVERYONE_MEMBER_ID,
+  principalOf,
   VERIFIERS,
   buildGraph,
   getLeaf,
@@ -302,3 +304,7 @@ export function daemonCaller(graph: Graph, memberId: MemberId) {
     throw new PluginError("refused", "An app connection or proxy token cannot act as a machine caller.");
   return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }
+
+/** Whom a write of a Member records as its author. A person keeps one id on every device. */
+export const authorOf = (graph: Graph, memberId: MemberId): MemberId | null =>
+  memberId === EVERYONE_MEMBER_ID ? null : principalOf(graph, memberId).id;

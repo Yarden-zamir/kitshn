@@ -35,6 +35,7 @@ const names: AskNames = {
   card: (id) => said`${NAMES[id] ?? id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
+  author: () => "bob",
   open: (id) => id === "status-page",
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),
   hostnames: () => [],

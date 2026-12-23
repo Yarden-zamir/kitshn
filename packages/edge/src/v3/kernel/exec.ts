@@ -502,6 +502,7 @@ export async function runExec(
             ? execOps[plan.op]
             : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
           bound,
+          caller.memberId,
         ),
         ...(run === undefined ? {} : { run }),
       },

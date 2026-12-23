@@ -25,7 +25,7 @@ import {
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { restorePoints } from "./backup.ts";
-import { cardTitle, proxyLinks } from "./graph.ts";
+import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
@@ -38,9 +38,10 @@ export const inputsOf =
     now: number,
     contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined },
     input: unknown,
+    caller: MemberId,
   ): Inputs =>
   (approver, titled) =>
-    inputLines(contract, input, askNames(sql, graph, approver, now), titled);
+    inputLines(contract, input, askNames(sql, graph, approver, now, caller), titled);
 
 const deployState = Schema.decodeUnknownOption(CardDeployStateSchema);
 const ReleaseProgress = Schema.Struct({ release: Schema.String });
@@ -104,7 +105,13 @@ export function chosenRelease(
  * Names for the lines of a request. A name shows only when everybody who can answer for the approver may see it, and
  * else the id stays. Two cards or Rooms with one name show their ids too.
  */
-export function askNames(sql: SqlStorage, graph: Graph, approver: MemberId, now: number): AskNames {
+export function askNames(
+  sql: SqlStorage,
+  graph: Graph,
+  approver: MemberId,
+  now: number,
+  caller: MemberId,
+): AskNames {
   const readers = [...leavesOf(graph, approver)];
   const sees = (target: Target) => readers.every((leaf) => seesTarget(graph, leaf, target, now));
   const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
@@ -142,6 +149,7 @@ export function askNames(sql: SqlStorage, graph: Graph, approver: MemberId, now:
         ? said`${id}`
         : named(member.name, id, graph.members.values());
     },
+    author: () => authorOf(graph, caller),
     open(id) {
       const card = graph.cards.get(id as CardId);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
