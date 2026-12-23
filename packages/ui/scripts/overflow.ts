@@ -95,6 +95,7 @@ const ASKS = [
   "ask-connect-again",
   "ask-ten-actions",
   "ask-long-command",
+  "ask-release-open",
 ];
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
@@ -111,7 +112,6 @@ const CALLS = [
   "ask-release-files",
   "ask-release-shares",
   "ask-release-one",
-  "ask-release-open",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];

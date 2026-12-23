@@ -74,7 +74,7 @@ const CALLS: Readonly<Record<string, object>> = {
         service: "worker",
         run: ["node", "report.js", "--mail", "team@example.com"],
         schedule: "0 3 * * *",
-        secrets: ["shop-keys", "backup-keys"],
+        secrets: ["shop-keys"],
         timeoutMs: 600_000,
       },
       reindex: {
@@ -126,6 +126,7 @@ const CALLS: Readonly<Record<string, object>> = {
           level: at % 3 === 0 ? "control" : "use",
           service: "worker",
           run: ["bin/import", "--part", String(at + 1), "--of", "10", "--from", "/data/import/incoming"],
+          ...(at === 0 ? { secrets: ["shop-keys", "backup-keys"] } : {}),
         },
       ]),
     ),
