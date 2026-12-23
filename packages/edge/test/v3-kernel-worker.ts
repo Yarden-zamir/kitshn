@@ -228,6 +228,14 @@ export const testRelease = { version: "3.0.0-test" };
 /** A test can put a broken bucket in place of the release bucket, also for the start of an object. */
 export const testBucket = { wrap: (bucket: R2Bucket): R2Bucket | null => bucket };
 
+/** What the installer gives the test Worker. It counts for each object that starts, as a new version does. */
+export const testInstaller: { asked?: string; owners: string[]; account: string | null; key: string | null } =
+  {
+    owners: [],
+    account: null,
+    key: null,
+  };
+
 export class TestKitshnV3 extends KitshnV3 {
   readonly cf = new FakeCloudflare();
   readonly bucket = new MemoryBucket();
@@ -315,7 +323,19 @@ export class TestKitshnV3 extends KitshnV3 {
     return testBucket.wrap(ownPages(RELEASE_BUCKET, this.ctx.id));
   }
   protected override masterKey(): string {
-    return TEST_MASTER_KEY;
+    return testInstaller.key ?? TEST_MASTER_KEY;
+  }
+  protected override importSetting() {
+    return testInstaller.asked;
+  }
+  protected override namedOwners() {
+    return testInstaller.owners;
+  }
+  protected override installation() {
+    const { account } = testInstaller;
+    return account === null
+      ? null
+      : { account, host: "kit.example.com", version: "test", token: "", bucket: undefined, installed: [] };
   }
 
   valueReads = 0;

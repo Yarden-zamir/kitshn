@@ -2,10 +2,11 @@
 // before a new version changes the form of the stored data. Copies older than 30 days go, but never the newest.
 // Nothing here may stop a start or the alarm: a bucket that fails or hangs only leaves a note for Settings.
 import { ACCESS_WINDOW_MS, checkK105, utcTime, type MemberId } from "@kitshn/core";
+import type { ReturnedCopy } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
-import type { InstallationRead } from "../shared/reads.ts";
+import { ReturnedCopyView, type InstallationRead } from "../shared/reads.ts";
 import { captureCopy, CopyError, sealCopy, type Captured, type CopyOrigin } from "./copy.ts";
 import { loadGraph } from "./graph.ts";
 
@@ -21,10 +22,10 @@ const SEEN_KEY = "recovery_key_seen";
 export type CopyBucket = Pick<R2Bucket, "put" | "get" | "list" | "delete">;
 
 /** Why kitshn made a copy. It is part of the name. */
-const REASONS = ["daily", "update", "asked"] as const;
+const REASONS = ["daily", "update", "asked", "return"] as const;
 type Reason = (typeof REASONS)[number];
 const Name = Schema.String.check(
-  Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-(daily|update|asked)\.json$/),
+  Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-(daily|update|asked|return)\.json$/),
 );
 const isName = Schema.is(Name);
 const nameOf = (at: number, reason: Reason) =>
@@ -81,12 +82,12 @@ export interface CopiesSource {
 }
 
 /** The answer of the bucket, or an error after `COPY_WAIT_MS`. */
-export const within = <T>(work: Promise<T>): Promise<T> => {
+export const within = <T>(work: Promise<T>, waitMs = COPY_WAIT_MS): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new CopyError(`The storage did not answer within ${COPY_WAIT_MS / 1000} seconds.`)),
-      COPY_WAIT_MS,
+      () => reject(new CopyError(`The storage did not answer within ${waitMs / 1000} seconds.`)),
+      waitMs,
     );
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
@@ -147,8 +148,10 @@ export class Copies {
     const chunks = await sealCopy(captured, needs.masterKey, at);
     const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
     const copy = { name: nameOf(at, reason), at, bytes, reason };
+    // The start of the object holds back the events that a stream waits for, so a copy during a start goes as a whole.
+    const body = reason === "return" ? new Blob([...chunks]) : streamOf(chunks, bytes);
     const stored = needs.bucket
-      .put(COPIES_PREFIX + copy.name, streamOf(chunks, bytes), {
+      .put(COPIES_PREFIX + copy.name, body, {
         httpMetadata: { contentType: "application/json" },
       })
       .then(() => {
@@ -199,6 +202,16 @@ export class Copies {
       };
     } catch (error) {
       return () => this.failed(error, Date.now(), true);
+    }
+  }
+
+  /** The present state, just before an older copy takes its place. Its name, once it is in the bucket. */
+  async beforeReturn(): Promise<string> {
+    try {
+      const captured = captureCopy(this.source.sql(), this.source.origin());
+      return (await this.keep(captured, "return", Date.now())).name;
+    } catch (error) {
+      throw new CopyError(`No copy of the present state: ${String(error)}`, "safety-copy");
     }
   }
 
@@ -274,7 +287,7 @@ export class Copies {
     });
   }
 
-  plugin(): Plugin {
+  plugin(returned: () => ReturnedCopy | null): Plugin {
     const sql = this.source.sql();
     /**
      * Only an owner in person with a fresh passkey. It reads who owns kitshn and never what a Wire of the call would
@@ -319,6 +332,21 @@ export class Copies {
     return {
       kind: "copies",
       ops: {
+        returned: callOp({
+          description:
+            "Read what a copy brought back. Before Resume: who comes back and who controls everything, for the owners that the installer named. Before and after it: what each machine, Action, secret and Site still needs. null: nothing waits and nothing is left. Only an owner can call it.",
+          input: Schema.Struct({}),
+          output: Schema.Struct({ returned: Schema.NullOr(ReturnedCopyView) }),
+          level: "control",
+          read: "caller",
+          requires: () => [],
+          run: async ({ caller, authorized }) => {
+            const owners = checkK105(loadGraph(sql), Date.now());
+            if (authorized?.() === false || !owners.ok || !owners.owners.includes(caller.memberId))
+              throw new PluginError("refused", "Only an owner of kitshn reads this.");
+            return { returned: returned() };
+          },
+        }),
         list: callOp({
           ...inPerson,
           description:

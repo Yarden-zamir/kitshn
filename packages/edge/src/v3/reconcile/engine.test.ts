@@ -679,6 +679,17 @@ describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
     ).toEqual([after.aud]);
   });
 
+  it("takes over the application that somebody made in place of a lost one, because two on one domain fail", async () => {
+    const { store, cf } = await live();
+    const row = store.get("access_app", `t3:${T3}`)!;
+    const { id } = row.applied as { id: string };
+    store.put({ ...row, error: JSON.stringify({ message: "again", attempts: 0, unclear: true }) });
+    cf.fail((call) => call.op === "put" && call.kind === "access_app" && call.id === id, 404);
+    const listed = [{ id: "app-new", aud: "aud-new", name: `${ACCESS_NAME_PREFIX}${T3}`, domain: T3 }];
+    await run(store, cf, withCards, reported, placed, listed);
+    expect((applied(store, "access_app", `t3:${T3}`) as { id: string }).id).toBe("app-new");
+  });
+
   it("self-heals a stale access_app AUD from kitshnApps and updates tunnel audTag", async () => {
     const { store, cf } = await live();
     const row = store.get("access_app", `t3:${T3}`)!;

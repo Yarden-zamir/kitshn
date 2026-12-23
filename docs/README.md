@@ -8,6 +8,7 @@
 | Ship an app or recover a deploy | [Recipes and GitHub Actions](user/deploy-app.md) |
 | Manage resources, access and keys | [Cards and capabilities](user/cards.md) |
 | Add a publishing domain or repair Site storage | [Infrastructure](user/infrastructure.md) |
+| Keep a copy of kitshn, or bring it back after a loss | [Copies](user/infrastructure.md#keep-a-copy-of-kitshn) · [Bring it back](user/infrastructure.md#bring-kitshn-back-from-a-copy) |
 | Join, verify or retire a machine | [Machine setup and access](user/machines.md) · [Optional Windows builder](operations/windows-builder.md) |
 | Choose a machine or the edge | [Places and ingress](user/places.md) |
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |

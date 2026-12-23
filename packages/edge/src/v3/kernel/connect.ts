@@ -450,6 +450,8 @@ const LastReport = Schema.Struct({
   version: Schema.NullOr(Schema.String),
   /** The version of the kernel that heard it. */
   kernel: Schema.optional(Schema.String),
+  /** The machine trusts an SSH key that kitshn had before. */
+  sshAgain: Schema.optional(Schema.Boolean),
 });
 const decodeLastReports = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, LastReport)),
@@ -478,6 +480,7 @@ interface Attachment {
   /** K-638: the OS user of the daemon, from its `status`. */
   readonly user?: string | null;
   readonly sshReady?: boolean | null;
+  readonly sshAgain?: boolean;
   readonly mesh?: PlaceMeshMode;
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
@@ -776,6 +779,15 @@ export class ConnectBridge {
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
       ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
     };
+  }
+
+  /** What the machine last said, if it connected after `since`: whether SSH needs its command again. Else null. */
+  heardSince(placeId: CardId, since: number): { readonly sshAgain: boolean } | null {
+    const found = this.socketOf(placeId);
+    if (found !== null && found.attachment.version !== null)
+      return { sshAgain: found.attachment.sshAgain === true };
+    const last = this.lastReport(placeId);
+    return last !== null && last.at >= since ? { sshAgain: last.sshAgain === true } : null;
   }
 
   /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
@@ -1078,6 +1090,8 @@ export class ConnectBridge {
       }
       case "status": {
         const sshReady = message.sshProblem === undefined ? null : message.sshProblem === null;
+        // `sshProblem` of the daemon (ssh.ts) says "changed" only on a machine that trusted kitshn before.
+        const sshAgain = message.sshProblem?.startsWith("the SSH CA of kitshn changed") === true;
         const nextBase = {
           ...attachment,
           lastSeen: Date.now(),
@@ -1087,6 +1101,7 @@ export class ConnectBridge {
           os: message.os,
           user: message.user ?? null,
           sshReady,
+          sshAgain,
           ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
           ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
@@ -1592,6 +1607,7 @@ export class ConnectBridge {
             at: attachment.lastSeen,
             version: attachment.version,
             ...(attachment.kernel === undefined ? {} : { kernel: attachment.kernel }),
+            ...(attachment.sshAgain ? { sshAgain: true } : {}),
           },
         };
         store.putMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY, JSON.stringify(this.seen));

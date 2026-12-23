@@ -55,6 +55,8 @@ import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 export interface V3State {
   /** Available to map viewers without disclosing provider inventory. */
   readonly siteStorageBound?: boolean;
+  /** kitshn came back from a copy: it `waits` for Resume, or an owner still has work `left` (`copies.returned`). */
+  readonly returned?: import("@kitshn/core/client").ReturnedState;
   /** The Sites without a file. */
   readonly emptySites: readonly CardId[];
   /** Those of them that only a release can fill. */

@@ -150,6 +150,9 @@ export const META_FATES = {
   storage_probe: "never",
   "event_rows:*": "never",
   installation_copy: "never",
+  /** What came back into this database, and which requests of the installer ended. */
+  returned_copy: "never",
+  copy_requests: "never",
 } as const satisfies Record<string, Fate>;
 
 /** The kinds of `plugin_kv`. */

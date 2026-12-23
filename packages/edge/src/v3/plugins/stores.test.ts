@@ -14,7 +14,7 @@ import type { StoreValue } from "../db/store.ts";
 import { card } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import { createRegistry } from "./registry.ts";
-import { open, seal, storeKey, valuesPlugins, type ValueRows } from "./stores.ts";
+import { kernelProdEnv, open, seal, storeKey, valuesPlugins, type ValueRows } from "./stores.ts";
 
 const MASTER = "m".repeat(32);
 
@@ -269,6 +269,31 @@ describe("universal secrets and values", () => {
       code: "refused",
       message: expect.stringContaining("PROD"),
     });
+  });
+
+  it("a secret that lost its value stops a deploy that takes it, and never reads as empty", async () => {
+    const { rows, port } = memoryRows();
+    rows.set("app/PORT", { cardId: "app", key: "PORT", value: "8080", encrypted: false });
+    rows.set("app/TOKEN", { cardId: "app", key: "TOKEN", value: "", encrypted: true });
+    const env = await kernelProdEnv(
+      {
+        masterKey: MASTER,
+        rows: port,
+        cards: { get: () => toCard(card("app", { roomId: "work" })) },
+        graph: () => {
+          throw new Error("kitshn itself asks no graph");
+        },
+        apps: {
+          bindings: () => ({}),
+          setBindings: () => {},
+          envOf: () => ({ appKey: "app", env: {}, previewStores: {}, secrets: ["app"] }),
+          appCards: () => [],
+        },
+      },
+      "app" as CardId,
+    );
+    expect(env?.values).toEqual({ PORT: "8080" });
+    expect(env?.problems).toEqual(["TOKEN of app has no value"]);
   });
 
   it("delete removes a key with its preview value, and only through the op of its kind", async () => {

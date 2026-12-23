@@ -75,7 +75,7 @@ import {
 import type { Registry } from "../plugins/registry.ts";
 import { answerableAsks, answersAsk, grantOrigin, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
-import { cardTitle, loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -560,7 +560,7 @@ function readAccess(
   input: typeof AccessInput.Type,
   map?: PolicyMap,
 ): typeof AccessResult.Type {
-  const graph = map?.authority ?? loadGraph(sql);
+  const graph = map?.authority ?? wholeGraph(sql);
   const { memberId, preview, passkey = false } = caller;
   const identity = { caller: memberId, partial: !holdsTopRoom(graph, memberId, READ_MAP, now) };
   const unavailable = { kind: "unavailable", ...identity } as const;
@@ -943,7 +943,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
             sampleSql(sql, "state.read", (measured) =>
               readStateSummary(
                 { ...source, sql: measured },
-                loadGraph(sql),
+                wholeGraph(sql),
                 context.caller.memberId,
                 context.now,
               ),
@@ -976,7 +976,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
             // As `stores.check`: the Jobs, changes and Cloudflare objects of a card are not for the public, even of a public card.
             if (context.caller.memberId === EVERYONE_MEMBER_ID)
               throw new PluginError("refused", "Sign in to diagnose a card.");
-            const graph = loadGraph(sql);
+            const graph = wholeGraph(sql);
             return cardId === null
               ? sampleSql(sql, "diagnostics.system", (measured) =>
                   diagnoseSystem({ ...source, sql: measured }, graph, context.caller.memberId, context.now),
