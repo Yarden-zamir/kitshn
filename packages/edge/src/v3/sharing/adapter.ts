@@ -29,7 +29,7 @@ type Ticket = {
   session: string;
   frozen?: { binding: string; revisionProof: string };
 };
-type Result = { state: "committed" | "stale" | "pending"; parent?: string; code?: string; resume?: boolean };
+type Result = { state: "committed" | "stale" | "pending"; parent?: string; resume?: boolean };
 const stale: Result = { state: "stale" };
 const who = (memberId: MemberId): Identity => ({ memberId, plugin: null, preview: false });
 function enabled(s: Sessions, h: SharingHooks) {
@@ -353,7 +353,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       }
       if (response.state === "consumed") return { state: "committed" };
       if (response.state === "pending" || response.state === "ready")
-        return { state: "pending", parent: response.id, ...(response.code ? { code: response.code } : {}) };
+        return { state: "pending", parent: response.id };
       return stale;
     });
   }

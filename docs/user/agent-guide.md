@@ -27,7 +27,7 @@ Run `kitshn publish <path> --json` for a file or a folder and give the person th
 - **Request (exit 3).** Give the person `askUrl`. Run the same command again after the approval, or add `--wait-for-approval 300`. Changed files need a new request.
 - **Lost reply.** Run the same command again. It continues with the same page.
 - **Existing page.** The same path updates its page. For a page from another path or machine add `--to <address>`.
-- **Audience.** `--public` only chooses a Room that everyone can open already. If there is none, tell the person instead of granting access.
+- **Audience.** Whoever can open the Room can open the page: choose it with `--room Family`. `--public` only chooses a Room that everyone can open already. If there is none, tell the person instead of granting access.
 - **Left out.** Name the files in `leftOut` that the person may expect.
 
 For the options use `kitshn skill show remote`. For a Site from a repository, with headers, visitor data or more than 500 files, follow `kitshn skill show deploy-app`. For a choice between edge and machine use `kitshn skill show places`.
@@ -76,5 +76,12 @@ Only if the child may receive **every key**, use `kitshn vault run <store> -- <c
 ## Recover without repeating a write
 
 - **Refusal without an Ask.** Nothing is waiting for approval. For bad arguments (exit 2), check command help. For missing access, the error names what you need. If the person wants the action, propose the smallest grant at once: `kitshn access grant <card> <your ID from whoami> --level control --op exec.run --until 1h`. Its Ask is the question to the approver, so do not ask in chat first. If the proposal is refused too, name who can grant it: `kitshn access <card>` shows who has `control`.
-- **Ask link (exit 3).** Share the link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means pending, never denied. Do not schedule repeated checks or resubmit the request. Follow `nextAction`. Stop on denial, expiry or `stop`. On `returnToClient`, resume in the original app. On `followJob`, use `kitshn jobs logs <card> <job> --follow`. On `verify` or missing guidance, inspect the target. Only on `retryExact` may the original client repeat the unchanged call with the same artifact. On `resubmit` nothing ran and the request ended because the target changed: send the same call once more and share the new link, or wait for the `askId` that it names. One-time consent can create a lasting Wire.
-- **Lost reply.** After an interrupted deploy of a Site, run the same command or the same GitHub workflow run again. It finishes the release and asks for no second approval. For any other command, check its receipt, Job or target before you repeat it.
+- **Ask link (exit 3).** Share the link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means pending, never denied. Until then, send nothing again and schedule no checks.
+- **Approved.** Follow the `nextAction` that it prints. One-time consent can create a lasting Wire.
+  - `retryExact`: run the same command again with the same files.
+  - `followJob`: run `kitshn jobs logs <card> <job> --follow`.
+  - `returnToClient`: continue in the app or workflow that asked.
+  - `resubmit`: nothing ran, because the target changed. Run the same command once more and share its new link, or wait for the `askId` that it names.
+  - `verify` or none: look at the target first.
+  - `stop`, a denial or an expiry: stop.
+- **Lost reply.** After an interrupted deploy of a Site, run the same command or the same GitHub workflow run again. It finishes the release and asks for no second approval. `kitshn show <card>` names the live version and its time. For any other command, check its receipt, Job or target before you repeat it.

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TemporaryAccess } from "./TemporaryAccess.tsx";
 
@@ -25,7 +25,7 @@ function fixture() {
     if (action === "commit") {
       state.commits++;
       if (state.lost) throw Error("offline");
-      return { state: "pending", code: "12345678" };
+      return { state: "pending" };
     }
     if (action === "status")
       return state.lost || state.commits === 2
@@ -79,8 +79,9 @@ it("recovers after restart, rejects changed effects and needs explicit retry", a
   await click("Temporary access");
   await click("Review revocation");
   await click("Revoke Wire");
-  await screen.findByText("12345678");
-  expect(JSON.stringify(localStorage)).not.toContain("12345678");
+  await waitFor(() =>
+    expect(send.mock.calls.some(([v]) => "action" in v && v.action === "commit")).toBe(true),
+  );
   first.unmount();
   state.ready = true;
   state.binding = "two";

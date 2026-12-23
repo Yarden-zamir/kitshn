@@ -175,9 +175,6 @@ describe("one complete path per target", () => {
       selected: [{ wireId: "direct" }],
     });
     expect(policy(b, direct).evaluate({ ...req, frozen: [W("a")] }, 2)).toMatchObject({ verdict: "refuse" });
-    expect(policy(direct).evaluate({ ...req, floors: [verify(0)], verified: () => false }, 2)).toMatchObject({
-      verdict: "pending",
-    });
   });
   it("reserves only feasible principals and rechecks answers at expiry", () => {
     const a = extended("a", "ci", [approval("team")]),

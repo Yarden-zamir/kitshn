@@ -77,7 +77,6 @@ async function fixture(storage: DurableObjectStorage) {
   const operation: Operation = {
     target: "app",
     completion: "job",
-    floors: [],
     revision: "app-v1",
     spec: {
       op: call.op,
@@ -181,18 +180,14 @@ test("a verified detached job waits for the exact origin and commits once after 
   expect(() => alice.start(call)).toThrow();
   state.enabled = true;
   const input = { ...call, command: { kind: "command", scope: "hmac", binding: "binding" } } as const;
-  const { id, code } = start(input);
+  const { id } = start(input);
   const phone = await login("alice");
+  const stranger = await login("bob");
   const action = response(phone, id, "verify");
-  expect(() => phone.issueProof(action, "access")).toThrow();
-  const { nonce } = phone.issueProof(action, "access", undefined, code);
-  await phone.submitProof(
-    action,
-    nonce,
-    { method: "access", token: await token("alice", "step") },
-    undefined,
-    code,
-  );
+  // Another login of the same person verifies without a code. Somebody else never can.
+  expect(() => stranger.issueProof(action, "access")).toThrow();
+  const { nonce } = phone.issueProof(action, "access");
+  await phone.submitProof(action, nonce, { method: "access", token: await token("alice", "step") });
   expect(count("dispatch")).toBe(0);
   expect(phone.start(input).state).toBe("pending");
   expect(() => alice.start({ ...input, argsHash: "different" })).toThrow();
@@ -300,10 +295,8 @@ test("answer step-up belongs to the answering login, survives origin rotation an
   count,
 }) => {
   state.wires = [grant("caller", "alice", approval("bob"), verify), grant("approver", "bob", verify)];
-  const { id, code } = start();
-  expect(code).toMatch(/^[0-9a-f]{8}$/);
-  expect(start()).toMatchObject({ id, code });
-  expect((await login("alice")).start(call)).not.toHaveProperty("code");
+  const { id } = start();
+  expect(start()).toMatchObject({ id });
   const bob = await login("bob");
   const action = response(bob, id, "approve");
   expect(bob.answer(action)).toBe(false);
@@ -477,28 +470,6 @@ test("the inbox and notification outbox follow the remaining eligible assignment
   expect(count("dispatch")).toBe(0);
   expect(JSON.parse(outbox()).dismiss).toHaveLength(2);
 });
-test("a separate operation floor protects even a direct grant and never accepts login alone", async ({
-  state,
-  operation,
-  alice,
-  start,
-  response,
-  token,
-  count,
-}) => {
-  state.wires = [grant("caller", "alice")];
-  operation.floors = [verify];
-  const { id } = start();
-  const action = response(alice, id, "verify");
-  const { nonce } = alice.issueProof(action, "access");
-  await expect(
-    alice.submitProof(action, nonce, { method: "access", token: await token("alice") }),
-  ).rejects.toThrow();
-  expect(start().id).toBe(id);
-  expect(count("request_answers")).toBe(0);
-  expect(count("dispatch")).toBe(0);
-});
-
 test("an independent sibling denial requires its own proof and cannot reserve a second approval", async ({
   state,
   start,

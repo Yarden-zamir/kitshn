@@ -51,8 +51,8 @@ async function fixture(state: DurableObjectState) {
   const adapter = (sessions: Sessions): RequestTransport => ({
     list: () => [],
     actions(actor) {
-      function binding(r: { nonce: string }, code?: string): Verification {
-        if (r.nonce !== "row-nonce" || code !== "3192") throw Error();
+      function binding(r: { nonce: string }): Verification {
+        if (r.nonce !== "row-nonce") throw Error();
         return {
           session: policy.origin || actor.id,
           attempt: "reserved",
@@ -65,12 +65,11 @@ async function fixture(state: DurableObjectState) {
       return {
         answer: (r) => r.action === "approve" && r.nonce === "row-nonce",
         answerRequirements: () => [],
-        issueProof: (r, m, _, code) =>
-          issue(sessions, binding(r, code), m === "access" ? "access" : `key:${m.keyId}`),
-        submitProof: async (r, nonce, e, _, code) =>
+        issueProof: (r, m) => issue(sessions, binding(r), m === "access" ? "access" : `key:${m.keyId}`),
+        submitProof: async (r, nonce, e) =>
           prove(
             sessions,
-            binding(r, code),
+            binding(r),
             nonce,
             e.method === "access"
               ? e
@@ -184,8 +183,9 @@ scenario(
     expect(cookie).toContain("Secure; HttpOnly; SameSite=Strict");
     const h = { cookie: cookie.split(";")[0]!, origin };
     expect((await call("refresh", {}, { ...h, origin: "https://sibling.example.com" })).status).toBe(403);
-    const selection = { purpose: "access", response, code: "3192" };
-    expect((await call("challenge", { ...selection, code: "bad" }, h)).status).toBe(409);
+    const selection = { purpose: "access", response };
+    const wrong = { ...selection, response: { ...response, nonce: "other" } };
+    expect((await call("challenge", wrong, h)).status).toBe(409);
     const { nonce } = await (await call("challenge", selection, h)).json<{ nonce: string }>();
     expect(nonce).toBeTruthy();
     const post = (jwt: string) => call("/op/passkey/identity/respond", { ...selection, nonce }, h, jwt);
@@ -213,7 +213,7 @@ scenario(
     const key = { algorithm: "ES256" as const, spki: base64url.encode(new Uint8Array(spki)) };
     const id = fingerprint(key);
     const sign = async (purpose: string, headers: Record<string, string>, verify = false) => {
-      const data = { purpose, response: verify ? response : null, code: "3192" };
+      const data = { purpose, response: verify ? response : null };
       const { nonce } = await (await call("challenge", { ...data, key }, headers)).json<{ nonce: string }>();
       expect(nonce).toBeTruthy();
       const signature = base64url.encode(
@@ -293,7 +293,7 @@ scenario(
     expect((await enroll(registration(0x41))).ok).toBe(false);
     const { keyId } = await (await enroll(registration())).json<{ keyId: string }>();
     expect(keyId).toBeTruthy();
-    const data = { response, purpose: "key:" + keyId, code: "3192" };
+    const data = { response, purpose: "key:" + keyId };
     ceremony.challenge = await challenge(data);
     const submit = (credential: unknown) =>
       call("respond", { ...data, nonce: ceremony.challenge, credential }, h);

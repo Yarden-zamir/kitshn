@@ -45,8 +45,7 @@ const view: RequestView = {
     },
   ],
 };
-const pending = () =>
-  Response.json({ ok: false, askId: "req", identityRequest: true, code: "ab12cd34" }, { status: 202 });
+const pending = () => Response.json({ ok: false, askId: "req", identityRequest: true }, { status: 202 });
 const verification = { ...view.rows[0]!, kind: "verification" as const, actions: ["verify" as const] };
 const inbox = (changes: Partial<RequestView> = {}) =>
   Response.json({
@@ -185,11 +184,9 @@ it("retries only the ready parent with the identical command and login", async (
   for (const call of f.calls) {
     expect(call.headers.get("Kitshn-Login")).toBe(identity.handle);
     expect(call.headers.get("cf-access-token")).toBe(kitshn);
-    expect(JSON.stringify(call.body)).not.toContain("ab12cd34");
   }
-  expect(f.err.join()).toContain("ab12cd34");
+  expect(f.err.join()).toContain("Verify this request on a device where you are signed in.");
   expect(f.err.join()).toContain(origin + "/ask/req?request=1");
-  expect(f.out.join()).not.toContain("ab12cd34");
   expect(f.out.join()).toContain("done");
 });
 it.each(["denied", "cancelled", "expired", "stale", "consumed"] as const)("stops on %s", async (state) => {
@@ -385,17 +382,8 @@ it("refuses a ready view with unanswered rows", async () => {
   expect(await f.run(op)).toBe(1);
   expect(f.calls).toHaveLength(2);
 });
-it("stops when the initiating session has no matching code", async () => {
-  const f = fixture(
-    () => Response.json({ ok: false, identityRequest: true, askId: "req" }, { status: 202 }),
-    () => inbox({ rows: [verification] }),
-  );
-  expect(await f.run(op)).toBe(1);
-  expect(f.calls).toHaveLength(2);
-});
-
-it("returns a service approval link without a login, verification code or personal wait", async () => {
-  for (const extra of [{}, { code: "ab12cd34" }, { continuation: "private" }, { askId: "../bad" }]) {
+it("returns a service approval link without a login or personal wait", async () => {
+  for (const extra of [{}, { continuation: "private" }, { askId: "../bad" }]) {
     const f = fixture(() =>
       Response.json({ ok: false, identityRequest: true, askId: "req", ...extra }, { status: 202 }),
     );
@@ -404,7 +392,7 @@ it("returns a service approval link without a login, verification code or person
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]!.headers.has("Kitshn-Login")).toBe(false);
     expect(f.calls[0]!.headers.has("Kitshn-Identity")).toBe(false);
-    expect(f.err.join(" ")).not.toMatch(/ab12cd34|private|verify|--passkey/i);
+    expect(f.err.join(" ")).not.toMatch(/private|verify|--passkey/i);
     if (code === 3) expect(f.err.join(" ")).toContain("/ask/req?request=1");
   }
 });

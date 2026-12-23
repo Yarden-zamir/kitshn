@@ -11,6 +11,8 @@ type VisibleCard = {
   readonly placeId: string | null;
   /** No file arrived yet. `publish`: the caller may publish one. */
   readonly empty?: "publish" | "view" | undefined;
+  /** The live version of a Site on the edge. */
+  readonly release?: string | undefined;
 } & (
   | (Named & HasCapabilities & { readonly look?: string })
   | { readonly title: string; readonly look: string; readonly configs: Readonly<Record<string, unknown>> }
@@ -70,6 +72,7 @@ type ActionDescription = ActionMatch & {
 };
 type CardDescription = CardMatch & {
   readonly empty?: "publish" | "view";
+  readonly release?: string;
   readonly hosts: readonly string[];
   readonly actions: readonly ActionMatch[];
 };
@@ -281,6 +284,7 @@ export function describeTarget(visible: VisibleState, id: string | DiscoveryRef)
       ...target,
       hosts: hostsOf(card),
       ...(card.empty ? { empty: card.empty } : {}),
+      ...(card.release ? { release: card.release } : {}),
       actions: Array.from(actionsOf(card, target), ({ match }) => match),
     };
   if (ref.kind !== "action") return null;

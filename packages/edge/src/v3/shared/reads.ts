@@ -211,6 +211,8 @@ export const CardView = Schema.Struct({
   publicView: Schema.Boolean,
   /** A Site or file card without its first file. `publish`: the caller may publish one. */
   empty: Schema.optionalKey(Schema.Literals(["publish", "view"])),
+  /** The live version of a Site on the edge. It starts with the time of its deploy in UTC, to the millisecond. */
+  release: Schema.optionalKey(Schema.String),
   capabilities: Schema.Record(Schema.String, CapabilityView),
   links: Schema.Array(
     Schema.Struct({
