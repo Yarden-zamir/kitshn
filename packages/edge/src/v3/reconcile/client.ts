@@ -225,6 +225,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
           return void (await tunnelConfig(id, []));
       }
     },
+    readTunnel: (tunnelId) => api("GET", `${account}/cfd_tunnel/${tunnelId}/configurations`),
     async revokeSessions(appId: string) {
       await api("POST", `${account}/access/apps/${appId}/revoke_tokens`);
     },

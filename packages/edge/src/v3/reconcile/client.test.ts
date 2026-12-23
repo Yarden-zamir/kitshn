@@ -43,10 +43,12 @@ describe("cloudflareClient", () => {
       aud: "",
     });
     await client.remove("tunnel_ingress", "t1", null);
+    await client.readTunnel("t1");
     const path = "/accounts/acct/cfd_tunnel/t1/configurations";
     expect(calls).toEqual([
       ["PUT", path, { config: { ingress: [...ingress, { service: "http_status:404" }] } }],
       ["PUT", path, { config: { ingress: [{ service: "http_status:404" }] } }],
+      ["GET", path, undefined],
     ]);
   });
 
