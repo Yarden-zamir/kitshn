@@ -11,7 +11,6 @@ import {
   refusalSentence,
   type Graph,
   type MemberId,
-  type Refusal,
   type Requirement,
   type WireId,
 } from "@kitshn/core";

@@ -14,7 +14,6 @@ import {
   line,
   type AskLine,
   refusalSentence,
-  type Refusal,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
