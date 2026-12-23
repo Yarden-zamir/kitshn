@@ -161,6 +161,9 @@ function reader(sql: SqlStorage, unknown: string[]) {
       }
       case "event_subscriptions":
         return isDelegated(row["owner"]) ? null : row;
+      case "site_file_publications":
+        // An older version can have left a staged key. It names bytes that nobody checked.
+        return { ...row, staging: null };
       default:
         return row;
     }

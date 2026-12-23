@@ -212,7 +212,7 @@ export function releaseRows(sql: SqlStorage) {
       page: number;
     }>(`SELECT r.card_id,r.revision,r.state,r.current,NULLIF(h.revision,'') AS active,
       CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.placeId') END AS place,
-      (json_valid(r.plan) AND json_extract(r.plan,'$.page') IS NOT NULL)
+      CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.page') IS NOT NULL ELSE 0 END
         OR r.card_id IN (SELECT card_id FROM site_drops WHERE card_id IS NOT NULL) AS page
       FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
       WHERE (r.current=1 OR r.state IN ('staging','activating'))

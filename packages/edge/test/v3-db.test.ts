@@ -2161,7 +2161,7 @@ describe("state export", () => {
         );
       expect(visibleReleases(sql, [])).toEqual({});
       expect(visibleReleases(sql, [{ id: "web" as import("@kitshn/core").CardId }])).toEqual({
-        web: { revision: "second", state: "staging", active: "first" },
+        web: { revision: "second", state: "staging", active: "first", page: false },
       });
     }));
   it("copies no operational state, including pending releases", () =>
