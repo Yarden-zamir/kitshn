@@ -43,6 +43,12 @@ export interface JobsSource {
     opts?: Options,
   ) => Promise<ExecOpResult<"jobs.attach">>;
   readonly stop: (cardId: CardId, jobId: JobId, opts?: Options) => Promise<ExecOpResult<"jobs.stop">>;
+  /** "Update now": closes these Jobs, so that the update of the machine starts. */
+  readonly update: (
+    placeId: CardId,
+    jobIds: readonly string[],
+    opts?: Options,
+  ) => Promise<ExecOpResult<"place.update">>;
   readonly sessions: SessionTransport;
 }
 
@@ -51,6 +57,7 @@ export const httpJobs: JobsSource = {
   output: (cardId, jobId, from, opts) => callExecOp("jobs.output", { cardId, jobId, from }, opts),
   attach: (cardId, jobId, key, opts) => callExecOp("jobs.attach", { cardId, jobId, key }, opts),
   stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, opts),
+  update: (cardId, jobIds, opts) => callExecOp("place.update", { cardId, jobIds }, opts),
   sessions: httpSessions,
 };
 

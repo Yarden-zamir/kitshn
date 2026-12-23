@@ -166,10 +166,15 @@ describe("a change that starts during a wait", () => {
   const owner = "owner" as MemberId;
 
   /** The rows of `plugin_kv`, which is all that the class reads and writes. */
-  function kernel(send: (step: GoBackStep) => GoBackReply, wake = async () => {}) {
+  function kernel(
+    send: (step: GoBackStep) => GoBackReply,
+    wake = async () => {},
+    stored: GoBackRecord | null = null,
+  ) {
     vi.useFakeTimers({ now: NOW });
     SiteGoBacks.admissionMs = 0;
     const rows = new Map<string, ArrayBuffer>();
+    if (stored) rows.set(app, new TextEncoder().encode(JSON.stringify(stored)).buffer);
     const sql = {
       exec(query: string, _kind: string, key: string, blob: ArrayBuffer) {
         if (query.startsWith("INSERT")) rows.set(key, blob);
@@ -267,6 +272,18 @@ describe("a change that starts during a wait", () => {
     await driving;
     expect(undo).toBeGreaterThan(first);
     expect(goBacks.read(app)).toMatchObject({ seq: undo, state: "undone" });
+  });
+
+  it("tells the map of an app only while it is closed, and offers Undo only when its data does not open", () => {
+    const waits = (change: GoBackRecord) => kernel(answer, undefined, change).goBacks.waiting(NOW);
+    for (const state of ["open", "undone", "failed"] as const) expect(waits(record(state))).toEqual([]);
+    const wait = { since: NOW, to: NOW - 60_000, stuck: false, undo: null };
+    for (const state of ["closing", "restoring", "checking", "reopening"] as const)
+      expect(waits(record(state))).toEqual([["app", wait]]);
+    expect(waits(record("restoring", { tries: 3 }))).toEqual([["app", { ...wait, stuck: true }]]);
+    expect(waits(record("checking", { tries: 3, undo: way }))).toEqual([
+      ["app", { ...wait, stuck: true, undo: { change: 2, at: way.at } }],
+    ]);
   });
 
   it("knows data that did not go through the last change", async () => {

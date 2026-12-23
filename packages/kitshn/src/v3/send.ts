@@ -19,6 +19,7 @@ import {
 import { basename, join, resolve } from "node:path";
 import {
   BEAM_OP,
+  COPY_COMMAND,
   DROP_DEFAULT_TTL_SECONDS,
   DROP_OP,
   MAX_BEAM_BYTES,
@@ -206,7 +207,7 @@ async function sendOffline(
 
 // The two halves of a regular-file copy use the same code locally and inside an authorized run Session.
 // Each small control message fits in one frame of the initial window. Only the source sends bulk data.
-export const COPY_COMMAND = "kitshn-cp-v1";
+export { COPY_COMMAND };
 const DAY_MS = 86_400_000;
 const STAGING = ".kitshn-cp-v1";
 const SHA = /^[a-f0-9]{64}$/;

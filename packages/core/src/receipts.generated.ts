@@ -63,6 +63,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "pause.set",
   "place.set_ingress",
   "place.set_mesh",
+  "place.update",
   "ports.connect",
   "proxy.configure",
   "proxy.issue_token",

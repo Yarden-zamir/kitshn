@@ -42,10 +42,13 @@ import type { ExitStatus, MachinePlugin, OpContext, PluginHost } from "./plugin.
 import { projectOf } from "./plugins/compose.ts";
 import {
   type JobSpec,
+  OPEN_MAX,
   type Redeemed,
   SESSION_EXPOSURE_PLUGIN,
   type Service,
+  UPDATE_REASON,
   type WaitResult,
+  type WaitingUpdate,
   actionEnvProblem,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
@@ -806,8 +809,8 @@ export class SessionServer {
     this.#updating = false;
   }
 
-  /** Wait without denying new work. Shutdown cancels the wait before it closes any Sessions. */
-  waitForIdle(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  /** Wait without denying new work. null: no limit. Shutdown cancels the wait before it closes any Sessions. */
+  waitForIdle(timeoutMs: number | null, signal?: AbortSignal): Promise<boolean> {
     if (this.#stopped || signal?.aborted) return Promise.resolve(false);
     if (this.size === 0) return Promise.resolve(true);
     return new Promise((resolve) => {
@@ -817,7 +820,7 @@ export class SessionServer {
         signal?.removeEventListener("abort", finish);
         resolve(!this.#stopped && !signal?.aborted && this.size === 0);
       };
-      const timer = setTimeout(finish, timeoutMs);
+      const timer = timeoutMs === null ? undefined : setTimeout(finish, timeoutMs);
       this.#idle.add(finish);
       signal?.addEventListener("abort", finish, { once: true });
     });
@@ -932,6 +935,18 @@ export class SessionServer {
     return this.#sessions.size;
   }
 
+  /** What is open, one entry for each Job. A Session that has no Job yet only counts. */
+  open(): Pick<WaitingUpdate, "count" | "open"> {
+    const jobs = new Map<string, WaitingUpdate["open"][number]>();
+    let unnamed = 0;
+    for (const { jobId, target } of this.#sessions) {
+      if (jobId === null) unnamed += 1;
+      else if (target === null) jobs.set(jobId, { jobId });
+      else if (!jobs.has(jobId)) jobs.set(jobId, { jobId, follows: true });
+    }
+    return { count: jobs.size + unnamed, open: [...jobs.values()].slice(0, OPEN_MAX) };
+  }
+
   stop() {
     this.#stopped = true;
     this.#wakeIdle();
@@ -1021,7 +1036,12 @@ export function execPort(
       throw new Error(`no Job ${jobId} runs on this machine`);
     },
     output: (jobId, from, maxBytes) => jobs.output(jobId, from, maxBytes),
-    closeSessions: (jobIds, reason) => void sessions.close(jobIds, SESSION_CLOSE.revoked, reason),
+    closeSessions: (jobIds, reason) =>
+      void sessions.close(
+        jobIds,
+        reason === UPDATE_REASON ? SESSION_CLOSE.update : SESSION_CLOSE.revoked,
+        reason,
+      ),
     accepted: () => jobs.flushReports(),
   };
 }

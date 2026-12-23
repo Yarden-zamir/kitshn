@@ -78,6 +78,8 @@ export interface KernelState {
    * does not send it.
    */
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
+  /** The runs that wait for a machine and the apps that are closed. An older Worker sends none. */
+  readonly waits?: import("@kitshn/core/client").CardWaits;
 }
 
 const records = (value: unknown, what: string): Record<string, unknown>[] => {
@@ -148,6 +150,11 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: invalid card issues`);
   if (body.liveMachines !== undefined && !isLiveMachines(body.liveMachines))
     throw new Error(`${where}: invalid live machines`);
+  if (
+    body.waits !== undefined &&
+    !(isRecord(body.waits) && Array.isArray(body.waits.runs) && isRecord(body.waits.closed))
+  )
+    throw new Error(`${where}: invalid waits`);
   const { emptySites } = body;
   if (
     emptySites !== undefined &&

@@ -228,6 +228,7 @@ describe("the page of a request", () => {
         "deploy.start.bundle{}.value",
         "exec.run.env{}.value",
         "github.set_check_run.text",
+        "place.update.jobIds[]",
         "proxy.configure.proxy.headers{}.value",
         "secrets.set.value",
         "service.apply.env{}.value",

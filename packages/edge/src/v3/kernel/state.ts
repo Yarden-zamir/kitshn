@@ -102,6 +102,7 @@ export interface V3State {
    */
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
 }
+/** `do.ts` adds `connections` and `waits` (`CardWaits`), which it reads from the sockets and from memory. */
 
 export { READ_MAP, holdsTopRoom, onTopRoom, topRoomGrants } from "./top-room.ts";
 

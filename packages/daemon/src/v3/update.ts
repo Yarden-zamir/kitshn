@@ -23,7 +23,7 @@ import {
 import { join } from "node:path";
 import { JobHub, type JobOutcome, type JobRunner, type recoveryFiles } from "./connect.ts";
 import type { SessionServer } from "./sessions.ts";
-import type { JobCommand } from "./protocol.ts";
+import type { JobCommand, WaitingUpdate } from "./protocol.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { readJson } from "./plugins/common.ts";
 import { isRelease } from "./protocol.ts";
@@ -56,18 +56,20 @@ export interface UpdateTarget {
 
 export type UpdateSessions = Pick<SessionServer, "size" | "waitForIdle" | "reserveUpdate" | "releaseUpdate">;
 
-// The Worker guards one attempt per release. Keep the newest request outside the serial backup/restore
-// queue while waiting, then let JobHub persist and replay any failure under the original attempt id.
-export const UPDATE_WAIT_MS = 24 * 60 * 60_000;
-
 function waiting(version: string, count: number) {
   return `Update to edge-${version} waiting for ${count} active Session(s) to finish. Will retry when idle.`;
 }
 
+// The Worker guards one attempt per release. Keep the newest request outside the serial backup/restore
+// queue while waiting, then let JobHub persist and replay any failure under the original attempt id.
 export class UpdateHub extends JobHub {
   readonly #file: string;
   #receipt: number | undefined;
-  #waiting: { id: number; stop: AbortController } | undefined;
+  /**
+   * `since`: when the wait began. A newer release does not start it again, else a terminal that is open for days would
+   * always look like a short wait.
+   */
+  #waiting: { id: number; stop: AbortController; since: number } | undefined;
 
   constructor(
     files: ReturnType<typeof recoveryFiles>,
@@ -93,6 +95,12 @@ export class UpdateHub extends JobHub {
       this.#receipt = saved.id;
       this.#fail(saved.id, saved.version, "The daemon restarted while waiting for Sessions.");
     }
+  }
+
+  /** What `session-health` says of the update, or null when none waits. */
+  waits(now = Date.now()): WaitingUpdate | null {
+    if (!this.#waiting) return null;
+    return { waitedMs: Math.max(0, now - this.#waiting.since), ...this.sessions.open() };
   }
 
   /** Capture the exact attempt starting now. A newer release can supersede a download, but
@@ -143,7 +151,7 @@ export class UpdateHub extends JobHub {
     if (this.#waiting?.id === id || this.#receipt === id) return;
     this.#waiting?.stop.abort();
     const stop = new AbortController();
-    this.#waiting = { id, stop };
+    this.#waiting = { id, stop, since: this.#waiting?.since ?? Date.now() };
     const { version } = command;
     try {
       writeJsonFile(this.#file, { id, version });
@@ -153,16 +161,13 @@ export class UpdateHub extends JobHub {
       return this.#fail(id, version, "Cannot save the pending update.");
     }
     if (this.sessions.size) this.report(waiting(version, this.sessions.size));
-    void this.sessions.waitForIdle(UPDATE_WAIT_MS, stop.signal).then((idle) => {
+    // It waits for as long as something is open: only a newer release or the end of the daemon stops the wait.
+    void this.sessions.waitForIdle(null, stop.signal).then((idle) => {
       if (stop.signal.aborted)
         return this.#fail(id, version, "A newer update superseded the waiting release.");
       if (!idle) {
         this.#waiting = undefined;
-        return this.#fail(
-          id,
-          version,
-          `Update cancelled on shutdown or after 24 hours with ${this.sessions.size} active Session(s). No Session was stopped.`,
-        );
+        return this.#fail(id, version, "The daemon stopped while waiting for Sessions.");
       }
       super.enqueue(
         {

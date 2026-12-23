@@ -63,6 +63,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "ports.connect": ITSELF,
   "jobs.attach": ITSELF,
   "jobs.stop": ITSELF,
+  "place.update": ITSELF,
   "beam.send": ITSELF,
   "files.drop_offline": ITSELF,
   "ssh-agent.identities": ITSELF,

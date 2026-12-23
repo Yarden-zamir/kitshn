@@ -75,7 +75,7 @@ Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one 
 
 The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (what happens while every machine of `runOn` is offline, see below), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
 
-**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`.
+**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. The card of the app and the card of the machine say how many wait. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`.
 
 With `concurrency: queue` and a `key`, kitshn looks past at most 100 waiting runs whose key is busy. Behind more of them, a run with a free key waits until some have finished.
 

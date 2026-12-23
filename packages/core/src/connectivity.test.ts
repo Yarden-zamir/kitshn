@@ -1,12 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  closesText,
   fresh,
   localConnection,
+  openText,
   ROUTE_KINDS,
   RouteEvidence,
   routeResponse,
   probeRelay,
   probeSession,
+  type OpenWork,
   type RouteScope,
   type RouteResult,
 } from "./connectivity.ts";
@@ -124,5 +127,30 @@ describe("route evidence", () => {
         scope,
       ),
     ).toEqual({ outcome: "unknown" });
+  });
+});
+
+describe("what is open on a machine", () => {
+  const open = (count: number, ...work: (readonly [OpenWork | null, string | null])[]) => ({
+    count,
+    open: work.map(([what, who], at) => ({ jobId: `j${at}`, what, who })),
+  });
+  it("counts the same work of one person once, and names no work that the viewer may not see", () => {
+    const alex = ["terminal", "Alex"] as const;
+    const texts = [
+      open(1, alex),
+      open(3, alex, ["command", "Sam"], ["command", "Sam"]),
+      open(2, alex, [null, null]),
+      open(1, [null, null]),
+      // A Session that did not name its Job yet, which nothing can close.
+      open(2, alex),
+    ].map((each) => [openText(each), closesText(each)]);
+    expect(texts).toEqual([
+      ["1 open terminal of Alex", "the terminal"],
+      ["1 open terminal of Alex and 2 running commands of Sam", "1 terminal and 2 commands"],
+      ["1 open terminal of Alex and 1 more that you can't see", "the 2 things that are open there"],
+      ["something open that you can't see", "what is open there"],
+      ["1 open terminal of Alex and 1 more that you can't see", "1 of the 2 things that are open there"],
+    ]);
   });
 });

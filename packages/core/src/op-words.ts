@@ -131,6 +131,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "site.configure": SETTINGS,
   "place.set_ingress": SETTINGS,
   "place.set_mesh": SETTINGS,
+  "place.update": ["close what is open for the update of", "closed what was open for the update of"],
   "site.releases": ["read the versions of", "read the versions of"],
   "site.time": ["see how far back the data goes of", "saw how far back the data goes of"],
   "site.go_back": ["go back in time with the data of", "went back in time with the data of"],
