@@ -1491,8 +1491,9 @@ for (const on of [true, false])
         // The ordinary rule enforces this share in full, so it stays on.
         expect(await f.status()).toMatchObject({ state: "off", suspendedWires: 0 });
       } else asking(false);
-      const ask = async (name: string) =>
-        approve(await f.op("room.rename", { roomId: "garden", name }, { person: "sam", passkey: false }));
+      const rename = (name: string) =>
+        f.op("room.rename", { roomId: "garden", name }, { person: "sam", passkey: false });
+      const ask = async (name: string) => approve(await rename(name));
       const first = await ask("Orchard");
       expect(await f.op("ask.answer", first, { person: "sam-work" })).toMatchObject({ ok: false });
       expect(getRoom(sql, "garden")?.name).toBe("Garden");

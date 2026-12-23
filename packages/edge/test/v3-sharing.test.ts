@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
@@ -259,7 +259,7 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
 });
 test("each refused review says why", async ({ api, sql, state, base, wire, edit, login, s, hooks }) => {
   const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
-  const approval = (memberId: string) => ({ kind: "approval", memberId });
+  const approval = (memberId: string) => ({ kind: "approval", memberId, self: true });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot", body: {} });
   putMember(sql, { kind: "leaf", id: "app-login", verifier: "oauth", externalId: "app-login", body: {} });
   await expect(api.review({ ...edit(), revision: "old" })).rejects.toMatchObject(because("changed"));
@@ -273,8 +273,11 @@ test("each refused review says why", async ({ api, sql, state, base, wire, edit,
   await at({ ...wire, requirements: [approval("app-login")] }).toMatchObject(
     because("cannot-approve", { who: "app-login" }),
   );
-  await at({ ...wire, requirements: [approval("ana"), approval("bob")] }).toMatchObject(
-    because("nobody-can-approve", { approvers: ["ana", "bob"] }),
+  // One person cannot give two approvals.
+  putMember(sql, { kind: "set", id: "solo", body: {} });
+  addMemberEdge(sql, "solo", "ana");
+  await at({ ...wire, requirements: [approval("ana"), approval("solo")] }).toMatchObject(
+    because("nobody-can-approve", { approvers: ["ana", "solo"] }),
   );
   await at({
     ...wire,
