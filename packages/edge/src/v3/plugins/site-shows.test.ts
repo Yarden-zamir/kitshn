@@ -1,0 +1,38 @@
+import { said, type AskNames } from "@kitshn/core";
+import type { ActiveConfig } from "@kitshn/core/active-site";
+import { expect, it } from "vitest";
+import { siteFeatures } from "./site-shows.ts";
+
+/** What `site.configure` says on the first screen when it sends `uploads` to an app that has `before`. */
+const first = (uploads: ActiveConfig["uploads"], before?: ActiveConfig["uploads"]) => {
+  const active = (each: ActiveConfig["uploads"]) => (each === undefined ? {} : { uploads: each });
+  const names = {
+    card: (id: string) => said`${id}`,
+    features: () => active(before),
+    caller: () => "alice",
+    open: () => false,
+  } as unknown as AskNames;
+  return siteFeatures
+    .lines(active(uploads), { cardId: "site" } as never, names)
+    .flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
+};
+const KEEPS = "keep the place where they were taken, and whoever may open the app can read it";
+const LOSES = "lose the place where they were taken";
+
+it("says on the first screen that visitors' photos keep their place, and who can read it", () => {
+  const removes = { enabled: true };
+  const keeps = { enabled: true, keepLocation: true };
+  expect(first(keeps)).toEqual([expect.stringContaining(`Photos and videos of visitors ${KEEPS}.`)]);
+  expect(first(keeps, removes)).toEqual([
+    `Uploads: photos and videos of visitors now ${KEEPS} (before: ${LOSES})`,
+  ]);
+  expect(first(removes, keeps)).toEqual([
+    `Uploads: photos and videos of visitors now ${LOSES} (before: ${KEEPS})`,
+  ]);
+  // kitshn removes the place unless the app says otherwise.
+  expect(first({ ...removes, keepLocation: false }, removes)).toEqual([
+    "Changes nothing: the features of the app stay as they are.",
+  ]);
+  for (const uploads of [undefined, removes, { enabled: false, keepLocation: true }])
+    expect(first(uploads).join()).not.toMatch(/place/);
+});

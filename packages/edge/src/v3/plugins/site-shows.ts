@@ -401,11 +401,18 @@ const notify: Kind<NotifyConfig> = {
   },
 };
 
+/** Whoever can read a file can read the place in it (`photo-place.ts`). */
+const placeOf = (config: UploadsConfig) =>
+  config.keepLocation === true
+    ? said`keep the place where they were taken, and ${lower(WHO[uploadRulesOf(config).read])} can read it`
+    : said`lose the place where they were taken`;
 const uploads: Kind<UploadsConfig> = {
   called: () => said`Uploads`,
   line(_name, config) {
     const { read, create, delete: remove } = uploadRulesOf(config);
-    return said`Uploads: ${WHO[read]} can read a file. ${WHO[create]} can add one. ${WHO[remove]} can delete one.`;
+    const place =
+      config.keepLocation === true ? said` Photos and videos of visitors ${placeOf(config)}.` : said``;
+    return said`Uploads: ${WHO[read]} can read a file. ${WHO[create]} can add one. ${WHO[remove]} can delete one.${place}`;
   },
   parts: {
     // Uploads that are off are no entry (`on`).
@@ -413,6 +420,14 @@ const uploads: Kind<UploadsConfig> = {
     read: [who((config) => uploadRulesOf(config).read, said`read a file`)],
     create: [who((config) => uploadRulesOf(config).create, said`add a file`)],
     delete: [who((config) => uploadRulesOf(config).delete, said`delete a file`)],
+    keepLocation: [
+      {
+        at: "line",
+        value: ({ keepLocation = false }) => keepLocation,
+        words: placeOf,
+        says: (words) => said`photos and videos of visitors now ${words}`,
+      },
+    ],
     maxBytes: size(said`File at most`, (config) => uploadLimitsOf(config).file),
     maxTotalBytes: size(said`All files at most`, (config) => uploadLimitsOf(config).total),
   },

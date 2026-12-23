@@ -96,7 +96,7 @@ export async function checkDiskQuotas(
     expect(data.getRow("items", "second")).toEqual(original);
     const uploadScope = { ...scope, collection: "upload:" };
     const fileRequest = { scope: uploadScope, id: data.issueRequest(uploadScope).id };
-    const attempt = { ...data.getUpload("file")!, id: "attempt", r2Key: "pending" };
+    const attempt = { ...data.getUpload("file")!, id: "attempt", r2Key: "pending/a.txt" };
     expect(data.stageUpload(fileRequest, attempt, 10)).toBe("ready");
     expect(() => data.finishUpload(fileRequest, attempt, "digest", 10)).toThrow("receipt failed");
     expect(data.getUpload(attempt.id)).toBeNull();
@@ -105,10 +105,10 @@ export async function checkDiskQuotas(
     data.sql.all("DROP TRIGGER fail_receipt");
     // A sweeper has fenced the original attempt. Its late response cannot commit or unlink the retry.
     data.sql.all("UPDATE site_receipts_uploads SET started=1");
-    expect(data.retireUploads([])).toEqual(["pending"]);
+    expect(data.retireUploads([])).toEqual(["pending/a.txt"]);
     expect(data.finishUpload(fileRequest, attempt, "digest", 10)).toBe("invalid");
-    data.retireUploads(["pending"]);
-    const retry = { ...attempt, id: "winner", r2Key: "committed" };
+    data.retireUploads(["pending/a.txt"]);
+    const retry = { ...attempt, id: "winner", r2Key: "committed/a.txt" };
     expect(data.stageUpload(fileRequest, retry, 10)).toBe("ready");
     expect(data.finishUpload(fileRequest, retry, "digest", 10)).toEqual(retry);
     expect(data.finishUpload(fileRequest, attempt, "digest", 10)).toEqual(retry);
@@ -118,8 +118,8 @@ export async function checkDiskQuotas(
     expect(data.deleteUpload(retry.id, "author", caller)).toEqual({ ok: false, reason: "attached" });
     data.sql.all(`UPDATE rows SET data_json='{}' WHERE id='old'`);
     expect(data.deleteUpload(retry.id, "author", caller).ok).toBe(true);
-    expect(data.retireUploads([])).toEqual(["committed"]);
-    data.retireUploads(["committed"]);
+    expect(data.retireUploads([])).toEqual(["committed/a.txt"]);
+    data.retireUploads(["committed/a.txt"]);
     expect(await db.writeRow(patch)).toMatchObject({ ok: true, row: { version: 2 } });
     expect(await db.writeRow(patch)).toMatchObject({ ok: true, replayId: "second" });
     const second = data.getRow("items", "second")!;

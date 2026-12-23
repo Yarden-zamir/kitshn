@@ -157,7 +157,7 @@ describe("the event of an upload", () => {
     expect(seen).toHaveLength(2);
     expect(seen).toEqual(
       expect.arrayContaining([
-        { uploadId: first.id, filename: "a_b.pdf", contentType, sizeBytes: 3 },
+        { uploadId: first.id, filename: "a b.pdf", contentType, sizeBytes: 3 },
         { uploadId: second.id, filename: "b.pdf", contentType, sizeBytes: 4 },
       ]),
     );

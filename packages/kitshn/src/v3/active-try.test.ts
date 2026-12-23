@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { SDK_SOURCE } from "../../../edge/src/v3/shared/site-sdk.ts";
+import { SAMPLES } from "../../../core/src/photo-samples.ts";
 import { startActiveTry, type ActiveTryServer } from "./active-try.ts";
 
 const config = {
@@ -23,7 +24,7 @@ const config = {
   visitorChoices: true,
   collections: { todos: { indexes: ["done"] }, events: { rules: { create: "none" } } },
   queries: { mine: { sql: "SELECT id FROM rows WHERE created_by = :me AND collection = :c", params: ["c"] } },
-  uploads: { enabled: true, maxBytes: 1024 },
+  uploads: { enabled: true, maxBytes: 8192 },
   hooks: {
     agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" },
     ping: { target: { kind: "card", cardId: "laptop", path: "/ping" }, rateLimit: { max: 1, windowSec: 60 } },
@@ -221,6 +222,30 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(await status()).toEqual({ status: "removed", id: upload.id });
   });
 
+  it("takes the place out of a photo, and keeps the name in its own letters", async () => {
+    for (const [format, sample] of [
+      ["jpeg", SAMPLES["jpeg"]!],
+      ["mov", SAMPLES["mov"]!],
+    ] as const) {
+      const photo = sample(false);
+      const created = await fetch(`${base}/_kitshn/uploads`, {
+        method: "POST",
+        headers: {
+          "x-kitshn-requested": "1",
+          origin: base,
+          "content-type": "image/jpeg",
+          "x-kitshn-filename": encodeURIComponent(`תמונה 1.${format}`),
+        },
+        body: photo,
+      });
+      const upload = (await created.json()) as { url: string };
+      expect(upload).toMatchObject({ filename: `תמונה 1.${format}`, sizeBytes: photo.length });
+      const file = await fetch(`${base}${upload.url}`);
+      expect(file.headers.get("content-disposition")).toContain("%D7%AA%D7%9E%D7%95%D7%A0%D7%94%201");
+      expect(Buffer.compare(Buffer.from(await file.arrayBuffer()), sample(true))).toBe(0);
+    }
+  });
+
   it("stores uploads and serves them under a sandbox CSP, within maxBytes", async () => {
     const created = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",
@@ -235,7 +260,7 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(created.status).toBe(201);
     const upload = (await created.json()) as { id: string; url: string };
     expect(upload).toMatchObject({
-      filename: "a_b.png",
+      filename: "a b.png",
       contentType: "image/png",
       sizeBytes: 9,
       createdBy: "local-use",
@@ -269,7 +294,7 @@ describe("kitshn try: the Active Site runtime", () => {
     const big = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",
       headers: { "x-kitshn-requested": "1", origin: base },
-      body: "x".repeat(2048),
+      body: "x".repeat(9000),
     });
     expect(big.status).toBe(413);
     expect((await call("DELETE", `uploads/${upload.id}`)).status).toBe(204);

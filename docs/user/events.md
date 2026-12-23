@@ -140,10 +140,11 @@ For each file that a visitor uploads to `inbox`, run a script on `box` with the 
 kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"},"runOn":"box","handler":{"kind":"command","run":"~/bin/sort-files \"$KITSHN_FILE\""}}'
 ```
 
-- `$KITSHN_FILE` is the path of a private copy with the name that the page stored: every character except `A-Z`, `a-z`, `0-9`, `.`, `_` and `-` became `_`. In a recipe function it is `ctx.file.path`. **Move or copy the file to keep it.** kitshn deletes the copy when the run ends, and each attempt gets a new one.
+- `$KITSHN_FILE` is the path of a private copy. Its name is that of the upload, with `_` for every character except `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. The event has the real name. In a recipe function it is `ctx.file.path`. **Move or copy the file to keep it.** kitshn deletes the copy when the run ends, and each attempt gets a new one.
 - The visitor chose the name and the content. Keep the quotes around `$KITSHN_FILE` (`"%KITSHN_FILE%"` on Windows), and check a file before you open or run it.
 - **Everybody who may upload to the page can start this command,** also strangers if the page is open to everyone or to anyone who signs in. `concurrency` limits how many run at once.
 - A Wire that is limited to `event:site.uploaded` gives the files too, also from a page where only `control` reads the uploads.
+- A photo or video comes without the place where it was taken, unless the Site sets [`keepLocation`](active-sites.md#4-media-gallery-or-drop-box).
 - The event carries `uploadId`, `filename`, `contentType` and `sizeBytes`. `"match":{"contentType":"application/pdf"}` in `where` takes only files that the browser of the visitor calls PDF.
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
 - If every machine of `runOn` is offline when a file comes, **its run waits until one is back**, and the Events section says so. `catchUp: false` skips the file instead. The upload stays on the page either way.
