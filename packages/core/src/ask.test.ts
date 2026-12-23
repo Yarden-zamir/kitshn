@@ -7,6 +7,7 @@ import {
   fillPlaceholders,
   placeholdersOf,
   renderAsk,
+  labelOf,
   showValue,
 } from "./ask.ts";
 
@@ -98,6 +99,12 @@ describe("a character that nobody can see", () => {
       expect(showValue(`a ${emoji}`)).toBe(`"a ${emoji}"`);
     expect(showValue("👩‍")).toBe('"👩\\u200d"');
   });
+});
+
+it("quotes the title of a card in its label, so the title cannot fake a line", () => {
+  expect(labelOf("Shop", "shop")).toBe("Shop (shop)");
+  expect(labelOf("shop", "shop")).toBe("shop");
+  expect(labelOf('Shop"\nApproved: yes', "shop")).toBe('"Shop\\"\\nApproved: yes" (shop)');
 });
 
 describe("the spots of an Ask text", () => {
