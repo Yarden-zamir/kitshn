@@ -62,6 +62,7 @@ type Shot =
   | "overview"
   | "settings"
   | "installation"
+  | "copies"
   | "ask"
   | "why"
   | "actions"
@@ -198,6 +199,7 @@ const VIEWS: readonly View[] = [
       "public-overview",
       "settings",
       "installation",
+      "copies",
       ...EXEC_SHOTS,
       "history",
       "history-split",
@@ -220,6 +222,7 @@ const VIEWS: readonly View[] = [
     shots: [
       "fit",
       "installation",
+      "copies",
       ...EXEC_SHOTS,
       "history",
       "who",
@@ -709,12 +712,13 @@ async function shoot(page: Page, shot: Shot) {
     const box = await games.boundingBox();
     if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
   }
-  if (shot === "settings" || shot === "installation") {
+  if (shot === "settings" || shot === "installation" || shot === "copies") {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();
-    if (shot === "installation") {
-      const section = page.getByRole("region", { name: "This installation" });
+    if (shot !== "settings") {
+      const name = shot === "copies" ? "Copies" : "This installation";
+      const section = page.getByRole("region", { name });
       await section.getByRole("list").first().waitFor();
       await section.evaluate((element) => element.scrollIntoView({ block: "start" }));
     }

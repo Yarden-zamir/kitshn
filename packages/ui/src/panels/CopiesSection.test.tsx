@@ -86,7 +86,9 @@ describe("Copies", () => {
   });
 
   it("offers nothing that cannot work without storage", async () => {
-    await show("no-storage");
+    const { source, status } = demoCopies(async () => {}, "normal");
+    render(<Section source={source} status={() => ({ ...status(), missing: "storage" })} />);
+    expect(await screen.findByText("Last copy")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Download|Make a copy now|Older copies/ })).toBeNull();
     expect(button("Infrastructure")).toBeTruthy();
   });

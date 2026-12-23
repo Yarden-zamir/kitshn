@@ -23,3 +23,9 @@
 .copies .row-action {
   margin-inline-start: auto;
 }
+/* On a phone the time and the size of a copy share one line beside Download. */
+@container rows (max-width: 680px) {
+  .copies .row-text {
+    font-size: 0.9rem;
+  }
+}

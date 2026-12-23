@@ -13,7 +13,7 @@ import { MachinesPanel } from "./MachinesPanel.tsx";
 import { PluginsPanel } from "./PluginsPanel.tsx";
 import { PortsReposPanel } from "./PortsReposPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
-import { httpPanelsSource as source } from "./source.ts";
+import { REFUSED_INSTALLATION, httpPanelsSource as source } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -572,6 +572,15 @@ describe("over the Worker", () => {
       { route: "POST /api/notifications/mute", body: { kind: "machine", until: "forever" } },
       { route: "POST /api/sessions/sign-out-all", body: null },
     ]);
+  });
+
+  it("tells an owner why their own access gets no copy, and only then", async () => {
+    const answer = (status: number) =>
+      vi.stubGlobal("fetch", async () => Response.json({ ok: false, error: { message: "no" } }, { status }));
+    answer(403);
+    await expect(source.installation()).rejects.toThrow(REFUSED_INSTALLATION);
+    answer(500);
+    await expect(source.installation()).rejects.not.toThrow(REFUSED_INSTALLATION);
   });
 
   it("Plugins reads /api/plugins and shows edge plugins and the plugins of each machine", async () => {

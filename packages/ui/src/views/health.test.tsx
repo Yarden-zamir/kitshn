@@ -490,6 +490,28 @@ describe("useHealth", () => {
   });
 });
 
+describe("the state of the copies", () => {
+  it("is read for an owner, and never for an admin who does not own kitshn", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    const read = vi.spyOn(source.panels, "installation");
+    const props = {
+      panels: source.panels,
+      graph: buildGraph(snapshot.graph),
+      snapshot: { ...snapshot, viewer: M("sam"), admin: true },
+      now: NOW,
+      open: true,
+      liveTick: 0,
+      systemTick: 0,
+    };
+    const { result, rerender } = renderHook(useHealth, { initialProps: props });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(read).not.toHaveBeenCalled();
+    rerender({ ...props, snapshot });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  });
+});
+
 describe("another viewer in the same tab", () => {
   it("sees nothing that was read for the one before, also while its own reads run", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
