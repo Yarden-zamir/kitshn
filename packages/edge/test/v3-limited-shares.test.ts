@@ -84,6 +84,10 @@ const inputs: Record<string, object> = {
   "deploy.recipe_save": { source: "acme/shop", inputs: {}, apps: {}, cards: { app: "c1" }, params: {} },
   "device.invite": { name: "Phone", memberSetId: DEPLOY_SET_ID },
   "identity.set": { enabled: true },
+  "copies.list": {},
+  "copies.make": {},
+  "copies.recovery_key": {},
+  "copies.read": { name: "2026-12-22T03-00-00-000Z-daily.json" },
   "pause.set": { paused: false },
 };
 
@@ -91,6 +95,7 @@ const OWN_CONNECTION = "finds only a connection of the caller";
 const OWN_ASK = "finds only an Ask that the caller made or answers";
 const MACHINE = "takes only the service token of a machine";
 const UNATTENDED = "runs later, so it can never collect approvals";
+const IN_PERSON = "takes only an owner in person, whatever anybody shared";
 const UNSEEN = "never tells that a subscription of somebody else exists";
 /** The operations that no share refuses, with the reason. A listed operation that a share does refuse fails too. */
 const WITHOUT_SHARE: Record<string, string> = {
@@ -121,6 +126,10 @@ const WITHOUT_SHARE: Record<string, string> = {
   "subscriptions.create": UNATTENDED,
   "subscriptions.replace": UNATTENDED,
   "state.readiness": "reads what the caller may see",
+  "copies.list": IN_PERSON,
+  "copies.make": IN_PERSON,
+  "copies.read": IN_PERSON,
+  "copies.recovery_key": IN_PERSON,
 };
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */

@@ -32,6 +32,7 @@ import {
   identitySwitchDue,
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
+import { Copies } from "./copies.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -404,6 +405,7 @@ import {
   jobEndPush,
   notifyCardIssues,
   ownerIssueTargets,
+  ownersPush,
   jobPushes,
   keyExpiryPush,
   machinePush,
@@ -498,11 +500,11 @@ const SSH_CA_SECRET = "ssh-ca";
 const RELAY_TOKEN_SECRET = "session-relay-token";
 /**
  * K-414: the name of the sealed hook token of one card in the `secrets` table. Sealed like the relay token, never in
- * `plugin_kv` or the state export.
+ * `plugin_kv` or a copy of kitshn.
  */
 const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
 /** The `meta` key of the client id of `hookTokenSecret`. */
-const hookClientKey = (cardId: string) => `site-hook-client:${cardId}`;
+const hookClientKey = (cardId: string) => `site-hook-client:${cardId}` as const;
 
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
@@ -751,6 +753,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
   private readonly infrastructure = new InfrastructureManager();
+  /** The copies of the installation itself (copies.ts). */
+  protected readonly copies = new Copies({
+    sql: () => this.ctx.storage.sql,
+    bucket: () => this.releaseBucket(),
+    masterKey: () => this.masterKey(),
+    origin: () => {
+      const installation = this.installation();
+      return { address: installation?.host ?? "", account: installation?.account ?? "" };
+    },
+    background: (work) => this.ctx.waitUntil(work),
+    record: (memberId, did) => void this.recordChange(memberId, did),
+    tellOwners: (memberId, did) =>
+      this.pushLater("the use of a copy", async () => {
+        const sql = this.ctx.storage.sql;
+        const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
+        await this.deliverPush(targets, message, { urgency: "high", event: message.id });
+      }),
+  });
   protected installation(): Omit<Installation, "enabled"> | null {
     return null;
   }
@@ -803,7 +823,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       null,
       () =>
         sampleSql(ctx.storage.sql, "wake", (sql) => {
-          migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) });
+          let keepCopy: (() => void) | null = null;
+          migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) }, undefined, () => {
+            keepCopy = this.copies.beforeUpdate();
+          });
+          (keepCopy as (() => void) | null)?.();
           recoverServiceCalls(sql, Date.now());
           syncZoneCards(sql, this.effectiveZones());
         }),
@@ -2835,6 +2859,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       accounts,
       clipboard,
       actions,
+      this.copies.plugin(),
     ];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
@@ -2880,12 +2905,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return last === null ? 0 : nextCronTime(BACKUP_SCHEDULE.schedule, Number(last));
   }
 
-  /** K-1818: once a day, also without backups, so a notice about storage ends with its cause. */
-  private async measureStorage(now: number): Promise<void> {
+  /**
+   * K-1818: once a day, also without backups, so a notice about storage ends with its cause. Answers whether this was
+   * the run of the day.
+   */
+  private async measureStorage(now: number): Promise<boolean> {
     const { sql } = this.ctx.storage;
     const bucket = this.backupBucket();
     const due = this.measureDue(sql);
-    if (bucket === null || due === null || due > now) return;
+    if (bucket === null || due === null || due > now) return false;
     // Before the calls: a bucket that does not answer waits for the next day and never spins the alarm.
     store.putMeta(sql, store.BUCKET_MEASURED_KEY, String(now));
     try {
@@ -2896,6 +2924,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // The last measure stays, so the guard of the backups still has a size.
       console.error("v3 the size of the bucket (K-1818) was not measured", error);
     }
+    return true;
   }
 
   private cachedZones: ReturnType<typeof runtimeZones> | undefined;
@@ -5012,6 +5041,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         bytes ? request.body : null,
         request.headers.get(REQUEST_HEADER) ?? undefined,
       );
+      // The file goes from the storage to the caller without a stop in memory.
+      if (opName === "copies.read" && outcome.result.ok)
+        return (
+          (await this.copies.file((outcome.result.data as { readonly name: string }).name)) ??
+          error(503, "offline", "The storage did not give the copy. Try again.")
+        );
       // A one-use approval, enrollment or concurrent edit writes and disqualifies this result.
       if (remember && outcome.result.ok && remember.changes === store.totalChanges(sql)) {
         const result = JSON.stringify(outcome.result);
@@ -5133,6 +5168,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           : ({
               version: this.deployment()?.version ?? null,
               backups: lastBackups(sql),
+              copies: this.copies.status(),
               newest: await this.newestVersion(now),
             } satisfies InstallationRead);
       const response = Response.json(read);
@@ -6434,7 +6470,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       try {
         // Before the backups: their guard reads this size.
-        await this.measureStorage(now);
+        // The daily copy has no time of its own, so a quiet kitshn never wakes for it.
+        if (await this.measureStorage(now)) await this.copies.daily(now);
       } catch (measureError) {
         console.error("v3 storage not measured", measureError);
       }

@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 
 // Default to the production Worker so renaming a test cannot silently drop it from the suite.
 // Only the tests that need a stand-in Worker opt out.
-const dbTests = ["test/v3-db.test.ts", "test/v3-events.test.ts"];
+const dbTests = ["test/v3-db.test.ts", "test/v3-copy.test.ts", "test/v3-events.test.ts"];
 const kernelTests = [
   "test/v3-read-budget.test.ts",
   "test/v3-kernel.test.ts",
@@ -21,6 +21,7 @@ const kernelTests = [
   "test/v3-publish.test.ts",
   "test/v3-usage.test.ts",
   "test/v3-connect-again.test.ts",
+  "test/v3-copies.test.ts",
 ];
 
 // The first test of a file also waits for the start of its Worker, which took more than 5 s on a slow runner.

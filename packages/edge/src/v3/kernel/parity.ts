@@ -6,6 +6,7 @@ import {
   ISSUE_KIND_PATTERN,
   KITSHN_ROOM_ID,
   cardTarget,
+  checkK105,
   effectiveAudience,
   everyoneViews,
   isIssueMuted,
@@ -284,7 +285,7 @@ const isMuteKey = (key: string) => {
 /** A failed job shows for this long. */
 const JOB_FAILURE_SHOWN_MS = 7 * DAY;
 
-const mutesKey = (viewer: MemberId) => `notify_mutes:${viewer}`;
+const mutesKey = (viewer: MemberId) => `notify_mutes:${viewer}` as const;
 
 /** Raw decoded mutes (including keys a newer Worker wrote so a rollback write never drops them). */
 function readRawMutes(sql: SqlStorage, viewer: MemberId): Mutes {
@@ -1004,6 +1005,31 @@ export function ownerIssueTargets(
         !isViewerIssueMuted(sql, viewer, kind, cardId, now),
     )
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
+}
+
+/**
+ * What an owner did that every owner must hear of, such as a look at the recovery key. No mute applies: this push is how
+ * somebody notices that another person used their login.
+ */
+export function ownersPush(
+  sql: SqlStorage,
+  graph: Graph,
+  memberId: MemberId,
+  did: string,
+  now: number,
+): PushBatch {
+  const top = checkK105(graph, now);
+  const id = `owner:${crypto.randomUUID()}`;
+  return {
+    targets: devicesOf(sql, top.ok ? top.owners : []),
+    message: {
+      id,
+      tag: id,
+      title: clip(`${nameOf(graph, memberId)} ${did}`, PUSH_TITLE_MAX),
+      body: "If none of you did this, choose Sign out everywhere in Settings.",
+      path: "/",
+    },
+  };
 }
 
 // ── Offline episodes of machines ────────────────────────────────────────────

@@ -1,3 +1,4 @@
+import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
@@ -17,6 +18,7 @@ import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/p
 import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
 import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
+import { KV_FATES } from "../src/v3/db/moves.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -25,6 +27,7 @@ import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { Writer } from "../src/v3/kernel/changes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
+import { Copies } from "../src/v3/kernel/copies.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
@@ -889,7 +892,7 @@ it("keeps alarm settings local to the object", () =>
   alarmTest(async ({ wake, sql }) => {
     await wake();
     expect(store.getMeta(sql, "alarm_settings")).not.toBeNull();
-    expect(store.stateRows(sql).meta.some((row) => row.key === "alarm_settings")).toBe(false);
+    expect(copiedRows(sql).meta.some((row) => row.key === "alarm_settings")).toBe(false);
   }));
 
 it("restores the earliest token and object retries after a deploy loses the alarm", () =>
@@ -1875,4 +1878,52 @@ it("uses partial indexes for service recovery, placements, active History and As
         "SELECT current,state,CASE WHEN json_valid(plan) THEN json_extract(plan,'$.placeId') END AS place FROM site_releases WHERE card_id='site1' AND (current=1 OR state='activating') AND (current=1 OR NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL)",
     };
     for (const [key, query] of Object.entries(before)) console.log(key, plan(query), after[key]);
+  }));
+
+it("the daily copy reads each row of the map at most once, and writes one", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, { storage: { sql } }) => {
+    seed(sql, 5_000);
+    const meter = trackSql(sql);
+    const files = new Map<string, number>();
+    const bucket = {
+      put: async (key: string, body: ReadableStream) =>
+        files.set(key, (await new Response(body).arrayBuffer()).byteLength),
+      list: async () => ({
+        objects: [...files].map(([key, size]) => ({ key, size })),
+        truncated: false,
+      }),
+      delete: async () => {},
+    } as unknown as R2Bucket;
+    const copies = new Copies({
+      sql: () => meter.sql,
+      bucket: () => bucket,
+      masterKey: () => "recovery-key-with-at-least-32-characters",
+      origin: () => ({ address: "home.example.com", account: "account" }),
+      background: () => {},
+      record: () => {},
+      tellOwners: () => {},
+    });
+    const cost = async (now: number) => {
+      const before = meter.cost();
+      await copies.daily(now);
+      const { rowsRead, rowsWritten } = meter.cost();
+      return { read: rowsRead - before.rowsRead, written: rowsWritten - before.rowsWritten };
+    };
+    // The first one also adds the row that every later one changes.
+    await cost(Date.now());
+    const map = Object.keys(copiedRows(sql)).reduce(
+      (sum, table) => sum + Number(sql.exec(`SELECT count(*) AS n FROM "${table}"`).one()["n"]),
+      0,
+    );
+    store.putLayout(sql, "map", { zoom: 2 });
+    const busy = await cost(Date.now() + DAY);
+    const quiet = await cost(Date.now() + 2 * DAY);
+    const [, size] = [...files][1]!;
+    expect(store.listCards(sql).length).toBeGreaterThanOrEqual(137);
+    expect(busy.written).toBe(1);
+    expect(quiet.written).toBe(0);
+    // 961 rows cost 988 reads: SQLite also counts one for each table and each kind of entry without a row.
+    const kinds = Object.keys(KV_FATES).length;
+    for (const { read } of [busy, quiet]) expect(read).toBeLessThanOrEqual(map + kinds + 12);
+    expect(size).toBeLessThan(60_000);
   }));

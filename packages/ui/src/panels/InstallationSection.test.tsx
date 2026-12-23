@@ -33,7 +33,8 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
         }),
         installation: async () => {
           if (read instanceof Error) throw read;
-          return { version: OLD, newest: OLD, backups: [], ...read };
+          const copies = { missing: null, last: null, problem: null, keySeen: false };
+          return { version: OLD, newest: OLD, backups: [], copies, ...read };
         },
       }}
       now={NOW}

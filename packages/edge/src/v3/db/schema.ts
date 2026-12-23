@@ -122,7 +122,7 @@ const cardCapabilitiesTable = (name: string) =>
     PRIMARY KEY (card_id, capability)
   ) STRICT`;
 
-/** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
+/** Each table of section 5 with its definition. `TABLE_FATES` (moves.ts) says what a copy of kitshn takes along. */
 export const TABLES = {
   gateway_routes: `CREATE TABLE IF NOT EXISTS gateway_routes (
         gateway_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
@@ -268,7 +268,7 @@ export const TABLES = {
   ) STRICT`,
   // A Pass (K-1779): one Session of one Job for 60 s, keyed by the hash of its id, so the bearer id is never
   // stored. `spec` is the job spec with store references and no store values; it can hold the caller's own `env`, so
-  // the table stays out of the state export. `context`: what the redeem checks again. `used_nonce`: the nonce of the
+  // the table stays out of every copy. `context`: what the redeem checks again. `used_nonce`: the nonce of the
   // redeem that used it, so the same redeem gets its answer again when the first answer was lost.
   passes: `CREATE TABLE passes (
     hash TEXT PRIMARY KEY,
@@ -284,11 +284,11 @@ export const TABLES = {
     used_nonce TEXT
   ) STRICT`,
   // Kernel-only secrets (SSH CA key and session relay token, sealed with KITSHN_STORES_KEY) plus short-lived unsealed
-  // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem). Out of the state export, as `values` is.
+  // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem).
   secrets: "CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
   // `files.drop_offline` (plugins/drops.ts): one row per file that waits in R2 under `_drops/<place_id>/<id>` for the
   // daemon of its machine. No foreign key: the alarm deletes the rows of a deleted place card with their R2 objects.
-  // `uploading` holds a quota slot while the bytes stream in; only `ready` reaches the daemon. Out of the state export.
+  // `uploading` holds a quota slot while the bytes stream in; only `ready` reaches the daemon.
   offline_drops: `CREATE TABLE IF NOT EXISTS offline_drops (
     id TEXT PRIMARY KEY,
     place_id TEXT NOT NULL,
@@ -301,7 +301,7 @@ export const TABLES = {
     expires_at INTEGER NOT NULL
   ) STRICT`,
   // Scheduled card Actions (kernel/schedules.ts): the run cursor of each Action with a `schedule` in a card body. The
-  // kernel rebuilds the rows from the card bodies after every graph change, so no foreign key and no state export.
+  // kernel rebuilds the rows from the card bodies after every graph change, so no foreign key.
   action_schedules: actionSchedulesTable("action_schedules"),
   // Subscriptions to typed events (kernel/pubsub.ts). `owner` is the subscriber: each delivery runs under its Wires,
   // checked again at every delivery. `spec` is the `SubscriptionSpec` of `@kitshn/core`. WITHOUT ROWID: the text key
@@ -322,7 +322,7 @@ export const TABLES = {
   // snooze gave back since then, so `attempt - attempt_base - snoozes` is what the retries spent. `place_id` is the
   // machine of the lease, or the one that `wait-for-place` waits for; `last_place_id` the machine whose lease ran out
   // under `retry-elsewhere`, which runs it again only when no other machine can. No foreign key on it: the card may go,
-  // and the claim checks it again. Out of the state export.
+  // and the claim checks it again.
   deliveries: `CREATE TABLE IF NOT EXISTS deliveries (
     id TEXT PRIMARY KEY,
     subscription_id TEXT NOT NULL REFERENCES event_subscriptions (id) ON DELETE CASCADE,
@@ -397,7 +397,7 @@ export const TABLES = {
     result TEXT CHECK (result IS NULL OR json_valid(result))
   ) STRICT, WITHOUT ROWID`,
   // The last expiry stage that the alarm announced for a key with an `expiresAt` (kernel/expiry.ts), so each crossing
-  // is announced once. A key with no row is `ok`. Out of the state export: the alarm derives it again.
+  // is announced once. A key with no row is `ok`, and the alarm derives it again.
   value_expiry_state: `CREATE TABLE IF NOT EXISTS value_expiry_state (
     card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
     key TEXT NOT NULL,
@@ -1243,10 +1243,12 @@ function add(sql: SqlStorage, addition: Addition) {
  * Install migrations and the minimum compatible reader version in one transaction.
  * Preserve 19 until LAN workloads require 20. Only explicit Identity activation advances
  * to 21. A numeric target constructs an older fixture and never downgrades live data.
+ * `before` runs just before the form of stored data changes, and never for a new database.
  */
 export function migrateV3(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   requested?: number | "activate-identity",
+  before?: () => void,
 ): number {
   const sql = storage.sql;
   // Connection setting, and a no-op inside a transaction, so it runs first on every start.
@@ -1278,6 +1280,7 @@ export function migrateV3(
       return from;
     }
   }
+  if (from > 0) before?.();
   let installed = active ? from : target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(from, target))

@@ -587,6 +587,7 @@ export function demoPanelsSource({
           cardId,
           at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
         })),
+        copies: { missing: null, last: null, problem: null, keySeen: false },
       };
     },
     async library() {

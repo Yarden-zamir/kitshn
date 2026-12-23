@@ -956,6 +956,21 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "On older installations, --passkey also signs in to the passkey route. With identity requests, verify each prompt on your signed-in device.",
     ],
   },
+  {
+    name: "export",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "write a copy of the whole kitshn to a file",
+    server: true,
+    serverFlags: ["server"],
+    usage: ["export > <file>"],
+    flags: [],
+    examples: ["kitshn export > kitshn.json"],
+    notes: [
+      "Only an owner can export, with their own login. Each run asks for a passkey in the browser.",
+      "The copy holds people, access, cards, settings and encrypted secrets. Every owner gets a message.",
+    ],
+  },
   // ── Tools & API ──
   {
     name: "op",

@@ -2069,6 +2069,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         io.accessLogin ?? cloudflaredLogin,
         values.passkey ?? false,
       );
+    if (command === "export") {
+      if (rest.length > 0) return usage("export takes no argument. It writes to stdout.");
+      return await (await import("./export.ts")).exportCopy(server, io, fetcher, store);
+    }
     const mcp: McpTarget = { server, credentials: auth, fetch: fetcher };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {

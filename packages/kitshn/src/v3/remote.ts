@@ -1720,7 +1720,7 @@ const USER_CODE = /^[A-Z0-9-]{4,32}$/;
  * The passkey token for the CLI (section 2.2): kitshn starts a handoff with the plain login `kitshn`, the person
  * approves it in a browser behind the passkey Access app, and the CLI polls until kitshn hands it that app's token.
  */
-async function passkeyCliLogin(
+export async function passkeyCliLogin(
   origin: string,
   kitshn: string,
   email: string | null,

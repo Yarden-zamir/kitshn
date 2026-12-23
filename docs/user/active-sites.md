@@ -470,7 +470,7 @@ Use the original row revision on every retry. A fresh revision could apply the i
 Known limits of button recovery:
 
 - If the kernel stops or fails after it claims a press and before it records an Ask or a start, the handle reads `unknown` at once. A claim older than one minute also reads `unknown`. The press never runs again. Check the target before you press again with a new handle.
-- The R2 state export leaves out button receipts (`command_receipts`). After a restore from that export, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
+- A copy of kitshn leaves out button receipts (`command_receipts`). After it comes back, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
 - When `site.configure` itself waits for an Ask and the approver grants a longer approval, which installs a Wire, the configuration fails at its final recheck with “Site authority changed during validation”. Run `site.configure` again. The new Wire now authorizes it without an Ask.
 
 #### Page through open tasks

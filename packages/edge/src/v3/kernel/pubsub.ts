@@ -719,7 +719,7 @@ export class EventEngine {
   /** Counts rows written, and drops the counts of earlier days. */
   #spend(now: number, rows: number): void {
     if (rows <= 0) return;
-    const key = `${BUDGET_PREFIX}${utcDay(now)}`;
+    const key = `${BUDGET_PREFIX}${utcDay(now)}` as const;
     const used = store.getMeta(this.#sql, key);
     if (used === null)
       this.#sql.exec(

@@ -86,6 +86,21 @@ export interface InstallationRead {
   readonly newest: string | null;
   /** Each app of the daily backup with its last good one. `at` null: it has none. Empty: nothing to back up. */
   readonly backups: readonly { readonly cardId: string; readonly at: number | null }[];
+  /** The copies of kitshn itself (kernel/copies.ts). */
+  readonly copies: {
+    /** What this installation lacks to keep copies, or null. */
+    readonly missing: "storage" | "recovery-key" | null;
+    /** The last one that reached the storage. */
+    readonly last: { readonly at: number; readonly bytes: number } | null;
+    /** Why a later one did not. `beforeUpdate`: the data has a new form since, and no copy holds the old one. */
+    readonly problem: {
+      readonly at: number;
+      readonly beforeUpdate: boolean;
+      readonly message: string;
+    } | null;
+    /** Whether an owner ever looked at the recovery key. Without it, no secret comes back. */
+    readonly keySeen: boolean;
+  };
 }
 export const PluginsList = Schema.Struct({
   edgePlugins: Schema.Array(EdgePlugin),
