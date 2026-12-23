@@ -340,13 +340,13 @@ function askTargetName(graph: Graph, ask: store.Ask, viewer: MemberId, now: numb
  * What a request wants, in words: `agent-7 wants to deploy shop`. `name` is null for an approver who does not see the
  * card or Room that they answer for.
  */
-function askTitle(graph: Graph, ask: store.Ask, name: string | null): string {
+function askTitle(hidden: Hidden, ask: store.Ask, name: string | null): string {
   const spec = decodeSpec(ask.spec);
   const target = askTarget(spec);
   const kind = target?.targetKind ?? "card";
   const [first] = spec.requirements;
   const part = first && target && targetKey(first) !== targetKey(target);
-  return `${nameOf(graph, ask.caller)} wants to ${wantWords(spec.op, { kind, part })} ${name ?? (kind === "card" ? "a card" : "a Room")}`;
+  return `${hidden.name(ask.caller)} wants to ${wantWords(spec.op, { kind, part })} ${name ?? (kind === "card" ? "a card" : "a Room")}`;
 }
 const offlineTitle = (place: Card) => `${cardTitle(place)} is offline`;
 
@@ -366,8 +366,8 @@ type NotificationEvent = {
  * Computed on each read from Asks, jobs and `/connect`, so nothing is stored per event. Known limit: an offline machine
  * has no time, because the kernel keeps no last-seen time. Revisit when `/connect` records it.
  */
-function notifications(context: ParityContext): Response {
-  const { sql, graph, viewer, now } = context;
+function notifications(context: ParityContext & { readonly hidden: Hidden }): Response {
+  const { sql, graph, viewer, now, hidden } = context;
   const mutes = activeMutes(readMutes(sql, viewer), now);
   const muted = (kind: NotificationKind) => mutes[kind] !== undefined;
   const reach = reachableCards(context);
@@ -384,7 +384,8 @@ function notifications(context: ParityContext): Response {
       PAGE_DEFAULT,
     )
     .toArray()
-    .flatMap(({ id }) => store.getJob(sql, id) ?? []);
+    .flatMap(({ id }) => store.getJob(sql, id) ?? [])
+    .map((job) => hidden.job(job));
   const events: NotificationEvent[] = [
     ...reach
       .filter((card) => isMachineCard(card) && !context.machineStatus(card.id).online)
@@ -400,7 +401,7 @@ function notifications(context: ParityContext): Response {
       kind: "ask",
       id: `ask:${ask.id}`,
       at: ask.createdAt,
-      title: askTitle(graph, ask, askTargetName(graph, ask, viewer, now)),
+      title: askTitle(hidden, ask, askTargetName(graph, ask, viewer, now)),
       askId: ask.id,
       muted: muted("ask"),
     })),
@@ -612,25 +613,26 @@ const PUSH_INTENT_MAX = 80;
  */
 export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushBatch[] {
   const { intent, text, app } = decodeSpec(ask.spec);
-  const call = clip(text, PUSH_CALL_MAX);
   const id = `ask:${ask.id}`;
-  const byName = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
-    askTargetName(graph, ask, viewer, now),
-  );
-  return [...byName].map(([name, targets]) => ({
-    targets,
-    message: {
-      id,
-      // A newer request for the same app takes the place of the older one, also on a phone.
-      tag: app === undefined ? id : `ask:${app}`,
-      title: clip(askTitle(graph, ask, name), PUSH_TITLE_MAX),
-      body: clip(
-        intent === null ? call : `${call}\nThey say: ${clip(intent, PUSH_INTENT_MAX)}`,
-        PUSH_BODY_MAX,
-      ),
-      path: `/ask/${encodeURIComponent(ask.id)}`,
-    },
-  }));
+  const byViewer = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) => viewer);
+  return [...byViewer].map(([viewer, targets]) => {
+    const hidden = hiddenFrom(graph, viewer, now);
+    const call = clip(hidden.text(text), PUSH_CALL_MAX);
+    return {
+      targets,
+      message: {
+        id,
+        // A newer request for the same app takes the place of the older one, also on a phone.
+        tag: app === undefined ? id : `ask:${app}`,
+        title: clip(askTitle(hidden, ask, askTargetName(graph, ask, viewer, now)), PUSH_TITLE_MAX),
+        body: clip(
+          intent === null ? call : `${call}\nThey say: ${clip(intent, PUSH_INTENT_MAX)}`,
+          PUSH_BODY_MAX,
+        ),
+        path: `/ask/${encodeURIComponent(ask.id)}`,
+      },
+    };
+  });
 }
 
 /**
@@ -756,8 +758,9 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
   if (viewer === undefined) return null;
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
   const open = viewer === job.caller || (card !== undefined && seesCard(graph, viewer, card.id, now));
+  const hidden = hiddenFrom(graph, viewer, now);
   const what = open
-    ? `${job.summary ?? job.kind}${card === undefined ? "" : ` on ${cardTitle(card)}`}`
+    ? `${hidden.job(job).summary ?? job.kind}${card === undefined || hidden.has(card.id) ? "" : ` on ${cardTitle(card)}`}`
     : job.kind;
   const how =
     job.state === "succeeded"

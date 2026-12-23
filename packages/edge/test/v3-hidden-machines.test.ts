@@ -25,6 +25,7 @@ import { readState } from "../src/v3/kernel/state.ts";
 import {
   addMemberEdge,
   deleteWire,
+  getAsk,
   putCard,
   putJob,
   putMember,
@@ -32,6 +33,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
+import { askPushes, writeDevices } from "../src/v3/kernel/parity.ts";
 import { READ_MAP, holdsTopRoom } from "../src/v3/kernel/top-room.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { inDb, testEnv, wire } from "./kernel.ts";
@@ -217,6 +219,13 @@ const request = async (object: string, who: Who, path: string, body?: unknown) =
   );
   return { status: response.status, text: await response.text() };
 };
+const device = (id: string) => ({
+  id,
+  endpoint: `https://push.example.com/${id}`,
+  keys: { p256dh: "p", auth: "a" },
+  label: null,
+  createdAt: 1,
+});
 const names = (text: string) => [MACHINE, NAME].filter((each) => text.includes(each));
 
 describe("a machine that a person may not see", () => {
@@ -255,6 +264,9 @@ describe("a machine that a person may not see", () => {
     const history = (await request(object, "keeper", "/api/history")).text;
     expect(history).toContain("docker:shop on a machine that you can't see");
     expect(history).toContain("A machine that you can't see is offline.");
+    const bell = (await request(object, "keeper", "/api/notifications")).text;
+    expect(bell).toContain("deploy failed: A machine that you can't see is offline.");
+    expect(names(bell)).toEqual([]);
   });
 
   it("has no id in an error of a call that runs there, unless the caller sent the id", async () => {
@@ -361,6 +373,13 @@ describe("a machine that a person may not see", () => {
       const asked = await request(object, "user", `/op/${name}`, input);
       const { askId } = JSON.parse(asked.text) as { askId: string };
       expect(askId, asked.text).toBeTypeOf("string");
+      const pushes = await inDb(object, (sql) => {
+        for (const who of ["ana", "keeper"]) writeDevices(sql, who, [device(who)]);
+        return askPushes(sql, loadGraph(sql), getAsk(sql, askId)!, Date.now());
+      });
+      const theirs = pushes.filter(({ targets }) => targets.some(({ viewer }) => viewer === "keeper"));
+      expect(theirs).toHaveLength(1);
+      expect(names(JSON.stringify(theirs[0]!.message)), name).toEqual([]);
       const page = await request(object, "keeper", `/api/asks/${askId}`);
       expect(page.status).toBe(200);
       expect(names(page.text), name).toEqual([]);
