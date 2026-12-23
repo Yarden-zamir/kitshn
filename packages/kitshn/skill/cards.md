@@ -32,6 +32,7 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
 - [Guests](cards.md#share-with-someone-who-has-never-signed-in) get only what is shared with them, and leave with their last share.
+- Sharing a Card does not share its machine. Somebody who may not see the machine reads that the app runs **on a machine that you can't see**.
 - If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
 - To make a Card public, choose **+** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.

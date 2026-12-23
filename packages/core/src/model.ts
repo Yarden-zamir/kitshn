@@ -101,6 +101,18 @@ export const opPatternCovers = (pattern: string, op: string) =>
 export const PLACE_EDGE_ID = "place-edge" as CardId;
 
 /**
+ * What stands for the machine of an app when the reader may not see that machine (`map/hidden-machine`). It says that
+ * the app runs somewhere, and nothing else. No card id starts with `:`, and it is no DNS label.
+ */
+export const HIDDEN_PLACE_ID = ":hidden" as CardId;
+/** The words for it, after "on". */
+export const HIDDEN_PLACE = "a machine that you can't see";
+
+/** How a place reads when the reader does not have its card, or null for a place that needs one. */
+export const unseenPlace = (placeId: string | null): string | null =>
+  placeId === HIDDEN_PLACE_ID ? HIDDEN_PLACE : placeId === PLACE_EDGE_ID ? "the Cloudflare edge" : null;
+
+/**
  * The place that runs a card: the card itself for a card with the `place` capability (whose `placeId` is null), else its `placeId`. Null
  * for cards with no place. Every check of "this card runs on that place" reads it, so a machine also owns its own place
  * card, which carries its Session endpoint (docs/v3/architecture.md section 3).
@@ -151,7 +163,8 @@ export interface Card extends CardParts {
   readonly id: CardId;
   /**
    * The place card that runs this card: a machine, or `place-edge` for a site or Worker on Cloudflare. Null for a place
-   * itself and for a card with no place. `machinePlace` reads the machine, null for the edge.
+   * itself and for a card with no place. `machinePlace` reads the machine, null for the edge. In the map of a reader who
+   * may not see that machine it is `HIDDEN_PLACE_ID`.
    */
   readonly placeId: CardId | null;
   readonly roomId: RoomId;

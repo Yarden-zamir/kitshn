@@ -19,6 +19,8 @@ import {
   type SkillScope,
   GuidesUnavailable,
   fetchSkill,
+  isRepoSkill,
+  repoSkill,
   skillVersion,
   versionedSkill,
 } from "kitshn/skill";
@@ -55,9 +57,10 @@ function linkRefusal(link: string, dir: string, scope: SkillScope): string | nul
 
 function copyRefusal(file: string): string | null {
   const existing = lstatSync(file, { throwIfNoEntry: false });
-  if (existing && (!existing.isFile() || !skillVersion(readFileSync(file, "utf8"))))
-    return `${file} is not a kitshn copy. Move it away before installing.`;
-  return null;
+  if (!existing) return null;
+  const text = existing.isFile() ? readFileSync(file, "utf8") : "";
+  if (skillVersion(text) || isRepoSkill(text)) return null;
+  return `${file} is not a kitshn copy. Move it away before installing.`;
 }
 
 function globalLinkRefusal(home: string): string | null {
@@ -105,7 +108,7 @@ export function installGlobalSkill(
   const { dir, links } = globalSkillPaths(home);
   const refusal = copyRefusal(join(dir, "SKILL.md")) ?? globalLinkRefusal(home);
   if (refusal) throw new Error(refusal);
-  const copy = versionedSkill(text, version, "global");
+  const copy = versionedSkill(text, version);
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   writeAtomic(join(dir, "SKILL.md"), copy);
   const windows = os === "win32";
@@ -132,9 +135,9 @@ function repoRoot(cwd: string): string | null {
 }
 
 /** Keep the repo link relative so Git can carry it to another checkout. */
-export function installRepoSkill(cwd: string, version: string, text: string): string {
+export function installRepoSkill(cwd: string, text: string): string {
   const root = repoRoot(cwd);
-  if (root === null) throw new Error(`${cwd} is in no git repo, so kitshn has no place for the repo copy.`);
+  if (root === null) throw new Error(`${cwd} is in no git repo, so kitshn has no place for the skill.`);
   const dir = join(root, claude);
   const link = join(root, agents);
   const file = join(dir, "SKILL.md");
@@ -145,12 +148,12 @@ export function installRepoSkill(cwd: string, version: string, text: string): st
   }
   const refusal = copyRefusal(file) ?? linkRefusal(link, dir, "repo");
   if (refusal) throw new Error(refusal);
-  const copy = versionedSkill(text, version, "repo");
+  const pointer = repoSkill(text);
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   mkdirSync(dirname(link), { recursive: true, mode: 0o755 });
-  writeAtomic(file, copy);
+  writeAtomic(file, pointer);
   installLink(link, repoTarget, false);
-  return `kitshn: the skill of edge-${version} is in ${file}. Commit it and ${link} with the repo.`;
+  return `kitshn: ${file} points to the guide and never gets old. Commit it and ${link} with the repo.`;
 }
 
 export function checkSkill(
@@ -179,13 +182,19 @@ export function checkSkill(
       return;
     }
     const copy = readFileSync(path, "utf8");
-    const named = skillVersion(copy);
-    if (copy === versionedSkill(text, version, scope))
-      lines.push(`kitshn: the ${scope} copy is edge-${version}.`);
+    const named = `(${path}) names edge-${skillVersion(copy) ?? "unknown"}`;
+    if (scope === "repo") {
+      if (isRepoSkill(copy)) return lines.push("kitshn: the repo points to the guide.");
+      ok = false;
+      return lines.push(
+        `kitshn: the repo holds a whole copy of the guide ${named}, which gets old. Let it point to the guide with: ${SKILL_UPDATE.repo}`,
+      );
+    }
+    if (copy === versionedSkill(text, version)) lines.push(`kitshn: the global copy is edge-${version}.`);
     else {
       ok = false;
       lines.push(
-        `kitshn: the ${scope} copy (${path}) names edge-${named ?? "unknown"} and differs from the installation (edge-${version}). Update it with: ${SKILL_UPDATE[scope]}`,
+        `kitshn: the global copy ${named} and differs from the installation (edge-${version}). Update it with: ${SKILL_UPDATE.global}`,
       );
     }
   }
@@ -213,7 +222,7 @@ export function refreshGlobalSkill(home: string, version: string, text: string):
   const blocked = copyRefusal(file);
   if (blocked) return blocked;
   if (
-    readFileSync(file, "utf8") === versionedSkill(text, version, "global") &&
+    readFileSync(file, "utf8") === versionedSkill(text, version) &&
     links.every((link) => pointsTo(link, dir))
   )
     return null;

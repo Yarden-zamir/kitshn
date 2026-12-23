@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { PLACE_EDGE_ID } from "@kitshn/core";
 import { discoverySupport, supportsPassive } from "./discover.ts";
 import { EXIT, runCli } from "./cli.ts";
 import { ask, fakeKitshn, run, type FakeKitshn } from "./testkit.ts";
@@ -346,6 +347,21 @@ describe("scoped Action discovery", () => {
     expect(seen).toContain(missing);
     expect(seen.join("\n")).not.toContain("kitshn publish");
     expect(JSON.parse((await cli("show", "seen", "--json")).out[0]!)).toMatchObject({ empty: "view" });
+  });
+  it("says that an app runs on a machine that you can't see, and nothing for an app that runs nowhere", async () => {
+    sites = [
+      { ...card, id: "app", name: "App", look: "compose", placeId: "attic-box" },
+      { ...card, id: "idle", name: "Idle", look: "compose", placeId: null },
+      { ...card, id: "page", name: "Page", look: "site", placeId: PLACE_EDGE_ID },
+    ];
+    const lines = [...(await cli("ls", "--kind", "card")).out, ...(await cli("show", "app")).out];
+    expect(lines.filter((each) => each.includes("App (app)"))).toEqual([
+      expect.stringMatching(/ {2}on a machine that you can't see$/),
+      expect.stringMatching(/ {2}on a machine that you can't see$/),
+    ]);
+    expect(lines.find((each) => each.includes("Idle (idle)"))).not.toContain("machine");
+    expect(lines.find((each) => each.includes("Page (page)"))).toContain("Cloudflare edge (place-edge)");
+    expect(lines.join("\n")).not.toMatch(/attic-box|:hidden/);
   });
   it("uses only visible machines for ls, show and completion", async () => {
     expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)"]);

@@ -28,8 +28,8 @@ import type {
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeAsk, getJson, type KernelState } from "../lib/kernel.ts";
-import { decodeState, graphOf, isCardIssueList } from "../lib/state.ts";
+import { LAYOUT_SCOPE, decodeAsk, getJson } from "../lib/kernel.ts";
+import { decodeState, graphOf, isCardIssueList, type KernelState } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";

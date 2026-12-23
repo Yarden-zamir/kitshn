@@ -1667,7 +1667,9 @@ describe("kitshn login", () => {
     expect(code).toBe(EXIT.ok);
     expect(urls[1]).toBe("https://kitshn-s-place-2.example.com/");
     expect(server!.calls.map((call) => call.path)).toEqual(["/op/state.read"]);
-    const alone = await login([], { places: [], cards: [], zone: "example.com" }, memory());
+    // The edge has no session host.
+    const page = { id: "page", look: "site", placeId: "place-edge", capabilities: {} };
+    const alone = await login([], { places: [], cards: [page], zone: "example.com" }, memory());
     expect(alone.urls).toHaveLength(1);
     expect(lines.at(-1)).toContain("you reach no machine with a session host yet");
   });

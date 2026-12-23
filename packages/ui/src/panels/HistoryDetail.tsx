@@ -1,6 +1,7 @@
 // The detail of one History entry: a change with its access diff, changed fields and Undo; a job with its facts, its
 // output in the Session viewer and Stop; an Ask with its trusted call text apart from the caller's note.
 import type { CardId, Graph, JobId, MemberId } from "@kitshn/core/client";
+import { placeLabel } from "../rooms/face.ts";
 import type {
   ChangeDetail,
   HistoryAskItem,
@@ -361,7 +362,11 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
         </Fact>
         {machine !== null && machine !== job.cardId && (
           <Fact label="Machine">
-            <CardRef graph={graph} id={machine} nav={nav} />
+            {graph.cards.has(machine) ? (
+              <CardRef graph={graph} id={machine} nav={nav} />
+            ) : (
+              placeLabel(graph, machine)
+            )}
           </Fact>
         )}
         <Fact label="Caller">
