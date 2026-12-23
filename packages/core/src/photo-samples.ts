@@ -112,8 +112,9 @@ export function xmp(gone: boolean, title = "Hello"): Uint8Array<ArrayBuffer> {
 
 // ── The formats ──────────────────────────────────────────────────────────────
 
-/** The picture itself. It looks like EXIF, which must not matter there. */
-const picture = (size = 300) => join(exif("II", false), new Uint8Array(size).fill(0x5a));
+/** What a picture begins with here. It looks like EXIF and XMP with a place, which must not matter there. */
+export const LOOKS = join("Exif\0\0", exif("II", false), `<x:xmpmeta GPSLatitude="52.3731"><GPSLatitude>`);
+const picture = (size = 300) => join(LOOKS, new Uint8Array(size).fill(0x5a));
 
 export const segment = (marker: number, data: Uint8Array | string) => {
   const body = join(data);
@@ -193,14 +194,18 @@ const NO_FLAGS = new Uint8Array(4);
  * HEIC keeps the EXIF and the XMP beside the picture, and AVIF here keeps the XMP in the index. `last`: the index comes
  * after the picture, as Samsung phones write it.
  */
-function indexed(brand: "heic" | "avif", gone: boolean, last = false): Uint8Array<ArrayBuffer> {
+export function indexed(
+  brand: "heic" | "avif",
+  gone: boolean,
+  last = false,
+  shot = picture(),
+): Uint8Array<ArrayBuffer> {
   const heic = brand === "heic";
   const place = join(big(heic ? 6 : 0), heic ? "Exif\0\0" : "", exif("MM", gone));
   const info = xmp(gone);
   const entry = (id: number, type: string, more = "") =>
     box("infe", Uint8Array.of(heic ? 2 : 3, 0, 0, 0), big(id, heic ? 2 : 4), big(0, 2), type, "\0", more);
   const start = box("ftyp", brand, big(0), "mif1", brand);
-  const shot = picture();
   const pictures = box("mdat", shot, place, heic ? info : "");
   const build = (indexSize: number) => {
     const data = start.length + (last ? 0 : indexSize) + 8;
@@ -242,6 +247,21 @@ const blank = (gone: boolean, value: string) => (gone ? "\0".repeat(value.length
 const placeBox = (gone: boolean, type: string, value: string) =>
   box(gone ? "free" : type, blank(gone, value));
 
+/** The names and values of a movie. `last`: the names come behind the values. */
+export function metadata(values: readonly (readonly [string, string])[], quicktime: boolean, last = false) {
+  const keys = box("keys", NO_FLAGS, big(values.length), ...values.map(([name]) => key(name)));
+  const list = box(
+    "ilst",
+    ...values.map(([, value], n) => join(big(dataBox(value).length + 8), big(n + 1), dataBox(value))),
+  );
+  return box(
+    "meta",
+    quicktime ? "" : NO_FLAGS,
+    box("hdlr", new Uint8Array(8), "mdta", new Uint8Array(12)),
+    ...(last ? [list, keys] : [keys, list]),
+  );
+}
+
 function movie(gone: boolean, quicktime: boolean): Uint8Array<ArrayBuffer> {
   const place = blank(gone, ISO_PLACE);
   const user = box(
@@ -250,23 +270,13 @@ function movie(gone: boolean, quicktime: boolean): Uint8Array<ArrayBuffer> {
     box("\xa9too", "\0\x04\0\0Lavf"),
   );
   const values = [
-    ["com.apple.quicktime.make", "Camera 52"],
+    // This looks like a position, and is none.
+    ["com.apple.quicktime.title", "+44-207-555-0100 (office)"],
     ["com.apple.quicktime.location.ISO6709", place],
     ["allocation", "Studio A"],
-    // Only its key says that this is a place.
-    ...(quicktime ? [] : [["com.apple.quicktime.location.name", blank(gone, "Oude Kerk")]]),
-  ] as [string, string][];
-  const keys = box("keys", NO_FLAGS, big(values.length), ...values.map(([name]) => key(name)));
-  const list = box(
-    "ilst",
-    ...values.map(([, value], n) => box(`\0\0\0${"\x01\x02\x03\x04"[n]}`, dataBox(value))),
-  );
-  const meta = box(
-    "meta",
-    quicktime ? "" : NO_FLAGS,
-    box("hdlr", new Uint8Array(8), "mdta", new Uint8Array(12)),
-    ...(quicktime ? [list, keys] : [keys, list]),
-  );
+    ["com.apple.quicktime.location.name", blank(gone, "Oude Kerk")],
+  ] as const;
+  const meta = metadata(values, quicktime, quicktime);
   const loci = "\0\0\0\0\x15\xc7Oude Kerk\0\0\0\x04\xe4\x67\0\x34\x5f\x83\0\x0c\0\0earth\0\0";
   const track = box("trak", box("mdia", picture(20)), box("udta", placeBox(gone, "loci", loci)));
   return box("moov", box("mvhd", new Uint8Array(100)), track, user, meta, placeBox(gone, "gps ", ISO_PLACE));

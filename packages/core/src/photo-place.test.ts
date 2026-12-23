@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { removePlace } from "./photo-place.ts";
 import {
+  LOOKS,
   PLACE_NUMBERS,
   PLACE_TEXTS,
   PNG_START,
@@ -8,16 +9,22 @@ import {
   box,
   chunk,
   exif,
+  indexed,
   join,
   jpeg,
+  metadata,
   riff,
   segment,
   webp,
   xmp,
 } from "./photo-samples.ts";
 
-/** Sends `file` through in chunks of `size` bytes, and checks that no more than a look waits at any time. */
-function through(file: Uint8Array, size: number | (() => number) = 65_536): Uint8Array<ArrayBuffer> {
+/** Sends `file` through in chunks of `size` bytes, and checks that at most `most` bytes wait, which is a look. */
+function through(
+  file: Uint8Array,
+  size: number | (() => number) = 65_536,
+  most = 256 * 1024,
+): Uint8Array<ArrayBuffer> {
   const remover = removePlace();
   const parts: Uint8Array[] = [];
   let waits = 0;
@@ -25,7 +32,7 @@ function through(file: Uint8Array, size: number | (() => number) = 65_536): Uint
     const next = Math.min(file.length, at + (typeof size === "number" ? size : size()));
     const out = remover.change(new Uint8Array(file.subarray(at, next)));
     waits += next - at - out.length;
-    if (waits < 0 || waits > 256 * 1024 + (next - at)) throw new Error(`${waits} bytes wait`);
+    if (waits < 0 || waits > most + (next - at)) throw new Error(`${waits} bytes wait`);
     parts.push(out);
     at = next;
   }
@@ -79,9 +86,8 @@ describe.each(Object.entries(SAMPLES))("the place in a file of the format %s", (
 
   it("is not in the result as a text or a number, outside of the picture itself", () => {
     // The picture of the samples looks like EXIF with a place, because nothing may read or change it there.
-    const picture = latin1(exif("II", false));
-    const left = latin1(through(file)).replaceAll(picture, "");
-    expect(PLACE_TEXTS.some((text) => latin1(file).replaceAll(picture, "").includes(text))).toBe(true);
+    const left = latin1(through(file)).replaceAll(latin1(LOOKS), "");
+    expect(PLACE_TEXTS.some((text) => latin1(file).replaceAll(latin1(LOOKS), "").includes(text))).toBe(true);
     for (const text of PLACE_TEXTS) expect(left).not.toContain(text);
     for (const number of PLACE_NUMBERS) {
       expect(left).not.toContain(latin1(u32(number)));
@@ -161,6 +167,22 @@ describe("a file that it cannot read", () => {
       for (const size of [1000, 65_536]) expect(same(through(file, size), file)).toBe(true);
   });
 
+  /** The index of a HEIC whose XMP lies in as many parts of one byte as it can name. */
+  function longIndex() {
+    const word = (value: number) => u32(value).subarray(2);
+    const list = <T>(count: number, make: (n: number) => T) =>
+      Array.from({ length: count }, (_, n) => make(n));
+    const xmpItem = box("infe", u32(2 << 24), word(1), word(0), "mime", "\0application/rdf+xml\0");
+    const parts = (n: number) => list(16, (i) => join(u32(300_000 + n * 16 + i), u32(1)));
+    const items = list(1900, (n) => join(word(1), word(0), word(0), word(16), ...parts(n)));
+    return box(
+      "meta",
+      u32(0),
+      box("iinf", u32(0), word(1), xmpItem),
+      box("iloc", u32(1 << 24), Uint8Array.of(0x44, 0), word(items.length), ...items),
+    );
+  }
+
   it("ends for a million small parts", () => {
     const many = (part: Uint8Array) =>
       join(...Array<Uint8Array>(1000).fill(join(...Array<Uint8Array>(1000).fill(part))));
@@ -172,7 +194,7 @@ describe("a file that it cannot read", () => {
           segment(0xe1, "http://ns.adobe.com/xap/1.0/\0" + `<a ${"b".repeat(200)}'c'>`.repeat(310)),
         ),
       ),
-      join(box("ftyp", "heic"), box("mdat", many(join("Exif\0\0II*\0EEEEEEEEEE")))),
+      join(box("ftyp", "heic"), longIndex(), box("mdat", new Uint8Array(1_000_000).fill(0x3c))),
       join(box("ftyp", "isom"), many(box("free"))),
       join(Uint8Array.of(0xff, 0xd8), many(segment(0xe1, ""))),
       join(Uint8Array.of(0xff, 0xd8), many(Uint8Array.of(0xff))),
@@ -193,26 +215,39 @@ describe("a file that it cannot read", () => {
   });
 });
 
-it("finds the place behind a picture of 20 MB whose index comes last, and changes nothing after it", () => {
-  const [start, place, gone] = [
-    box("ftyp", "heic"),
-    ...[false, true].map((is) =>
-      join("Exif\0\0", exif("MM", is), xmp(is), `<a GPSx="1"/>`, new Uint8Array(70_000)),
-    ),
-  ] as [Uint8Array, Uint8Array, Uint8Array];
-  const picture = new Uint8Array(20_000_000).fill(0x45);
-  const size = (part: Uint8Array) => box("mdat", picture, part);
-  expect(same(through(join(start, size(place))), join(start, size(gone)))).toBe(true);
+it("lets the end of a picture wait for an index that comes last, and changes only what the index names", () => {
+  const shot = join(LOOKS, new Uint8Array(20_000_000).fill(0x45), LOOKS);
+  // A phone can put a short video behind them.
+  const file = (gone: boolean) =>
+    join(indexed("heic", gone, true, shot), box("mpvd", LOOKS, new Uint8Array(300_000)));
+  for (const size of [65_536, 1_000_003])
+    expect(same(through(file(false), size, 1280 * 1024), file(true))).toBe(true);
 });
 
-it("looks into picture data only at the end, and never in a video", () => {
-  const second = join("Exif\0\0", exif("MM", false));
-  const data = box("mdat", second, new Uint8Array(1_100_000));
-  for (const file of [
-    join(box("ftyp", "heic"), data),
-    join(box("ftyp", "isom"), box("mdat", second, new Uint8Array(70_000))),
-  ])
-    expect(same(through(file), file)).toBe(true);
+it("changes nothing in the data of a picture without an index, and of a video", () => {
+  const data = box("mdat", LOOKS, new Uint8Array(1_100_000), LOOKS);
+  for (const kind of ["heic", "isom"]) {
+    const file = join(box("ftyp", kind), data);
+    expect(same(through(file, 65_536, 1280 * 1024), file)).toBe(true);
+  }
+});
+
+it("finds the place in a movie behind a cover that is longer than a look", () => {
+  const file = (place: string) =>
+    join(
+      box("ftyp", "isom"),
+      box(
+        "moov",
+        metadata(
+          [
+            ["cover", "c".repeat(400_000)],
+            ["location", place],
+          ],
+          false,
+        ),
+      ),
+    );
+  expect(same(through(file("+52.3731+004.8922/")), file("\0".repeat(18)))).toBe(true);
 });
 
 it("reaches the end of a PNG of 100 MB, whose place can come after the picture", () => {
@@ -342,6 +377,12 @@ describe("XMP", () => {
     ["a short comment", `<!----><!x><!--a--><a GPSx="1"/>`, `<!----><!x><!--a--><a GPSx=" "/>`],
     ["a tag in a comment", `<!-- > <GPSx> --><b>1.5</b>`, `<!-- > <GPSx> --><b>1.5</b>`],
     ["a comment without a space", `<!--a> <GPSx>--><b>1.5</b>`, `<!--a> <GPSx>--><b>1.5</b>`],
+    ["arrows in a comment", `<!-- ->-> <GPSx> --><b>1.5</b>`, `<!-- ->-> <GPSx> --><b>1.5</b>`],
+    [
+      "a long word in a comment",
+      `<!--${"a".repeat(300)}--><a GPSx="1"/>`,
+      `<!--${"a".repeat(300)}--><a GPSx=" "/>`,
+    ],
     ["text about it", `<b>GPSLatitude="1.5"</b>`, `<b>GPSLatitude="1.5"</b>`],
     ["an open end", `<a GPSLatitude="1.5`, `<a GPSLatitude="   `],
   ])("handles %s", (_, before, after) => {

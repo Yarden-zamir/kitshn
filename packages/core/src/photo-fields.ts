@@ -135,13 +135,22 @@ export class XmpPlaces {
         if (this.#inside !== "") found.push([from, to]);
         if (met) this.#open();
       } else if (this.#mode === "tag") {
+        // A comment needs no space behind its start, and can hold anything.
+        const start = "!--";
+        while (this.#word.length < start.length && text[at] === start[this.#word.length])
+          this.#word += text[at++]!;
+        if (this.#word === start) {
+          this.#mode = "comment";
+          this.#tag = start;
+          this.#word = "";
+          continue;
+        }
         const { from, to, met } = until(/[\s>]/g);
         this.#word = (this.#word + text.slice(from, to)).slice(0, 200);
         if (!met) break;
         this.#tag = this.#word;
         if (this.#tag.startsWith("!")) {
-          this.#mode = text[to] === ">" && /^!(?!--)|^!--.*--$/.test(this.#tag) ? "text" : "comment";
-          this.#word = "";
+          this.#mode = text[to] === ">" ? "text" : "comment";
           continue;
         }
         if (text[to] === ">") this.#close(this.#tag.endsWith("/"));
@@ -162,9 +171,10 @@ export class XmpPlaces {
           this.#mode = "value";
         }
       } else if (this.#mode === "comment") {
-        const { from, to, met } = until(">");
-        this.#word = (this.#word + text.slice(from, to)).slice(-2);
-        if (met && (this.#word === "--" || !this.#tag.startsWith("!--"))) this.#mode = "text";
+        const { from, met } = until(">");
+        this.#word = (this.#word + text.slice(from, at)).slice(-3);
+        // Something else that begins with `<!` ends at once.
+        if (met && (this.#word === "-->" || this.#tag !== "!--")) this.#mode = "text";
       } else {
         const { from, to, met } = until(this.#quote);
         if (this.#blank) found.push([from, to]);
@@ -187,41 +197,10 @@ export class XmpPlaces {
   }
 }
 
-// ── A picture whose index comes last ─────────────────────────────────────────
+// ── Boxes ────────────────────────────────────────────────────────────────────
 
-/** What EXIF, in both orders of its numbers, and XMP begin with. */
-const EXIF_LOW = "Exif\0\0II*\0";
-const EXIF_HIGH = "Exif\0\0MM\0*";
-const XMP_START = "<x:xmpmeta";
-const XMP_END = "</x:xmpmeta>";
-export const START_BYTES = 10;
-
-/** Where the first EXIF or XMP begins in `b`, or -1. */
-export function startIn(b: Uint8Array): number {
-  for (let at = 0; at + START_BYTES <= b.length; at++) {
-    const byte = b[at];
-    if (byte === 0x45 && (has(b, at, EXIF_LOW) || has(b, at, EXIF_HIGH))) return at;
-    if (byte === 0x3c && has(b, at, XMP_START)) return at;
-  }
-  return -1;
-}
-/** The places in the XMP that `b` begins with. Behind it, the picture goes on. */
-export function xmpPlaces(b: Uint8Array, step: () => void): Range[] {
-  const end = textAt(b, 0, b.length).indexOf(XMP_END);
-  return new XmpPlaces().find(end < 0 ? b : b.subarray(0, end), step);
-}
-
-// ── The index of a HEIC or AVIF file ─────────────────────────────────────────
-
-/** A part of the file that holds a place, by its position in the file. */
-export interface Part {
-  readonly at: number;
-  readonly size: number;
-  readonly kind: "exif" | "xmp";
-}
-
-/** The boxes in `b` from `at` to `end`. */
-function* boxesIn(b: Uint8Array, at: number, end: number) {
+/** The whole boxes in `b` from `at` to `end`. */
+export function* boxesIn(b: Uint8Array, at: number, end: number) {
   while (at + 8 <= end) {
     const size = u32(b, at);
     if (size < 8 || at + size > end) return;
@@ -230,7 +209,32 @@ function* boxesIn(b: Uint8Array, at: number, end: number) {
   }
 }
 
-/** Where the EXIF and XMP of a picture lie. `b` holds the children of the box `meta`, which begin at `base`. */
+/** The names that phones, cameras and programs use. `allocation` is none of them. */
+const PLACE_KEY = /(?:^|[^a-z]|geo)location|gps|latitude|longitude/i;
+
+/** The numbers of the keys that name a place. `b` holds the children of the box `meta` of a video. */
+export function placeKeys(b: Uint8Array, step: () => void): Set<number> {
+  const found = new Set<number>();
+  for (const { type, at, end } of boxesIn(b, 0, b.length)) {
+    if (type !== "keys") continue;
+    let number = 0;
+    for (let key = at + 8; key + 8 <= end; key += Math.max(8, u32(b, key))) {
+      step();
+      number++;
+      if (PLACE_KEY.test(textAt(b, key + 8, Math.min(u32(b, key), end - key) - 8))) found.add(number);
+    }
+  }
+  return found;
+}
+
+/** A part of the file that holds a place, by its position in the file. */
+export interface Part {
+  readonly at: number;
+  readonly size: number;
+  readonly kind: "exif" | "xmp";
+}
+
+/** Where the EXIF and XMP of a HEIC or AVIF file lie. `b` holds the children of the box `meta`, which begin at `base`. */
 export function picturePlaces(b: Uint8Array, base: number, step: () => void): Part[] {
   const boxes = new Map([...boxesIn(b, 0, b.length)].map((box) => [box.type, box]));
   const [names, places, data] = [boxes.get("iinf"), boxes.get("iloc"), boxes.get("idat")];

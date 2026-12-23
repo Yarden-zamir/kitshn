@@ -7,19 +7,17 @@
 // such as the picture itself, passes without a look at it.
 
 import {
-  START_BYTES,
   XmpPlaces,
+  boxesIn,
   exifPlaces,
   has,
   moved,
   picturePlaces,
-  startIn,
-  textAt,
+  placeKeys,
   u16,
   u32,
   u32le,
   u64,
-  xmpPlaces,
   type Part,
   type Range,
 } from "./photo-fields.ts";
@@ -27,9 +25,10 @@ import { Reader, streamOf, type PlaceRemover, type Walk } from "./photo-stream.t
 
 export type { PlaceRemover };
 
-/** No look holds more than this. A photo keeps its EXIF in 64 KB, and the index of a HEIC file in about 10 KB. */
+/** No look at metadata holds more. A photo keeps its EXIF in 64 KB, and the index of a HEIC file in about 10 KB. */
 const HOLD = 256 * 1024;
 const PIECE = 64 * 1024;
+/** How much of a picture waits for an index that comes behind it. */
 const TAIL = 1024 * 1024;
 const ZERO = 0;
 const SPACE = 0x20;
@@ -71,7 +70,6 @@ const EXIF = code("eXIf");
 const ILST = code("ilst");
 const IEND = code("IEND");
 const ITXT = code("iTXt");
-const KEYS = code("keys");
 const MDAT = code("mdat");
 const META = code("meta");
 const MOOV = code("moov");
@@ -94,10 +92,6 @@ const INNER: ReadonlyMap<number, ReadonlySet<number>> = new Map([
   [TRAK, codes("udta", "meta")],
   [UDTA, codes("meta")],
 ]);
-/** The names that phones, cameras and programs use. `allocation` is none of them. */
-const PLACE_KEY = /(?:^|[^a-z]|geo)location|gps|latitude|longitude/i;
-/** A position as ISO 6709 writes it, such as `+52.3731+004.8922/`. It is a place whatever its key says. */
-const POSITION = /^[+-]\d{2,6}(?:\.\d+)?[+-]\d{3,7}(?:\.\d+)?/;
 
 class Walker extends Reader {
   /** What a HEIC file said about parts that come later, in order. */
@@ -128,27 +122,16 @@ class Walker extends Reader {
   }
 
   /**
-   * Looks for EXIF and XMP in the data of a picture whose index comes last. Samsung phones write such files, with the
-   * EXIF behind the picture, so only the end needs a look.
+   * The data of a picture whose index comes behind it. Samsung phones write such files, with the EXIF behind the picture,
+   * so the end of the data waits until the index says what lies there.
    */
-  *search(end: number): Walk {
+  *late(end: number): Walk {
     yield* this.pass(Math.max(0, end - TAIL - this.at));
-    while (this.at + START_BYTES <= end) {
-      if ((yield* this.look(START_BYTES)).length < START_BYTES) return;
-      const all = this.bytes.subarray(this.at - this.from, Math.min(this.size, end - this.from));
-      const at = startIn(all);
-      if (at < 0) this.at += all.length - START_BYTES + 1;
-      else {
-        this.at += at;
-        // Nothing says how long it is.
-        const held = Math.min(PIECE, end - this.at);
-        const part = yield* this.read(held);
-        if (part.length < held) return;
-        if (has(part, 0, "<")) this.wipe(xmpPlaces(part, this.step), SPACE);
-        else this.wipe(exifPlaces(part, this.step), ZERO);
-        this.at += START_BYTES;
-      }
-    }
+    const size = end - this.at;
+    const behind = (yield* this.look(size + HOLD)).subarray(size);
+    for (const { type, at, end: to } of boxesIn(behind, 0, behind.length))
+      // Its version comes first.
+      if (type === "meta") this.#parts = picturePlaces(behind.subarray(at + 4, to), end + at + 4, this.step);
   }
 
   *xmp(size: number, xmp: XmpPlaces): Walk {
@@ -264,10 +247,8 @@ class Walker extends Reader {
     }
   }
 
-  /** The boxes up to `end`, which lie in a box of the type `parent`. */
-  *boxes(parent: number, end: number): Walk {
-    /** The numbers of the keys that name a place. */
-    const keys = new Set<number>();
+  /** The boxes up to `end`, which lie in a box of the type `parent`. `keys`: the numbers of those that name a place. */
+  *boxes(parent: number, end: number, keys: ReadonlySet<number> = new Set()): Walk {
     while (this.at + 8 <= end) {
       this.step();
       let head = yield* this.look(8);
@@ -288,16 +269,14 @@ class Walker extends Reader {
       const next = this.at + size;
       if (size < begin || next > end) break;
       if (PLACE_BOXES.has(type)) yield* this.free(size, begin);
-      else if (parent === FILE && type === MDAT && this.#unindexed) yield* this.search(next);
-      else if (parent === META && type === KEYS) yield* this.keys(size, begin, keys);
+      else if (parent === FILE && type === MDAT && this.#unindexed && next < Infinity) yield* this.late(next);
       else if (parent === META && type === ILST) yield* this.values(next, begin, keys);
       else if (type === XMP || (type === UUID && has(yield* this.look(begin + 16), begin, XMP_BOX))) {
         this.at += type === UUID ? begin + 16 : begin;
         if (size < Infinity) yield* this.xmp(next - this.at, new XmpPlaces());
       } else if (INNER.get(parent)?.has(type)) {
         yield* this.pass(begin);
-        if (type === META) yield* this.meta(parent, next);
-        yield* this.boxes(type, next);
+        yield* this.boxes(type, next, type === META ? yield* this.meta(parent, next) : undefined);
       }
       // What lay in the box ended where the box ends, or a part of the picture lies across it.
       if (this.at > next) return;
@@ -306,15 +285,19 @@ class Walker extends Reader {
     yield* this.pass(Math.max(0, end - this.at));
   }
 
-  /** The start of `meta`. Only MP4 and HEIC put a version there, and the index of a picture lies in the outer one. */
-  *meta(parent: number, end: number): Walk {
+  /**
+   * Looks ahead in `meta`, because its keys can come behind their values. Gives the numbers of those that name a place.
+   * The outer one is the index of a picture. Only MP4 and HEIC put a version first.
+   */
+  *meta(parent: number, end: number): Walk<ReadonlySet<number>> {
     const version = yield* this.look(4);
     if (version.length === 4 && u32(version, 0) === 0) this.at += 4;
-    const size = end - this.at;
-    if (parent !== FILE || size > HOLD) return;
-    const index = yield* this.read(size);
-    this.#unindexed = false;
-    if (index.length === size) this.#parts = picturePlaces(index, this.at, this.step);
+    const start = yield* this.read(Math.min(end - this.at, HOLD));
+    if (parent === FILE) {
+      this.#unindexed = false;
+      this.#parts = picturePlaces(start, this.at, this.step);
+    }
+    return placeKeys(start, this.step);
   }
 
   /** A box of a place becomes free space. With zeros in it, some of them would read as 0° north and 0° east. */
@@ -333,30 +316,16 @@ class Walker extends Reader {
     this.wipe([[kept, size]], ZERO);
   }
 
-  *keys(size: number, begin: number, keys: Set<number>): Walk {
-    if (size > HOLD) return;
-    const box = yield* this.read(size);
-    if (box.length < size) return;
-    let number = 0;
-    for (let at = begin + 8; at + 8 <= size; at += Math.max(8, u32(box, at))) {
-      this.step();
-      number++;
-      if (PLACE_KEY.test(textAt(box, at + 8, Math.min(u32(box, at) - 8, size - at - 8)))) keys.add(number);
-    }
-  }
-
   /** Each value of `ilst` is a box whose type is the number of its key. */
   *values(end: number, begin: number, keys: ReadonlySet<number>): Walk {
     yield* this.pass(begin);
     while (this.at + 8 <= end) {
       this.step();
-      // The value of a text begins behind 24 bytes, which hold two sizes, two types and a language.
-      const head = yield* this.look(Math.min(24 + 40, end - this.at));
+      const head = yield* this.look(8);
       if (head.length < 8) return;
       const size = u32(head, 0);
       if (size < 8 || this.at + size > end) return;
-      const isPosition = size > 24 && POSITION.test(textAt(head, 24, Math.min(size - 24, 40)));
-      if (isPosition || keys.has(u32(head, 4)) || PLACE_BOXES.has(u32(head, 4))) yield* this.place(size);
+      if (keys.has(u32(head, 4)) || PLACE_BOXES.has(u32(head, 4))) yield* this.place(size);
       yield* this.pass(size);
     }
   }

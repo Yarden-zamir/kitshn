@@ -19,7 +19,6 @@ import {
   shownFilename,
   uploadCard,
   uploadKey,
-  uploadKeyName,
   uploadLimitsOf,
   type ActiveConfig,
   type SiteUpload,
@@ -116,9 +115,7 @@ export function siteFileOps(config: SiteFilesConfig) {
           throw invalid(`The site ${cardId} changed while the file arrived. Send the file again.`);
       }
       const other = (["filename", "contentType", "sizeBytes", "createdBy"] as const).filter(
-        (field) =>
-          stored[field] !== file[field] &&
-          !(field === "filename" && stored.filename === uploadKeyName(file.r2Key)),
+        (field) => stored[field] !== file[field],
       );
       if (other.length > 0)
         throw invalid(
