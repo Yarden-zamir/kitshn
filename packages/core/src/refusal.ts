@@ -99,6 +99,26 @@ const REASONS = {
     next: state === "consumed" || state === "denied" ? null : "Send it again if you still need it.",
   })),
   "already-answered": says("Somebody already answered this part.", "Look at the request again."),
+  "app-cannot-approve": says(
+    "A request of your own needs you, not this app.",
+    "Open it in a browser where you are signed in.",
+  ),
+  /** `approver`: the name of the group that has to approve. null: it is this person. */
+  "own-request": own<{ readonly approver: string | null }>(({ approver }) => ({
+    message: "You can't approve your own request here.",
+    next:
+      approver === null
+        ? "Somebody else has to approve it."
+        : `Somebody else from ${approver} has to approve it.`,
+  })),
+  "approver-lacks-level": says(
+    "You can't approve more than your own access allows.",
+    "Ask an owner for more access, or to change who approves this.",
+  ),
+  "grant-above-approver": says(
+    "This approval would give more access than you have.",
+    "Approve it once, or ask an owner.",
+  ),
   "not-an-approver": says("This request doesn't need your answer.", null),
   "approvals-first": says(
     "This request needs its approvals before you verify.",
@@ -241,3 +261,5 @@ export function refusalText(refusal: Refusal, name: (id: MemberId) => string | n
 export const REFUSAL_REASONS = Object.keys(REASONS) as RefusalReason[];
 /** One text for a place that shows no separate next step. */
 export const refusalLine = ({ message, next }: Text) => (next === null ? message : `${message} ${next}`);
+/** The same for a refusal that names no Member. */
+export const refusalSentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));

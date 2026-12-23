@@ -11,7 +11,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import {
-  answersAsk,
+  approvesAsk,
   decodeSpec,
   fingerprint,
   pendingAsks,
@@ -155,7 +155,7 @@ const open = (sql: SqlStorage, graph: Graph, now: number, of: (ask: store.Ask) =
 
 /** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
 export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
-  open(sql, graph, now, (ask) => ask.caller !== viewer && answersAsk(graph, ask, viewer, now));
+  open(sql, graph, now, (ask) => ask.caller !== viewer && approvesAsk(graph, ask, viewer, now));
 
 /**
  * The viewer's own pending Asks, for `/api/asks/mine` and `state.read`. Every visitor with no login shares

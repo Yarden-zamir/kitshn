@@ -437,10 +437,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
           )}
         </>
       }
-      blocked={open ? (placeProblem ?? parts.blocked ?? null) : null}
+      cannotApprove={ask.cannotApprove}
+      blocked={open && !ask.cannotApprove ? (placeProblem ?? parts.blocked ?? null) : null}
       notice={props.notice}
       counts={
-        fixed ? (
+        ask.cannotApprove ? null : fixed ? (
           <Tag>once</Tag>
         ) : (
           <Segmented
@@ -453,7 +454,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
         )
       }
       proof={
-        ask.needsPasskey && (
+        ask.needsPasskey &&
+        !ask.cannotApprove && (
           <Tag tone="violet">
             <Icon name="key" />
             Passkey
@@ -553,7 +555,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             ...share,
             approve: clientGrant ? "Approve access" : `Approve · ${DURATIONS[choice.duration].label}`,
             onApprove: () => onAnswer(approveInput(ask, choice)),
-            children: !fixed && !once && status === "pending" && (
+            children: !fixed && !once && !ask.cannotApprove && status === "pending" && (
               <section className="ask-strips" aria-label="What the approval covers">
                 {!ask.newVersions && (
                   <div className="ask-scope">

@@ -61,7 +61,7 @@ export type Refuse =
       /** The same call with a passkey session would not refuse: the client retries on `/op/passkey/*`. */
       readonly passkeyHelps: boolean;
     }
-  | { readonly verdict: "refuse"; readonly reason: "not-approver" }
+  | { readonly verdict: "refuse"; readonly reason: "not-an-approver" }
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
@@ -257,6 +257,25 @@ export interface AnswerRequest {
   readonly grant: GrantShape | null;
 }
 
+/** Whether the share that this person asked through lets them give the approval themselves. */
+export function allowsOwnRequest(graph: Graph, ask: AnswerRequest["ask"], now: number): boolean {
+  // Several Wires can ask the same approver. Only if each of them says no, they may not.
+  return !ruleScope(graph, ask.requirements, now, "defer")
+    .candidates(ask.caller)
+    .some((mine) => {
+      const asking = mine.filter((grant) => grant.asks === ask.approverId);
+      return asking.length > 0 && asking.every((grant) => grant.self === false);
+    });
+}
+
+/** Whether this leaf may give the approval, before its own access counts. Who may not can still deny. */
+export const mayApprove = (
+  graph: Graph,
+  approver: MemberId,
+  ask: AnswerRequest["ask"],
+  now: number,
+): boolean => isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now));
+
 /**
  * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a Wire that
  * runs the call at once, and cannot grant more than they hold (`holdsGrant`). That also lets a caller approve their own
@@ -265,16 +284,8 @@ export interface AnswerRequest {
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
   if (!callerLeaves(graph, request.ask.caller).size) return refuseWithoutHints(request.ask.requirements);
-  const { caller, approverId, requirements } = request.ask;
-  // Every Wire that the caller asks through says that they cannot give this approval themselves.
-  const self = !ruleScope(graph, requirements, now, "defer")
-    .candidates(caller)
-    .some((mine) => {
-      const asking = mine.filter((grant) => grant.asks === approverId);
-      return asking.length > 0 && asking.every((grant) => grant.self === false);
-    });
-  if (!isApprover(graph, request.approver, approverId, caller, self))
-    return { verdict: "refuse", reason: "not-approver" };
+  if (!mayApprove(graph, request.approver, request.ask, now))
+    return { verdict: "refuse", reason: "not-an-approver" };
   const scope = ruleScope(graph, request.ask.requirements, now, request.passkey);
   if (!scope.canRun(request.approver, (grant) => grant.asks === null))
     return { verdict: "refuse", reason: "approver-lacks-level" };

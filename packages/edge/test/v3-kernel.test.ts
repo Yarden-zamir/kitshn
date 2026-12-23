@@ -9827,7 +9827,9 @@ describe("room.create gives its creator the new top-level Room", () => {
     const asked = await op(object, "agent", "room.rename", rename);
     expect(asked.status).toBe(202);
     const answer = () => op(object, "bob", "ask.answer", approveOnce(asked.body.askId!));
-    expect((await answer()).body.error?.message).toContain("approver-lacks-level");
+    expect((await answer()).body.error?.message).toBe(
+      "You can't approve more than your own access allows. Ask an owner for more access, or to change who approves this.",
+    );
     // An owner cannot delete bob while the Room asks bob, and can give the Room another approver.
     const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
     expect(deleted.body.error?.message).toContain(String(wires[0]!.id));

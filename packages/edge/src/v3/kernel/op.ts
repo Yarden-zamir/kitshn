@@ -146,6 +146,7 @@ import {
   VALUES_READ_ALL,
   PLACE_EDGE_ID,
   isRecord,
+  refusalSentence,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -165,6 +166,7 @@ import {
   ASK_TTL_MS,
   UNCONFIRMED_JOB,
   answerVerdict,
+  approvalProblem,
   displayReview,
   decisionDetails,
   requestedGrant,
@@ -178,8 +180,9 @@ import {
   type Proposal,
   memberReview,
   fingerprint,
-  answersAsk,
+  readsAsk,
   askAudience,
+  askedAudience,
   askUrl,
   decodeSpec,
   ownRequest,
@@ -2213,7 +2216,8 @@ function refusal(
   now: number,
   share?: OpInput<"wire.share">,
 ): OpFailure {
-  if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
+  if (verdict.reason !== "missing")
+    return new OpFailure("refused", refusalSentence({ reason: verdict.reason }));
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(
@@ -2525,7 +2529,7 @@ export function createAsk(
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
-      ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
+      ? [{ event: { type: "ask.created", askId }, to: askedAudience(graph, created.ask, now) }]
       : [];
   // An open page of a request that ended leads to the new one.
   if (ended.length + gone.length > 0)
@@ -2844,7 +2848,7 @@ function askNewApp(
   const machines = machinesFor(graph, { ...spec, full });
   const asked = newAppVerdict(graph, caller, spec.requirements, machines, now);
   return "refused" in asked || asked.owner !== owner
-    ? { verdict: "refuse", reason: "not-approver" }
+    ? { verdict: "refuse", reason: "not-an-approver" }
     : { verdict: "ask", pending: asked.pending };
 }
 
@@ -3115,7 +3119,7 @@ async function answer(
       return outcome;
     });
   const asked = store.getAsk(sql, input.askId);
-  if (asked && answersAsk(graph, asked, caller.memberId, now)) {
+  if (asked && readsAsk(graph, asked, caller.memberId, now)) {
     if (appExists(graph, asked)) throw new OpFailure("invalid", APP_EXISTS);
     if (
       asked.state === "pending" &&
@@ -3133,8 +3137,8 @@ async function answer(
   });
 
   if (input.answer === "deny") {
-    if (!answersAsk(graph, ask, caller.memberId, now))
-      throw new OpFailure("refused", "Refused: not-approver.");
+    if (!readsAsk(graph, ask, caller.memberId, now))
+      throw new OpFailure("refused", refusalSentence({ reason: "not-an-approver" }));
     if (caller.memberId === askCaller)
       throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
     storage.transactionSync(() => {
@@ -3303,6 +3307,8 @@ async function answer(
       spec.client?.wires ?? grants.map((grant) => grant.shape),
       now,
     );
+  const problem = approvalProblem(graph, ask, caller.memberId, now, allRequirements);
+  if (problem !== null) throw new OpFailure("refused", problem);
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
@@ -3690,7 +3696,7 @@ function readAsk(
     ask !== null &&
     caller.memberId !== EVERYONE_MEMBER_ID &&
     (ask.caller === caller.memberId ||
-      answersAsk(graph, ask, caller.memberId, now) ||
+      readsAsk(graph, ask, caller.memberId, now) ||
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);

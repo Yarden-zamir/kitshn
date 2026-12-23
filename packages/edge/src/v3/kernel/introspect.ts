@@ -75,7 +75,7 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { answersAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
+import { readsAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
 import { answerableAsks, callerAsks } from "./ask-state.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
@@ -602,7 +602,7 @@ function readAccess(
         )
         .toArray()[0];
       const ask = row && store.getAsk(sql, row.id);
-      if (ask && (answersAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
+      if (ask && (readsAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
         return { ...identity, ...result, approvalId: ask.id };
     }
     return { ...identity, ...result };

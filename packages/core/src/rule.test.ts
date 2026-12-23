@@ -183,7 +183,7 @@ describe("evaluateAnswer", () => {
     expect(
       answer([wire("g", onCard("doc"), "gh", { level: "control" })], { approver: M("gh") }),
     ).toMatchObject({
-      reason: "not-approver",
+      reason: "not-an-approver",
     });
   });
 

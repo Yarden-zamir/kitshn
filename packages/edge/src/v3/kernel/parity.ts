@@ -34,7 +34,7 @@ import * as store from "../db/store.ts";
 import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { askAudience, askTarget, decodeSpec } from "./asks.ts";
+import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
 import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
@@ -585,8 +585,9 @@ export function devicesOf(sql: SqlStorage, viewers: readonly MemberId[]): PushDe
  * not mute or snooze Asks.
  */
 function askPushTargets(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushDeviceTarget[] {
-  return askAudience(graph, ask, now)
-    .filter((viewer) => viewer !== ask.caller && activeMutes(readMutes(sql, viewer), now).ask === undefined)
+  return askedAudience(graph, ask, now)
+    .filter((viewer) => viewer !== ask.caller)
+    .filter((viewer) => activeMutes(readMutes(sql, viewer), now).ask === undefined)
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
 }
 
