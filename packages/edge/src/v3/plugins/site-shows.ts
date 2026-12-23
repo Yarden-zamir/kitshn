@@ -154,6 +154,11 @@ const uploadShows: Shows<UploadsConfig> = {
   delete: IN_LINE,
   maxBytes: details("File at most", size),
   maxTotalBytes: details("All files at most", size),
+  keepLocation: parts((keep: UploadsConfig["keepLocation"]) =>
+    keep === true
+      ? [deciding(said`Photos and videos of visitors keep the place where they were taken.`)]
+      : [detail(said`kitshn removes the place where they were taken from photos and videos of visitors.`)],
+  ),
 };
 
 /** One line for each entry of a record of features, and its other settings in Details. */

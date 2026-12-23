@@ -559,6 +559,8 @@ export const UploadsConfigSchema = Schema.Struct({
   read: Schema.optionalKey(Schema.Literals(["view", "use", "control"])),
   create: Schema.optionalKey(Schema.Literals(["use", "control"])),
   delete: Schema.optionalKey(Schema.Literals(["author", "author | control", "control"])),
+  /** Photos and videos of visitors keep the place where they were taken. Else kitshn removes it (`photo-place.ts`). */
+  keepLocation: Schema.optionalKey(Schema.Boolean),
 });
 export type UploadsConfig = typeof UploadsConfigSchema.Type;
 
@@ -1705,9 +1707,9 @@ export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" | "full" };
 
-/** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`. */
+/** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`, with the name as every file system takes it. */
 export const uploadKey = (cardId: string, id: string, filename: string) =>
-  `files/${cardId}/${UPLOADS_DIR}${id}/${filename}`;
+  `files/${cardId}/${UPLOADS_DIR}${id}/${safeFilename(filename)}`;
 
 /** The card of an `uploadKey`. */
 export const uploadCard = (r2Key: string) => r2Key.split("/")[1]!;
@@ -1716,6 +1718,49 @@ export const uploadCard = (r2Key: string) => r2Key.split("/")[1]!;
 export const uploadsPrefix = (cardId: string) => `files/${cardId}/${UPLOADS_DIR}`;
 
 const MAX_FILENAME_CHARS = 128;
+
+const MAX_NAME_BYTES = 200;
+const LONGEST_EXTENSION = 20;
+/**
+ * What can break an address, a header, a log line or a page: quotes and marks of HTML, control characters, breaks of
+ * lines, halves of a character, and the marks that turn the reading direction.
+ */
+const UNSAFE_IN_NAME = /["'`<>&=\p{Cc}\p{Cs}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+const bytesIn = (text: string) => new TextEncoder().encode(text).length;
+
+/**
+ * The name of an upload that people see: the last path segment with its letters, spaces and emoji, without
+ * `UNSAFE_IN_NAME` and leading dots. A longer one than `MAX_NAME_BYTES` ends between two letters and keeps its
+ * extension. Empty becomes `file`.
+ */
+export function shownFilename(name: string | null): string {
+  const base = (name ?? "").split(/[/\\]/).at(-1) ?? "";
+  const clean = base
+    .replace(UNSAFE_IN_NAME, "")
+    .replace(/^[\s.]+/, "")
+    .trimEnd();
+  if (clean === "") return "file";
+  if (bytesIn(clean) <= MAX_NAME_BYTES) return clean;
+  const dot = clean.lastIndexOf(".");
+  const extension = dot > 0 && bytesIn(clean.slice(dot)) <= LONGEST_EXTENSION ? clean.slice(dot) : "";
+  let stem = "";
+  let room = MAX_NAME_BYTES - bytesIn(extension);
+  for (const { segment } of new Intl.Segmenter().segment(clean.slice(0, clean.length - extension.length))) {
+    room -= bytesIn(segment);
+    if (room < 0) break;
+    stem += segment;
+  }
+  return (stem.trimEnd() || "file") + extension;
+}
+
+/** `Content-Disposition` with the ASCII name for old clients, and the real one (RFC 6266, RFC 8187). */
+export function contentDisposition(how: "inline" | "attachment", filename: string): string {
+  const real = encodeURIComponent(filename).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `${how}; filename="${safeFilename(filename)}"; filename*=UTF-8''${real}`;
+}
 
 /**
  * A safe file name: the last path segment, with anything but letters, digits, `.`, `_` and `-` turned into `_`, no

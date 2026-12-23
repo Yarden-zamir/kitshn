@@ -8,6 +8,7 @@ import { isSiteClosed } from "./site-closed.ts";
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import { createHash, type Hash } from "node:crypto";
+import { removePlace, type PlaceRemover } from "@kitshn/core/photo-place";
 import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
@@ -43,6 +44,7 @@ import {
   TURNSTILE_HEADER,
   byteRange,
   byteRangeHeaders,
+  contentDisposition,
   downloadsOnly,
   etagOf,
   envelopeOf,
@@ -59,7 +61,7 @@ import {
   rulesOf,
   ruleAllows,
   safeContentType,
-  safeFilename,
+  shownFilename,
   sortBy,
   takeTurnstile,
   uploadKey,
@@ -993,29 +995,38 @@ export const uploadView = (upload: SiteUpload) => ({
 /** The file name of an upload: `X-Kitshn-Filename` (URL-encoded when it is not ASCII), else `?filename=`. */
 function uploadName(request: Request, url: URL): string {
   const header = request.headers.get("x-kitshn-filename");
-  if (header === null) return safeFilename(url.searchParams.get("filename"));
+  if (header === null) return shownFilename(url.searchParams.get("filename"));
   try {
-    return safeFilename(decodeURIComponent(header));
+    return shownFilename(decodeURIComponent(header));
   } catch {
-    return safeFilename(header);
+    return shownFilename(header);
   }
 }
 
 /**
  * Passes on a body of exactly `length` bytes and errors for any other. `seen` counts its bytes. `short` is set only
- * when the body ended too early. Then no bucket can hold the object, because it waits for the rest.
+ * when the body ended too early. Then no bucket can hold the object, because it waits for the rest. `remover` changes
+ * the bytes after `hash` took them, so the same file sent again has the same digest.
  */
-export function exactBody(body: ReadableStream<Uint8Array>, length: number, hash: Hash | null) {
+export function exactBody(
+  body: ReadableStream<Uint8Array>,
+  length: number,
+  hash: Hash | null,
+  remover: PlaceRemover | null = null,
+) {
   const state = { seen: 0, short: false };
+  const send = (bytes: Uint8Array, controller: TransformStreamDefaultController<Uint8Array>) => {
+    if (bytes.length > 0) controller.enqueue(bytes);
+  };
   const counter = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       state.seen += chunk.byteLength;
       hash?.update(chunk);
       if (state.seen > length) controller.error(new Error("The body is longer than its Content-Length."));
-      else controller.enqueue(chunk);
+      else send(remover === null ? chunk : remover.change(chunk), controller);
     },
     flush(controller) {
-      if (state.seen === length) return;
+      if (state.seen === length) return void (remover && send(remover.end(), controller));
       state.short = true;
       controller.error(new Error("The body is shorter than its Content-Length."));
     },
@@ -1081,7 +1092,12 @@ async function upload(
     if (stage === "recovery-limit") return recoveryLimit();
     replay = stage === "replay";
   }
-  const { state, stream } = exactBody(request.body, length, hash);
+  const { state, stream } = exactBody(
+    request.body,
+    length,
+    hash,
+    uploads.keepLocation === true ? null : removePlace(),
+  );
   try {
     if (replay) await stream.pipeTo(new WritableStream());
     else await bucket.put(key, stream, { contentType, length });
@@ -1236,7 +1252,7 @@ async function uploads(
     headers: {
       ...byteRangeHeaders(range, size),
       "content-type": record.contentType,
-      "content-disposition": `${disposition}; filename="${record.filename}"`,
+      "content-disposition": contentDisposition(disposition, record.filename),
       "content-security-policy": "default-src 'none'; sandbox",
       "x-content-type-options": "nosniff",
       "cache-control": publicRead ? "private, max-age=3600" : "no-store",

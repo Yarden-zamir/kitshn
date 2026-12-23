@@ -16,7 +16,7 @@ import {
   MAX_UPLOAD_BYTES,
   ROW_ID_PATTERN,
   safeContentType,
-  safeFilename,
+  shownFilename,
   uploadCard,
   uploadKey,
   uploadLimitsOf,
@@ -216,7 +216,7 @@ export function siteFileOps(config: SiteFilesConfig) {
       after: lost("Undo in History does not take the file back."),
       run: ({ caller, now, body, authorized }, input) =>
         whileOpen(async () => {
-          const filename = safeFilename(input.filename);
+          const filename = shownFilename(input.filename);
           const file: SiteUpload = {
             id: input.id ?? crypto.randomUUID(),
             // Two calls can send one ID at the same time. Each writes its own object, so the later one removes only that.

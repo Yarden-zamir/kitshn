@@ -46,7 +46,7 @@ describe("site.upload_add", () => {
       data: {
         id: "one",
         url: "/_kitshn/uploads/one",
-        filename: "_____1.png",
+        filename: "חתול 1.png",
         contentType: "image/png",
         sizeBytes: 4,
         createdBy: "ana",

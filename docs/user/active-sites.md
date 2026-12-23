@@ -612,6 +612,9 @@ export default defineApp(
 ```
 
 - A file holds at most `maxBytes` (and at most 100 MB, about the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MB when you set none, 1 GB at most.
+- **A photo or video loses the place where it was taken** before kitshn stores it. The picture, its rotation, the time and the camera stay, and so does the length of the file. It works for JPEG, PNG, WebP, HEIC, AVIF, MP4 and MOV. If your Site needs the place, for example for a map of walks, set `uploads: { enabled: true, keepLocation: true }`. The request for approval then says so.
+- **What kitshn does not remove:** a place that somebody typed as text, notes of the camera maker, a second picture or video inside one file, the route that an action camera or dashcam records during a video, and compressed metadata. DNG and other raw formats stay as they come, and so does a file that kitshn cannot read.
+- A file keeps its name with letters of every language, spaces and emoji, up to 200 bytes. Slashes, quotes, `<`, `>`, `&`, `=`, control characters, marks that turn the reading direction and leading dots go. The name is text of a visitor, so escape it in your page, for example with `textContent`.
 - kitshn serves a file with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a file never runs code on the site. Only raster images (PNG, JPEG, GIF, WebP, AVIF), PDF, plain text, audio and video open inline in the browser; every other type (including HTML, XML, SVG and JS) downloads.
 - A file answers `HEAD` and a single byte range (`Range: bytes=0-99`, `bytes=100-` or `bytes=-100`) with `206 Partial Content`, so `<video>` and `<audio>` can seek, and Safari plays video. A range past the end gets `416`; a multi-part or malformed `Range` gets the whole file.
 - `deleteUpload` removes the file. Remove its row too: a row and a file are separate.
@@ -688,8 +691,10 @@ kitshn.kv("status").subscribe(({ value }) => {
 
 ## Breaking changes
 
-Two changes with recoverable actions protect visitors’ data and files. Sites written for earlier releases may need to change.
+These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
 
+- **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](#4-media-gallery-or-drop-box).
+- **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.
 - **Guests no longer follow queued hook calls live.** Live `hook` events go only to the signed-in sender and to Site control. `GET /_kitshn/delivery/<id>` (`kitshn.deliveryStatus(id)`) answers 404 to a guest, as it does for any delivery the caller did not send. On a public Site, `kitshn.hook(...).onStatus(...)` no longer fires for a guest. To show progress to guests, prepare a handle with `kitshn.prepare("hook", name)`, send with `kitshn.submitHook(name, payload, handle)` and poll `kitshn.status(handle)`. It answers with the delivery’s status in the same browser, which holds the recovery cookie. Signed-in senders can keep using `onStatus`.
 - **A referenced file cannot be deleted.** `DELETE /_kitshn/uploads/<id>` (`kitshn.deleteUpload(id)`) answers 409 `attached` while any row’s ID or JSON contains the upload ID. Remove or replace the reference in the row first, then delete the file.
 

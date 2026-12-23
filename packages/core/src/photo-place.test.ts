@@ -1,0 +1,328 @@
+import { describe, expect, it } from "vitest";
+import { removePlace } from "./photo-place.ts";
+import {
+  PLACE_NUMBERS,
+  PLACE_TEXTS,
+  PNG_START,
+  SAMPLES,
+  box,
+  chunk,
+  exif,
+  join,
+  jpeg,
+  riff,
+  segment,
+  webp,
+  xmp,
+} from "./photo-samples.ts";
+
+/** Sends `file` through in chunks of `size` bytes, and checks that no more than a look waits at any time. */
+function through(file: Uint8Array, size: number | (() => number) = 65_536): Uint8Array<ArrayBuffer> {
+  const remover = removePlace();
+  const parts: Uint8Array[] = [];
+  let waits = 0;
+  for (let at = 0; at < file.length;) {
+    const next = Math.min(file.length, at + (typeof size === "number" ? size : size()));
+    const out = remover.change(new Uint8Array(file.subarray(at, next)));
+    waits += next - at - out.length;
+    if (waits < 0 || waits > 256 * 1024 + (next - at)) throw new Error(`${waits} bytes wait`);
+    parts.push(out);
+    at = next;
+  }
+  return join(...parts, remover.end());
+}
+const latin1 = (bytes: Uint8Array) => new TextDecoder("latin1").decode(bytes);
+const u32 = (value: number) => Uint8Array.of(value >>> 24, value >>> 16, value >>> 8, value);
+const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+function random(seed: number) {
+  return (below: number) => {
+    seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff;
+    return (seed >>> 8) % below;
+  };
+}
+
+/** A segment of EXIF that costs as much as it can: directories that lead to each other, with long values in all of them. */
+function slowExif() {
+  const word = (value: number) => Uint8Array.of(value & 255, value >> 8);
+  const entry = (tag: number, to: number) =>
+    join(word(tag), word(1), word(60_000), word(0), word(to), word(0));
+  const directory = join(
+    word(5000),
+    ...Array.from({ length: 5000 }, (_, n) => entry(n % 9 ? n % 32 : 0x8825, 8 + n)),
+  );
+  return segment(0xe1, join("Exif\0\0II*\0", word(8), word(0), directory));
+}
+
+describe.each(Object.entries(SAMPLES))("the place in a file of the format %s", (_, make) => {
+  const file = make(false);
+  const gone = make(true);
+
+  it("goes, and no other byte changes", () => {
+    expect(same(file, gone)).toBe(false);
+    expect(latin1(through(file))).toBe(latin1(gone));
+    expect(latin1(through(gone))).toBe(latin1(gone));
+  });
+
+  it("goes in the same way however the bytes arrive", () => {
+    expect(latin1(through(file, 1))).toBe(latin1(gone));
+    for (let seed = 1; seed < 40; seed++) {
+      const next = random(seed);
+      expect(
+        same(
+          through(file, () => 1 + next(400)),
+          gone,
+        ),
+        String(seed),
+      ).toBe(true);
+    }
+  });
+
+  it("is not in the result as a text or a number, outside of the picture itself", () => {
+    // The picture of the samples looks like EXIF with a place, because nothing may read or change it there.
+    const picture = latin1(exif("II", false));
+    const left = latin1(through(file)).replaceAll(picture, "");
+    expect(PLACE_TEXTS.some((text) => latin1(file).replaceAll(picture, "").includes(text))).toBe(true);
+    for (const text of PLACE_TEXTS) expect(left).not.toContain(text);
+    for (const number of PLACE_NUMBERS) {
+      expect(left).not.toContain(latin1(u32(number)));
+      expect(left).not.toContain(latin1(u32(number).reverse()));
+    }
+  });
+
+  it("goes or stays in a file that ends anywhere, and nothing else changes", () => {
+    for (let end = 0; end <= file.length; end++) {
+      const cut = file.subarray(0, end);
+      const out = through(cut, 97);
+      if (out.length !== end || !out.every((byte, at) => byte === cut[at] || byte === gone[at]))
+        throw new Error(`cut at ${end}`);
+    }
+  });
+
+  it("never breaks the length, and depends on no chunk, when any byte of the file is wrong", () => {
+    const next = random(file.length);
+    for (let at = 0; at < file.length; at++)
+      for (const value of [0, 0xff, next(256)]) {
+        const wrong = new Uint8Array(file);
+        wrong[at] = value;
+        const out = through(wrong);
+        if (
+          out.length !== file.length ||
+          (at % 7 === 0 &&
+            !same(
+              out,
+              through(wrong, () => 1 + next(60)),
+            ))
+        )
+          throw new Error(`byte ${at} as ${value}`);
+      }
+  });
+});
+
+describe("a file that it cannot read", () => {
+  it("passes a file of another kind chunk by chunk, without a copy", () => {
+    for (const start of [
+      "GIF89a",
+      "%PDF-1.7",
+      "",
+      "RIFF\0\0\0\0WAVE",
+      "II*\0",
+      "12345678 moov",
+      "\xff\xd8",
+    ]) {
+      const file = join(start, exif("II", false), xmp(false));
+      const remover = removePlace();
+      const first = file.subarray(0, 40);
+      const second = file.subarray(40);
+      expect(remover.change(first)).toEqual(first);
+      expect(remover.change(second)).toBe(second);
+      expect(remover.end()).toHaveLength(0);
+    }
+  });
+
+  it("stores a part that ends in the middle as it came", () => {
+    for (const make of [jpeg, webp]) {
+      const file = make(false);
+      const end = latin1(file).indexOf("II*\0") + 150;
+      expect(through(file.subarray(0, end))).toEqual(file.subarray(0, end));
+    }
+  });
+
+  it("changes nothing for a size that no file has, and waits for nothing", () => {
+    const big = Uint8Array.of(0xff, 0xff, 0xff, 0xff);
+    const rest = join(exif("II", false), new Uint8Array(600_000));
+    const files = [
+      join(PNG_START, big, "eXIf", rest),
+      join("RIFF", big, "WEBP", "ICCP", big, rest),
+      join(box("ftyp", "isom"), big, "moov", big, "udta", big, "\xa9xyz", rest),
+      join(box("ftyp", "isom"), u32(1), "\xa9xyz", big, big, rest),
+      join(box("ftyp", "heic"), big, "meta", rest),
+    ];
+    for (const file of files)
+      for (const size of [1000, 65_536]) expect(same(through(file, size), file)).toBe(true);
+  });
+
+  it("ends for a million small parts", () => {
+    const many = (part: Uint8Array) =>
+      join(...Array<Uint8Array>(1000).fill(join(...Array<Uint8Array>(1000).fill(part))));
+    const files = [
+      join(Uint8Array.of(0xff, 0xd8), ...Array<Uint8Array>(300).fill(slowExif())),
+      join(
+        Uint8Array.of(0xff, 0xd8),
+        ...Array<Uint8Array>(300).fill(
+          segment(0xe1, "http://ns.adobe.com/xap/1.0/\0" + `<a ${"b".repeat(200)}'c'>`.repeat(310)),
+        ),
+      ),
+      join(box("ftyp", "heic"), box("mdat", many(join("Exif\0\0II*\0EEEEEEEEEE")))),
+      join(box("ftyp", "isom"), many(box("free"))),
+      join(Uint8Array.of(0xff, 0xd8), many(segment(0xe1, ""))),
+      join(Uint8Array.of(0xff, 0xd8), many(Uint8Array.of(0xff))),
+      join(PNG_START, many(chunk("tEXt", ""))),
+      join("RIFF", Uint8Array.of(0, 0, 0, 0x7f), "WEBP", many(riff("ALPH", new Uint8Array(0)))),
+      join(webp(false).subarray(0, 12), "XMP ", Uint8Array.of(0, 0, 0, 1), many(join("<a b='c'>"))),
+    ];
+    const start = performance.now();
+    for (const [n, file] of files.entries()) {
+      if (n > 0) expect(same(through(file), file)).toBe(true);
+      else expect(through(file)).toHaveLength(file.length);
+      // It gave up long before the end, so a place behind them stays. No camera makes such a file.
+      const last = join(file, box("moov", box("gps ", "+52.3731")), chunk("eXIf", exif("MM", false)));
+      expect(latin1(through(last)).endsWith(latin1(last.subarray(file.length)))).toBe(true);
+    }
+    // Each of them stops after a fixed number of steps. This leaves room for a slow machine.
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+});
+
+it("finds the place behind a picture of 20 MB whose index comes last", () => {
+  const [start, place, gone] = [
+    box("ftyp", "heic"),
+    ...[false, true].map((is) => join("Exif\0\0", exif("MM", is), new Uint8Array(70_000))),
+  ] as [Uint8Array, Uint8Array, Uint8Array];
+  const picture = new Uint8Array(20_000_000).fill(0x45);
+  const size = (part: Uint8Array) => box("mdat", picture, part);
+  expect(same(through(join(start, size(place))), join(start, size(gone)))).toBe(true);
+});
+
+it("looks into picture data only at the end, and never in a video", () => {
+  const second = join("Exif\0\0", exif("MM", false));
+  const data = box("mdat", second, new Uint8Array(1_100_000));
+  for (const file of [
+    join(box("ftyp", "heic"), data),
+    join(box("ftyp", "isom"), box("mdat", second, new Uint8Array(70_000))),
+  ])
+    expect(same(through(file), file)).toBe(true);
+});
+
+it("reaches the end of a PNG of 100 MB, whose place can come after the picture", () => {
+  const picture = chunk("IDAT", new Uint8Array(8192));
+  const remover = removePlace();
+  // The first look waits for 12 bytes.
+  expect(remover.change(join(PNG_START, picture))).toHaveLength(8 + picture.length);
+  for (let n = 1; n < 12_200; n++)
+    if (remover.change(picture).length !== picture.length) throw new Error(`${n}`);
+  expect(join(remover.change(chunk("eXIf", exif("MM", false))), remover.end())).toEqual(
+    chunk("eXIf", exif("MM", true)),
+  );
+});
+
+describe("EXIF", () => {
+  const image = (data: Uint8Array) => join(Uint8Array.of(0xff, 0xd8), segment(0xe1, join("Exif\0\0", data)));
+  /** The entry of `tag` in the first directory of EXIF in the order II, with another value. */
+  const pointed = (tag: number, to: number) => {
+    const data = exif("II", false);
+    for (let at = 10; ; at += 12)
+      if (data[at] === (tag & 255) && data[at + 1] === tag >> 8) {
+        data[at + 8] = to;
+        data[at + 9] = 0;
+        return data;
+      }
+  };
+
+  it("keeps the turn and the camera when the place points back to them, and ends in a loop", () => {
+    for (const data of [pointed(0x8825, 8), pointed(0x8769, 8), pointed(0x8825, 0), pointed(0x8825, 250)]) {
+      const out = latin1(through(image(data)));
+      const entry = latin1(Uint8Array.of(0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0));
+      expect(out).toContain(entry);
+      expect(out).toContain("Camera");
+    }
+    const loop = exif("II", false);
+    loop[10 + 4 * 12] = 8;
+    expect(latin1(through(image(loop)))).not.toContain("2026:12:20");
+  });
+
+  it("gives up in a file that is made to cost time, and leaves the rest as it came", () => {
+    const place = segment(0xe1, join("Exif\0\0", exif("II", false)));
+    const end = (count: number) =>
+      latin1(
+        through(join(Uint8Array.of(0xff, 0xd8), ...Array<Uint8Array>(count).fill(slowExif()), place)).slice(
+          -place.length,
+        ),
+      );
+    expect(end(0)).toBe(latin1(segment(0xe1, join("Exif\0\0", exif("II", true)))));
+    expect(end(5)).toBe(latin1(place));
+  });
+
+  it("leaves a value alone that would lie in a directory or outside of the EXIF", () => {
+    const data = exif("II", false);
+    const latitude = latin1(data).indexOf("\x02\0\x05\0\x03\0\0\0");
+    for (const [low, high] of [
+      [8, 0],
+      [0, 0],
+      [0xf0, 0xff],
+    ] as const) {
+      const wrong = new Uint8Array(data);
+      wrong.set([low, high], latitude + 8);
+      const out = through(image(wrong));
+      const outside = [...out.keys()].filter((at) => out[at] !== image(wrong)[at]);
+      // The rest of the place goes. The latitude is what no pointer leads to any more.
+      expect(outside.length).toBeGreaterThan(20);
+      expect(latin1(out)).toContain("Camera");
+      expect(latin1(out)).toContain(latin1(data.subarray(8, 8 + 2 + 48)));
+    }
+  });
+
+  it("finds the place at the start of a part that is longer than a look", () => {
+    expect(same(through(webp(false, 400_000)), webp(true, 400_000))).toBe(true);
+    expect(same(through(webp(false, 400_000), 999), webp(true, 400_000))).toBe(true);
+  });
+});
+
+describe("a PNG", () => {
+  const image = (part: Uint8Array) => join(PNG_START, part, chunk("IEND", ""));
+  it("keeps a wrong checksum wrong, so a part that browsers ignored does not count now", () => {
+    expect(through(image(chunk("eXIf", exif("MM", false), 77)))).toEqual(
+      image(chunk("eXIf", exif("MM", true), 77)),
+    );
+  });
+});
+
+describe("XMP", () => {
+  const image = (text: string) =>
+    join(Uint8Array.of(0xff, 0xd8), segment(0xe1, join("http://ns.adobe.com/xap/1.0/\0", text)));
+  it.each([
+    ["an attribute", `<a exif:GPSLatitude="1.5" b="1.5"/>`, `<a exif:GPSLatitude="   " b="1.5"/>`],
+    ["quotes and spaces", `<a x:latitude = '1.5"' b="2"/>`, `<a x:latitude = '    ' b="2"/>`],
+    ["an element", `<x:Longitude>1.5</x:Longitude><b>1.5</b>`, `<x:Longitude>   </x:Longitude><b>1.5</b>`],
+    ["an empty element", `<x:GPSLatitude/><b>1.5</b>`, `<x:GPSLatitude/><b>1.5</b>`],
+    [
+      "an element with parts",
+      `<GPS><a b="1">2</a>3</GPS><a b="1">2</a>`,
+      `<GPS><a b=" "> </a> </GPS><a b="1">2</a>`,
+    ],
+    ["the name of a space", `<a xmlns:GPS="http://x"/>`, `<a xmlns:GPS="http://x"/>`],
+    ["a comment", `<!-- don't --><a GPSx="1"/>`, `<!-- don't --><a GPSx=" "/>`],
+    ["text about it", `<b>GPSLatitude="1.5"</b>`, `<b>GPSLatitude="1.5"</b>`],
+    ["an open end", `<a GPSLatitude="1.5`, `<a GPSLatitude="   `],
+  ])("handles %s", (_, before, after) => {
+    expect(latin1(through(image(before)))).toBe(latin1(image(after)));
+  });
+});
+
+it("does not change the bytes of the caller, also when they are a Buffer of Node", () => {
+  for (const make of Object.values(SAMPLES)) {
+    const file = Buffer.from(make(false));
+    const remover = removePlace();
+    expect(same(join(remover.change(file), remover.end()), make(true))).toBe(true);
+    expect(same(file, make(false))).toBe(true);
+  }
+});
