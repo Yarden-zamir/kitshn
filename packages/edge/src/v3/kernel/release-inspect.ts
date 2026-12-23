@@ -148,7 +148,7 @@ export function inspectReleases(
       state = "changed";
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
-    else if (drop && draft && !dropMatches(sql, graph, drop, draft, askKey, card)) state = "changed";
+    else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
     else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
     else if (
       cardId &&

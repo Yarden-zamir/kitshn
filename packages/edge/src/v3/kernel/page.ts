@@ -158,6 +158,10 @@ function newViewers(spec: AskSpec, viewers: ReadonlyMap<string, MemberId>): Memb
   return [...viewers].filter(([login]) => !before.has(login)).map(([, leaf]) => leaf);
 }
 
+/** Whether everybody who opens the page now could do so at its approval. */
+export const opensToNobodyNew = (spec: AskSpec, viewers: ReadonlyMap<string, MemberId>) =>
+  newViewers(spec, viewers).length === 0;
+
 /** The approvals of this publisher for this page, newest first. The index `asks_page` holds only page Asks. */
 const approvalsOf = (sql: SqlStorage, caller: MemberId, cardId: CardId) =>
   sql

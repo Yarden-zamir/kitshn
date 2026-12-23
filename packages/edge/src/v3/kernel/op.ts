@@ -202,6 +202,7 @@ import {
   type RowPatch,
 } from "./changes.ts";
 import { askState, endOf, isGone, followed, releaseOf } from "./ask-state.ts";
+import { keepApprovals } from "./ask-keep.ts";
 import { chosenRelease, inputsOf, type Inputs } from "./ask-names.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -1294,6 +1295,7 @@ async function run(
       used?.id as AskId | undefined,
     );
     if (save && "cardId" in result) save(result.cardId, used?.id ?? null);
+    if (used !== null) keepApprovals(sql, graph, used.id as AskId, plugins.askKey, now);
     plugins.command?.confirm(result, used?.id);
     return result;
   });
@@ -3457,6 +3459,7 @@ async function answer(
         null,
         spec.client ? "Withdraw this connection from its approval or access page." : null,
       );
+    if (origins.length) keepApprovals(sql, graph, askId, plugins.askKey, now);
     const status =
       origins.length || until !== undefined ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};

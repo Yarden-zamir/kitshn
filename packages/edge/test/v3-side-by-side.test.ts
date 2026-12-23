@@ -1,7 +1,7 @@
 // Issue #786: two approvals for one app stand side by side, and a request that nobody can approve any more ends, says
 // so to both sides, and leads to the one that takes its place.
 import { describe, expect, it } from "vitest";
-import { addMemberEdge, getAsk, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, getAsk, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card, withCapability } from "../src/v3/db/testkit.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -337,5 +337,277 @@ describe("what ends a request", () => {
       }),
     );
     expect(found.toSorted()).toEqual([...ends].toSorted());
+  });
+});
+
+describe("two approvals of one person for one app", () => {
+  const bob = { verifier: "person", externalId: "bob@example.com" };
+  const FILES = { "index.html": "two" };
+  /** Rules for a collection, which is what a release changes besides its files. */
+  const RULES = {
+    active: { schemaVersion: 1, collections: { notes: { read: "view", create: "use" } } },
+  };
+  const shareWith = (email: string, targetId: string, more: object = {}) => ({
+    targetKind: "card",
+    targetId,
+    who: [{ create: { verifier: "person", externalId: email } }],
+    level: "view",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+    ...more,
+  });
+  /** ana has a second login in the same account, and carl owns kitshn too. */
+  async function seedOwners() {
+    const site = await seed();
+    await live(site, PAGE);
+    await inDb(site.object, (at) => {
+      const person = (id: string) =>
+        putMember(at, {
+          id,
+          kind: "leaf",
+          verifier: "person",
+          externalId: `${id}@example.com`,
+          body: { name: id },
+        });
+      person("ana-work");
+      person("carl");
+      putMember(at, { id: "ana-both", kind: "identity", body: { name: "Ana" } });
+      for (const login of ["ana", "ana-work"]) addMemberEdge(at, "ana-both", login);
+      putMember(at, { id: "owners", kind: "set", body: { name: "Owners" } });
+      for (const owner of ["ana", "ana-work", "carl"]) addMemberEdge(at, "owners", owner);
+      putWire(at, wire("owner", { who: "owners" }));
+      putWire(at, wire("ask-agent", { targetId: "team", who: "agent", asks: "owners" }));
+    });
+    const manifest = await manifestOf(FILES, RULES);
+    const release = () => deploy(site, agent, manifest, "release");
+    const share = (email = bob.externalId) => op(site, agent, "wire.share", shareWith(email, site.cardId));
+    const activate = async (revision: string) => {
+      const ref = { cardId: site.cardId, revision };
+      for (const [path, text] of Object.entries(FILES))
+        await call(site.object, agent, "/op/release.upload", {
+          method: "POST",
+          body: text,
+          headers: { "x-kitshn-input": JSON.stringify({ ...ref, path }) },
+        });
+      return op(site, agent, "release.activate", { ...ref, manifest });
+    };
+    return { site, release, share, activate };
+  }
+  const login = (name: string): Identity => ({ verifier: "person", externalId: `${name}@example.com` });
+  const approve = async (site: Site, askId: string | undefined, who: Identity = ana) =>
+    expect(
+      await op(site, who, "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      }),
+    ).toMatchObject({ ok: true });
+  const requests = (site: Site) => inDb(site.object, (at) => at.exec("SELECT id FROM asks").toArray().length);
+
+  it("a release and a share run in either order, without a third approval", async () => {
+    for (const first of ["share", "release"] as const) {
+      const { site, release, share, activate } = await seedOwners();
+      const asked = [(await release()).askId, (await share()).askId];
+      for (const askId of asked) await approve(site, askId);
+      const steps = {
+        share: async () => expect(await share()).toMatchObject({ ok: true }),
+        release: async () => {
+          const staged = await release();
+          expect(staged, first).toMatchObject({ ok: true });
+          expect(await activate(staged.data.revision), first).toMatchObject({ ok: true });
+        },
+      };
+      await steps[first]();
+      await steps[first === "share" ? "release" : "share"]();
+      expect(await requests(site)).toBe(2);
+    }
+  });
+
+  it("a release whose files are uploaded already goes live after the share", async () => {
+    const { site, release, share, activate } = await seedOwners();
+    await approve(site, (await release()).askId);
+    const staged = await release();
+    await approve(site, (await share()).askId);
+    expect(await share()).toMatchObject({ ok: true });
+    expect(await activate(staged.data!.revision)).toMatchObject({ ok: true });
+  });
+
+  it("a share that still waits is approved on the same page after the release", async () => {
+    const { site, release, share, activate } = await seedOwners();
+    const waiting = (await share()).askId;
+    await approve(site, (await release()).askId);
+    expect(await activate((await release()).data!.revision)).toMatchObject({ ok: true });
+    expect(await page(site, waiting)).toMatchObject({ state: "pending" });
+    await approve(site, waiting);
+    expect(await share()).toMatchObject({ ok: true });
+  });
+
+  it("another login of the same person counts, and another owner does not", async () => {
+    for (const [who, stays] of [
+      ["ana-work", true],
+      ["carl", false],
+    ] as const) {
+      const { site, release, share, activate } = await seedOwners();
+      const askId = (await release()).askId;
+      await approve(site, askId);
+      const staged = await release();
+      await approve(site, (await share()).askId, login(who));
+      expect(await share()).toMatchObject({ ok: true });
+      const { ok, askId: next } = await release();
+      // The files that were uploaded on the first approval do not go live either.
+      expect([ok, (await activate(staged.data!.revision)).ok], who).toEqual([stays, stays]);
+      if (!stays) expect(next).not.toBe(askId);
+    }
+  });
+
+  it("a share that nobody approved ends the approval of a release, also one by its approver", async () => {
+    const { site, release, activate } = await seedOwners();
+    await approve(site, (await release()).askId);
+    const staged = await release();
+    expect(await op(site, ana, "wire.share", shareWith(bob.externalId, site.cardId))).toMatchObject({
+      ok: true,
+    });
+    expect(await activate(staged.data!.revision)).toMatchObject({ ok: false });
+  });
+
+  it("does not bring back an approval that had ended before", async () => {
+    const { site, release, share } = await seedOwners();
+    const { askId } = await release();
+    await approve(site, askId);
+    const shared = (await share("dora@example.com")).askId;
+    // carl shares it first, and nobody asked ana about that.
+    expect(await op(site, login("carl"), "wire.share", shareWith(bob.externalId, site.cardId))).toMatchObject(
+      { ok: true },
+    );
+    await approve(site, shared);
+    expect(await share("dora@example.com")).toMatchObject({ ok: true });
+    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+  });
+
+  it("a deletion needs a new look after a new share, whoever approved both", async () => {
+    const { site, share } = await seedOwners();
+    const remove = () => op(site, agent, "card.delete", { cardId: site.cardId });
+    const { askId } = await remove();
+    await approve(site, askId);
+    await approve(site, (await share()).askId);
+    expect(await share()).toMatchObject({ ok: true });
+    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+    const again = await remove();
+    expect(again).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(again.askId).not.toBe(askId);
+  });
+
+  it("a move goes on after a share, and an approved move ends a release", async () => {
+    const { site, release, share } = await seedOwners();
+    await inDb(site.object, (at) => {
+      putRoom(at, { id: "other", parentRoomId: null, name: "Other" });
+      putWire(at, wire("ask-other", { targetId: "other", who: "agent", asks: "owners" }));
+    });
+    const move = () => op(site, agent, "card.move", { cardId: site.cardId, toRoomId: "other" });
+    const released = (await release()).askId;
+    for (const askId of [released, (await move()).askId, (await share()).askId]) await approve(site, askId);
+    expect(await share()).toMatchObject({ ok: true });
+    expect(await move()).toMatchObject({ ok: true });
+    // The release names the Room, so the same person looks at it again.
+    expect(await page(site, released)).toMatchObject({ state: "expired", changed: true });
+  });
+
+  it("an approved deletion is possible while other approvals for the app still wait", async () => {
+    const { site, release } = await seedOwners();
+    const move = () => op(site, agent, "card.move", { cardId: site.cardId, toRoomId: "private" });
+    for (const { askId } of [await release(), await move()]) await approve(site, askId);
+    const remove = () => op(site, agent, "card.delete", { cardId: site.cardId });
+    await approve(site, (await remove()).askId);
+    expect(await remove()).toMatchObject({ ok: true });
+    expect((await release()).ok).toBe(false);
+  });
+
+  it("an approval that gives its caller access at once keeps the release too", async () => {
+    const { site, release, activate } = await seedOwners();
+    await approve(site, (await release()).askId);
+    const staged = await release();
+    // The agent may change the notes for an hour, which is a Wire on the app.
+    const { askId } = await notes(site);
+    expect(askId).toEqual(expect.any(String));
+    expect(
+      await op(site, ana, "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "1h",
+        targetScope: "card",
+        opScope: "op",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await activate(staged.data!.revision)).toMatchObject({ ok: true });
+  });
+});
+
+describe("a page and a share of its Room", () => {
+  const PAGE_ID = "3f0c2a41-7d5e-4b7a-9c1d-5a2e8f6b7c90";
+  const publish = async (site: Site) =>
+    op(site, agent, "card.create", {
+      name: "Page",
+      roomId: "team",
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: null, name: "Page" } },
+      siteDrop: {
+        requestId: PAGE_ID,
+        source: "folder",
+        hostname: "page.example.com",
+        files: (await manifestOf({ "index.html": "one" })).files,
+      },
+    });
+  const shareRoom = (site: Site, who: Identity, email: string) =>
+    op(site, who, "wire.share", {
+      targetKind: "room",
+      targetId: "team",
+      who: [{ create: { verifier: "person", externalId: email } }],
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+  const first = async (site: Site, cardId: string) => {
+    const files = await manifestOf({ "index.html": "one" }, { hostnames: ["page.example.com"] });
+    return op(site, agent, "release.deploy", {
+      cardId,
+      requestId: PAGE_ID,
+      manifest: { ...files, key: "site" },
+    });
+  };
+
+  it("one person approves both, and the page gets its files; another share ends that", async () => {
+    for (const when of ["before the Card", "after the Card"] as const) {
+      const site = await seed();
+      await answer(site, (await publish(site)).askId);
+      const shared = async () => {
+        await answer(site, (await shareRoom(site, agent, "bob@example.com")).askId);
+        expect(await shareRoom(site, agent, "bob@example.com")).toMatchObject({ ok: true });
+      };
+      if (when === "before the Card") await shared();
+      const made = await publish(site);
+      expect(made, when + JSON.stringify(made)).toMatchObject({ ok: true });
+      if (when === "after the Card") await shared();
+      const staged = await first(site, made.data.cardId);
+      expect(staged, when + JSON.stringify(staged)).toMatchObject({ ok: true });
+      // Nobody asked ana about this one.
+      expect(await shareRoom(site, ana, "eve@example.com")).toMatchObject({ ok: true });
+      expect((await first(site, made.data.cardId)).ok, when).toBe(false);
+    }
+  });
+
+  it("the same person can approve the deletion of a page whose new versions they allowed for a day", async () => {
+    const site = await seed();
+    const { askId } = await publish(site);
+    expect(await answer(site, askId, { duration: "24h" })).toMatchObject({ ok: true });
+    const { data } = await publish(site);
+    const remove = () => op(site, agent, "card.delete", { cardId: data.cardId });
+    expect(await answer(site, (await remove()).askId)).toMatchObject({ ok: true });
+    expect(await remove()).toMatchObject({ ok: true });
   });
 });

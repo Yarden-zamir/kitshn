@@ -124,6 +124,7 @@ import {
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
+import { keepApprovals } from "./ask-keep.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
@@ -1197,6 +1198,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
             if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
             commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
+            if (approvalId) keepApprovals(sql, current, approvalId, key, writeTime);
             return placed;
           });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);

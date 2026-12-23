@@ -91,6 +91,7 @@ import {
   gateDeployEnsure,
   PAUSED_MESSAGE,
   pauseModeOf,
+  approvalLapsed,
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
@@ -479,6 +480,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
         spec.revoked ||
         spec.superseded ||
+        // What the approval says about the app, such as who can open it, is no part of `before`.
+        (!row.current && spec.usedAt === null && approvalLapsed(graph, ask, spec, now)) ||
         (verdict.verdict === "ask" &&
           verdict.pending.some((p) => !p.approvers.includes(ask.approver as MemberId))) ||
         evaluateAnswer(
@@ -661,7 +664,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const draft = JSON.parse(drop.draft) as Draft;
       if (
         canonicalJson(dropManifest(draft.siteDrop)) !== canonicalJson(manifest) ||
-        !dropMatches(sql, graph, drop, draft, await config.askKey(), card)
+        !dropMatches(graph, drop, draft, await config.askKey(), card)
       )
         changed();
     }
@@ -1269,7 +1272,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       );
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
         throw new PluginError("passkey", "Confirm with your passkey.");
-      if (verdict.verdict === "refuse" || !dropMatches(sql, graph, drop, draft, key!, card)) changed();
+      if (verdict.verdict === "refuse" || !dropMatches(graph, drop, draft, key!, card)) changed();
       config.validateHostnames?.(card.id, hostnames);
       validateFiles(replacement.files);
     }

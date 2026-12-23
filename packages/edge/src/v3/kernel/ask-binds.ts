@@ -8,19 +8,23 @@ type Look = Exclude<keyof CardParts, "name" | "capabilities">;
 type Part = Look | BuiltInCapability | "config" | "action";
 export interface Binds {
   readonly parts: readonly Part[];
-  /** The page says who can open the target or loses it, so another audience is another request. */
-  readonly audience: boolean;
+  /**
+   * The page says who can open the target or loses it, so another audience ends the request. `approver`: not when the
+   * same person approved that change too (ask-keep.ts).
+   */
+  readonly audience: "none" | "approver" | "anyone";
 }
 
-const to = (...parts: Part[]): Binds => ({ parts, audience: false });
-const withAudience = (...parts: Part[]): Binds => ({ parts, audience: true });
+const to = (...parts: Part[]): Binds => ({ parts, audience: "none" });
+const withAudience = (...parts: Part[]): Binds => ({ parts, audience: "anyone" });
+const saysWhoOpens = (...parts: Part[]): Binds => ({ parts, audience: "approver" });
 
 const ITSELF = to();
 const REPO = to("repo");
 const WORKLOAD = to("workload");
 const SITE = to("workload", "data");
 const DATA = to("data");
-const RELEASE = withAudience("workload", "data");
+const RELEASE = saysWhoOpens("workload", "data");
 
 /** One entry for each operation that can ask. ask-binds.test.ts fails for one that has none. */
 export const BINDS: Readonly<Record<string, Binds>> = {
@@ -93,9 +97,10 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "copies.read": ITSELF,
 
   // Change the map.
+  // Its plan names each Wire that it moves, so another Wire is another plan.
   "organize.createRoomAndMove": withAudience(),
-  "card.create": withAudience(),
-  "card.move": withAudience(),
+  "card.create": saysWhoOpens(),
+  "card.move": saysWhoOpens(),
   // Undo brings back what the deletion took, but not a version that somebody published after the approval.
   "card.delete": withAudience("config"),
   "card.set_place": WORKLOAD,
@@ -106,8 +111,8 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "card.set_capability": to("config"),
   "card.remove_capability": to("config"),
   "room.create": withAudience(),
-  "room.move": withAudience(),
-  "room.turn_into_room": withAudience(),
+  "room.move": saysWhoOpens(),
+  "room.turn_into_room": saysWhoOpens(),
   "room.delete": withAudience(),
   "room.rename": ITSELF,
   // `membershipContext` adds every Wire that the change of a group reaches.

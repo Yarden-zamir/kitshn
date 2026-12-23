@@ -5,6 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
   type Card,
+  cardTarget,
   effectiveAudience,
   roomTarget,
   type CardId,
@@ -44,14 +45,22 @@ export function releasePrincipal(graph: Graph, member: MemberId, binding: string
   return fingerprint(binding, [leaf.verifier, leaf.externalId]);
 }
 
-export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, room: RoomId, now: number) {
+/** Who can open the Room of a drop, or the Card that it made there. */
+export function dropAudience(
+  key: Uint8Array,
+  graph: Graph,
+  member: MemberId,
+  room: RoomId,
+  now: number,
+  card: CardId | null = null,
+) {
   const leaf = graph.members.get(member);
   if (leaf?.kind !== "leaf" || !callerLeaves(graph, member).size || member === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Sign in to publish a page.");
   if (!graph.rooms.has(room)) throw new OpFailure("refused", "Choose an available Room for the page.");
   const audience = {
     identity: leaf.externalId,
-    grants: effectiveAudience(graph, roomTarget(room), now).grants,
+    grants: effectiveAudience(graph, card ? cardTarget(card) : roomTarget(room), now).grants,
   };
   // Keep the original site.drop binding synchronous across authorization and commit.
   return createHmac("sha256", key)
@@ -149,14 +158,7 @@ export function fileProblem(files: Draft["siteDrop"]["files"]) {
   return null;
 }
 
-export function dropMatches(
-  sql: SqlStorage,
-  graph: Graph,
-  drop: DropRow,
-  draft: Draft,
-  key: Uint8Array,
-  card?: Card | null,
-) {
+export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint8Array, card?: Card | null) {
   if (!graph.rooms.has(drop.room)) return false;
   if (
     drop.card_id &&
@@ -166,9 +168,8 @@ export function dropMatches(
       card.roomId !== drop.room ||
       canonicalJson(card.capabilities.workload?.config ?? null) !==
         canonicalJson(draft.capabilities.workload) ||
-      card.capabilities.data ||
-      store.wireCount(sql, "card", card.id) > 0)
+      card.capabilities.data)
   )
     return false;
-  return dropAudience(key, graph, drop.caller, drop.room, Date.now()) === drop.audience;
+  return dropAudience(key, graph, drop.caller, drop.room, Date.now(), drop.card_id) === drop.audience;
 }

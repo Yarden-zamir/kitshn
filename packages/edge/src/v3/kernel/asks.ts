@@ -1133,9 +1133,11 @@ export function reviewKey(
   spec: AskSpec,
   now: number,
   answer?: AskSpec["answer"],
+  /** false: everything but who can open the targets. */
+  withAudience = true,
 ) {
   const graph = reviewGraph(ordinary);
-  const { audience } = bindsOf(spec.op);
+  const audience = withAudience && bindsOf(spec.op).audience !== "none";
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
