@@ -15,6 +15,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
 import type { CopyState } from "../src/panels/demo-copies.ts";
+import type { ReturnState } from "../src/rooms/demo-returned.ts";
 import { build, preview } from "vite";
 
 type Theme = "light" | "dark";
@@ -86,6 +87,14 @@ const COPIES: Readonly<Record<CopyState, true>> = {
   many: true,
   slow: true,
   "not-now": true,
+};
+/** Every state of kitshn after it came back from a copy that the demo has. */
+const RETURNS: Readonly<Record<ReturnState, true>> = {
+  nothing: true,
+  everything: true,
+  unchecked: true,
+  many: true,
+  left: true,
 };
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
@@ -736,6 +745,28 @@ const CHECKS: readonly Check[] = [
         await copies.getByRole("button", { name: "Download" }).click();
         await copies.getByRole("status").waitFor();
       }
+    },
+  })),
+  ...Object.keys(RETURNS).map((state): Check => ({
+    name: `returned-${state}`,
+    path: `?demo=1&returned=${state}`,
+    async open(page) {
+      if (state === "left") {
+        await page.getByRole("button", { name: /^Health/ }).click();
+        await page.getByRole("button", { name: /^Show \d+ more$/ }).click();
+        await page.getByRole("button", { name: "Open the list" }).click();
+      }
+      const view = page.locator(".return-dialog");
+      await view.locator(".rows").first().waitFor();
+      // The main button never needs a scroll.
+      await inWindow(page, ".return-dialog .panel-foot");
+      if (state === "everything") await view.getByRole("button", { name: "Take out build agent" }).click();
+      if (state === "many") await view.getByRole("button", { name: "Show names" }).click();
+      if (state === "left") {
+        await view.getByRole("button", { name: "New token" }).first().click();
+        await view.getByRole("region", { name: /^New token for/ }).waitFor();
+      }
+      await inWindow(page, ".return-dialog .panel-foot");
     },
   })),
   map("history-diff", async (page) => {

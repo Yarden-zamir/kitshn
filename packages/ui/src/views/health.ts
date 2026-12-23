@@ -1022,7 +1022,7 @@ function returnIssues({ returned }: HealthInput): Issue[] {
           when: "later",
           icon: "database",
           name: "Back from a copy",
-          text: `${plural(left, "thing is", "things are")} left to do since kitshn came back.`,
+          text: `${plural(left, "thing is", "things are")} left to do.`,
           cardId: null,
           fix: { kind: "return" },
         }),

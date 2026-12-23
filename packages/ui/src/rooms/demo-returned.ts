@@ -48,10 +48,10 @@ const wire = (who: string, on: string, level: Wire["level"], asks: string | null
   endsAt: null,
 });
 
-const GUESTS = [
-  ...["Ada", "Ben", "Carla", "Deniz", "Emil", "Fatima", "Goran", "Hana", "Ivan", "Jules"],
-  ...["Kofi", "Lena", "Mira", "Noor", "Oskar", "Priya", "Quinn", "Rosa", "Stefan"],
-];
+const GUESTS =
+  "Ada Ben Carla Deniz Emil Fatima Goran Hana Ivan Jules Kofi Lena Mira Noor Oskar Priya Quinn Rosa Stefan".split(
+    " ",
+  );
 
 /** Who comes back with the copy, beside those of the demo map. */
 function withMembers(graph: GraphInput, state: ReturnState): GraphInput {

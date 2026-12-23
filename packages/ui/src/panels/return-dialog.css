@@ -2,7 +2,7 @@
 .return-dialog[open] {
   display: flex;
   flex-direction: column;
-  max-width: min(40rem, calc(100vw - 24px));
+  max-width: min(36rem, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   overflow: hidden;
 }
@@ -21,7 +21,7 @@
   border-top-color: var(--border);
 }
 .return-dialog > .panel-foot .primary {
-  flex: 1 1 12rem;
+  flex: 1 1 8rem;
 }
 .return-failed {
   flex: 1 0 100%;
@@ -38,6 +38,18 @@
 .return-body {
   gap: 16px;
 }
+.return-body:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+/* Nothing to do: no empty list. */
+.return-work:empty {
+  display: none;
+}
+/* After Resume every row stands open, so an open one needs no color of its own. */
+.return-work > .row.open {
+  background: none;
+}
 .return-body p {
   margin: 0;
 }
@@ -53,6 +65,12 @@
   display: block;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* An address of a person stays on one line beside Take out. */
+@container rows (max-width: 680px) {
+  .return-dialog .row-text {
+    font-size: 0.9rem;
+  }
 }
 .return-dialog .row-line {
   flex-wrap: wrap;
@@ -94,16 +112,14 @@
   flex-basis: 100%;
   font-size: 0.85rem;
 }
-.return-items > .return-token {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.return-token {
   justify-items: start;
 }
 .return-token .ops-secret {
   justify-self: stretch;
   font-size: 0.8rem;
 }
-.return-before {
+.return-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

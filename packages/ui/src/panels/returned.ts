@@ -27,7 +27,7 @@ export interface ReturnedSource {
   readonly prepare: () => void;
   /** null: nothing is left. */
   readonly read: () => Promise<ReturnedCopy | null>;
-  /** A new token for the webhook of an Action. kitshn keeps none, so it shows once. */
+  /** A new token for the webhook of an Action, and the address that takes it. */
   readonly webhookToken: (cardId: CardId, action: string) => Promise<WebhookToken>;
 }
 
