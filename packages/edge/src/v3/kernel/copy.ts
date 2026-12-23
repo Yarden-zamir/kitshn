@@ -401,10 +401,11 @@ export async function resealed(copy: Copy, from: string, to: string): Promise<Co
   const [card, key, value, encrypted] = [at("card_id"), at("key"), at("value"), at("encrypted")];
   const rows = await Promise.all(
     values.rows.map(async (row) => {
-      if (row[encrypted] !== 1 || row[value] === "") return row;
-      const place = [String(row[card]), String(row[key])] as const;
-      const again = await open(old, ...place, String(row[value])).then(
-        (plain) => seal(own, ...place, plain),
+      const [cardId, name, sealed] = [row[card], row[key], row[value]];
+      if (row[encrypted] !== 1 || typeof cardId !== "string" || typeof name !== "string") return row;
+      if (typeof sealed !== "string" || sealed === "") return row;
+      const again = await open(old, cardId, name, sealed).then(
+        (plain) => seal(own, cardId, name, plain),
         () => "",
       );
       return row.with(value, again);
