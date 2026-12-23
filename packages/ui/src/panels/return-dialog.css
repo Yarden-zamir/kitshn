@@ -1,0 +1,112 @@
+/* kitshn came back from a copy (ReturnDialog.tsx). The middle scrolls, so Resume never leaves the screen. */
+.return-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  max-width: min(40rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+}
+.return-dialog > .panel-head,
+.return-dialog > .panel-foot {
+  flex: none;
+}
+.return-dialog > .panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.return-dialog > .panel-foot {
+  flex-wrap: wrap;
+  align-items: center;
+  border-top-color: var(--border);
+}
+.return-dialog > .panel-foot .primary {
+  flex: 1 1 12rem;
+}
+.return-failed {
+  flex: 1 0 100%;
+  margin: 0;
+  font-weight: 600;
+}
+.return-body,
+.return-body > section,
+.return-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.return-body {
+  gap: 16px;
+}
+.return-body p {
+  margin: 0;
+}
+.return-body h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1.05rem;
+}
+/* What is wrong and who somebody is, is never cut away. */
+.return-dialog .row-text {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.return-dialog .row-line {
+  flex-wrap: wrap;
+}
+.return-dialog .row-hit {
+  flex-basis: 10rem;
+}
+.return-dialog .row-action {
+  margin-inline-start: auto;
+}
+.return-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.return-items {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.return-items > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 2rem;
+}
+.return-item {
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.return-item .mono {
+  font-size: 0.85rem;
+}
+.return-wide {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+}
+.return-items > .return-token {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+}
+.return-token .ops-secret {
+  justify-self: stretch;
+  font-size: 0.8rem;
+}
+.return-before {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

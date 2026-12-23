@@ -36,6 +36,7 @@ import {
   type Graph,
   type Level,
   type MemberId,
+  type ReturnedCopy,
   type RoomId,
   type Target,
   type Wire,
@@ -53,6 +54,7 @@ import { getJson } from "../lib/kernel.ts";
 import { plural } from "../lib/format.ts";
 import { fetchWithAuthRedirect } from "../lib/op.ts";
 import { copiesFailing } from "../panels/copies.ts";
+import { leftToDo } from "../panels/returned.ts";
 import type { HealthDiagnostics, InstallationRead, WaitingRun } from "../panels/source.ts";
 import type { IconName } from "../primitives/Icons.tsx";
 import { configDriftOf } from "../rooms/deployments.ts";
@@ -78,7 +80,7 @@ export type Fix =
   | { readonly kind: "sign-in"; readonly cardId: CardId; readonly slotId: string }
   | { readonly kind: "allow-run"; readonly cardId: CardId; readonly runId: string }
   | { readonly kind: "room"; readonly roomId: RoomId }
-  | { readonly kind: "settings" | "resume" | "copies" }
+  | { readonly kind: "settings" | "resume" | "copies" | "return" }
   | { readonly kind: "take-over"; readonly takeover: Takeover }
   /** A page of the Cloudflare dashboard. */
   | { readonly kind: "link"; readonly label: string; readonly href: string };
@@ -113,6 +115,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   runtime_unconfigured: "Integration not set up",
   reconcile_off: "Reconciliation off",
   copies_failing: "No working copy of kitshn",
+  return_left: "Left to do after a return",
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
   usage_quota: "Free plan limit near",
@@ -182,6 +185,8 @@ export interface HealthInput extends Pick<
   readonly usage?: UsageSummary | null;
   /** The copies of kitshn itself. null for anyone but an owner in person. */
   readonly copies?: InstallationRead["copies"] | null;
+  /** What is left to do since kitshn came back from a copy, for an owner. */
+  readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
   readonly failures: readonly HistoryItem[];
   readonly waitingRuns: readonly WaitingRun[];
@@ -1005,6 +1010,25 @@ function copyIssues({ copies, now }: HealthInput): Issue[] {
       ];
 }
 
+/** One entry for the whole list, until nothing is left on it. */
+function returnIssues({ returned }: HealthInput): Issue[] {
+  const left = returned ? leftToDo(returned) : 0;
+  return left === 0
+    ? []
+    : [
+        issue({
+          id: "returned",
+          kind: "return_left",
+          when: "later",
+          icon: "database",
+          name: "Back from a copy",
+          text: `${plural(left, "thing is", "things are")} left to do since kitshn came back.`,
+          cardId: null,
+          fix: { kind: "return" },
+        }),
+      ];
+}
+
 /** Every issue, "Fix now" first. */
 export function healthIssues(input: HealthInput): Issue[] {
   const offline = offlineMachines(input);
@@ -1023,6 +1047,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...usageIssues(input),
     ...proxyIssues(input),
     ...integrationIssues(input),
+    ...returnIssues(input),
     ...copyIssues(input),
     ...containmentIssues(input),
   ];

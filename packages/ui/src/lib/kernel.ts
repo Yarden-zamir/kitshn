@@ -53,6 +53,8 @@ export interface KernelState {
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
+  /** kitshn came back from a copy, and the owner still has something to look at (`copies.returned`). */
+  readonly returned?: import("@kitshn/core/client").ReturnedState;
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
