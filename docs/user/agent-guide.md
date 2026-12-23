@@ -34,7 +34,7 @@ For the options use `kitshn skill show remote`. For a Site from a repository, wi
 
 ## Deploy an app
 
-Inspect the existing recipe and workflow first. Use `kitshn skill show deploy-app` to choose between a Site, Worker, Compose or service and supply values. For Site data and hooks use `kitshn skill show active-sites`. For a working example with shared data use `kitshn skill show site-examples`. For an app that verifies visitor identity use `kitshn skill show app-identity`.
+Inspect the existing recipe and workflow first. Use `kitshn skill show deploy-app` to choose between a Site, Worker, Compose or service and supply values. For Site data and hooks use `kitshn skill show active-sites`. To put files into a Site without a browser, or to copy a Site, use `kitshn skill show copy-site`. For a working example with shared data use `kitshn skill show site-examples`. For an app that verifies visitor identity use `kitshn skill show app-identity`.
 
 For publishing domains or Site storage use `kitshn skill show infrastructure`. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user.
 

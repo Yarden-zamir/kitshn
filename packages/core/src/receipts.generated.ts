@@ -84,6 +84,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "site.replay",
   "site.rows_mutate",
   "site.undo_go_back",
+  "site.upload_add",
   "stores.set_bindings",
   "subscriptions.create",
   "subscriptions.delete",

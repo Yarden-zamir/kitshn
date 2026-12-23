@@ -568,6 +568,11 @@ export const uploadRulesOf = (uploads: UploadsConfig) => ({
   create: uploads.create ?? "use",
   delete: uploads.delete ?? "author | control",
 });
+/** The bytes that one upload and all uploads together may hold. */
+export const uploadLimitsOf = (uploads: UploadsConfig) => ({
+  file: Math.min(uploads.maxBytes ?? MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES),
+  total: Math.min(uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES),
+});
 
 const SlugNames = (noun: string) =>
   Schema.makeFilter(
@@ -1950,8 +1955,8 @@ export interface ActiveSiteBackend {
   ): Promise<UploadCommit>;
   retireUploads(removed: string[]): Promise<string[]>;
   /**
-   * End a staged attempt whose transfer failed. `absent` frees its slot and bytes at once and is only for a body the
-   * route refused, which no bucket stores. Otherwise the attempt waits for a confirmed bucket delete.
+   * End a staged attempt whose transfer failed. `absent` frees its slot and bytes at once and is only for an object that
+   * the bucket never took or confirmed as deleted. Otherwise the attempt waits for a confirmed bucket delete.
    */
   abandonUpload(object: string, absent: boolean): Promise<void>;
   attachment(id: string): Promise<"attached" | "unattached" | "removed">;

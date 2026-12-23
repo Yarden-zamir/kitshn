@@ -16,7 +16,9 @@ import {
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
 import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
+import { Upload, siteFileOps } from "./site-files.ts";
 import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
+import type { UploadBucket } from "../shared/site-router.ts";
 import {
   ActiveConfigSchema,
   DEFAULT_LIST_LIMIT,
@@ -64,6 +66,8 @@ import {
 export interface SiteConfig {
   readonly cards: CardReader;
   readonly backend: (cardId: CardId) => EdgeSiteBackend;
+  /** Where the bytes of uploads live, or null when no bucket is bound. */
+  readonly bucket: UploadBucket | null;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
   readonly principalOf: (memberId: MemberId) => string | null;
   /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
@@ -136,14 +140,6 @@ const SnapshotKv = Schema.Struct({
 const SnapshotRow = Schema.Struct({
   ...RowFields,
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-});
-const Upload = Schema.Struct({
-  id: Schema.String,
-  filename: Schema.String,
-  contentType: Schema.String,
-  sizeBytes: Schema.Number,
-  createdBy: Schema.NullOr(Schema.String),
-  createdAt: Schema.Number,
 });
 
 export function sitePlugin(config: SiteConfig): Plugin {
@@ -266,6 +262,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     kind: "site",
     ops: {
       ...siteTimeOps(config),
+      ...siteFileOps({ ...config, activeOf, backendOf }),
       configure: callOp({
         description:
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",
@@ -538,7 +535,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       export: callOp({
         description:
-          "Export the data of an Active Site as JSON: its KV keys, collection rows and the list of its uploads (not their bytes, not queued hook calls).",
+          "Export the data of an Active Site as JSON: its KV keys, collection rows and the list of its uploads (not queued hook calls). site.upload_read gives the bytes of an upload.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({
           version: Schema.Literal(1),

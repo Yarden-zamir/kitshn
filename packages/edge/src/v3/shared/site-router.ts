@@ -7,7 +7,7 @@ import { dailyLimit } from "../plan-limit.ts";
 import { isSiteClosed } from "./site-closed.ts";
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
@@ -22,7 +22,6 @@ import {
   OP_ROUTE,
   SDK_PATH,
   DEFAULT_MAX_ATTEMPTS,
-  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   HOOK_ROUTE,
   DEFAULT_LIST_LIMIT,
   FIELD_PATTERN,
@@ -35,8 +34,6 @@ import {
   MAX_HOPS,
   MAX_LIST_LIMIT,
   MAX_QUERY_PARAM_CHARS,
-  MAX_TOTAL_UPLOAD_BYTES,
-  MAX_UPLOAD_BYTES,
   MAX_VALUE_BYTES,
   MAX_WHERE_FILTERS,
   ME_PARAM,
@@ -66,6 +63,7 @@ import {
   sortBy,
   takeTurnstile,
   uploadKey,
+  uploadLimitsOf,
   uploadRulesOf,
   viewOf,
   type ActiveConfig,
@@ -982,7 +980,7 @@ async function query(
 /** The upload id of a URL: a UUID that kitshn made, or any other id that cannot leave its R2 folder. */
 const UPLOAD_ID_PATTERN = ROW_ID_PATTERN;
 
-const uploadView = (upload: SiteUpload) => ({
+export const uploadView = (upload: SiteUpload) => ({
   id: upload.id,
   url: `${ACTIVE_PREFIX}uploads/${upload.id}`,
   filename: upload.filename,
@@ -1003,7 +1001,27 @@ function uploadName(request: Request, url: URL): string {
   }
 }
 
-class UploadTooLarge extends Error {}
+/**
+ * Passes on a body of exactly `length` bytes and errors for any other. `seen` counts its bytes. `short` is set only
+ * when the body ended too early. Then no bucket can hold the object, because it waits for the rest.
+ */
+export function exactBody(body: ReadableStream<Uint8Array>, length: number, hash: Hash | null) {
+  const state = { seen: 0, short: false };
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      state.seen += chunk.byteLength;
+      hash?.update(chunk);
+      if (state.seen > length) controller.error(new Error("The body is longer than its Content-Length."));
+      else controller.enqueue(chunk);
+    },
+    flush(controller) {
+      if (state.seen === length) return;
+      state.short = true;
+      controller.error(new Error("The body is shorter than its Content-Length."));
+    },
+  });
+  return { state, stream: body.pipeThrough(counter) };
+}
 
 /**
  * `POST /_kitshn/uploads`: streams the body to the bucket, then records it. The body needs a Content-Length within the
@@ -1019,7 +1037,7 @@ async function upload(
   const uploads = site.config.uploads!;
   const need = uploadRulesOf(uploads).create;
   if (!can(site.caller.level, need)) return refuse(site, need);
-  const cap = Math.min(uploads.maxBytes ?? MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES);
+  const { file: cap, total: maxTotalBytes } = uploadLimitsOf(uploads);
   const lengthText = request.headers.get("content-length");
   const length = Number(lengthText);
   if (lengthText === null || !Number.isSafeInteger(length) || length < 0)
@@ -1039,10 +1057,6 @@ async function upload(
     createdBy: site.caller.principalId,
     createdAt: Date.now(),
   };
-  const maxTotalBytes = Math.min(
-    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-    MAX_TOTAL_UPLOAD_BYTES,
-  );
   const handle =
     url.pathname === ACTIVE_PREFIX + "recovery/upload" ? recoverable(request, site, url, "upload", "") : null;
   if (handle instanceof Response) return handle;
@@ -1067,32 +1081,14 @@ async function upload(
     if (stage === "recovery-limit") return recoveryLimit();
     replay = stage === "replay";
   }
-  let seen = 0;
-  // Set only when this route ends the body. Then no bucket can hold the object.
-  let refused = false;
-  const counter = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      seen += chunk.byteLength;
-      hash?.update(chunk);
-      if (seen > Math.min(cap, length)) {
-        refused = true;
-        controller.error(new UploadTooLarge());
-      } else controller.enqueue(chunk);
-    },
-    flush(controller) {
-      if (seen === length) return;
-      refused = true;
-      controller.error(new Error("The body is shorter than its Content-Length."));
-    },
-  });
+  const { state, stream } = exactBody(request.body, length, hash);
   try {
-    const stream = request.body.pipeThrough(counter);
     if (replay) await stream.pipeTo(new WritableStream());
     else await bucket.put(key, stream, { contentType, length });
   } catch (error) {
-    if (handle && !replay) await releaseAttempt(backend, bucket, key, refused);
-    if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
-    if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
+    if (handle && !replay) await releaseAttempt(backend, bucket, key, state.short);
+    if (state.seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
+    if (state.seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
     console.error(`v3 site upload of ${site.cardId} failed`, error);
     return fail(502, "storage", "kitshn could not store the file.");
   }
@@ -1135,27 +1131,26 @@ async function upload(
 }
 
 /**
- * A refused body frees its slot at once. After a storage error the object may exist, so the slot stays charged until
+ * A short body frees its slot at once. After a storage error the object may exist, so the slot stays charged until
  * a bucket delete succeeds, here or in a later sweep. An older backend without the call keeps the one-hour fence.
+ * The delete comes first: a Site that goes back in time refuses every call and forgets the attempt.
  */
-async function releaseAttempt(
+export async function releaseAttempt(
   backend: ActiveSiteBackend,
   bucket: UploadBucket,
   key: string,
   absent: boolean,
 ) {
-  try {
-    await backend.abandonUpload(key, absent);
-    if (absent) return;
-    await bucket.delete(key);
-    await backend.retireUploads([key]);
-  } catch (error) {
+  const failed = (error: unknown) => {
     console.error(`v3 site upload attempt ${key} not released`, error);
-  }
+    return false;
+  };
+  const gone = absent || (await bucket.delete(key).then(() => true, failed));
+  await backend.abandonUpload(key, gone).catch(failed);
 }
 
 // Cleanup never decides an upload. During a rollout the Site object can predate these calls.
-async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {
+export async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {
   try {
     const removed: string[] = [];
     for (const key of await backend.retireUploads([])) {

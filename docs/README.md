@@ -11,6 +11,7 @@
 | Join, verify or retire a machine | [Machine setup and access](user/machines.md) · [Optional Windows builder](operations/windows-builder.md) |
 | Choose a machine or the edge | [Places and ingress](user/places.md) |
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |
+| Put files into a Site without a browser, or copy a Site | [Copy a Site](user/copy-site.md) |
 | Add Google sign-in to the map | [Google login](user/google-login.md) |
 | Require several approvals or a trusted device | [Combined approvals](user/combined-approvals.md) |
 | Identify visitors | [App identity](user/app-identity.md) |
