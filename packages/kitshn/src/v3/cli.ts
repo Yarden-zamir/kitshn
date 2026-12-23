@@ -1470,11 +1470,13 @@ async function deployApp(
           `Site release ${plan.revision} is not active (${result.state}). Any previous release remains in place. ` +
             `${again} with the same build to finish.`,
         );
+      // A machine serves the one file of a page at its own path, and only the edge also at the plain address.
+      const path = site || plan.placeId === PLACE_EDGE_ID ? "" : "/" + encodeURIComponent(files[0]!.path);
       return done([
         plan.state === "confirmed"
           ? `no changes, already live as release ${plan.revision}`
           : `${files.length} file(s) as release ${plan.revision}`,
-        ...(result.hostnames ?? hostnames ?? []).map((host) => "https://" + host),
+        ...(result.hostnames ?? hostnames ?? []).map((host) => "https://" + host + path),
       ]);
     }
     case "ports": {

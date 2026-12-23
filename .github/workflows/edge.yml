@@ -175,7 +175,8 @@ jobs:
       - *node
       - *bun
       - *install
-      - run: pnpm --filter @kitshn/ui build
+      # Runs the command of docs/README.md on this new checkout, so it also builds the UI for the steps below.
+      - run: pnpm --filter @kitshn/edge dev-start
       - *chromium
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - run: pnpm --filter @kitshn/ui exec node scripts/tabs.ts

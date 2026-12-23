@@ -12,7 +12,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { control, replaceControl } from "../src/v3/page-control.ts";
-import worker, { CHECK_HEADER, CHECK_PATH, type V3Env } from "../src/v3/worker.ts";
+import worker, { type V3Env } from "../src/v3/worker.ts";
 
 const settings = env as unknown as V3Env;
 const KEY = "k".repeat(43);
@@ -42,9 +42,9 @@ function kitshn() {
   const ask = (
     key: string | null = KEY,
     changes: Partial<V3Env> = {},
-    url = "https://kit.example.com" + CHECK_PATH,
+    url = "https://kit.example.com/deploy/check",
   ) =>
-    worker.fetch(new Request(url, key === null ? {} : { headers: { [CHECK_HEADER]: key } }), {
+    worker.fetch(new Request(url, key === null ? {} : { headers: { "x-kitshn-check-key": key } }), {
       ...workerEnv,
       ...changes,
     });

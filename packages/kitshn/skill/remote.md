@@ -56,7 +56,7 @@ Publish the same path again to update its page. Another folder with the same nam
 | A new version of a page from another path or machine | `--to report.example.com`, or its Card ID or name |
 | Output for a script | `--json` |
 
-A folder with `index.html` becomes a site. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
+A folder with `index.html` becomes a site. The address of a folder without it shows a list of its files. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
 
 `--json` answers for a live page:
 

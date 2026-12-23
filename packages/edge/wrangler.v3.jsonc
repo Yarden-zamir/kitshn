@@ -1,5 +1,4 @@
-// The v3 Worker for local development (`pnpm --filter @kitshn/edge dev:v3`) and the v3 end-to-end tests. Put
-// `DEV_IDENTITY=owner@example.com` and `DEV_DEMO=1` in `.dev.vars` for the demo map; both work only on localhost.
+// The v3 Worker for local development (docs/README.md, "Run kitshn on your computer") and the v3 end-to-end tests.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "kitshn",
