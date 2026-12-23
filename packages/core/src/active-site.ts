@@ -18,6 +18,7 @@ import {
   type PauseMode,
 } from "./client.ts";
 import { hasActiveFeatures, type ACTIVE_FEATURES } from "./active-features.ts";
+import { siteContactProblem } from "./signed-in.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
@@ -152,6 +153,8 @@ export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
  * measures a write). Members do not count.
  */
 export const MAX_SIGNED_IN_WRITES_PER_DAY = 2_000;
+/** The part of that day that one of them gets, so that one busy person leaves room for the others. */
+export const MAX_SIGNED_IN_WRITES_PER_PERSON = 200;
 /** All visitors together may call one hook this many times its per-visitor limit in a window. */
 export const HOOK_TOTAL_FACTOR = 10;
 /** The op names that the rule checks for the grant of a hook, so a Wire with an op list can leave hooks out. */
@@ -670,6 +673,10 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "clipboard.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
+  // A page must never decide who else opens it, nor learn who is blocked.
+  "site.visitors",
+  "site.block_visitor",
+  "site.unblock_visitor",
   // A page must never write a visitor's file into the R2 queue of a machine.
   "files.drop_offline",
 ]);
@@ -1029,6 +1036,12 @@ export const cronPayload = (cron: string, scheduledAt: number, payload: Json | u
   payload: payload ?? null,
 });
 
+const SiteContact = Schema.String.check(
+  Schema.makeFilter((contact: string) => siteContactProblem(contact) ?? undefined, {
+    expected: "an email address or an https link",
+  }),
+);
+
 /** The optional `active` key of a `site` card body. A missing key, or every feature off, is a plain static site. */
 export const ActiveConfigSchema = Schema.Struct({
   /** One shared JSON document at `/_kitshn/state`. */
@@ -1087,6 +1100,8 @@ export const ActiveConfigSchema = Schema.Struct({
       Schema.isMaxProperties(MAX_CRONS),
     ),
   ),
+  /** `access/signed-in`: an email address or an https link for a person who finds sign-in closed. It turns nothing on. */
+  contact: Schema.optionalKey(SiteContact),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 export function siteIndexes(active: ActiveConfig): SiteIndex[] {
@@ -2019,10 +2034,16 @@ export interface ActiveSiteBackend {
   write(write: KvWrite): Promise<KvWriteResult>;
   /** Takes a WebSocket upgrade of a proven viewer and answers 101. */
   live(request: Request, viewer: LiveViewer): Promise<Response>;
-  /** Whether the day of the site holds `max` accepted writes of callers with no Member. */
-  signedInDayFull(max: number): Promise<boolean>;
+  /**
+   * Whether the day of the site holds `max` accepted writes of callers with no Member. `person`: it still has room, but
+   * this caller made `person.max` of them.
+   */
+  signedInDayFull(
+    max: number,
+    person?: { readonly id: string; readonly max: number },
+  ): Promise<boolean | "person">;
   /** Counts one accepted write of such a caller; false once the day holds `max` of them. */
-  countSignedInWrite(max: number): Promise<boolean>;
+  countSignedInWrite(max: number, person?: string): Promise<boolean>;
   /**
    * Counts one call against every bucket in a fixed window, in memory. False, and nothing counted, when any bucket is
    * full.

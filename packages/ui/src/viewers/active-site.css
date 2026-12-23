@@ -67,9 +67,10 @@
   align-items: center;
   gap: 8px;
 }
+/* Five sections need two lines on a phone. */
 .as-sections {
+  flex-wrap: wrap;
   max-width: 100%;
-  overflow-x: auto;
 }
 
 /* A group: features, a config list, an explorer part. */
@@ -91,6 +92,14 @@
 }
 .as-panel .as-hint {
   font-size: 0.8rem;
+}
+.as-quote {
+  padding: 8px 10px;
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-ctl);
 }
 .as-hero {
   display: grid;
@@ -198,6 +207,9 @@
 .as-row-item,
 .as-delivery {
   grid-template-columns: minmax(0, 1fr);
+}
+.as-visitor > .btn {
+  justify-self: start;
 }
 .as-editor {
   display: grid;

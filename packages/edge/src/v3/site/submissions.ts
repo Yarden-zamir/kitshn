@@ -9,13 +9,15 @@ import {
   type SiteUpload,
 } from "@kitshn/core/active-site";
 import type { JobCause } from "../db/store.ts";
-import type { SiteData } from "../shared/site-data.ts";
+import type { SiteData, SiteVisitors } from "../shared/site-data.ts";
 
 export interface EdgeSiteBackend extends ActiveSiteBackend {
   writeRow(write: RowWrite, cause?: JobCause | null): Promise<RowWriteResult>;
   /** A file of `site.upload_add` (`SiteData`). Neither call records an event, so a file of an import starts no work. */
   stageFile(upload: SiteUpload, maxBytes: number): Promise<ReturnType<SiteData["stageFile"]>>;
   finishFile(upload: SiteUpload, maxBytes: number): Promise<ReturnType<SiteData["finishFile"]>>;
+  /** What the visitors of a Site for anyone who signs in left here (`SiteData`). */
+  visitors(blocked: readonly string[], limit: number): Promise<SiteVisitors>;
 }
 
 interface Entry {

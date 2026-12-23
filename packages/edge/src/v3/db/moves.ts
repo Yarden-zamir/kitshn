@@ -99,6 +99,11 @@ export const META_FATES = {
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
   recovery_key_seen: "moves",
+  /**
+   * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
+   * another ID, so every block ends and nobody finds their own rows again.
+   */
+  site_visitor_key: "moves",
   /** Which computer a machine is. Without it, each machine would count as replaced and its apps as missing. */
   "daemon-installation:*": "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
@@ -139,7 +144,6 @@ export const META_FATES = {
   /** The keys that kitshn made for itself. */
   ask_binding_seed: "never",
   push_vapid_jwk: "never",
-  site_visitor_key: "never",
   "site-hook-client:*": "never",
   /** Turning identity on checks the live passkey login, so an owner does it again. */
   "identity-switch": "never",
@@ -167,6 +171,8 @@ export const KV_FATES = {
   "daemon-exposures": "moves",
   "deleted-sites": "moves",
   "machine-site-ids": "moves",
+  /** Whom an owner blocked on which Site. The IDs hold because their key moves too. */
+  "site-block": "moves",
   "cf-kv": "account",
   "carried-ingress": "account",
   /** Credentials of lost computers that Cloudflare must still end. */

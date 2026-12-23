@@ -17,6 +17,7 @@ import {
   leavesOf,
   cardHostnames,
   roomTarget,
+  signInClosedText,
   workloadIngress,
   type AccessAllow,
   type AccessPolicy,
@@ -26,7 +27,13 @@ import {
 } from "@kitshn/core/client";
 import type { Json } from "../db/store.ts";
 import type { Projection } from "../kernel/external-projection.ts";
-import { LOGIN_PASSKEY_PATH, LOGIN_PATH, hookTokenCards, siteLogins } from "@kitshn/core/active-site";
+import {
+  LOGIN_PASSKEY_PATH,
+  LOGIN_PATH,
+  activeConfigOf,
+  hookTokenCards,
+  siteLogins,
+} from "@kitshn/core/active-site";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
 export const ACCESS_NAME_PREFIX = "kitshn ";
@@ -274,6 +281,8 @@ export type AccessAppBody = {
   readonly eager_redirect_cookie_setting?: boolean;
   /** false: the session cookie of a path app holds for the whole host, so the Active Site login reaches every path. */
   readonly path_cookie_attribute?: boolean;
+  /** What Cloudflare shows below the logo of the login page to a person whom it refuses. Missing: its own words. */
+  readonly custom_deny_message?: string;
   /** Keys of `access_policy` objects in precedence order; the engine puts their Cloudflare ids in. */
   readonly policyKeys: readonly string[];
 };
@@ -708,6 +717,14 @@ function planCloudflare(
   const ingress = new Map<string, IngressRule[]>();
   const hostnames = new Set<string>();
   const conflicts: Array<{ hostname: string; cardId: CardId; reason: string }> = [];
+  /**
+   * `access/signed-in`: the reason on an application that refuses strangers for lack of seats. Nothing else refuses a
+   * person there: open, it admits every login. Every other application keeps the words of Cloudflare.
+   */
+  const reason = (cardId: CardId, access: AccessPolicy): Pick<AccessAppBody, "custom_deny_message"> =>
+    access.anyLogin && !access.bypass && !signedInOpen
+      ? { custom_deny_message: signInClosedText(activeConfigOf(graph.cards.get(cardId))?.contact) }
+      : {};
 
   /** The Access application of one hostname of one card, and the policies of the card once. */
   const guard = (cardId: CardId, hostname: string): AccessPolicy => {
@@ -740,6 +757,7 @@ function planCloudflare(
         domain: hostname,
         session_duration: (projection ? projectedSessionDuration : sessionDuration)(compiled.access, now),
         same_site_cookie_attribute: "lax",
+        ...reason(cardId, compiled.access),
         policyKeys: compiled.policyKeys,
       },
     });
@@ -784,6 +802,7 @@ function planCloudflare(
           session_duration: sessionDuration(access, now, base),
           same_site_cookie_attribute: "lax",
           path_cookie_attribute: pathCookie,
+          ...reason(cardId, access),
           policyKeys: keys,
         },
       });

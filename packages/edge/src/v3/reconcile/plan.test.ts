@@ -888,6 +888,51 @@ describe("Active Site split login", () => {
     }
   });
 
+  it("says why sign-in is closed at the login that refuses strangers, and nowhere else", () => {
+    const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id, { level: "use" });
+    const passkey = wire("reader", { card: "site" }, "carol", { needsPasskey: true });
+    const site = (active: object) => ({
+      kind: "site",
+      body: { hostname: "site.example.com", active: { state: true, ...active } },
+    });
+    const words = (
+      graph: ReturnType<typeof world>,
+      signedInOpen: boolean,
+      mode: "off" | "lockdown" = "off",
+    ) =>
+      Object.fromEntries(
+        ofKind(plan(graph, [r2], T0, mode, { signedInOpen }).objects, "access_app").map(({ body }) => [
+          body.domain,
+          body.custom_deny_message,
+        ]),
+      );
+    const text = "This Site takes no new people at the moment. If you were here before, try again later.";
+    const [host, login, byPasskey] = ["", "/_kitshn/login", "/_kitshn/login/passkey"].map(
+      (path) => `site.example.com${path}`,
+    ) as [string, string, string];
+    // The login of a public Site, and the application of a private one. A person who needs a passkey has a login of their
+    // own, which refuses for another reason.
+    const onPublic = world([owner, passkey, anyone], { publicSite: true, site: site({}) });
+    const onPrivate = world([owner, passkey, anyone], { site: site({}) });
+    expect(words(onPublic, false)).toEqual({ [host]: undefined, [login]: text, [byPasskey]: undefined });
+    expect(words(onPrivate, false)).toEqual({ [host]: text, [byPasskey]: undefined });
+    // Seats are free, no such Wire, or Lockdown: whoever is refused then is refused for another reason.
+    for (const each of [
+      words(onPublic, true),
+      words(onPrivate, true),
+      words(world([owner, passkey], { site: site({ contact: "ask@example.com" }) }), false),
+      words(world([owner, passkey], { publicSite: true, site: site({}) }), false),
+      words(onPrivate, false, "lockdown"),
+      words(onPublic, false, "lockdown"),
+    ])
+      expect(Object.values(each).filter((said) => said !== undefined)).toEqual([]);
+
+    // Only what the owner typed comes after it, also on a Site with no feature on.
+    const contact = "ask@example.com";
+    const plain = { kind: "site", body: { hostname: "site.example.com", active: { contact } } };
+    expect(words(world([anyone], { site: plain }), false)).toEqual({ [host]: `${text} Contact: ${contact}` });
+  });
+
   it("adds a passkey login app to a private Active Site and in lockdown, but none to an open one", () => {
     const passkeyReader = wire("reader", { card: "site" }, "carol", { needsPasskey: true });
     const domains = (objects: readonly DesiredCfObject[]) => apps(objects).map((app) => app.domain);

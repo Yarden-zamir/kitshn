@@ -13,6 +13,7 @@ import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
   MAX_SIGNED_IN_WRITES_PER_DAY,
+  MAX_SIGNED_IN_WRITES_PER_PERSON,
   queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
@@ -1340,14 +1341,21 @@ async function limitSignedIn(
   }
   // These steps change no row. The write that follows them counts.
   if (RECOVERY_CHECKS.some((step) => path === `recovery/${step}`)) return route();
-  if (await data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY)) {
+  const id = site.caller.principalId as string;
+  const full = await data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY, {
+    id,
+    max: MAX_SIGNED_IN_WRITES_PER_PERSON,
+  });
+  if (full !== false) {
     const now = Date.now();
     return json(
       {
         error: {
           code: "rate-limited",
           message:
-            "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
+            full === "person"
+              ? "You made all the changes that this site takes from one person in a day. Try again tomorrow (UTC)."
+              : "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
         },
       },
       429,
@@ -1358,7 +1366,7 @@ async function limitSignedIn(
   // The write is saved by now. An error here would make the visitor send it again.
   if (answer.ok)
     await data
-      .countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY)
+      .countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY, id)
       .catch((error: unknown) => console.error(`v3 write of a visitor on ${site.cardId} not counted`, error));
   return answer;
 }

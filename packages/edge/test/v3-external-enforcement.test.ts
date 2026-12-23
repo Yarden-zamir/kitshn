@@ -1,7 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { ACCESS_WINDOW_MS, CONTENT_MFA_MS, LEASE_MS, type CardId, type MemberId } from "@kitshn/core/client";
+import {
+  ACCESS_WINDOW_MS,
+  CONTENT_MFA_MS,
+  KERNEL_SETS,
+  LEASE_MS,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core/client";
 import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { WorkerMessage } from "../../daemon/src/v3/protocol.ts";
@@ -23,6 +30,7 @@ import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { resolveActiveSite, resolveContent, SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { block } from "../src/v3/kernel/visitors.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { planDesired, appKey, freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
 
@@ -260,6 +268,37 @@ it("keeps kernel discovery separate from Access and rechecks actual and hypothet
     }
     putMeta(sql, SIGNED_OUT_KEY, String(now));
     expect(view()).toMatchObject({ caller: { signedIn: false, level: null } });
+  });
+});
+
+it("closes a Site for a blocked visitor with combined approvals on too", async () => {
+  await runInDurableObject(db(), async (_, { storage }) => {
+    seed(storage);
+    const { sql } = storage;
+    putMember(sql, { id: KERNEL_SETS.signedIn.id, kind: "set", body: { name: KERNEL_SETS.signedIn.name } });
+    putWire(sql, { ...plainWire, id: "anyone", who: KERNEL_SETS.signedIn.id });
+    migrateV3(storage, "activate-identity");
+    expect(currentProjection(sql)).toBeDefined();
+    const now = Date.now();
+    const iat = Math.floor(now / 1000) - 30;
+    const token = "e30." + btoa(JSON.stringify({ aud: "aud" })) + ".x";
+    const as = (email: string) => {
+      const viewer = {
+        login: { email, issuedAt: iat, expiresAt: iat + 300, token, passkey: false },
+        now,
+      };
+      const site = resolveActiveSite(sql, host, viewer);
+      if (site.kind !== "site") throw new Error(site.kind);
+      const page = resolveContent(sql, { kind: "host", hostname: host, pathname: "/" }, viewer);
+      return { id: site.caller.principalId!, level: site.caller.level, page: page.kind };
+    };
+    const [eve, fred] = ["eve@elsewhere.example", "fred@elsewhere.example"] as const;
+    const before = as(eve);
+    expect(before).toMatchObject({ level: "use" });
+    expect(before.page).not.toBe("private");
+    block(sql, id, before.id, now);
+    expect(as(eve)).toEqual({ id: before.id, level: null, page: "private" });
+    expect(as(fred)).toMatchObject({ level: "use", page: before.page });
   });
 });
 

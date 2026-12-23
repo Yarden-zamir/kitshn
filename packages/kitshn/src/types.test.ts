@@ -274,6 +274,10 @@ describe("recipe constructors (K-801, K-804)", () => {
         },
       },
     });
+    // A contact alone turns nothing on, and still reaches the Site.
+    expect(compile(defineApp(site({ output: "dist", contact: "ask@example.com" })))).toEqual({
+      app: { site: { output: "dist", active: { contact: "ask@example.com" } } },
+    });
     // @ts-expect-error: a row rule is a level, author, author | control or none.
     site({ output: "d", collections: { a: { rules: { read: "everyone" } } } });
   });

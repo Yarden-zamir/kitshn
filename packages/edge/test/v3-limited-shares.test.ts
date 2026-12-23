@@ -79,6 +79,8 @@ const inputs: Record<string, object> = {
   },
   "site.upload_read": { cardId: "c1", id: "u1" },
   "site.replay": { cardId: "c1", deliveryId: "d1" },
+  "site.block_visitor": { cardId: "c1", visitorId: `visitor-${"0".repeat(40)}` },
+  "site.unblock_visitor": { cardId: "c1", visitorId: `visitor-${"0".repeat(40)}` },
   "site.go_back": { cardId: "c1", to: "2026-12-20T10:00:00Z" },
   "site.rows_mutate": { cardId: "c1", collection: "items", action: "insert", values: {} },
   "site.sql": { cardId: "c1", sql: "SELECT 1" },

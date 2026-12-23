@@ -22,4 +22,9 @@ describe("a button of an Active Site", () => {
     expect(opButtonOpProblem("site.kv_set")).toBeNull();
     expect(opButtonOpProblem("copies.recovery_key")).not.toBeNull();
   });
+
+  it("never sees or blocks a visitor, with the rights of an owner who opens the page", () => {
+    for (const op of ["site.visitors", "site.block_visitor", "site.unblock_visitor"])
+      expect(opButtonOpProblem(op), op).toBe(`An op button may not run ${op}.`);
+  });
 });

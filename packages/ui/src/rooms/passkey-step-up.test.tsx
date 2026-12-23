@@ -237,6 +237,7 @@ describe("the card panel", () => {
         card={graph.cards.get("riffle-gh" as CardId)!}
         graph={graph}
         viewer={YOU}
+        now={Date.now()}
         source={httpEvents}
         refreshKey=""
       />,
@@ -260,6 +261,7 @@ describe("events that only a passkey shows in part", () => {
           card={graph.cards.get(id as CardId)!}
           graph={graph}
           viewer={YOU}
+          now={Date.now()}
           source={httpEvents}
           refreshKey=""
         />

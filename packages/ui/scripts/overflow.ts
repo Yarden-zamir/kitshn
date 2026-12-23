@@ -17,6 +17,7 @@ import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
 import type { CopyState } from "../src/panels/demo-copies.ts";
 import type { ReturnState } from "../src/rooms/demo-returned.ts";
+import type { VisitorState } from "../src/rooms/demo-visitors.ts";
 import { build, preview } from "vite";
 
 type Theme = "light" | "dark";
@@ -99,6 +100,8 @@ const RETURNS: Readonly<Record<ReturnState, true>> = {
   many: true,
   left: true,
 };
+/** Every state of the visitors of a Site for anyone who signs in that the demo has. */
+const VISITORS: Readonly<Record<VisitorState, true>> = { some: true, none: true, many: true, lost: true };
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
 const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
@@ -822,6 +825,30 @@ const CHECKS: readonly Check[] = [
       if (cut.length > 0) throw new Error(`cut at the side: ${cut.join("; ")}`);
     },
   })),
+  ...Object.keys(VISITORS).map((state): Check => ({
+    name: `visitors-${state}`,
+    path: `?demo=1&visitors=${state}`,
+    async open(page) {
+      const panel = await openCard(page, "trek-site");
+      await panel.getByRole("tab", { name: "Active Site" }).click();
+      const sections = panel.getByRole("group", { name: "Active Site section" });
+      await sections.getByRole("button", { name: "Visitors" }).click();
+      const visitors = panel.getByRole("region", { name: "Visitors" });
+      const block = visitors.getByRole("button", { name: /^Block visitor/ }).first();
+      await (state === "none" ? visitors.getByText("No visitor left anything yet.") : block).waitFor();
+      if (state === "lost") {
+        await block.click();
+        await page.getByText("Press Block again").waitFor();
+      }
+    },
+  })),
+  map("upload-starts", async (page) => {
+    const panel = await openCard(page, "trek-site");
+    await panel.getByRole("button", { name: "Add a Member at USE" }).click();
+    await panel.getByRole("searchbox").first().fill("Anyone who signs in");
+    await panel.getByRole("button", { name: "Anyone who signs in" }).first().click();
+    await panel.getByText("Anyone who signs in can start this command.").waitFor();
+  }),
   map("history-diff", async (page) => {
     const panel = await openPanel(page, "History");
     await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();

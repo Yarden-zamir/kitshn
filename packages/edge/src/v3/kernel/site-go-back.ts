@@ -11,6 +11,7 @@ import type { CardId, MemberId, SiteWait } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { CHANGES_TIME, type SiteLastChange, type TimeChange } from "../plugins/site-time.ts";
+import { ADMISSION_MS } from "../shared/site-closed.ts";
 import type { Carry, GoBackReply, GoBackStep, MissingFiles, Waits } from "../site/go-back.ts";
 
 const KIND = "site-go-back";
@@ -20,11 +21,6 @@ export const HISTORY_MS = 30 * 24 * 60 * 60 * 1000;
 const STEP_MS = 40_000;
 /** A longer wait leaves the next step to the alarm. */
 const LONG_WAIT_MS = 10_000;
-/**
- * The Worker acts on an answer of the kernel for 5 seconds (`HOST_TTL_MS`), and its call can take a moment
- * to arrive. The restore waits for the last one, because the app itself cannot tell that its restored data is old.
- */
-export const ADMISSION_MS = 8_000;
 const RETRY_MS = [1_000, 2_000, 5_000, 15_000, 60_000];
 /** Nothing changed yet, so the app opens again instead of waiting for longer. */
 const CLOSE_TRIES = 5;

@@ -79,3 +79,28 @@ export const signedInOpen = (seats: number | null): boolean => seats !== null &&
 export const SIGNED_IN_LINE = line.open(
   `Anyone who proves an email address can sign in and receives this access. Each new person takes one of the ${quotaOf("accessSeats").limit} sign-in seats of your Cloudflare account. New sign-ins stop at ${SIGNED_IN_SEATS}.`,
 );
+
+/** The ID of a login with no Member on one Site: a keyed hash, so it names nobody. */
+export const VISITOR_ID = /^visitor-[0-9a-f]{40}$/;
+
+export const MAX_CONTACT_CHARS = 200;
+/**
+ * Why a text is no contact of a Site, or null. Strangers read it on a page of Cloudflare, so it is one address with no
+ * space, quote or bracket: it can hold no sentence and no markup.
+ */
+export function siteContactProblem(contact: string): string | null {
+  const wrong = "A contact is an email address or a link that starts with https://.";
+  if (contact.length > MAX_CONTACT_CHARS) return `A contact has at most ${MAX_CONTACT_CHARS} characters.`;
+  if (!/^[!-~]+$/.test(contact) || /["'<>`\\{}]/.test(contact)) return wrong;
+  if (!contact.startsWith("https://"))
+    return /^[^@:/?#,;()[\]]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(contact) ? null : wrong;
+  // A name before the host makes a link look like one to another place.
+  return URL.canParse(contact) && !/^https:\/\/[^/?#]*@/.test(contact) ? null : wrong;
+}
+
+/**
+ * What a person reads at the login of a Site while it takes nobody in for lack of seats: somebody new, and somebody whose
+ * session ended. Any other person who arrives there would come in while it is open, so for them it is the reason too.
+ */
+export const signInClosedText = (contact?: string): string =>
+  `This Site takes no new people at the moment. If you were here before, try again later.${contact === undefined ? "" : ` Contact: ${contact}`}`;

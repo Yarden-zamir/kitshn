@@ -60,6 +60,8 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "ask.revoke",
   "proxy.issue_token",
   "proxy.revoke_token",
+  "site.block_visitor",
+  "site.unblock_visitor",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
@@ -89,6 +91,8 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "site.went_back": "Took the data back",
   "site.undid_go_back": "Undid going back",
   "site.go_back_failed": "Could not change the time",
+  "site.block_visitor": "Blocked a visitor",
+  "site.unblock_visitor": "Unblocked a visitor",
   "proxy.configure": "Configured proxy",
   "proxy.issue_token": "Issued proxy token",
   "proxy.revoke_token": "Revoked proxy token",
