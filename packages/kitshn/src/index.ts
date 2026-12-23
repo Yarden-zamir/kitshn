@@ -966,7 +966,7 @@ export const site = (
       readonly headers?: { readonly [name: string]: string };
     },
 ): AppSpec => app("site", options);
-/** One file to a `file` card. */
+/** A page of one file, on a `site` card that exists. */
 export const file = (options: AppCommon & { readonly path: string }): AppSpec => app("file", options);
 /** A game port: DNS records, doors and a relay. */
 export const ports = (

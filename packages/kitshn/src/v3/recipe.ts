@@ -657,7 +657,7 @@ const pluginFields = {
       ),
     ),
   }),
-  /** One file to a `file` card of the `files` plugin. */
+  /** A page of one file, on a `site` card that exists. */
   file: Schema.Struct({ path: RepoPath }),
   /** A game port: DNS records, nftables doors and a relay. */
   ports: Schema.Struct({
@@ -712,7 +712,7 @@ export const FIELD_TARGETS: Record<
   compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true, driver: "compose" },
   "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false, driver: "cf-worker" },
   site: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: "site" },
-  file: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: null },
+  file: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: null },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
   service: { kind: "service", deploy: "service.apply", env: true, backup: true, driver: "service" },
   "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false, driver: null },

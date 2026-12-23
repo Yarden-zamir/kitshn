@@ -173,8 +173,6 @@ export interface OpContext {
    * Whether the caller, the approval of this call if it has one, and Pause still allow it. For a write after an `await`.
    */
   readonly authorized?: () => boolean;
-  /** Check authority again after staging bytes, immediately before switching the active slot. */
-  readonly canActivate?: () => boolean;
   /** The release that the page of an approved rollback named, as the input field that the machine takes. */
   readonly chosenRelease?: Readonly<Record<string, string>>;
   readonly caller: PluginCaller;

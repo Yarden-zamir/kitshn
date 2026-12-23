@@ -37,7 +37,7 @@ export const SiteSpaSchema = Schema.Union([
   }),
 ]);
 
-/** Every runtime route lives below this prefix. Static uploads may not start with it (`files.publish`). */
+/** Every runtime route lives below this prefix. No file of a release may start with it. */
 export const ACTIVE_PREFIX = "/_kitshn/";
 /** The same prefix as a relative upload path. */
 export const RESERVED_UPLOAD_PREFIX = "_kitshn/";

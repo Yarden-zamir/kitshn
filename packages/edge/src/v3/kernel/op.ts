@@ -221,7 +221,6 @@ import {
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
-import { destinationSnapshot } from "./file-destination.ts";
 import { sha256Hex } from "./parity.ts";
 import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
 import {
@@ -1464,16 +1463,13 @@ type UploadName = {
   [K in keyof BuiltinOperations]: BuiltinOperations[K] extends { readonly body: "bytes" } ? K : never;
 }[keyof BuiltinOperations];
 const uploadBindings = {
-  "files.publish": "unbound",
   "cf-app.assets_upload": "unbound",
   "files.drop_offline": "verified-digest",
   "site.upload_add": "verified-digest",
   "release.upload": "release-manifest",
 } as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
-function unboundUpload(op: string, verifiedFile?: string) {
-  if (op === "files.publish" && verifiedFile) return false;
-  return Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
-}
+const unboundUpload = (op: string) =>
+  Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
 const UNBOUND_UPLOAD =
   "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
 
@@ -1486,7 +1482,6 @@ export function operationVerdict(
     requirements: readonly Requirement[];
     askable?: readonly Requirement[];
     share?: Share;
-    verifiedFile?: string;
   },
   now: number,
 ) {
@@ -1502,7 +1497,7 @@ export function operationVerdict(
   const verdict = rule(caller.passkey);
   // A one-time approval cannot bind arbitrary bytes, even after a step-up.
   if (
-    unboundUpload(call.op, call.verifiedFile) &&
+    unboundUpload(call.op) &&
     (verdict.verdict === "ask" ||
       (verdict.verdict === "refuse" &&
         verdict.reason === "missing" &&
@@ -1791,27 +1786,6 @@ function capWire(
 
 // ── Plugin ops ──────────────────────────────────────────────────────────────
 
-/** Library slots and aliases live outside the graph checked by reviewKey. */
-function reviewedFile(
-  sql: SqlStorage,
-  graph: Graph,
-  requirements: readonly Requirement[],
-  now: number,
-  hash: string,
-) {
-  const target = requirements[0];
-  if (target?.targetKind !== "card") return null;
-  const card = graph.cards.get(target.targetId);
-  const snapshot = card ? destinationSnapshot(sql, graph, card, now) : null;
-  return snapshot ? fingerprint(hash, snapshot) : null;
-}
-function changedFile(sql: SqlStorage, graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
-  return (
-    spec.verifiedFile !== undefined &&
-    reviewedFile(sql, graph, spec.requirements, now, ask.argsHash) !== spec.verifiedFile
-  );
-}
-
 async function runPlugin(
   storage: Storage,
   caller: Caller,
@@ -1827,7 +1801,6 @@ async function runPlugin(
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
-  // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
   const sql = storage.sql;
   let verifyPreview: (() => string | null) | undefined;
@@ -1845,75 +1818,7 @@ async function runPlugin(
       };
     }
   }
-  let graph = loadGraph(sql);
-  let verifiedFile: string | undefined;
-  let uploadLines: AskLine[] | undefined;
-  if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
-    if (
-      !isRecord(call.input) ||
-      !isRecord(call.input["replacement"]) ||
-      Object.hasOwn(rawInput, "path") ||
-      caller.preview ||
-      caller.siteButton ||
-      caller.plugin ||
-      !plugins.body
-    )
-      throw invalid("Invalid file replacement.");
-    const replacement = call.input["replacement"];
-    const initial = reviewedFile(sql, graph, call.requirements, now, hash);
-    const check = plugins.registry.prepare("state.file_destination", {
-      cardId: call.input["cardId"],
-      _passive: true,
-    });
-    const view = await plugins.registry.run(check, {
-      caller: { memberId: caller.memberId, preview: false, passkey: caller.passkey, noAsk: true },
-      now,
-      body: null,
-    });
-    // An ordinary destination offers a binding only for a first publication.
-    if (
-      !isRecord(view) ||
-      (view["kind"] !== "imported" && view["kind"] !== "ordinary") ||
-      typeof view["binding"] !== "string" ||
-      typeof replacement["size"] !== "number" ||
-      typeof replacement["sha256"] !== "string" ||
-      typeof view["revision"] !== "number" ||
-      view["binding"] !== replacement["binding"] ||
-      view["revision"] !== replacement["expectedRevision"]
-    )
-      throw invalid("File destination or access changed. Review the file again.");
-    const address = typeof view["address"] === "string" ? view["address"] : undefined;
-    if (view["kind"] === "imported" && address === undefined) throw invalid("Missing file address.");
-    const target = call.requirements[0];
-    if (target?.targetKind !== "card") throw invalid("Missing replacement target.");
-    graph = loadGraph(sql);
-    const card = graph.cards.get(target.targetId);
-    if (!card) throw invalid("The file is unavailable.");
-    const hosts = cardHostnames(card);
-    if (!initial || reviewedFile(sql, graph, call.requirements, Date.now(), hash) !== initial)
-      throw invalid("File destination changed during review.");
-    verifiedFile = initial;
-    const bytes = `${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`;
-    const hostnames = hosts.length
-      ? "Hostnames: " + hosts.map(showValue).join(", ")
-      : "No hostname serves it yet.";
-    uploadLines = [
-      line.change("Served content type: " + showValue(call.input["contentType"])),
-      everyoneViews(effectiveAudience(graph, target, now))
-        ? line.open("Everyone can view this file.")
-        : line.change("The file keeps its existing access."),
-      ...(view["kind"] === "imported"
-        ? [
-            "All library links keep serving this file." + (hosts.length ? " " + hostnames : ""),
-            `Replace revision ${view["revision"]} at ${address} with ${bytes}`,
-          ]
-        : [
-            hostnames,
-            `Publish the first version${address === undefined ? "" : " at " + address} with ${bytes}`,
-          ]
-      ).map(line.change),
-    ];
-  }
+  const graph = loadGraph(sql);
   const replay = plugins.command?.replay();
   if (replay) return replay;
   const paused = isPaused(sql);
@@ -1962,7 +1867,6 @@ async function runPlugin(
           ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
           ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
           ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
-          ...(verifiedFile ? { verifiedFile, oneUse: true, lines: uploadLines! } : {}),
         },
         paused,
         now,
@@ -2039,14 +1943,6 @@ async function runPlugin(
             plugins.command?.confirm({ changeId }, used?.id);
             return changeId;
           },
-        }
-      : {}),
-    ...(verifiedFile
-      ? {
-          canActivate: () =>
-            !isPaused(sql) &&
-            reviewedFile(sql, loadGraph(sql), call.requirements, Date.now(), hash) === verifiedFile &&
-            authorized(),
         }
       : {}),
     chosenRelease: chosen,
@@ -2355,7 +2251,6 @@ export function createAsk(
   ask: {
     onAsk?: (id: string) => void;
     client?: AskSpec["client"];
-    verifiedFile?: string;
     op: string;
     text: string;
     hash: string;
@@ -2407,7 +2302,6 @@ export function createAsk(
   const creator = createsRoom ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver) : null;
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
-    ...(ask.verifiedFile ? { verifiedFile: ask.verifiedFile } : {}),
     callerPasskey: caller.passkey,
     ...(caller.passkey ? { callerPasskeyAt: caller.passkeyAt ?? now } : {}),
     oneUse:
@@ -3311,8 +3205,7 @@ async function answer(
       );
     }
   }
-  if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
-    throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (input.duration === "once" && unboundUpload(spec.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -3335,7 +3228,6 @@ async function answer(
       "The caller no longer holds the same request authority. Submit the call again.",
     );
   if (
-    changedFile(sql, graph, ask, spec, now) ||
     (input.review !== undefined && input.review !== displayReview(graph, ask, spec, now)) ||
     (spec.review === undefined
       ? input.review === undefined
@@ -3509,18 +3401,9 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
     nextAction,
   });
   const state = askState(ask, now);
-  if (
-    (state === "pending" || (state === "approved" && spec.usedAt === null)) &&
-    changedFile(sql, graph, ask, spec, now)
-  )
-    return step("The file or its audience changed. Review the current destination.", {
-      kind: "stop",
-      reason: "changed",
-    });
   switch (state) {
     case "pending":
-      if (unboundUpload(spec.op, spec.verifiedFile))
-        return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
+      if (unboundUpload(spec.op)) return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
         onApproval: spec.run ? "startJob" : "returnToClient",
@@ -3617,7 +3500,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           kind: "stop",
           reason: "expired",
         });
-      if (unboundUpload(spec.op, spec.verifiedFile))
+      if (unboundUpload(spec.op))
         return step(UNBOUND_UPLOAD + " Check the destination and contents before continuing.", {
           kind: "verify",
           reason: "unbound",

@@ -191,35 +191,17 @@ export function observeSiteRoutes(
   return confirmed;
 }
 
-/** `''` in `site_heads` means that no file arrived yet. The first release or upload ends it. */
+/** `''` in `site_heads` means that no file arrived yet. The first release ends it. */
 export const isEmptySite = (sql: SqlStorage, cardId: string) => activeSiteRevision(sql, cardId) === "";
 
-/** Each Site without a file, and whether `files.publish` may fill it. */
-export const emptySites = (sql: SqlStorage): ReadonlyMap<string, boolean> =>
-  new Map(
+/** Each Site without a file. */
+export const emptySites = (sql: SqlStorage): ReadonlySet<string> =>
+  new Set(
     sql
       .exec<{ card_id: string }>("SELECT card_id FROM site_heads WHERE revision=''")
       .toArray()
-      .map((row) => [row.card_id, takesUploads(sql, row.card_id)]),
+      .map((row) => row.card_id),
   );
-
-/** A Site that `files.publish` may still fill: `card.create` made it, and neither a recipe nor a page owns it. */
-const takesUploads = (sql: SqlStorage, cardId: string) =>
-  sql
-    .exec(
-      `SELECT 1 FROM site_heads WHERE card_id=?1 AND revision=''
-         AND NOT EXISTS (SELECT 1 FROM site_drops WHERE card_id=?1)
-         AND NOT EXISTS (SELECT 1 FROM card_capabilities WHERE card_id=?1 AND capability='workload'
-           AND json_extract(config,'$.appKey') IS NOT NULL)`,
-      cardId,
-    )
-    .toArray().length > 0;
-/** The revision that keeps `files.publish` out of a Site, or null. */
-export const uploadRevision = (sql: SqlStorage, cardId: string) =>
-  takesUploads(sql, cardId) ? null : activeSiteRevision(sql, cardId);
-/** A file is there. Returns whether that is news. */
-export const fillSite = (sql: SqlStorage, cardId: string) =>
-  sql.exec("DELETE FROM site_heads WHERE card_id=? AND revision=''", cardId).rowsWritten > 0;
 
 // Reserve the address of a new Site without exposing legacy objects that share its card id.
 export const reserveSite = (sql: SqlStorage, cardId: CardId) => {

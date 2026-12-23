@@ -310,9 +310,10 @@ export function placements(
   return results;
 }
 
-export type CheckSiteFiles = (id: CardId) => Promise<() => boolean>;
+/** Whether R2 confirms that no file of the card is below `files/<card>/`. */
+export type CheckSiteFiles = (id: CardId) => Promise<boolean>;
 
-// Legacy files.publish Sites have no SQLite inventory. List before the rule and
+// A Site from before releases has no SQLite inventory. List before the rule and
 // validate the result after authorization, in the same turn as the place write.
 export async function checkSiteMoves(
   sql: SqlStorage,
@@ -332,8 +333,8 @@ export async function checkSiteMoves(
           !sql.exec("SELECT 1 FROM site_releases WHERE card_id=? AND current=1", id).toArray().length
         );
       };
-      const empty = needsCheck() ? await check?.(id as CardId) : null;
-      return () => !needsCheck() || empty?.();
+      const empty = needsCheck() && (await check?.(id as CardId)) === true;
+      return () => !needsCheck() || empty;
     }),
   );
   return () =>

@@ -57,8 +57,6 @@ export interface V3State {
   readonly siteStorageBound?: boolean;
   /** The Sites without a file. */
   readonly emptySites: readonly CardId[];
-  /** Those of them that only a release can fill. */
-  readonly reservedSites: readonly CardId[];
   readonly placements: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<
     Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
@@ -401,7 +399,6 @@ export function readState(
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
     emptySites: shownCards.filter((card) => empty.has(card.id)).map((card) => card.id),
-    reservedSites: shownCards.filter((card) => empty.get(card.id) === false).map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards, releases),
     placements: Object.fromEntries(
       [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [

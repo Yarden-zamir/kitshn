@@ -161,9 +161,6 @@ function reader(sql: SqlStorage, unknown: string[]) {
       }
       case "event_subscriptions":
         return isDelegated(row["owner"]) ? null : row;
-      case "site_file_publications":
-        // A staged key names bytes that nobody checked. The revision stays, so an earlier approval cannot match again.
-        return { ...row, staging: null };
       default:
         return row;
     }
