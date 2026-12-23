@@ -69,11 +69,10 @@ Apps on machines keep running the whole time.
 2. Run it with the copy. Name only owners whom you trust to look through what comes back:
 
    ```sh
-   export CLOUDFLARE_API_TOKEN=<token>
    KITSHN_IMPORT=kitshn.json KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh kitshn-install.sh
    ```
 
-   It asks for the recovery key and does not show it. Paste the whole key.
+   It asks for the API token and the recovery key, and shows neither. Paste each one whole.
 
    If the installer stops, it says what to change. Run the same command again after that. Until the copy is back, kitshn stays shut and nobody gets in.
 

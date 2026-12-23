@@ -5,7 +5,7 @@ The optional setup below adds one Google or Google Workspace provider to the map
 It keeps existing login methods, policies and independent passkey checks. Google can sign in as any existing person with the same email, including an owner. Access may not identify which provider authenticated them.
 
 Use a local terminal with the kitshn installer, curl, jq, tar and base64.
-Load your Cloudflare token from your password manager into `CLOUDFLARE_API_TOKEN`.
+Have your Cloudflare token ready. The setup asks for it and does not show it.
 The token needs read access to Workers scripts, zones, the Access organization and identity providers.
 It needs **Access Apps and Policies Edit** to create and remove the test application and update login methods.
 
