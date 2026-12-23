@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { Sessions } from "../src/v3/identity/session.ts";
+import { Refused, type Sessions } from "../src/v3/identity/session.ts";
 import { issue } from "../src/v3/identity/challenge.ts";
 import { prove, type Verification } from "../src/v3/identity/proof.ts";
 import { browserVerifier } from "../src/v3/identity/webauthn.ts";
@@ -52,7 +52,7 @@ async function fixture(state: DurableObjectState) {
     list: () => [],
     actions(actor) {
       function binding(r: { nonce: string }): Verification {
-        if (r.nonce !== "row-nonce") throw Error();
+        if (r.nonce !== "row-nonce") throw new Refused({ reason: "request-changed" });
         return {
           session: policy.origin || actor.id,
           attempt: "reserved",
@@ -82,6 +82,7 @@ async function fixture(state: DurableObjectState) {
               return true;
             },
           ),
+        disown: () => ({ name: "Test", ended: true, here: false }),
         signedChallenge: () => null,
         attest: async () => false,
       };

@@ -21,6 +21,8 @@ export interface RequestPromptProps {
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
+  /** The person did not start it: close it and sign out the login that did. */
+  readonly onDisown?: (() => Promise<void>) | undefined;
   /** It follows another screen: its buttons rest first. */
   readonly arriving?: boolean;
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
@@ -85,6 +87,56 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
+function since(at: number) {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString(undefined, { timeStyle: "short" });
+  return date.toDateString() === new Date().toDateString()
+    ? "today at " + time
+    : "on " + date.toLocaleDateString(undefined, { dateStyle: "medium" }) + " at " + time;
+}
+
+/** Asks once, and names the login, because it can be the person's own browser. */
+function Disown({
+  device,
+  shared,
+  act,
+  onKeep,
+}: {
+  readonly device: string;
+  /** Both logins use one Cloudflare sign-in. */
+  readonly shared: boolean;
+  readonly act: () => Promise<void>;
+  readonly onKeep: () => void;
+}) {
+  const [busy, wait] = useState(false);
+  return (
+    <div role="group" aria-label="This wasn’t me">
+      <p>
+        Close this request and sign out <RequestText value={device} />?
+        {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
+      </p>
+      <div className="request-actions">
+        <Button size="sm" disabled={busy} onClick={onKeep}>
+          Keep it
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy}
+          onClick={() => {
+            wait(true);
+            void act()
+              .catch(() => {})
+              .finally(() => wait(false));
+          }}
+        >
+          Sign it out
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
 export function RequestPrompt(props: RequestPromptProps) {
   // Another version, and another look at it, starts from the top: nothing counts as read, and the buttons rest.
@@ -99,9 +151,10 @@ export function RequestPrompt(props: RequestPromptProps) {
 }
 
 function Review(props: RequestPromptProps) {
-  const { request, onRespond, onClose, arriving, onLookAgain, next } = props;
+  const { request, onRespond, onClose, onDisown, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
+  const [disowning, disown] = useState(false);
   const locked = useRef(false);
   const ended =
     request.state !== "pending"
@@ -138,6 +191,12 @@ function Review(props: RequestPromptProps) {
   }));
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
+  // An open request that another login of this person started, whoever has to answer it.
+  const foreign =
+    ["pending", "ready"].includes(request.state) &&
+    now < request.expiresAt &&
+    onDisown !== undefined &&
+    request.login?.current === false;
   const text = ended ?? (submission === "sent" ? "Response sent. Waiting for an update." : null);
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>
@@ -156,6 +215,7 @@ function Review(props: RequestPromptProps) {
           from: (
             <>
               asks from <RequestText value={request.originDevice} />
+              {request.login && <>, signed in {since(request.login.since)}</>}
             </>
           ),
         }),
@@ -225,6 +285,7 @@ function Review(props: RequestPromptProps) {
           label: labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
+          disabled: disowning,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
       )}
@@ -275,7 +336,26 @@ function Review(props: RequestPromptProps) {
         </>
       }
     >
-      {verifies && <p className="decision-note">Only verify a request that you started.</p>}
+      {(verifies || foreign) && !disowning && (
+        <p className="decision-note request-line">
+          {verifies
+            ? "Only verify a request that you started."
+            : "Another login of yours started this request."}
+          {foreign && (
+            <Button size="sm" onClick={() => disown(true)}>
+              This wasn’t me
+            </Button>
+          )}
+        </p>
+      )}
+      {disowning && foreign && (
+        <Disown
+          device={request.originDevice ?? "that login"}
+          shared={request.login?.shared === true}
+          act={onDisown}
+          onKeep={() => disown(false)}
+        />
+      )}
     </Decision>
   );
 }

@@ -76,6 +76,14 @@ export type Call = {
 
 export const rowId = (row: WireRequirement) => digest(requirementKey(row));
 type Decision = Exclude<PolicyDecision, { verdict: "refuse" }>;
+/** What the policy decided, as a reason for the person who asked. */
+export const decisionReasons = {
+  missing: "no-access",
+  "grant-above-caller": "more-than-you-hold",
+  infeasible: "approvals-missing",
+  "search-limit": "too-many-shares",
+} as const;
+
 export function index(source: Source, trustVersion: string) {
   // Scope index for reviewKey and principal resolution only. Authorization always uses buildWirePolicy.
   const { input, settings } = source;

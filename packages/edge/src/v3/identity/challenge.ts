@@ -1,4 +1,4 @@
-import { randomId, requireValid, type Sessions } from "./session.ts";
+import { randomId, type Sessions, allow, steady } from "./session.ts";
 
 // Internal inputs from the reserved parent row. Scope includes the exact requirement and reviewed effects.
 export interface Attempt {
@@ -23,17 +23,21 @@ export function issue(s: Sessions, a: Attempt, purpose: Purpose) {
   const login = s.live(a.session);
   const issued = s.now();
   const age = a.maxAgeMs ?? 0;
-  requireValid(Number.isSafeInteger(age) && age >= 0);
+  steady(Number.isSafeInteger(age) && age >= 0);
   const duration = purpose.startsWith("key:") && age > 0 ? Math.min(age, 120_000) : 120_000;
   const expires = Math.min(issued + duration, login.expires, a.deadline);
-  requireValid(a.attempt && a.scope && Number.isSafeInteger(a.deadline) && expires > issued);
+  allow(a.attempt && a.scope && Number.isSafeInteger(a.deadline) && expires > issued, {
+    reason: "verification-expired",
+  });
   if (purpose.startsWith("key:")) {
     const id = purpose.slice(4);
     const key = s.key(login, id);
-    requireValid(!login.device || key.method === "browser" || login.device === id);
+    allow(!login.device || key.method === "browser" || login.device === id, { reason: "device-not-linked" });
   }
   if (purpose.startsWith("bind:")) {
-    requireValid(!login.device && s.key(login, purpose.slice(5)).method === "native");
+    allow(!login.device && s.key(login, purpose.slice(5)).method === "native", {
+      reason: "device-not-linked",
+    });
   }
   const existing = s.sql
     .exec<Challenge>(
@@ -70,7 +74,7 @@ export function pending(s: Sessions, a: Attempt, nonce: string, purpose: Purpose
   const row = s.sql
     .exec<Challenge>("SELECT * FROM verification_challenges WHERE nonce=?", nonce)
     .toArray()[0];
-  requireValid(
+  allow(
     row &&
       row.session === a.session &&
       row.attempt === a.attempt &&
@@ -79,6 +83,7 @@ export function pending(s: Sessions, a: Attempt, nonce: string, purpose: Purpose
       row.issued <= s.now() &&
       row.expires > s.now() &&
       row.expires <= a.deadline,
+    { reason: "verification-expired" },
   );
   if (purpose.startsWith("key:") || purpose.startsWith("bind:"))
     s.key(login, purpose.slice(purpose.indexOf(":") + 1));

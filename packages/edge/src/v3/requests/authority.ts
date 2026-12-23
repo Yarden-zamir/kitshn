@@ -16,6 +16,9 @@ export type Origin = {
     | { readonly kind: "exact" | "anonymous"; readonly binding: string };
 };
 
+/** `login` stays the same while its Access assertion renews. */
+export type StartedBy = { readonly login: string; readonly name: string; readonly since: number };
+
 export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
   Pick<AskSpec, "op" | "text"> & {
     readonly origin: Origin;
@@ -25,6 +28,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     /** Extended reviewKey over selected paths, effects, policy, eligibility and trust. */
     readonly scopeDigest: string;
     readonly paths: readonly string[];
+    /** The login of the person who started it, kept apart from the attempt to verify. */
+    readonly startedBy?: StartedBy;
     readonly completion: "retry" | "job" | "client" | "oauth";
   };
 

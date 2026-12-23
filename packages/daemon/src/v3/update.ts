@@ -21,7 +21,7 @@ import {
   writeMarker,
 } from "../update.ts";
 import { join } from "node:path";
-import { JobHub, type JobOutcome, type JobRunner, type recoveryFiles } from "./connect.ts";
+import { type Connection, JobHub, type JobOutcome, type JobRunner, type recoveryFiles } from "./connect.ts";
 import type { SessionServer } from "./sessions.ts";
 import type { JobCommand, WaitingUpdate } from "./protocol.ts";
 import { writeJsonFile } from "./job-shim.ts";
@@ -54,10 +54,26 @@ export interface UpdateTarget {
   readonly arch: string;
 }
 
-export type UpdateSessions = Pick<SessionServer, "size" | "waitForIdle" | "reserveUpdate" | "releaseUpdate">;
+export interface UpdateSessions extends Pick<SessionServer, "reserveUpdate" | "releaseUpdate"> {
+  /** The way back is on disk. From here on a restart reads that, and no longer the waiting update. */
+  readonly installed: () => void;
+}
 
 function waiting(version: string, count: number) {
   return `Update to edge-${version} waiting for ${count} active Session(s) to finish. Will retry when idle.`;
+}
+
+interface Attempt {
+  readonly id: number;
+  readonly version: string;
+  readonly stop: AbortController;
+  /**
+   * When the wait began. A newer release does not start it again, else a terminal that is open for days would always
+   * look like a short wait.
+   */
+  readonly since: number;
+  /** Something opened during the download, so the update waits again. */
+  opened: boolean;
 }
 
 // The Worker guards one attempt per release. Keep the newest request outside the serial backup/restore
@@ -65,16 +81,16 @@ function waiting(version: string, count: number) {
 export class UpdateHub extends JobHub {
   readonly #file: string;
   #receipt: number | undefined;
-  /**
-   * `since`: when the wait began. A newer release does not start it again, else a terminal that is open for days would
-   * always look like a short wait.
-   */
-  #waiting: { id: number; stop: AbortController; since: number } | undefined;
+  #waiting: Attempt | undefined;
+  /** The last connection that heard which update this machine has. */
+  #told: Connection | undefined;
 
+  /** `confirmed`: resolves once the last update of this daemon counts, so the next one does not replace its way back. */
   constructor(
     files: ReturnType<typeof recoveryFiles>,
     private readonly report: (line: string) => void,
     private readonly sessions: SessionServer,
+    private readonly confirmed: Promise<void> = Promise.resolve(),
   ) {
     super(files, report);
     this.#file = join(files.folder, "waiting-update.json");
@@ -103,6 +119,24 @@ export class UpdateHub extends JobHub {
     return { waitedMs: Math.max(0, now - this.#waiting.since), ...this.sessions.open() };
   }
 
+  /**
+   * Tells kitshn that this machine has the update. A new connection says it before its `status`, so kitshn does not send
+   * the update again when the last connection lost the message.
+   */
+  #receive() {
+    if (!this.#waiting) return;
+    const { id, version } = this.#waiting;
+    this.tell({ type: "jobProgress", id, chunk: "", updateVersion: version });
+  }
+
+  override attach(connection: Connection) {
+    super.attach(connection);
+    // A connection attaches again each time that it repeats its reports.
+    if (this.#told === connection) return;
+    this.#told = connection;
+    this.#receive();
+  }
+
   /** Capture the exact attempt starting now. A newer release can supersede a download, but
    * once the marker can be written the rollback watch owns recovery, even after a crash. */
   admission(): UpdateSessions {
@@ -110,34 +144,28 @@ export class UpdateHub extends JobHub {
     const sessions = this.sessions;
     if (!attempt) throw new Error("No pending update.");
     return {
-      get size() {
-        return sessions.size;
-      },
-      waitForIdle: (timeout) => sessions.waitForIdle(timeout, attempt.stop.signal),
       reserveUpdate: () => {
-        if (attempt.stop.signal.aborted || !sessions.reserveUpdate()) return false;
-        try {
-          rmSync(this.#file, { force: true });
-          this.#receipt = undefined;
-          return true;
-        } catch (error) {
-          sessions.releaseUpdate();
-          throw error;
-        }
+        if (attempt.stop.signal.aborted) return false;
+        if (sessions.reserveUpdate()) return true;
+        attempt.opened = sessions.size > 0;
+        return false;
       },
       releaseUpdate: () => sessions.releaseUpdate(),
+      installed: () => this.#forget(),
     };
   }
 
   override acknowledge(id: number) {
     super.acknowledge(id);
-    if (this.#receipt === id) {
-      try {
-        rmSync(this.#file, { force: true });
-        this.#receipt = undefined;
-      } catch {
-        this.report("Cannot remove the waiting update receipt.");
-      }
+    if (this.#receipt === id) this.#forget();
+  }
+
+  #forget() {
+    try {
+      rmSync(this.#file, { force: true });
+      this.#receipt = undefined;
+    } catch {
+      this.report("Cannot remove the waiting update receipt.");
     }
   }
 
@@ -150,40 +178,57 @@ export class UpdateHub extends JobHub {
     if (command.kind !== "update") return super.enqueue(jobs, id, command);
     if (this.#waiting?.id === id || this.#receipt === id) return;
     this.#waiting?.stop.abort();
-    const stop = new AbortController();
-    this.#waiting = { id, stop, since: this.#waiting?.since ?? Date.now() };
     const { version } = command;
+    const since = this.#waiting?.since ?? Date.now();
+    const attempt: Attempt = { id, version, stop: new AbortController(), since, opened: false };
+    this.#waiting = attempt;
+    let saved = true;
     try {
       writeJsonFile(this.#file, { id, version });
       this.#receipt = id;
     } catch {
+      saved = false;
+    }
+    this.#receive();
+    if (!saved) {
       this.#waiting = undefined;
       return this.#fail(id, version, "Cannot save the pending update.");
     }
+    this.#whenIdle(jobs, attempt);
+  }
+
+  /**
+   * Runs the update once the last one is confirmed and nothing is open. Only a newer release or the end of the daemon
+   * stops the wait.
+   */
+  #whenIdle(jobs: JobRunner, attempt: Attempt) {
+    const { id, version, stop } = attempt;
+    attempt.opened = false;
     if (this.sessions.size) this.report(waiting(version, this.sessions.size));
-    // It waits for as long as something is open: only a newer release or the end of the daemon stops the wait.
-    void this.sessions.waitForIdle(null, stop.signal).then((idle) => {
-      if (stop.signal.aborted)
-        return this.#fail(id, version, "A newer update superseded the waiting release.");
-      if (!idle) {
-        this.#waiting = undefined;
-        return this.#fail(id, version, "The daemon stopped while waiting for Sessions.");
-      }
-      super.enqueue(
-        {
-          run: async (cmd, progress) => {
-            if (stop.signal.aborted) return { ok: false, output: "Update superseded." };
-            try {
-              return await jobs.run(cmd, progress);
-            } finally {
-              if (this.#waiting?.id === id) this.#waiting = undefined;
-            }
+    void this.confirmed
+      .then(() => this.sessions.waitForIdle(stop.signal))
+      .then((idle) => {
+        if (stop.signal.aborted)
+          return this.#fail(id, version, "A newer update superseded the waiting release.");
+        if (!idle) {
+          this.#waiting = undefined;
+          return this.#fail(id, version, "The daemon stopped while waiting for Sessions.");
+        }
+        super.enqueue(
+          {
+            run: async (cmd, progress) =>
+              stop.signal.aborted ? { ok: false, output: "Update superseded." } : jobs.run(cmd, progress),
           },
-        },
-        id,
-        command,
-      );
-    });
+          id,
+          { kind: "update", version },
+          () => {
+            const again = attempt.opened && !stop.signal.aborted;
+            if (again) this.#whenIdle(jobs, attempt);
+            else if (this.#waiting === attempt) this.#waiting = undefined;
+            return again;
+          },
+        );
+      });
   }
 }
 
@@ -214,16 +259,8 @@ export function selfUpdater(
     if (expected === null || expected !== actual)
       return failed(`${name} of edge-${version} does not match its SHA256SUMS.`);
     // A Session may have arrived during the download. Do not start the marker clock or touch the
-    // executable until admission is closed. Bound this second wait because it holds the disk queue.
+    // executable until admission is closed. `UpdateHub` then waits again, without the disk queue.
     if (sessions) {
-      if (sessions.size) {
-        io.log(waiting(version, sessions.size));
-        if (!(await sessions.waitForIdle(5 * 60_000))) {
-          const output = `Update to edge-${version} cancelled while waiting after download. ${sessions.size} active Session(s) left running.`;
-          io.log(output);
-          return failed(output);
-        }
-      }
       reserved = sessions.reserveUpdate();
       if (!reserved) return failed("The daemon cannot reserve an idle update window.");
     }
@@ -245,6 +282,7 @@ export function selfUpdater(
       providers: [],
     });
     if (refused !== null) return failed(refused);
+    sessions?.installed();
     io.log(`updated ${target.version} to ${version}; restarting`);
     io.restart();
     return {
@@ -297,6 +335,9 @@ export interface WatchIo {
 export class UpdateWatch {
   #marker: UpdateMarker | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #confirmed = Promise.withResolvers<void>();
+  /** Resolves once no new daemon waits for its confirmation. One that goes back ends before that. */
+  readonly confirmed = this.#confirmed.promise;
 
   constructor(
     private readonly io: WatchIo,
@@ -312,10 +353,11 @@ export class UpdateWatch {
   start() {
     const marker = this.io.read();
     const step = runStep(marker, this.version);
-    if (step.kind === "none" || marker === null) return;
+    if (step.kind === "none" || marker === null) return this.#confirmed.resolve();
     if (step.kind === "report") {
       // Known limit: the v3 Worker takes no late job result, so the reason goes to the log only.
       this.io.log(`the update to edge-${marker.to} failed: ${step.reason}`);
+      this.#confirmed.resolve();
       this.io.remove();
       return;
     }
@@ -359,6 +401,8 @@ export class UpdateWatch {
     const marker = this.#marker;
     if (marker === null) return;
     this.#marker = null;
+    // First, because no later update would ever run if the marker did not go.
+    this.#confirmed.resolve();
     this.io.remove();
     this.io.log(`edge-${marker.to} stayed connected; edge-${marker.from} stays at ${marker.previous}`);
   }
@@ -372,6 +416,7 @@ export class UpdateWatch {
     } catch (error) {
       // This daemon keeps running, so the marker goes and the next update can run.
       this.io.log(`the previous daemon could not come back: ${errorText(error)}`);
+      this.#confirmed.resolve();
       this.io.remove();
       return;
     }

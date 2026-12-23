@@ -377,6 +377,10 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "site.unblock_visitor":
       if (parts.length === 3) return [`${CHANGE_WORDS[op]} of `, cardPart(parts[1]!), ` (${parts[2]})`];
       break;
+    case "sharing.update":
+    case "identity.trust":
+    case "request.disown":
+      return [CHANGE_WORDS[op]!];
     case "site.go_back":
     case "site.went_back":
       if (parts.length === 3)

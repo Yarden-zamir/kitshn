@@ -8,6 +8,7 @@ use tokio::time::timeout;
 const BAD_ORIGIN: &str = "Enter the exact HTTPS origin, such as https://home.example.org.";
 const LOGIN: &str = "Access login did not finish. Retry or open Kitshn in your browser.";
 const OFFLINE: &str = "Cannot reach Kitshn. Check your connection and refresh before acting.";
+const CHANGED: &str = "This review has changed. Refresh before acting.";
 const HANDLE: &str = "Kitshn-Login";
 pub fn origin(input: &str) -> Result<String> {
     let url = Url::parse(input).map_err(|_| BAD_ORIGIN)?;
@@ -16,7 +17,7 @@ pub fn origin(input: &str) -> Result<String> {
         || url.domain().is_none()
         || !(input == canonical || input == format!("{canonical}/"))
     {
-        return Err(BAD_ORIGIN);
+        return Err(BAD_ORIGIN.into());
     }
     Ok(canonical)
 }
@@ -24,7 +25,7 @@ pub fn browse(site: &str, request: Option<&str>) -> Result<()> {
     let mut url = Url::parse(&origin(site)?).map_err(|_| BAD_ORIGIN)?;
     if let Some(id) = request {
         if id.is_empty() || id == "." || id == ".." {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         url.path_segments_mut()
             .map_err(|_| INVALID)?
@@ -32,7 +33,7 @@ pub fn browse(site: &str, request: Option<&str>) -> Result<()> {
             .push(id);
         url.query_pairs_mut().append_pair("request", "1");
     }
-    open::that(url.as_str()).map_err(|_| "Could not open the system browser.")
+    open::that(url.as_str()).map_err(|_| "Could not open the system browser.".into())
 }
 fn isolated(binary: &Path, home: &Path, site: &str) -> tokio::process::Command {
     let mut c = tokio::process::Command::new(binary);
@@ -86,7 +87,7 @@ async fn access(binary: &Path, root: &Path, site: &str) -> Result<String> {
     .map_err(|_| LOGIN)?;
     home.close().map_err(|_| LOGIN)?;
     if !output.status.success() {
-        return Err(LOGIN);
+        return Err(LOGIN.into());
     }
     let jwt = std::str::from_utf8(&output.stdout)
         .map_err(|_| LOGIN)?
@@ -98,7 +99,7 @@ async fn access(binary: &Path, root: &Path, site: &str) -> Result<String> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         })
     {
-        return Err(LOGIN);
+        return Err(LOGIN.into());
     }
     Ok(jwt.to_string())
 }
@@ -123,21 +124,35 @@ pub async fn post<T: serde::de::DeserializeOwned>(
         request = request.header(HANDLE, h)
     }
     let mut response = request.send().await.map_err(|_| OFFLINE)?;
-    match response.status().as_u16() {
-        200 => (),
-        401 | 403 | 300..=399 => return Err(RECONNECT),
-        404 => return Err("Desktop is unavailable here. Open Kitshn in your browser."),
-        409 | 410 => return Err("This review has changed. Refresh before acting."),
-        _ => return Err(OFFLINE),
+    let status = response.status().as_u16();
+    match status {
+        200 | 403 | 409 => (),
+        401 | 300..=399 => return Err(RECONNECT.into()),
+        404 => return Err("Desktop is unavailable here. Open Kitshn in your browser.".into()),
+        410 => return Err(CHANGED.into()),
+        _ => return Err(OFFLINE.into()),
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
         if bytes.len() + chunk.len() > 1024 * 1024 {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         bytes.extend(chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| INVALID)
+    if status != 200 {
+        return Err(reason(&bytes)
+            .unwrap_or_else(|| (if status == 403 { RECONNECT } else { CHANGED }).into()));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| INVALID.into())
+}
+/// The sentence with which kitshn refused, and what to do next.
+fn reason(bytes: &[u8]) -> Option<std::borrow::Cow<'static, str>> {
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    let message = body["error"]["message"].as_str()?;
+    Some(match body["error"]["next"].as_str() {
+        Some(next) => format!("{message} {next}").into(),
+        None => message.to_owned().into(),
+    })
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +168,8 @@ pub struct Request {
     pub installation: String,
     caller: String,
     origin_device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<Value>,
     op: String,
     target: String,
     text: String,
@@ -194,6 +211,8 @@ pub struct Inbox {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub account: Account,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     #[serde(flatten)]
     pub inbox: Inbox,
 }
@@ -216,12 +235,12 @@ impl Login {
         if self.call::<Ack>(op, body).await?.accepted {
             Ok(())
         } else {
-            Err(INVALID)
+            Err(INVALID.into())
         }
     }
     pub async fn snapshot(&self) -> Result<Inbox> {
         if self.expires_at <= now() {
-            return Err(RECONNECT);
+            return Err(RECONNECT.into());
         }
         let mut inbox: Inbox = self.call("inbox", serde_json::json!({})).await?;
         if self.person != inbox.person
@@ -230,7 +249,7 @@ impl Login {
                 .iter()
                 .any(|r| r.installation != self.person.installation)
         {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         inbox.requests.retain(|r| {
             r.state == "pending"
@@ -285,6 +304,17 @@ pub async fn listen(login: &Login, app: &tauri::AppHandle, id: uuid::Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_refusal_shows_the_reason_of_kitshn() {
+        let body = br#"{"error":{"code":"refused","reason":"paused","message":"kitshn is paused.","next":"Resume it."}}"#;
+        assert_eq!(reason(body).unwrap(), "kitshn is paused. Resume it.");
+        assert_eq!(
+            reason(br#"{"error":{"message":"Gone.","next":null}}"#).unwrap(),
+            "Gone."
+        );
+        assert!(reason(br#"{"error":"unavailable"}"#).is_none());
+        assert!(reason(b"<html>").is_none());
+    }
     #[test]
     fn exact_site() {
         assert_eq!(

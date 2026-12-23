@@ -10,7 +10,7 @@ import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
 import { RequestText, requestWords, validThrough } from "./RequestPrompt.tsx";
-import { Identity, check, passkeyLogin, type Device } from "./identity.ts";
+import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
 
@@ -249,6 +249,12 @@ function Connected({
         await identityLogin("session", signal);
         await client.refresh(signal);
       },
+      disown: async (requestId) => {
+        const { message: done } = await client.send("disown", { requestId }, signal);
+        check(typeof done === "string");
+        client.invalidate();
+        return done;
+      },
       verify: async (response) => {
         try {
           await collect(response);
@@ -289,8 +295,8 @@ function Connected({
     try {
       await holdWhile(enroll(client, controller.signal));
       message("Passkey enrolled.");
-    } catch {
-      message("Enrollment unconfirmed. Check your devices before trying again.");
+    } catch (error) {
+      message(reasonFor(error, "Enrollment unconfirmed. Check your devices before trying again."));
     } finally {
       setAdding(false);
       client.invalidate();

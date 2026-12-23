@@ -13,14 +13,17 @@ import {
   type VerificationMethod,
   line,
   type AskLine,
+  refusalLine,
+  refusalText,
+  type Refusal,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
-import { IdentityUnavailable, type Sessions } from "../identity/session.ts";
+import { Refused, type Sessions } from "../identity/session.ts";
 import { classified } from "./asks.ts";
 import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
-import { LegacyApproval, type Source } from "../requests/planning.ts";
+import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
 import {
   currentIdentity,
   operationReference,
@@ -233,6 +236,9 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
   return { kernel, result: () => result };
 }
 
+/** An operation answers with one text, and these reasons name nobody. */
+const sentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));
+
 /** For answer, inbox and maintenance. These contexts can never execute an originating call. */
 export function operationKernel(hooks: OperationHooks): Kernel {
   return operationKernelFor(hooks).kernel;
@@ -306,17 +312,25 @@ export function runOperationRequest(
           }
         );
       return {
-        result: { ok: false, error: { code: "refused", message: "Identity request " + outcome.state + "." } },
+        result: {
+          ok: false,
+          error: {
+            code: "refused",
+            message: sentence(
+              outcome.state === "refused"
+                ? { reason: decisionReasons[outcome.reason] }
+                : { reason: "request-closed", state: outcome.state },
+            ),
+          },
+        },
         events: [],
       };
     });
   } catch (error) {
     if (error instanceof LegacyApproval) return;
-    if (
-      error instanceof IdentityUnavailable ||
-      (error instanceof Error && error.message === "Request unavailable")
-    )
-      throw new OpFailure("refused", "Request unavailable. Check the original login, access and operation.");
+    if (error instanceof Refused) throw new OpFailure("refused", sentence(error.refusal));
+    if (error instanceof Error && error.message === "Request unavailable")
+      throw new OpFailure("refused", sentence({ reason: "request-gone" }));
     throw error;
   }
 }

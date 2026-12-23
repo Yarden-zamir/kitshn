@@ -208,47 +208,38 @@ describe("the watch of a new daemon (K-629)", () => {
 });
 
 describe("Session admission during routine updates", () => {
-  it("waits for a Session arriving during download and reopens admission on a failed swap", async () => {
+  it("touches nothing while a Session that arrived during the download is open, and reopens admission on a failed swap", async () => {
     const m = machine({ failRename: "/k/kitshn.new" });
-    const ready = Promise.withResolvers<void>();
     let active = 0;
     let reserved = false;
+    const written: boolean[] = [];
     const sessions = {
-      get size() {
-        return active;
-      },
-      waitForIdle: async () => {
-        await ready.promise;
-        return true;
-      },
       reserveUpdate: () => (reserved = active === 0),
       releaseUpdate: () => {
         reserved = false;
       },
+      installed: () => {
+        throw new Error("The swap failed, so a restart still needs the waiting update.");
+      },
     };
-    const log = vi.fn();
-    const result = selfUpdater(
+    const update = selfUpdater(
       {
         ...m.io,
-        log,
-        download: async (...args) => {
-          active++;
-          return m.io.download(...args);
-        },
         writeBinary: (...args) => {
-          expect(reserved).toBe(true);
+          written.push(reserved);
           m.io.writeBinary(...args);
         },
       },
       linux,
       idle,
-    )(TO, sessions);
-    await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("1 active Session")));
+    );
+    active = 1;
+    expect((await update(TO, sessions)).ok).toBe(false);
+    expect(written).toEqual([]);
     expect(m.markers).toEqual([]);
-    expect([...m.files]).toEqual([["/k/kitshn", "old daemon"]]);
-    active--;
-    ready.resolve();
-    expect(await result).toMatchObject({ ok: false, output: expect.stringContaining("EBUSY") });
+    active = 0;
+    expect(await update(TO, sessions)).toMatchObject({ ok: false, output: expect.stringContaining("EBUSY") });
+    expect(written).toEqual([true]);
     expect(reserved).toBe(false);
     expect(m.markers.at(-1)).toBeNull();
     expect(m.restarts()).toBe(0);

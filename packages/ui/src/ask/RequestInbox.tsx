@@ -1,3 +1,4 @@
+import { reasonFor } from "./identity.ts";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHold } from "../lib/reload.ts";
@@ -21,6 +22,8 @@ export interface RequestSource extends Account {
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
   readonly verify: (response: RequestResponse) => Promise<void>;
+  /** The person did not start this request: close it and sign its login out. Gives what happened, in words. */
+  readonly disown: (requestId: string) => Promise<string>;
   readonly reconnect: () => Promise<void>;
 }
 
@@ -176,12 +179,25 @@ function Inbox({ source, opened, children }: Props) {
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
-    } catch {
-      setNotice("Response unconfirmed. Review the latest status before trying again.");
+    } catch (error) {
+      setNotice(reasonFor(error, "Response unconfirmed. Review the latest status before trying again."));
     } finally {
       if (attempted && session === connection.current) refresh();
       setSending(false);
     }
+  }
+
+  async function disown(request: RequestView) {
+    try {
+      const message = await source.disown(request.id);
+      select(undefined);
+      setNotice(message + " If you don't know that login, change your password too.");
+    } catch (error) {
+      setNotice(
+        reasonFor(error, "kitshn did not answer, so this may have worked. The request shows its state."),
+      );
+    }
+    refresh();
   }
 
   const who = (
@@ -243,6 +259,7 @@ function Inbox({ source, opened, children }: Props) {
               }
               onClose={() => select(undefined)}
               onRespond={(response) => answer(review, response)}
+              onDisown={() => disown(review)}
             />
           ) : (
             <Gone

@@ -1,3 +1,4 @@
+import { reasonFor, reasonIn, Refusal, SignedOut } from "./identity.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -119,9 +120,9 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
           data.suggestions.every((v) => entry(v) && Number.isInteger(v.count) && v.count >= 2),
       );
       if (token === generation.current) setList(data);
-    } catch {
+    } catch (error) {
       if (token === generation.current)
-        message("Could not confirm temporary access. Refresh to check the current state.");
+        message(reasonFor(error, "Could not confirm temporary access. Refresh to check the current state."));
     } finally {
       if (token === generation.current) setBusy(false);
     }
@@ -156,9 +157,9 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
         },
         token,
       );
-    } catch {
+    } catch (error) {
       if (token === generation.current)
-        message("This change is unavailable. Refresh and check your permissions.");
+        message(reasonFor(error, "Could not review this change. Check your connection and try again."));
     } finally {
       if (token === generation.current) setBusy(false);
     }
@@ -172,6 +173,7 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
     setReview(undefined);
     setPending(true);
     message("");
+    let reason: string | null = null;
     try {
       const saved = JSON.stringify({ change, binding });
       valid(retry ? localStorage.getItem(key) === saved : !localStorage.getItem(key));
@@ -184,13 +186,17 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
             localStorage.getItem(key) === saved,
         );
       } else localStorage.setItem(key, saved);
-      await call("commit", { ...change, binding });
-    } catch {
-      message("Change unconfirmed. Checking the receipt.");
+      reason = reasonIn(await call("commit", { ...change, binding }));
+    } catch (error) {
+      reason = reasonFor(error, "") || null;
+      if (error instanceof Refusal && !(error instanceof SignedOut)) localStorage.removeItem(key);
+      if (reason === null) message("Change unconfirmed. Checking the receipt.");
     } finally {
       committing.current = false;
       changed();
       await refresh();
+      // The receipt says only that nothing changed. The reason of kitshn says why.
+      if (reason !== null) message(reason);
     }
   }
   return (

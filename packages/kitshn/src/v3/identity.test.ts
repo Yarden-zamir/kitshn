@@ -137,7 +137,7 @@ it("negotiates HTTPS login without transferring a passkey and pins the verified 
   f.save(null);
   expect(await f.run(["login", "--passkey"])).toBe(0);
   expect(f.calls.map((c) => c.path)).toEqual(["/api/identity/capabilities", "/op/state.read"]);
-  expect(f.calls[0]?.body).toEqual({ version: 1 });
+  expect(f.calls[0]?.body).toEqual({ version: 1, device: expect.stringMatching(/^kitshn on ./) });
   expect(f.calls[0]?.headers.has("Kitshn-Login")).toBe(false);
   expect(f.calls[1]?.headers.get("Kitshn-Login")).toBe(identity.handle);
   expect(f.saved()).toEqual(tokens);
@@ -376,6 +376,27 @@ it("does not send identity credentials to a non-operation path", async () => {
   const f = fixture();
   expect(await f.run(["op", "../api/identity/logout"])).toBe(1);
   expect(f.calls).toHaveLength(0);
+});
+it("prints the reason of kitshn when it refuses an answer", async () => {
+  const f = fixture(
+    () => inbox(),
+    () => Response.json({ requirements: [] }),
+    () =>
+      Response.json(
+        {
+          error: {
+            code: "refused",
+            reason: "request-closed",
+            message: "Somebody denied this request.",
+            next: null,
+          },
+        },
+        { status: 409 },
+      ),
+  );
+  expect(await f.run(["requests", "answer", "req", view.rows[0]!.id, "approve"])).toBe(1);
+  expect(f.err.join()).toContain("Somebody denied this request.");
+  expect(f.err.join()).not.toContain("unconfirmed");
 });
 it("refuses a ready view with unanswered rows", async () => {
   const f = fixture(pending, () => inbox({ state: "ready", rows: [verification] }));

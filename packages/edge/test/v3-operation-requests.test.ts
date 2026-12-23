@@ -11,6 +11,7 @@ import { NO_ASK_HINT, runOp, type Caller, type PluginRun, type OpOutcome } from 
 import { operationKernel, type OperationRequest } from "../src/v3/kernel/operation-requests.ts";
 
 import { createRegistry } from "../src/v3/plugins/registry.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
@@ -147,7 +148,24 @@ async function setup(storage: DurableObjectStorage) {
   };
   const room = () => store.getRoom(sql, "garden")!.name;
   const count = (table: string) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
-  return { sql, hooks, allow, login, token, run, action, approve, room, count, state, grant };
+  /** The rows that one answer reads, against one reading of everything that decides about access. */
+  const answerCost = (id: string) => {
+    const measured = (work: (sessions: Sessions) => unknown) => {
+      const tracked = trackSql(sql);
+      const store = { sql: tracked.sql, transactionSync: <T>(run: () => T) => storage.transactionSync(run) };
+      work(new Sessions(store, s.auth, s.now));
+      return tracked.cost().rowsRead;
+    };
+    const { response } = action("owner", id, "approve");
+    const once = measured((sessions) => operationKernel({ ...hooks, sessions }).source());
+    const auth = { identity: caller("owner"), login: null };
+    const rows = measured((sessions) => {
+      const api = requestAdapter(sessions, operationKernel({ ...hooks, sessions }), auth);
+      expect(api.answer(response)).toBe(true);
+    });
+    return { once, rows };
+  };
+  return { answerCost, sql, hooks, allow, login, token, run, action, approve, room, count, state, grant };
 }
 function test(name: string, body: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   it(name, async () => {
@@ -211,6 +229,21 @@ test("real approval and signed verification wait for origin retry and atomically
   expect(count("request_operation_refs")).toBe(0);
 });
 
+test("one answer looks at the request once before it records, and once after", async ({
+  allow,
+  run,
+  sql,
+  answerCost,
+}) => {
+  allow("sam", approval);
+  for (let i = 0; i < 200; i++)
+    store.putRoom(sql, { id: "room-" + i, name: "Room " + i, parentRoomId: null });
+  const { once, rows } = answerCost(pending(await run("sam")));
+  expect(once).toBeGreaterThan(200);
+  // Who answers, what the request is about now, and what is left of it.
+  expect(rows).toBeLessThan(3.5 * once);
+});
+
 for (const who of ["svc", "repo"])
   test(
     who + " consumes without a human login under its original workflow only",
@@ -243,7 +276,9 @@ test("untracked pending retry never falls through to a new direct grant", async 
   const id = pending(await run("sam", opts));
   approve(id);
   allow("sam");
-  expect(await run("sam", opts)).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(await run("sam", opts)).toMatchObject({
+    error: { message: expect.stringContaining("no longer the same") },
+  });
   expect(room()).toBe("Garden");
   expect(count("request_parents")).toBe(1);
 });
@@ -271,12 +306,16 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   const id = pending(await run("sam"));
   approve(id);
   store.putMeta(sql, "pause_mode", "pause");
-  expect(await run("sam")).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(await run("sam")).toMatchObject({
+    error: { message: expect.stringContaining("no longer the same") },
+  });
   store.putMeta(sql, "pause_mode", "off");
   const opts = { requestId: "second", identityRequest: hooks };
   approve(pending(await run("sam", opts)));
   store.putRoom(sql, { id: "garden", parentRoomId: null, name: "Other" });
-  expect(await run("sam", opts)).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(await run("sam", opts)).toMatchObject({
+    error: { message: expect.stringContaining("no longer the same") },
+  });
   expect(count("request_receipts")).toBe(0);
 });
 
@@ -370,7 +409,9 @@ test("direct tags record a single change, a parent cannot start another, and den
   const id = pending(await notes());
   const { api, response } = action("owner", id, "deny");
   expect(api.answer(response)).toBe(true);
-  expect(await notes()).toMatchObject({ error: { message: expect.stringContaining("denied") } });
+  expect(await notes()).toMatchObject({
+    error: { message: expect.stringContaining("Somebody denied this request.") },
+  });
   expect(store.getCard(sql, "apple")?.notes).toBe("");
 });
 

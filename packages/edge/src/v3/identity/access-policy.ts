@@ -1,7 +1,7 @@
 import type { Api } from "../reconcile/client.ts";
 import type { CfApiClient } from "../reconcile/engine.ts";
 import { FRESH_PASSKEY_MFA, FRESH_PASSKEY_NAME } from "../reconcile/plan.ts";
-import { IdentityUnavailable } from "./session.ts";
+import { Refused } from "./session.ts";
 
 type Listings = Pick<CfApiClient, "listAccessApps" | "listAccessPolicies">;
 type App = Awaited<ReturnType<Listings["listAccessApps"]>>[number] & {
@@ -75,7 +75,7 @@ export function policyInventory(api: Api, account: string): Listings {
       result.some((row) => !row.id) ||
       new Set(result.map((row) => row.id)).size !== result.length
     )
-      throw new IdentityUnavailable();
+      throw new Refused({ reason: "provider-unreachable" });
     return result;
   }
   return { listAccessApps: () => list<App>("apps"), listAccessPolicies: () => list<Policy>("policies") };
@@ -99,13 +99,13 @@ export class AccessPolicy {
   }
   confirmed() {
     if (!this.observation || this.observation.until <= this.now())
-      throw new IdentityUnavailable("Check the Access passkey policy again.");
+      throw new Refused({ reason: "provider-unreachable" });
     return this.observation.confirmed;
   }
   async prepare() {
     const now = this.now();
     if (this.observation && now < this.observation.until) return;
-    if (now < this.retryAt) throw new IdentityUnavailable("Access policy temporarily unavailable.");
+    if (now < this.retryAt) throw new Refused({ reason: "provider-unreachable" });
     this.pending ??= this.observe(now).finally(() => {
       this.pending = undefined;
     });
@@ -118,12 +118,13 @@ export class AccessPolicy {
         this.client.listAccessPolicies(),
       ]);
       // The reconciler reads one page of up to 1000 entries. A full page is inconclusive.
-      if (apps.length >= 1000 || policies.length >= 1000) throw new IdentityUnavailable();
+      if (apps.length >= 1000 || policies.length >= 1000)
+        throw new Refused({ reason: "provider-unreachable" });
       const confirmed = bounded(this.host, this.audience, apps, policies);
       this.observation = { until: start + 60_000, confirmed };
     } catch {
       this.retryAt = this.now() + 5_000;
-      throw new IdentityUnavailable("Access policy temporarily unavailable.");
+      throw new Refused({ reason: "provider-unreachable" });
     }
   }
 }

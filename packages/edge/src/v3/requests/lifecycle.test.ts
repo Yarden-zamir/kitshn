@@ -139,12 +139,18 @@ it("reserves only feasible distinct principals, rejects a late denial and dismis
   f.authority.feasible = (r) => r.rows.find((row) => row.id === "a")?.answer?.principal !== "only-b";
   f.requests.create(ask, [approval, { ...approval, id: "b" }], null, 0);
   const first = f.response();
-  expect(f.requests.answer(first, actor("only-b"), proof, 2)).toBe(false);
-  expect(f.requests.answer(first, actor("restricted"), proof, 2)).toBe(false);
-  expect(f.requests.answer({ ...first, action: "deny" }, caller, proof, 2)).toBe(false);
+  expect(f.requests.answer(first, actor("only-b"), proof, 2)).toEqual({ reason: "not-an-approver" });
+  expect(f.requests.answer(first, actor("restricted"), proof, 2)).toEqual({ reason: "not-an-approver" });
+  expect(f.requests.answer({ ...first, action: "deny" }, caller, proof, 2)).toEqual({
+    reason: "not-an-approver",
+  });
   expect(f.requests.answer(first, approver, proof, 2)).toBe(true);
-  expect(f.requests.answer({ ...first, action: "deny" }, actor("other"), proof, 2)).toBe(false);
-  expect(f.requests.answer(f.response("b"), actor("alias", "owner"), proof, 2)).toBe(false);
+  expect(f.requests.answer({ ...first, action: "deny" }, actor("other"), proof, 2)).toEqual({
+    reason: "already-answered",
+  });
+  expect(f.requests.answer(f.response("b"), actor("alias", "owner"), proof, 2)).toEqual({
+    reason: "not-an-approver",
+  });
   expect(f.requests.answer(f.response("b", "deny", actor("other")), actor("other"), proof, 2)).toBe(true);
   expect(f.restart().retry("ask", origin, null, 3)).toEqual({ state: "denied" });
   expect(f.events().at(-1)).toEqual({ requestId: "ask", dismiss: ["a", "b"], prompt: [] });
@@ -172,7 +178,9 @@ it("finishes checks before verification, rotates the nonce once, retains approva
   const issue = (review: Review) => review.attempt?.attemptId;
   const old = f.requests.inspect(verify, caller, 2, issue);
   expect(old).toBeTruthy();
-  expect(f.requests.inspect(verify, actor("alias", "person"), 2, issue)).toBeNull();
+  expect(f.requests.inspect(verify, actor("alias", "person"), 2, issue)).toEqual({
+    refusal: { reason: "not-an-approver" },
+  });
   expect(f.requests.answer(verify, caller, proof, 2)).toBe(true);
   expect(f.requests.retry("ask", origin, replacement, 3)).toEqual({ state: "pending" });
   expect(f.count("effects")).toBe(0);
@@ -185,7 +193,7 @@ it("finishes checks before verification, rotates the nonce once, retains approva
   const next = f.response("v", "verify", caller);
   expect(next.nonce).not.toEqual(verify.nonce);
   expect(f.requests.inspect(next, caller, 5, issue)).not.toBe(old);
-  expect(f.requests.answer(verify, caller, proof, 5)).toBe(false);
+  expect(f.requests.answer(verify, caller, proof, 5)).toEqual({ reason: "request-changed" });
   expect(f.view(caller, 5)).toMatchObject({ expiresAt: 100, originDevice: "CLI", state: "pending" });
   expect(f.count("request_answers")).toBe(2);
   expect(f.requests.answer(next, caller, proof, 6)).toBe(true);
@@ -249,12 +257,12 @@ it.each(["job", "client", "oauth"] as const)(
     f.requests.create({ ...ask, completion }, [verification], login, 0);
     const first = f.response("v", "verify", caller);
     f.revoked.add(login.sessionRef);
-    expect(f.requests.answer(first, caller, proof, 1)).toBe(false);
+    expect(f.requests.answer(first, caller, proof, 1)).toEqual({ reason: "request-changed" });
     expect(f.count("effects")).toBe(0);
     f.requests.retry("ask", origin, replacement, 2);
     const response = f.response("v", "verify", caller);
     expect(f.requests.answer(response, caller, proof, 3)).toBe(true);
-    expect(f.restart().answer(response, caller, proof, 4)).toBe(false);
+    expect(f.restart().answer(response, caller, proof, 4)).toEqual({ reason: "already-answered" });
     expect(f.requests.retry("ask", origin, null, 4)).toEqual({ state: "pending" });
     expect(f.requests.retry("ask", origin, { sessionRef: "other", device: "Phone" }, 4)).toEqual({
       state: "pending",
@@ -301,7 +309,7 @@ it("renews an expired proof inside the original session and expires lazily witho
   const first = f.response("v", "verify", caller);
   f.requests.answer(first, caller, { ...proof, validUntil: 5 }, 1);
   expect(f.requests.retry("ask", origin, login, 5)).toEqual({ state: "pending" });
-  expect(f.requests.answer(first, caller, proof, 6)).toBe(false);
+  expect(f.requests.answer(first, caller, proof, 6)).toEqual({ reason: "request-changed" });
   const before = f.changes();
   expect(f.requests.nextDue()).toBe(100);
   expect(f.view(caller, 99).state).toBe("pending");
@@ -342,7 +350,9 @@ it("bounds open requests, cancels only for the origin and sweeps a bounded batch
 it("rejects an alias denying its own request and never consumes a partially restored review", () => {
   const f = fixture();
   f.requests.create(ask, [approval, verification], login, 0);
-  expect(f.requests.answer(f.response("a", "deny"), actor("alias", "person"), proof, 1)).toBe(false);
+  expect(f.requests.answer(f.response("a", "deny"), actor("alias", "person"), proof, 1)).toEqual({
+    reason: "not-an-approver",
+  });
   f.requests.answer(f.response(), approver, proof, 1);
   f.exec("DELETE FROM request_rows WHERE id='v'");
   expect(() => f.restart().retry("ask", origin, login, 2)).toThrow("Request unavailable");

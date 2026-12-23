@@ -44,7 +44,15 @@ export const RequestView = Schema.Struct({
   id: Schema.String,
   installation: Schema.String,
   caller: Schema.String,
+  /** The login that started it, as it names itself. Only the person whose login it is reads it. */
   originDevice: Schema.NullOr(Schema.String),
+  /**
+   * When that login began, whether it is the one that reads this, and whether another one shares its Cloudflare sign-in
+   * with it, so that signing it out ends both.
+   */
+  login: Schema.optionalKey(
+    Schema.Struct({ since: Schema.Number, current: Schema.Boolean, shared: Schema.Boolean }),
+  ),
   op: Schema.String,
   target: Schema.String,
   text: Schema.String,

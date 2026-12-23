@@ -8,12 +8,23 @@ import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { Sessions } from "../src/v3/identity/session.ts";
+import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import { sharingAdapter, sharingKernel, sharingRoute } from "../src/v3/sharing/adapter.ts";
 import type { SharingHooks } from "../src/v3/sharing/policy.ts";
 import type { V3Env } from "../src/v3/worker.ts";
+
+/** The reason that a call throws, or null. */
+const refusal = (call: () => unknown) => {
+  try {
+    call();
+    return null;
+  } catch (error) {
+    if (error instanceof Refused) return error.refusal.reason;
+    throw error;
+  }
+};
 
 async function fixture(storage: DurableObjectStorage) {
   const { sql } = storage;
@@ -106,6 +117,7 @@ async function fixture(storage: DurableObjectStorage) {
   const actions = (auth = ana) => requestAdapter(s, sharingKernel(s, hooks), auth);
   return { s, sql, ana, api, actions, login, state, owner, base, wire, edit, count, hooks, token, keys };
 }
+const because = (reason: string, facts: object = {}) => ({ refusal: { reason, ...facts } });
 function test(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   it(name, () =>
     runInDurableObject(
@@ -158,7 +170,8 @@ test("blocks unauthorized, disabled, tampered, paused and stale edits", async ({
 }) => {
   const bob = sharingAdapter(s, hooks, await login("bob"));
   expect(bob.snapshot()).toMatchObject({ wires: [], manageTrust: false, extendedWrites: false });
-  await expect(bob.review({ ...edit(), viewer: "bob" })).rejects.toThrow();
+  await expect(bob.review({ ...edit(), viewer: "bob" })).rejects.toMatchObject(because("target-gone"));
+  await expect(bob.review(edit())).rejects.toMatchObject(because("another-account"));
   const review = await api.review(edit());
   expect(api.commit({ ...review, effects: ["different"] }).state).toBe("stale");
   state.writes = false;
@@ -181,8 +194,9 @@ test("rolls back interruption and refuses lockout, duplicate grants and legacy f
   base,
   wire,
 }) => {
-  await expect(api.review({ ...base(), wires: [{ id: "owner", delete: true }] })).rejects.toThrow();
-  await expect(api.review({ ...base(), wires: [{ ...wire, asks: null }] })).rejects.toThrow();
+  const refused = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
+  await refused({ id: "owner", delete: true }).toMatchObject(because("last-owner"));
+  await refused({ ...wire, asks: null }).toMatchObject(because("malformed"));
   const review = await api.review(edit());
   state.fail = true;
   expect(() => api.commit(review)).toThrow("interrupted");
@@ -190,7 +204,7 @@ test("rolls back interruption and refuses lockout, duplicate grants and legacy f
   expect(identitySnapshot(sql).wires).toHaveLength(1);
   state.fail = false;
   expect(api.commit(review).state).toBe("committed");
-  await expect(api.review({ ...base(), wires: [{ ...wire, id: crypto.randomUUID() }] })).rejects.toThrow();
+  await refused({ ...wire, id: crypto.randomUUID() }).toMatchObject(because("already-shared"));
   const remove = await api.review({ ...base(), wires: [{ id: wire.id, delete: true }] });
   expect(api.commit(remove).state).toBe("committed");
   expect(identitySnapshot(sql).wires).toHaveLength(1);
@@ -211,7 +225,9 @@ test("checks recipient capability again and reports lost external routes", async
   const review = await api.review(p);
   expect(review.effects.join(" ")).toContain("freshness");
   state.capable = false;
-  await expect(api.review(p)).rejects.toThrow();
+  await expect(api.review(p)).rejects.toMatchObject(
+    because("cannot-verify", { who: "bob", devices: [], passkey: null }),
+  );
   expect(api.commit(review).state).toBe("stale");
   expect(count()).toBe(0);
 });
@@ -234,12 +250,49 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
     ...base(),
     trust: { defaultAgeMs: 60000, providers: [{ ...pin, publicKey }] },
   });
-  await expect(api.review(proposal())).rejects.toThrow();
+  await expect(api.review(proposal())).rejects.toMatchObject(because("no-issuer"));
   state.allowed = true;
   await expect(api.review(proposal({ ...pin.publicKey, d: "private" }))).rejects.toThrow();
   await expect(api.review(proposal({ ...pin.publicKey, n: "abc" }))).rejects.toThrow();
   const { effects } = await api.review(proposal());
   expect(effects).toContain("Trust ci · ci.example.org · built · app");
+});
+test("each refused review says why", async ({ api, sql, state, base, wire, edit, login, s, hooks }) => {
+  const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
+  const approval = (memberId: string) => ({ kind: "approval", memberId });
+  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot", body: {} });
+  putMember(sql, { kind: "leaf", id: "app-login", verifier: "oauth", externalId: "app-login", body: {} });
+  await expect(api.review({ ...edit(), revision: "old" })).rejects.toMatchObject(because("changed"));
+  await at({ id: crypto.randomUUID(), delete: true }).toMatchObject(because("share-gone"));
+  await at({ ...wire, endsAt: state.now - 1 }).toMatchObject(because("end-passed"));
+  await at({ ...wire, who: "nobody" }).toMatchObject(because("member-gone"));
+  await at({ ...wire, targetId: "nothing" }).toMatchObject(because("target-gone"));
+  await at({ ...wire, requirements: [approval("carol"), approval("nobody")] }).toMatchObject(
+    because("member-gone"),
+  );
+  await at({ ...wire, requirements: [approval("app-login")] }).toMatchObject(
+    because("cannot-approve", { who: "app-login" }),
+  );
+  await at({ ...wire, requirements: [approval("ana"), approval("bob")] }).toMatchObject(
+    because("nobody-can-approve", { approvers: ["ana", "bob"] }),
+  );
+  await at({
+    ...wire,
+    who: "bot",
+    requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: null }],
+  }).toMatchObject(because("not-a-person", { who: "bot" }));
+  await expect(
+    api.review({ ...base(), trust: { defaultAgeMs: 600000, providers: [] } }),
+  ).rejects.toMatchObject(because("nothing-changed"));
+  const bob = sharingAdapter(s, hooks, await login("bob"));
+  await expect(
+    bob.review({ ...base(), viewer: "bob", trust: { defaultAgeMs: 60000, providers: [] } }),
+  ).rejects.toMatchObject(because("owners-only"));
+  putMeta(sql, "pause_mode", "pause");
+  await at(wire).toMatchObject(because("paused"));
+  putMeta(sql, "pause_mode", "off");
+  state.writes = false;
+  await at(wire).toMatchObject(because("switched-off"));
 });
 test("requests fresh proof again after Access expiry and consumes only on exact retry", async ({
   actions,
@@ -344,7 +397,7 @@ test("demands a separate decision from an independently authorized approver", as
     .read(requestId)!
     .rows.find((r) => r.actions.includes("approve"))!;
   const answer = { requestId, rowId: row.id, nonce: row.nonce!, action: "approve" } as const;
-  expect(actions(carol).answer(answer)).toBe(false);
+  expect(refusal(() => actions(carol).answer(answer))).toBe("not-an-approver");
   expect(actions().answer(answer)).toBe(true);
   expect(count()).toBe(0);
   expect(api.commit(review).state).toBe("committed");

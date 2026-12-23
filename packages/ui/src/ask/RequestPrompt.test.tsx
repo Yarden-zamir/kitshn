@@ -1,6 +1,7 @@
 import { line, type RequestView } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { Refusal } from "./identity.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import { RequestPrompt } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
@@ -52,6 +53,7 @@ function fixture() {
     load,
     respond: vi.fn(async () => {}),
     verify: vi.fn(async () => {}),
+    disown: vi.fn(async () => "Chrome on a Mac is signed out, and the request is closed."),
     reconnect: vi.fn(async () => {}),
     subscribe: (fn: () => void) => {
       invalidate = fn;
@@ -232,6 +234,90 @@ it("requires the verification callback and a new gesture after a failed verifica
   click("Close");
   expect(approve()).toBeNull();
   expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("signs out the other login behind a request that the person did not start, after one question", async () => {
+  const { source } = fixture();
+  const verify = { ...approval, kind: "verification" as const, actions: ["verify" as const] };
+  const mine = { ...request, originDevice: "Chrome on a Mac", rows: [verify] };
+  const show = async (current: boolean) => {
+    source.load.mockResolvedValue({
+      ...account,
+      requests: [{ ...mine, login: { since: Date.now() - 60_000, current, shared: false } }],
+    });
+    const view = render(<RequestInbox source={source} opened="one" />);
+    await enabled("Verify");
+    return view;
+  };
+  const own = await show(true);
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+  own.unmount();
+  await show(false);
+  click("This wasn’t me");
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "sign out Chrome on a Mac?",
+  );
+  click("Keep it");
+  expect(source.disown).not.toHaveBeenCalled();
+  click("This wasn’t me");
+  click("Sign it out");
+  await screen.findByText(/Chrome on a Mac is signed out/);
+  expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
+});
+
+it("offers it while others still have to answer, and says when it signs out this browser too", async () => {
+  const { source } = fixture();
+  const waiting = { ...approval, actions: [], nonce: null };
+  source.load.mockResolvedValue({
+    ...account,
+    requests: [
+      {
+        ...request,
+        originDevice: "Chrome on a Mac",
+        login: { since: Date.now() - 60_000, current: false, shared: true },
+        rows: [waiting, { ...waiting, id: "two", kind: "verification" }],
+      },
+    ],
+  });
+  render(<RequestInbox source={source} opened="one" />);
+  fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "This signs you out here too",
+  );
+});
+
+it.each(["pending", "ready"] as const)("offers to close a request until it is closed (%s)", async (state) => {
+  const { source } = fixture();
+  const row = { ...approval, answered: state === "ready", actions: [], nonce: null };
+  const mine = {
+    ...request,
+    state,
+    originDevice: "Chrome on a Mac",
+    login: { since: Date.now() - 60_000, current: false, shared: false },
+    rows: [row],
+  };
+  source.load.mockResolvedValue({ ...account, requests: [mine] });
+  source.disown.mockImplementationOnce(async () => {
+    source.load.mockResolvedValue({ ...account, requests: [{ ...mine, state: "cancelled" }] });
+    throw new Error("no answer");
+  });
+  render(<RequestInbox source={source} opened="one" />);
+  fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+  click("Sign it out");
+  // The reply got lost. The page does not guess, and the request itself says what happened.
+  await screen.findByText(/did not answer, so this may have worked/);
+  await screen.findByText(/Request cancelled/);
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it("shows the reason of kitshn for a refused answer", async () => {
+  const { source } = fixture();
+  source.respond.mockRejectedValueOnce(new Refusal("Somebody denied this request."));
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Approve once");
+  click("Approve once");
+  await screen.findByText("Somebody denied this request.");
+  expect(screen.queryByText(/unconfirmed/)).toBeNull();
 });
 
 it("refreshes on focus and retries reads without submitting", async () => {

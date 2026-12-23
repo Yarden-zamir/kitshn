@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { IdentityUnavailable } from "./session.ts";
+import { Refused } from "./session.ts";
 import { AccessPolicy, policyInventory } from "./access-policy.ts";
 
 const host = "home.example.com";
@@ -35,7 +35,7 @@ function fixture() {
 }
 it("coalesces observations, expires evidence and distinguishes outage from confirmed policy change", async () => {
   const { client, observer, advance } = fixture();
-  expect(() => observer.confirmed()).toThrow(IdentityUnavailable);
+  expect(() => observer.confirmed()).toThrow(Refused);
   await Promise.all([observer.prepare(), observer.prepare()]);
   expect(observer.confirmed()).toBe(true);
   advance(59999);
@@ -44,7 +44,7 @@ it("coalesces observations, expires evidence and distinguishes outage from confi
   advance(1);
   client.listAccessPolicies.mockRejectedValueOnce(Error("offline"));
   await expect(observer.prepare()).rejects.toThrow();
-  expect(() => observer.confirmed()).toThrow(IdentityUnavailable);
+  expect(() => observer.confirmed()).toThrow(Refused);
   await expect(observer.prepare()).rejects.toThrow();
   expect(client.listAccessPolicies).toHaveBeenCalledTimes(2);
   advance(5000);

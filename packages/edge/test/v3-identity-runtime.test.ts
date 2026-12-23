@@ -1,8 +1,9 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { fingerprint } from "../src/v3/identity/enrollment.ts";
 // The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
 import "../src/v3/identity/browser-ceremony.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { IdentityUnavailable } from "../src/v3/identity/session.ts";
+import { Refused } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -103,7 +104,7 @@ async function fixture(state: DurableObjectState) {
           return flags.confirmed;
         },
         preparePolicy: async () => {
-          if (flags.outage) throw new IdentityUnavailable();
+          if (flags.outage) throw new Refused({ reason: "provider-unreachable" });
         },
         runtime,
       };
@@ -111,9 +112,10 @@ async function fixture(state: DurableObjectState) {
   }
   const map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  async function login(id: string, browser = false) {
+  async function login(id: string, browser = false, minutes = 5) {
     const email = id + "@example.com";
-    const token = await accessToken("admin", { email });
+    const expiresAt = Math.floor(Date.now() / 1000) + minutes * 60;
+    const token = await accessToken("admin", { email }, { expiresAt });
     const proof = await accessToken("step", { email });
     const headers: Record<string, string> = browser ? { origin } : {};
     async function post(
@@ -166,7 +168,24 @@ async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
-    return { post, op, inbox, action, legacy, state };
+    async function listen() {
+      const { cookie, ...login } = headers;
+      const reply = await worker.fetch(
+        new Request(origin + "/api/identity/events", {
+          headers: {
+            upgrade: "websocket",
+            "cf-access-jwt-assertion": token,
+            ...login,
+            ...(cookie ? { cookie } : {}),
+          },
+        }),
+        bindings,
+      );
+      const socket = reply.webSocket!;
+      socket.accept();
+      return socket;
+    }
+    return { post, op, inbox, action, legacy, state, listen };
   }
   const admin = await login("owner");
   const snapshot = async () =>
@@ -674,11 +693,11 @@ scenario(
     expect(await commit()).toEqual({ state: "committed" });
     expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
     expect(
-      sql.exec("SELECT member,summary,patch FROM changes WHERE summary='Updated sharing'").toArray(),
+      sql.exec("SELECT member,summary,patch FROM changes WHERE summary='sharing.update'").toArray(),
     ).toEqual([
       {
         member: "jo",
-        summary: "Updated sharing",
+        summary: "sharing.update",
         patch: JSON.stringify([{ table: "wires", id: proposal.wires[0]!.id, before: null }]),
       },
     ]);
@@ -963,7 +982,7 @@ scenario(
 
 scenario(
   "temporary access counts only used approvals, reviews one operation and recovers receipts",
-  async ({ admin, login, snapshot, flags }) => {
+  async ({ sql, admin, login, snapshot, flags }) => {
     const sam = await login("sam");
     const browser = await login("owner", true);
     const temporary = (action: string, body: object = {}) =>
@@ -1017,13 +1036,21 @@ scenario(
     const grant = { requestId, id: suggestions[0]!.id, revision, endsAt };
     expect((await temporary("review", { ...grant, endsAt: endsAt + 1 })).status).toBe(409);
     expect((await temporary("review", { ...grant, viewer: "sam" })).status).toBe(409);
+    for (const [mode, reason] of [
+      ["pause", "paused"],
+      ["off", null],
+    ] as const) {
+      putMeta(sql, "pause_mode", mode);
+      const body = await (await temporary("review", grant)).json<{ error?: { reason: string } }>();
+      expect(body.error?.reason ?? null).toBe(reason);
+    }
     expect((await temporary("review", { ...grant, requestId: source.id })).status).toBe(409);
     const { binding } = await (await temporary("review", grant)).json<{ binding: string }>();
     expect(binding).toBeTruthy();
     expect((await temporary("commit", { ...grant, binding: "wrong" })).status).toBe(409);
     expect((await temporary("commit", { ...grant, endsAt: endsAt - 1, binding })).status).toBe(409);
     flags.fail = true;
-    expect((await temporary("commit", { ...grant, binding })).status).toBe(409);
+    expect((await temporary("commit", { ...grant, binding })).status).toBe(500);
     flags.fail = false;
     expect((await list()).grants).toHaveLength(1);
     expect(await (await temporary("commit", { ...grant, binding })).json()).toEqual({ state: "committed" });
@@ -1435,7 +1462,7 @@ scenario(
       await (await jo.post("sharing/status", { requestId }, { "cf-access-jwt-assertion": renewed })).json(),
     ).toEqual({ state: "committed" });
     expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
-    expect(sql.exec("SELECT 1 FROM changes WHERE summary='Updated sharing'").toArray()).toHaveLength(1);
+    expect(sql.exec("SELECT 1 FROM changes WHERE summary='sharing.update'").toArray()).toHaveLength(1);
   },
 );
 
@@ -1550,6 +1577,341 @@ scenario(
     for (const value of [body, snapshot])
       expect(JSON.stringify(value)).not.toMatch(/unseen|owner|admin|Viable owners/);
     expect(await (await sam.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
+  },
+);
+
+const named = (f: { sql: SqlStorage }) =>
+  f.sql.exec("UPDATE auth_sessions SET name='Chrome on a Mac' WHERE member='sam'");
+async function disown(from: { post(path: string, body: unknown): Promise<Response> }, requestId: string) {
+  const response = await from.post("disown", { requestId });
+  return [response.status, await response.json()];
+}
+// The button does not depend on who has to answer: with only an approval, nothing ever verifies.
+for (const requirements of [[approval], [approval, verification]])
+  scenario(
+    `a person closes a request that they did not start (${requirements.length} requirements)`,
+    async (f) => {
+      const { sql, login, grant, admin } = f;
+      await grant(requirements);
+      const thief = await login("sam", false, 9);
+      const sam = await login("sam", true);
+      named(f);
+      const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+      expect((await sam.inbox(askId))[0]).toMatchObject({
+        state: "pending",
+        originDevice: "Chrome on a Mac",
+        login: { current: false, shared: false },
+      });
+      expect((await thief.inbox(askId))[0]).toMatchObject({ login: { current: true } });
+      // The approver sees who asks, and nothing about their logins.
+      const [other] = await admin.inbox(askId);
+      expect(other).toMatchObject({ caller: "sam", originDevice: null });
+      expect(other).not.toHaveProperty("login");
+      expect(await disown(admin, askId)).toMatchObject([409, { error: { reason: "request-gone" } }]);
+      expect(await disown(thief, askId)).toMatchObject([409, { error: { reason: "this-login" } }]);
+      const message = "Chrome on a Mac is signed out, and the request is closed.";
+      expect(await disown(sam, askId)).toEqual([200, { message }]);
+      expect(await sam.inbox(askId)).toMatchObject([{ state: "cancelled" }]);
+      expect(await disown(sam, askId)).toMatchObject([409, { error: { reason: "request-closed" } }]);
+      // Neither its handle nor its Access assertion works again.
+      expect((await thief.post("inbox")).status).toBe(403);
+      expect((await thief.post("capabilities", { version: 1 }, {}, false)).status).toBe(403);
+      const change = sql.exec("SELECT member,summary FROM changes ORDER BY id DESC LIMIT 1").one();
+      expect(change).toEqual({ member: "sam", summary: "request.disown" });
+    },
+  );
+
+scenario("a request of a login that ended still closes, and nothing else ends", async (f) => {
+  const { sql, login, grant } = f;
+  await grant([approval]);
+  const thief = await login("sam", false, 9);
+  const sam = await login("sam", true);
+  named(f);
+  const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+  expect((await thief.post("logout")).status).toBe(200);
+  const message = "The request is closed. Chrome on a Mac was signed out already.";
+  expect(await disown(sam, askId)).toEqual([200, { message }]);
+  expect(await sam.inbox(askId)).toMatchObject([{ state: "cancelled" }]);
+  // One entry for each closed request, and it names no device: every owner reads it.
+  const [entry, ...rest] = sql.exec("SELECT * FROM changes WHERE summary LIKE 'request.disown%'").toArray();
+  expect(rest).toEqual([]);
+  expect(entry).toMatchObject({ member: "sam", summary: "request.disown" });
+  expect(JSON.stringify(entry)).not.toContain("Chrome");
+});
+
+scenario("a request that goes on in another login still belongs to the one that started it", async (f) => {
+  const { login, grant } = f;
+  await grant([approval, verification]);
+  const laptop = await login("sam", false, 9);
+  const phone = await login("sam", true);
+  named(f);
+  const { askId } = await (await laptop.op("room.rename", input)).json<{ askId: string }>();
+  expect((await laptop.post("logout")).status).toBe(200);
+  expect(await (await phone.op("room.rename", input, askId)).json()).toMatchObject({ askId });
+  expect((await phone.inbox(askId))[0]).toMatchObject({
+    originDevice: "Chrome on a Mac",
+    login: { current: false, shared: false },
+  });
+  const message = "The request is closed. Chrome on a Mac was signed out already.";
+  expect(await disown(phone, askId)).toEqual([200, { message }]);
+});
+
+scenario("the approver and the ended login hear at once that a request was closed", async (f) => {
+  const { login, grant, admin } = f;
+  await grant([approval]);
+  const thief = await login("sam", false, 9);
+  const sam = await login("sam", true);
+  const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+  const [approver, ended] = [await admin.listen(), await thief.listen()];
+  const heard = new Promise((resolve) => approver.addEventListener("message", (e) => resolve(e.data)));
+  const closed = new Promise((resolve) => ended.addEventListener("close", (e) => resolve(e.code)));
+  expect((await disown(sam, askId))[0]).toBe(200);
+  expect(await heard).toBe('{"type":"changed"}');
+  expect(await closed).toBe(4001);
+  expect(await admin.inbox()).toEqual([]);
+});
+
+scenario("a request that is ready can still be closed, and then nothing runs", async (f) => {
+  const { login, grant, admin, room } = f;
+  await grant([approval]);
+  const thief = await login("sam", false, 9);
+  const sam = await login("sam", true);
+  const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+  await admin.post("respond", { response: await admin.action(askId, "approve") });
+  expect((await sam.inbox(askId))[0]).toMatchObject({ state: "ready", login: { current: false } });
+  expect((await disown(sam, askId))[0]).toBe(200);
+  expect((await sam.op("room.rename", input, askId)).ok).toBe(false);
+  expect(room()).toBe("Garden");
+});
+
+scenario(
+  "a request says when its login shares the Cloudflare sign-in, and closing it ends both",
+  async (f) => {
+    const { login, grant } = f;
+    await grant([approval]);
+    const [thief, sam] = [await login("sam"), await login("sam", true)];
+    named(f);
+    const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+    expect((await sam.inbox(askId))[0]).toMatchObject({ login: { current: false, shared: true } });
+    expect(await disown(sam, askId)).toMatchObject([
+      200,
+      { message: expect.stringContaining("You are signed out here too.") },
+    ]);
+    expect((await sam.post("inbox")).status).toBe(403);
+  },
+);
+
+scenario("only a body that no client sends is malformed, and a failure has no reason", async (f) => {
+  const { admin, flags, snapshot } = f;
+  const review = async (proposal: unknown) => {
+    const response = await admin.post("sharing/review", proposal);
+    return [response.status, await response.json()] as const;
+  };
+  const proposal = {
+    viewer: "owner",
+    revision: (await snapshot()).revision,
+    requestId: crypto.randomUUID(),
+    trust: { defaultAgeMs: 3_600_000, providers: [] },
+  };
+  for (const body of [{}, { ...proposal, trust: null }, { ...proposal, extra: 1 }])
+    expect(await review(body)).toMatchObject([409, { error: { reason: "malformed" } }]);
+  expect(await (await admin.post("respond", { response: { requestId: 1 } })).json()).toMatchObject({
+    error: { reason: "malformed" },
+  });
+  const [, reviewed] = await review(proposal);
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  flags.fail = true;
+  const failed = await admin.post("sharing/commit", reviewed);
+  expect([failed.status, await failed.json()]).toEqual([500, { error: "unavailable" }]);
+  expect(log).toHaveBeenCalled();
+  flags.fail = false;
+  expect(await (await admin.post("sharing/commit", reviewed)).json()).toEqual({ state: "committed" });
+});
+
+scenario("each advice for a verification leads to a share that kitshn saves", async (f) => {
+  const { admin, snapshot, sql, login, flags } = f;
+  await login("sam");
+  const always = (...methods: string[]) => ({ kind: "verification", methods: methods.sort(), maxAgeMs: 0 });
+  const review = async (requirement: object) => {
+    const response = await admin.post("sharing/review", {
+      viewer: "owner",
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [
+        {
+          id: crypto.randomUUID(),
+          targetKind: "card",
+          targetId: "app",
+          level: "use",
+          ops: null,
+          endsAt: null,
+          who: "sam",
+          requirements: [requirement],
+        },
+      ],
+    });
+    const body = await response.json<{ error?: { reason: string; next: string } }>();
+    return body.error ? [body.error.reason, body.error.next] : response.status;
+  };
+  const tenMinutes = 600_000;
+  const both = ["access-passkey", "trusted-device"];
+  const trusted = always("trusted-device");
+  expect(await review(trusted)).toEqual([
+    "cannot-verify",
+    "They add a trusted device first. Or allow the Cloudflare passkey and choose ten minutes or more.",
+  ]);
+  expect(await review({ ...trusted, methods: both, maxAgeMs: tenMinutes })).toBe(200);
+  expect(await review({ ...trusted, maxAgeMs: tenMinutes })).toEqual([
+    "cannot-verify",
+    "They add a trusted device first. Or allow the Cloudflare passkey.",
+  ]);
+  expect(await review(always("trusted-device", "access-passkey"))).toEqual([
+    "cannot-verify",
+    "They add a trusted device first. Or choose ten minutes or more.",
+  ]);
+  const passkey = always("access-passkey");
+  expect(await review(passkey)).toEqual(["cannot-verify", "Choose ten minutes or more."]);
+  expect(await review({ ...passkey, maxAgeMs: tenMinutes })).toBe(200);
+  // Without a Cloudflare passkey, only a device helps.
+  flags.confirmed = false;
+  expect(await review(trusted)).toEqual(["cannot-verify", "They add a trusted device first."]);
+  flags.confirmed = true;
+  sql.exec(
+    "INSERT INTO verification_keys SELECT 'key',member,authority,'native','{}',0,0 FROM auth_sessions WHERE member='sam' LIMIT 1",
+  );
+  expect(await review(trusted)).toBe(200);
+});
+
+for (const requirements of [[verification], [approval, verification]])
+  scenario(`an owner with ${requirements.length} conditions shares a Card and a Room`, async (f) => {
+    const { sql, admin, snapshot, login } = f;
+    // Full control with a condition. Another owner keeps the plain one that kitshn needs.
+    const scope = { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", ops: null, endsAt: null };
+    const grant = await (
+      await admin.post("sharing/review", {
+        viewer: "owner",
+        revision: (await snapshot()).revision,
+        requestId: crypto.randomUUID(),
+        wires: [{ ...scope, id: crypto.randomUUID(), who: "jo", requirements }],
+      })
+    ).json();
+    expect(await (await admin.post("sharing/commit", grant)).json()).toEqual({ state: "committed" });
+    putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
+    const jo = await login("jo");
+    for (const target of [
+      { targetKind: "card", targetId: "app" },
+      { targetKind: "room", targetId: "shed" },
+    ]) {
+      const response = await jo.post("sharing/review", {
+        viewer: "jo",
+        revision: (await snapshot()).revision,
+        requestId: crypto.randomUUID(),
+        wires: [
+          {
+            ...target,
+            id: crypto.randomUUID(),
+            level: "view",
+            ops: null,
+            endsAt: null,
+            who: "jo",
+            requirements,
+          },
+        ],
+      });
+      expect([target.targetId, response.status, await response.json()]).toMatchObject([
+        target.targetId,
+        200,
+        { effects: expect.any(Array) },
+      ]);
+    }
+  });
+
+scenario("an approver whose own share asks for a trusted device verifies there, then approves", async (f) => {
+  const { sql, login, grant, room } = f;
+  const jo = await login("jo");
+  const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const spki = pair.publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+  const key = { algorithm: "ES256" as const, spki };
+  const keyId = fingerprint(key);
+  // The login of Kitshn Desktop, with its device trusted and linked.
+  sql.exec(
+    "INSERT INTO verification_keys SELECT ?,member,authority,'native',?,0,0 FROM auth_sessions WHERE member='jo'",
+    keyId,
+    JSON.stringify(key),
+  );
+  sql.exec("UPDATE auth_sessions SET device=? WHERE member='jo'", keyId);
+  await grant([{ kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 }], "jo");
+  await grant([second]);
+  const sam = await login("sam");
+  const run = (parent?: string) => sam.op("room.rename", input, parent);
+  const { askId } = await (await run()).json<{ askId: string }>();
+  const response = await jo.action(askId, "approve");
+  const early = await jo.post("respond", { response });
+  expect(early.status).toBe(409);
+  expect(await early.json()).toMatchObject({
+    error: { reason: "verify-first", next: "Verify, then approve." },
+  });
+  const { requirements } = await (
+    await jo.post("requirements", { response })
+  ).json<{
+    requirements: { id: string }[];
+  }>();
+  expect(requirements).toHaveLength(1);
+  const step = { purpose: "key:" + keyId, response, requirement: requirements[0]!.id };
+  const { nonce } = await (await jo.post("challenge", { ...step, key })).json<{ nonce: string }>();
+  const signed = (by: typeof pair) =>
+    sign("sha256", Buffer.from(nonce, "base64url"), {
+      key: by.privateKey.export({ type: "pkcs8", format: "pem" }),
+      dsaEncoding: "ieee-p1363",
+    }).toString("base64url");
+  const forged = await jo.post("respond", {
+    ...step,
+    nonce,
+    signature: signed(generateKeyPairSync("ec", { namedCurve: "P-256" })),
+  });
+  expect(await forged.json()).toMatchObject({ error: { reason: "wrong-key" } });
+  expect((await jo.post("respond", { ...step, nonce, signature: signed(pair) })).status).toBe(200);
+  expect(room()).toBe("Garden");
+  expect(await (await jo.post("respond", { response })).json()).toEqual({ accepted: true });
+  expect(await (await run(askId)).json()).toMatchObject({ ok: true });
+  expect(room()).toBe("Orchard");
+  const late = await jo.post("respond", { response });
+  expect(await late.json()).toMatchObject({
+    error: { reason: "request-closed", message: "This request already ran." },
+  });
+});
+
+scenario(
+  "a refused share says why, and names nobody whom the reader cannot see",
+  async ({ sql, login, admin, snapshot }) => {
+    const review = async (from: typeof admin, viewer: string, targetId: string, requirements: unknown[]) => {
+      const scope = { targetKind: "card", targetId, level: "use", ops: null, endsAt: null };
+      const response = await from.post("sharing/review", {
+        viewer,
+        revision: (await snapshot()).revision,
+        requestId: crypto.randomUUID(),
+        wires: [{ ...scope, id: crypto.randomUUID(), who: "sam", requirements }],
+      });
+      return [response.status, await response.json()];
+    };
+    const always = { kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 };
+    expect(await review(admin, "owner", "app", [always])).toEqual([
+      409,
+      {
+        error: {
+          code: "refused",
+          reason: "cannot-verify",
+          message: "sam can't do this verification yet.",
+          next: expect.stringContaining("trusted device"),
+        },
+      },
+    ]);
+    // Sam may share the Card, and cannot see jo.
+    putWire(sql, { ...owner, id: "sams", who: "sam", targetKind: "card", targetId: "app" });
+    const [status, body] = await review(await login("sam"), "sam", "app", [second]);
+    expect(status).toBe(409);
+    expect(body).toMatchObject({ error: { reason: "approver-not-visible" } });
+    expect(JSON.stringify(body)).not.toMatch(/\bjo\b/);
   },
 );
 
