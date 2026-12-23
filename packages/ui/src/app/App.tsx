@@ -633,11 +633,15 @@ export function App({
     );
   /** Takes a Member out while kitshn is still closed after a return. The store cannot: it offers an Undo, which waits too. */
   const takeOutNow = (calls: readonly TakeOutCall[]) =>
-    sendTakeOut((call, passkey) => {
-      // One branch for each name, so that the name and its input stay in step.
-      if (call.name === "member.delete") return source.call(call.name, call.input, { passkey });
-      return source.call(call.name, call.input, { passkey });
-    }, calls).finally(store.reload);
+    sendTakeOut(
+      (call, passkey) => {
+        // One branch for each name, so that the name and its input stay in step.
+        if (call.name === "member.delete") return source.call(call.name, call.input, { passkey });
+        return source.call(call.name, call.input, { passkey });
+      },
+      source.devices.revoke,
+      calls,
+    ).finally(store.reload);
   /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
     toMap();
@@ -789,10 +793,6 @@ export function App({
       ? { dot: LIVE.connecting.dot, text: "Reconnecting…" }
       : LIVE[store.live];
   const pauseMode = snapshot?.pauseMode ?? "off";
-  const returned = snapshot?.returned;
-  // It opens by itself, and stays open over Resume, so the owner sees what is left.
-  if (returned === "waits" && returnOpen === null) setReturnOpen(true);
-  const openResume = () => (returned === "waits" ? setReturnOpen(true) : setPauseOpen(true));
   /** An Undo or a pause change under way: keep progress visible even after closing the menu. */
   const topPending = topbarPending(store.actions);
   /** The Arrange toast shows: the Undo of the topbar takes that back first. */
@@ -803,6 +803,13 @@ export function App({
   const undoIcon = topPending.undo ? (topPending.undo.passkey ? "key" : "clock") : "undo";
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
+  const returned = snapshot?.returned;
+  // It opens by itself, and stays open over Resume, so the owner sees what is left.
+  // `copies.returned` answers only an owner, so anybody else keeps the ordinary Pause.
+  const owns = ready !== null && snapshot !== null && ownsKitshn(ready, snapshot.viewer, now);
+  const cameBack = owns && returned === "waits";
+  if (cameBack && returnOpen === null) setReturnOpen(true);
+  const openResume = () => (cameBack ? setReturnOpen(true) : setPauseOpen(true));
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
   const linkedId = route.view === "map" ? route.cardId : null;
   const linked = linkedId && store.load.status !== "loading" ? ready?.cards.get(linkedId) : undefined;
@@ -1330,9 +1337,7 @@ export function App({
           />
         )}
         <PageClosures pages={snapshot?.pageClosures ?? []} />
-        {pauseMode !== "off" && (
-          <PauseBanner mode={pauseMode} returned={returned === "waits"} onOpen={openResume} />
-        )}
+        {pauseMode !== "off" && <PauseBanner mode={pauseMode} returned={cameBack} onOpen={openResume} />}
 
         {store.load.status === "failed" && snapshot === null ? (
           <main className="map dots map-message">
@@ -1767,7 +1772,7 @@ export function App({
             onClose={() => setWizard(null)}
           />
         )}
-        {ready && snapshot && returnOpen === true && (
+        {ready && snapshot && owns && returnOpen === true && (
           <ReturnDialog
             source={source.panels.returned}
             returned={returned}
@@ -1775,7 +1780,7 @@ export function App({
             now={now}
             tick={systemTick}
             setPause={setPause}
-            takeOut={(member) => takeOut(ready, snapshot, member.memberId, now)}
+            takeOut={(member, whole) => takeOut(ready, snapshot, member, now, whole)}
             onTakeOut={takeOutNow}
             osOf={(cardId) => snapshot.liveMachines?.[cardId]?.os}
             onConnectAgain={(cardId) => {

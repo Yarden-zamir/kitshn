@@ -2,7 +2,7 @@
 // everything and what waits, with Resume always on the screen. After it, the same dialog lists what is left to do, and
 // Health opens it. An owner reads this once in years, so every line says what it means for them.
 import type { CardId, OpInput, ReturnedCopy, ReturnedMember, ReturnedState } from "@kitshn/core/client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -15,6 +15,7 @@ import { sshInstallCommand } from "./join-progress.ts";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
 import type { SetPause } from "./PauseDialog.tsx";
 import {
+  TakeOutRefused,
   leftToDo,
   type ReturnedSource,
   type TakeOut,
@@ -26,13 +27,31 @@ import "./return-dialog.css";
 const RESUME: OpInput<"pause.set"> = { paused: false };
 const HOUR = 60 * 60_000;
 
+/** A read without an answer counts as failed after this long, so it never keeps kitshn closed. */
+const ANSWER_MS = 10_000;
+
+function answered<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("kitshn did not answer.")), ANSWER_MS);
+  });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
+/** A webhook that got a new token here. The dialog keeps it, because no other screen shows the token. */
+interface MadeToken extends WebhookToken {
+  readonly webhook: Webhook;
+}
+type Webhook = ReturnedCopy["webhooks"][number];
+const webhookKey = ({ cardId, action }: Webhook) => `${cardId} ${action}`;
+
 /** `less than an hour`, `5 hours`, `3 days`. */
 const span = (ms: number) =>
   ms < HOUR
     ? "less than an hour"
     : ms < 48 * HOUR
-      ? plural(Math.round(ms / HOUR), "hour")
-      : plural(Math.round(ms / (24 * HOUR)), "day");
+      ? plural(Math.floor(ms / HOUR), "hour")
+      : plural(Math.floor(ms / (24 * HOUR)), "day");
 
 export interface ReturnDialogProps {
   readonly source: ReturnedSource;
@@ -43,8 +62,8 @@ export interface ReturnDialogProps {
   /** Grows with each change of the map, so a thing that somebody did leaves the list. */
   readonly tick: number;
   readonly setPause: SetPause;
-  /** How to take this Member out, or null for one who has to stay for now. */
-  readonly takeOut: (member: ReturnedMember) => TakeOut | null;
+  /** How to take this Member out of the present map. `whole: false`: kitshn refused to remove them as a whole. */
+  readonly takeOut: (member: ReturnedMember, whole: boolean) => TakeOut;
   /** Runs it, reloads the map and says why it did not work. */
   readonly onTakeOut: (calls: readonly TakeOutCall[]) => Promise<void>;
   /** The OS of a machine that is connected. */
@@ -59,11 +78,15 @@ export interface ReturnDialogProps {
 export function ReturnDialog(props: ReturnDialogProps) {
   const { source, returned, now, tick, setPause, onClose } = props;
   const waits = returned === "waits";
-  const read = useLoad(source.read, returned ?? "", tick);
+  const read = useLoad(() => answered(source.read()), returned ?? "", tick);
+  /** The last answer stays on the screen while a later read fails. */
+  const [last, setLast] = useState<ReturnedCopy | null | undefined>(undefined);
+  if (read.state.status === "ready" && read.state.data !== last) setLast(read.state.data);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  /** Kept over each reload, also when this was the last thing on the list. */
-  const [tokens, setTokens] = useState<readonly (WebhookToken & { readonly name: string })[]>([]);
+  /** How many people are on their way out. Resume waits for each answer, and so does Close. */
+  const [leaving, setLeaving] = useState(0);
+  const [made, setMade] = useState<readonly MadeToken[]>([]);
   useEffect(() => source.prepare(), [source]);
   // Resume makes another text of this one, so it starts at its top. The focus stays off Close.
   const top = useRef<HTMLDivElement>(null);
@@ -83,15 +106,24 @@ export function ReturnDialog(props: ReturnDialogProps) {
     }
     setSending(false);
   };
-  const copy = read.state.status === "ready" ? read.state.data : null;
+  const onTakeOut = (calls: readonly TakeOutCall[]) => {
+    setLeaving((count) => count + 1);
+    return props
+      .onTakeOut(calls)
+      .then(() => top.current?.focus({ preventScroll: true }))
+      .finally(() => setLeaving((count) => count - 1));
+  };
+  const busy = sending || leaving > 0;
   const done =
-    returned === undefined ||
-    (read.state.status === "ready" && (copy === null || (!waits && leftToDo(copy) === 0)));
+    returned === undefined || last === null || (!waits && last !== undefined && leftToDo(last) === 0);
+  // Nothing is left, but the tokens that somebody made here still stand where they made them.
+  const list = last ?? null;
+  const part = { ...props, onTakeOut, sending, onReload: read.reload };
 
   return (
     <Dialog
       open
-      busy={sending}
+      busy={busy}
       className="return-dialog"
       onClose={onClose}
       heading={waits ? "kitshn came back from a copy" : "After the return"}
@@ -103,13 +135,13 @@ export function ReturnDialog(props: ReturnDialogProps) {
               {failed} kitshn is still closed.
             </p>
           )}
-          <Button disabled={sending} onClick={onClose}>
+          <Button disabled={busy} onClick={onClose}>
             Close
           </Button>
           {waits && (
             <Button
               variant="primary"
-              disabled={sending || read.state.status === "loading"}
+              disabled={busy || read.state.status === "loading"}
               onClick={() => void resume()}
             >
               {sending ? "Resuming…" : "Resume kitshn"}
@@ -119,47 +151,39 @@ export function ReturnDialog(props: ReturnDialogProps) {
       }
     >
       <div ref={top} tabIndex={-1} className="return-body">
-        <Loaded state={read.state} what="what came back" onRetry={read.reload}>
-          {(data) => (
-            <>
-              {waits && data !== null && <Before {...props} copy={data} onReload={read.reload} />}
-              {waits && data === null && <p>Nothing changes until you resume.</p>}
-              {!waits && (done || data === null) && <p>kitshn runs again. Nothing is left to do.</p>}
-              {!waits && !done && data !== null && (
-                <p>
-                  kitshn runs again, from the copy of {copyTime(data.madeAt, now, true)}.{" "}
-                  {plural(leftToDo(data), "thing is", "things are")} left to do. Each one leaves this list
-                  when it is done.
-                </p>
-              )}
-              {tokens.map(({ name, url, token }) => (
-                <section key={token} className="return-token" aria-label={`New token for ${name}`}>
-                  <h3>New token for {name}</h3>
-                  <p>Give both to the service that calls it.</p>
-                  <code className="ops-secret mono">{url}</code>
-                  <CopyButton text={url} label="Copy the address" idle="Copy the address" />
-                  <code className="ops-secret mono">{token}</code>
-                  <CopyButton text={token} label="Copy the token" idle="Copy the token" />
-                </section>
-              ))}
-              {data !== null && !done && (
-                <Work
-                  {...props}
-                  copy={data}
-                  onReload={read.reload}
-                  onToken={(made) => setTokens((all) => [made, ...all])}
-                />
-              )}
-              {waits && data !== null && <GoodToKnow {...props} copy={data} onReload={read.reload} />}
-            </>
-          )}
-        </Loaded>
+        {(last === undefined || read.state.status === "failed") && (
+          <Loaded state={read.state} what="what came back" onRetry={read.reload}>
+            {() => null}
+          </Loaded>
+        )}
+        {waits && list !== null && <Before {...part} copy={list} />}
+        {waits && last === null && <p>Nothing changes until you resume.</p>}
+        {!waits && done && <p>kitshn runs again. Nothing is left to do.</p>}
+        {!waits && !done && list !== null && (
+          <p>
+            kitshn runs again, from the copy of {copyTime(list.madeAt, now, true)}.{" "}
+            {plural(leftToDo(list), "thing is", "things are")} left to do. Each one leaves this list when it
+            is done.
+          </p>
+        )}
+        <Work
+          {...part}
+          copy={done ? null : list}
+          made={made}
+          onMade={(token) => setMade((all) => [...all, token])}
+        />
+        {!done && list !== null && <GoodToKnow {...part} copy={list} />}
       </div>
     </Dialog>
   );
 }
 
-type PartProps = ReturnDialogProps & { readonly copy: ReturnedCopy; readonly onReload: () => void };
+type PartProps = ReturnDialogProps & {
+  readonly copy: ReturnedCopy;
+  /** Resume is on its way, so nobody can take anybody out any more. */
+  readonly sending: boolean;
+  readonly onReload: () => void;
+};
 
 /** What happened, and who can control everything after Resume. */
 function Before(props: PartProps) {
@@ -175,8 +199,10 @@ function Before(props: PartProps) {
         <p>
           <strong>Everything after {copyTime(copy.madeAt, now, true)} is gone.</strong> The copy was{" "}
           {span(copy.returnedAt - copy.madeAt)} old when it came back.
-          {(!from.sameAccount || from.address !== window.location.host) &&
-            ` It is from ${from.address}${from.sameAccount ? "" : ", in another Cloudflare account"}.`}
+          {from.address === ""
+            ? !from.sameAccount && " It is from another Cloudflare account."
+            : (!from.sameAccount || from.address !== window.location.host) &&
+              ` It is from ${from.address}${from.sameAccount ? "" : ", in another Cloudflare account"}.`}
         </p>
         <p>
           People you removed since then may be back: take them out here. Apart from that, nothing changes
@@ -236,7 +262,9 @@ function Before(props: PartProps) {
           </div>
           {open && (
             <>
-              <p className="muted">Agents, machines and tokens can go after Resume.</p>
+              {others.some((member) => member.kind === "machine") && (
+                <p className="muted">Machines can go after Resume.</p>
+              )}
               <ul className="rows">
                 {others.map((member) => (
                   <Person key={member.memberId} {...props} member={member} you={false} added={false} />
@@ -261,24 +289,33 @@ const KIND: Record<ReturnedMember["kind"], readonly [IconName, string]> = {
 function Person(
   props: PartProps & { readonly member: ReturnedMember; readonly you: boolean; readonly added: boolean },
 ) {
-  const { member, you, added, now, onTakeOut, onReload } = props;
-  const [asked, setAsked] = useState<TakeOut | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { member, you, added, now, sending, onTakeOut, onReload } = props;
+  const [asked, setAsked] = useState(false);
+  /** Why kitshn refused to remove them as a whole. The question then offers what still works. */
+  const [refused, setRefused] = useState<string | null>(null);
+  /** What is on its way. The question stands still until the answer. */
+  const [sent, setSent] = useState<TakeOut | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  /** The button that opened the question gets the focus back. */
+  const [kept, setKept] = useState(false);
   const [icon, kind] = KIND[member.kind];
   const control = member.fullControl !== "no";
-  // While kitshn is closed, nobody can end single Wires of the others, so only whole Members go.
-  const may = !you && (control || member.kind === "person" || member.kind === "repository");
-  const run = async (calls: readonly TakeOutCall[]) => {
-    setBusy(true);
+  // A machine without full control has nothing to lose here: its Member goes with the machine.
+  const may = !you && (control || member.kind !== "machine");
+  // From the present map, so another try leaves out what is gone already.
+  const plan = asked ? (sent ?? props.takeOut(member, refused === null)) : null;
+  const alert = failed ?? (plan !== null && "refusal" in plan ? refused : null);
+  const run = async (next: Extract<TakeOut, { calls: unknown }>) => {
+    setSent(next);
     setFailed(null);
     try {
-      await onTakeOut(calls);
-      setAsked(null);
+      await onTakeOut(next.calls);
+      setAsked(false);
     } catch (error) {
-      setFailed(messageOf(error));
+      if (error instanceof TakeOutRefused && next.all) setRefused(error.message);
+      else setFailed(messageOf(error));
     }
-    setBusy(false);
+    setSent(null);
     onReload();
   };
   return (
@@ -286,10 +323,12 @@ function Person(
       icon={icon}
       tone={control && !you ? "warning" : "stone"}
       name={member.name}
-      text={[
-        member.email ?? kind,
-        ...(member.fullControl === "asks" ? ["needs an approval each time"] : []),
-      ].join(", ")}
+      text={
+        <>
+          {member.email === null ? kind : <Email address={member.email} />}
+          {member.fullControl === "asks" && ", needs an approval each time"}
+        </>
+      }
       pill={
         (you || added) && (
           <span className="return-tags">
@@ -300,36 +339,47 @@ function Person(
       }
       now={now}
       {...(may &&
-        asked === null && {
+        plan === null && {
           action: (
             <Button
               size="sm"
               aria-label={`Take out ${member.name}`}
-              onClick={() =>
-                setAsked(props.takeOut(member) ?? { refusal: "This can only change after Resume." })
-              }
+              autoFocus={kept}
+              disabled={sending}
+              onClick={() => {
+                setAsked(true);
+                setRefused(null);
+                setFailed(null);
+              }}
             >
               Take out…
             </Button>
           ),
         })}
       status={
-        asked !== null && (
+        plan === null ? null : (
           <>
-            <span>{failed ?? ("refusal" in asked ? asked.refusal : consequence(member.name, asked))}</span>
+            {alert !== null && <span role="alert">{alert}</span>}
+            <span>{"refusal" in plan ? plan.refusal : consequence(member.name, plan, refused === null)}</span>
             <div className="row-buttons">
-              {"calls" in asked && (
-                <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(asked.calls)}>
-                  {busy ? "Taking out…" : `Take out ${member.name}`}
+              {"calls" in plan && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  aria-label={`Take out ${member.name}`}
+                  disabled={sent !== null || sending}
+                  onClick={() => void run(plan)}
+                >
+                  {sent !== null ? "Taking out…" : "Take out"}
                 </Button>
               )}
               <Button
                 size="sm"
                 autoFocus
-                disabled={busy}
+                disabled={sent !== null}
                 onClick={() => {
-                  setAsked(null);
-                  setFailed(null);
+                  setAsked(false);
+                  setKept(true);
                 }}
               >
                 Keep
@@ -342,34 +392,75 @@ function Person(
   );
 }
 
-const consequence = (name: string, { all, others }: Extract<TakeOut, { calls: unknown }>) => {
+/** On a narrow phone the line breaks before the `@`, not one letter before the end. */
+const Email = ({ address }: { readonly address: string }) =>
+  address.split(/(?=@)/).map((part, index) => (
+    <Fragment key={part}>
+      {index > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
+
+const names = (all: readonly string[]) =>
+  all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
+
+function consequence(name: string, plan: Extract<TakeOut, { calls: unknown }>, whole: boolean): string {
+  const { calls, all, others, asks, approves } = plan;
+  if (calls.length === 0) return `${name} is out already.`;
   if (all) return `${name} loses all access.`;
-  const too =
-    others.length === 0
-      ? ""
-      : ` So ${others.length === 1 ? "does" : "do"} ${others.join(", ")}, through the same group.`;
-  return `${name} loses full control.${too} Other access stays until you end it after Resume.`;
-};
+  return [
+    ...(whole ? [] : [`${name} cannot go completely before Resume.`]),
+    `${name} loses full control.`,
+    ...(others.length === 0
+      ? []
+      : [`So ${others.length === 1 ? "does" : "do"} ${names(others)}, through the same group.`]),
+    ...(asks.length === 0
+      ? []
+      : [`${names(asks)} then ${asks.length === 1 ? "needs" : "need"} an approval each time.`]),
+    approves ? `${name} can still approve requests.` : "Other access stays.",
+    "Change that after Resume.",
+  ].join(" ");
+}
 
 /** What a person has to do after Resume: a number for each, and after Resume the way to do it. */
-function Work(
-  props: PartProps & { readonly onToken: (made: WebhookToken & { readonly name: string }) => void },
-) {
-  const { copy, returned, source, osOf, onReload } = props;
+function Work({
+  copy,
+  made,
+  onMade,
+  ...props
+}: Omit<PartProps, "copy"> & {
+  /** null: nothing is left. */
+  readonly copy: ReturnedCopy | null;
+  readonly made: readonly MadeToken[];
+  readonly onMade: (token: MadeToken) => void;
+}) {
+  const { returned, source, osOf, onReload } = props;
   const after = returned !== "waits";
-  const again = copy.machines.filter((machine) => machine.state === "connect-again");
-  const waiting = copy.machines.filter((machine) => machine.state === "waiting");
-  const ssh = copy.machines.filter((machine) => machine.sshAgain);
-  const keys = copy.secrets.reduce((sum, secret) => sum + secret.keys.length, 0);
-  const count = leftToDo(copy);
-  const open = (label: string, onClick: (() => void) | undefined) =>
+  const { machines = [], webhooks = [], secrets = [], sites = [] } = copy ?? {};
+  const again = machines.filter((machine) => machine.state === "connect-again");
+  const waiting = machines.filter((machine) => machine.state === "waiting");
+  const ssh = machines.filter((machine) => machine.sshAgain);
+  const keys = secrets.reduce((sum, secret) => sum + secret.keys.length, 0);
+  const count = copy === null ? 0 : leftToDo(copy);
+  // A webhook with a new token leaves the answer of kitshn, but keeps its place here.
+  const [first, setFirst] = useState(webhooks);
+  if (first.length === 0 && webhooks.length > 0) setFirst(webhooks);
+  const tokens = new Map(made.map((each) => [webhookKey(each.webhook), each]));
+  const open = new Set(webhooks.map(webhookKey));
+  const hooks = [
+    ...new Map(
+      [...first, ...webhooks, ...made.map((each) => each.webhook)].map((each) => [webhookKey(each), each]),
+    ),
+  ].filter(([key]) => open.has(key) || tokens.has(key));
+  const button = (label: string, name: string, onClick: (() => void) | undefined) =>
     onClick && (
-      <Button size="sm" onClick={onClick}>
+      <Button size="sm" aria-label={`${label.replace("…", "")}: ${name}`} onClick={onClick}>
         {label}
       </Button>
     );
   const group = { after, now: props.now };
 
+  if (count === 0 && hooks.length === 0 && (after || copy === null)) return null;
   return (
     <section aria-label={after ? "Left to do" : "To do after Resume"}>
       {!after && (
@@ -391,7 +482,7 @@ function Work(
           >
             {again.map(({ cardId, name }) => (
               <Item key={cardId} name={name}>
-                {after && open("Connect again…", props.onConnectAgain(cardId))}
+                {after && button("Connect again…", name, props.onConnectAgain(cardId))}
               </Item>
             ))}
           </Group>
@@ -411,71 +502,83 @@ function Work(
             ))}
           </Group>
         )}
-        {copy.webhooks.length > 0 && (
+        {hooks.length > 0 && (
           <Group
             {...group}
-            names={copy.webhooks.map((each) => each.title)}
+            names={hooks.map(([, each]) => each.title)}
             icon="plug"
-            name={plural(copy.webhooks.length, "webhook without a token", "webhooks without a token")}
-            text="The old tokens stopped. Give each service that calls kitshn a new one."
+            name={
+              webhooks.length === 0
+                ? "Webhooks"
+                : plural(webhooks.length, "webhook without a token", "webhooks without a token")
+            }
+            text={
+              webhooks.length === 0
+                ? "Each has a new token."
+                : "The old tokens stopped. Give each service that calls kitshn a new one."
+            }
           >
-            {copy.webhooks.map(({ cardId, name, action, title }) => (
-              <Item key={`${cardId} ${action}`} name={`${title}, ${name}`}>
-                {after && (
-                  <NewToken
-                    make={async () => {
-                      const made = await source.webhookToken(cardId, action);
-                      props.onToken({ ...made, name: `${title}, ${name}` });
-                      onReload();
-                    }}
-                  />
-                )}
-              </Item>
-            ))}
+            {hooks.map(([key, webhook]) => {
+              const name = `${webhook.title}, ${webhook.name}`;
+              const token = tokens.get(key);
+              return (
+                <Item key={key} name={name}>
+                  {token !== undefined ? (
+                    <NewToken name={name} token={token} />
+                  ) : (
+                    after && (
+                      <MakeToken
+                        name={name}
+                        make={async () => {
+                          onMade({ ...(await source.webhookToken(webhook.cardId, webhook.action)), webhook });
+                          onReload();
+                        }}
+                      />
+                    )
+                  )}
+                </Item>
+              );
+            })}
           </Group>
         )}
         {keys > 0 && (
           <Group
             {...group}
-            names={copy.secrets.flatMap((secret) => secret.keys)}
+            names={secrets.flatMap((secret) => secret.keys)}
             icon="key"
             name={plural(keys, "secret without a value", "secrets without a value")}
             text="They kept their name. Type each value again."
           >
-            {copy.secrets.map((secret) => (
+            {secrets.map((secret) => (
               <Item key={secret.cardId} name={secret.name} detail={secret.keys.join(", ")}>
-                {after && open("Open", () => props.onOpenCard(secret.cardId))}
+                {after && button("Open", secret.name, () => props.onOpenCard(secret.cardId))}
               </Item>
             ))}
           </Group>
         )}
-        {copy.sites.length > 0 && (
+        {sites.length > 0 && (
           <Group
             {...group}
-            names={copy.sites.map((each) => each.name)}
+            names={sites.map((each) => each.name)}
             icon="globe"
-            name={plural(copy.sites.length, "Site without files", "Sites without files")}
+            name={plural(sites.length, "Site without files", "Sites without files")}
             text="A copy holds no files. Publish them again."
           >
-            {copy.sites.map(({ cardId, name }) => (
+            {sites.map(({ cardId, name }) => (
               <Item key={cardId} name={name}>
-                {after && open("Open", () => props.onOpenCard(cardId))}
+                {after && button("Open", name, () => props.onOpenCard(cardId))}
               </Item>
             ))}
           </Group>
         )}
-        {copy.combinedApprovals !== "off" && (
+        {copy?.combinedApprovals === "on" && (
           <Row
             icon="lock"
             tone={after ? "warning" : "stone"}
             name="Combined approvals are off"
-            text={
-              copy.combinedApprovals === "on"
-                ? "They were on. Turn them on again in Settings."
-                : "Turn them on again in Settings if you used them."
-            }
+            text="They were on. Turn them on again in Settings."
             now={props.now}
-            {...(after && { action: open("Settings", props.onOpenSettings) })}
+            {...(after && { action: button("Settings", "combined approvals", props.onOpenSettings) })}
           />
         )}
       </ul>
@@ -484,15 +587,18 @@ function Work(
   );
 }
 
-/** What needs nobody: the way back to the state before, and what kitshn found but leaves alone. */
-function GoodToKnow({ copy, now, onOpenCopies }: PartProps) {
-  const { unknown } = copy.addresses;
-  if (copy.before === null && unknown.length === 0) return null;
+/** What is no work: the way back to the state before, what kitshn could not tell, and what it closed. */
+function GoodToKnow({ copy, returned, now, onOpenCopies, onOpenSettings }: PartProps) {
+  const waits = returned === "waits";
+  const { unknown, state } = copy.addresses;
+  const before = waits && copy.before !== null;
+  const approvals = copy.combinedApprovals === "unknown";
+  if (!before && !approvals && unknown.length === 0) return null;
   return (
     <section aria-labelledby="return-know">
       <h3 id="return-know">Good to know</h3>
       <ul className="rows">
-        {copy.before !== null && (
+        {before && (
           <Row
             icon="database"
             tone="stone"
@@ -506,6 +612,22 @@ function GoodToKnow({ copy, now, onOpenCopies }: PartProps) {
             }
           />
         )}
+        {approvals && (
+          <Row
+            icon="lock"
+            tone="stone"
+            name="Combined approvals are off"
+            text={`If you used them, turn them on again in Settings${waits ? " after Resume" : ""}.`}
+            now={now}
+            {...(!waits && {
+              action: (
+                <Button size="sm" onClick={onOpenSettings}>
+                  Settings
+                </Button>
+              ),
+            })}
+          />
+        )}
         {unknown.length > 0 && (
           <Group
             after={false}
@@ -513,7 +635,11 @@ function GoodToKnow({ copy, now, onOpenCopies }: PartProps) {
             names={unknown}
             icon="cloud"
             name={plural(unknown.length, "address is not in the copy", "addresses are not in the copy")}
-            text="Cloudflare has them, and kitshn leaves them alone."
+            text={
+              state === "closing"
+                ? "kitshn is closing them now. A card that gets the address opens it again."
+                : "kitshn closed them, and nobody gets in. A card that gets the address opens it again."
+            }
           >
             {unknown.map((address) => (
               <Item key={address} name={address} />
@@ -587,7 +713,7 @@ function SshCommand({ os, name }: { readonly os: string | undefined; readonly na
   );
 }
 
-function NewToken({ make }: { readonly make: () => Promise<void> }) {
+function MakeToken({ name, make }: { readonly name: string; readonly make: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const run = async () => {
@@ -602,7 +728,7 @@ function NewToken({ make }: { readonly make: () => Promise<void> }) {
   };
   return (
     <>
-      <Button size="sm" disabled={busy} onClick={() => void run()}>
+      <Button size="sm" aria-label={`New token: ${name}`} disabled={busy} onClick={() => void run()}>
         {busy ? "Making…" : "New token"}
       </Button>
       {failed !== null && (
@@ -611,5 +737,23 @@ function NewToken({ make }: { readonly make: () => Promise<void> }) {
         </span>
       )}
     </>
+  );
+}
+
+/** Takes the place of the button that made it, and the focus. */
+function NewToken({ name, token: { url, token } }: { readonly name: string; readonly token: WebhookToken }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.focus({ preventScroll: true });
+    box.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+  return (
+    <div ref={box} tabIndex={-1} className="return-token" role="group" aria-label={`New token: ${name}`}>
+      <p>Give both to the service that calls it. The token shows only here.</p>
+      <code className="ops-secret mono">{url}</code>
+      <CopyButton text={url} label={`Copy the address: ${name}`} idle="Copy the address" />
+      <code className="ops-secret mono">{token}</code>
+      <CopyButton text={token} label={`Copy the token: ${name}`} idle="Copy the token" />
+    </div>
   );
 }

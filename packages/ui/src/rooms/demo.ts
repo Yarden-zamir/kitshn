@@ -1189,17 +1189,23 @@ export function demoRoomsSource({
         expiresAt: Date.now() + DEVICE_INVITE_TTL_MS,
       };
     },
+    // It only takes access away, so it runs during a Pause too, as on the Worker.
     async revoke(memberId) {
       await wait();
-      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
       const { graph } = snapshot;
       const found = graph.members.find((each) => each.id === memberId);
       if (found?.kind !== "leaf" || found.verifier !== "token")
-        throw new PluginOpRefused(`Member ${memberId} is no token.`);
+        throw new PluginOpRefused(
+          `Member ${memberId} is no token.`,
+          false,
+          found === undefined ? "not-found" : "invalid",
+        );
       const approves = graph.wires.filter((each) => each.asks === memberId);
       if (approves.length > 0)
         throw new PluginOpRefused(
           `${found.name} approves the Wires ${approves.map((each) => each.id).join(", ")}. Change their approver first.`,
+          false,
+          "invalid",
         );
       const members = graph.members
         .filter((each) => each.id !== memberId)

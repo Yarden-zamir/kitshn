@@ -12,9 +12,10 @@ import {
   type MemberId,
   type OpResult,
   type ReturnedCopy,
+  type ReturnedMember,
 } from "@kitshn/core/client";
 import { probePasskeySession } from "../lib/op.ts";
-import { BACKGROUND, callPluginOp, pluginData } from "../lib/plugin-op.ts";
+import { BACKGROUND, PluginOpRefused, callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import { callImpact, memberDeleteImpact } from "../rooms/who-model.ts";
 
@@ -68,62 +69,131 @@ export const leftToDo = (copy: ReturnedCopy): number =>
   copy.sites.length +
   (copy.combinedApprovals === "on" ? 1 : 0);
 
-/** The two changes that run before Resume. */
-export type TakeOutCall = Extract<Call, { readonly name: "member.delete" | "wire.delete" }>;
+/** The three changes that take somebody out before Resume. */
+export type TakeOutCall =
+  | Extract<Call, { readonly name: "member.delete" | "wire.delete" }>
+  | { readonly name: "device.revoke"; readonly input: { readonly memberId: MemberId } };
 
-/** `all`: they lose all access, else only full control. `others`: who loses full control with them. */
 export type TakeOut =
   | {
+      /** None: they are out already. */
       readonly calls: readonly TakeOutCall[];
+      /** They lose all access, else only full control. */
       readonly all: boolean;
+      /** Who loses full control with them, through the same group. */
       readonly others: readonly string[];
+      /** Who then needs an approval each time, through the same group. */
+      readonly asks: readonly string[];
+      /** They approve requests of others, and still can. */
+      readonly approves: boolean;
     }
   | { readonly refusal: string };
 
+/** kitshn said no, for a reason that another try does not change. */
+export class TakeOutRefused extends Error {}
+
 /**
- * How to take a Member out. Deleting them ends all access. A token, a machine and somebody who approves for others
- * cannot go while kitshn is closed, so they lose the Wires that give them full control. A Wire of a group ends for
- * everybody in it.
+ * How to take a Member out of the present map. Whoever can go as a whole loses all access: a token by its revoke,
+ * anybody else by a delete. A machine and somebody who approves for others cannot, so they lose the Wires that give
+ * them full control. A Wire of a group ends for everybody in it. `whole: false`: kitshn refused the first way.
  */
 export function takeOut(
   graph: Graph,
   snapshot: RoomsSnapshot,
-  memberId: MemberId,
+  { memberId, name, fullControl }: ReturnedMember,
   now: number,
-): TakeOut | null {
+  whole = true,
+): TakeOut {
+  const later = { refusal: "This can only change after Resume." };
+  const full = (calls: readonly TakeOutCall[]) => ({
+    calls,
+    all: true,
+    others: [],
+    asks: [],
+    approves: false,
+  });
   const member = graph.members.get(memberId);
-  if (member === undefined || member.kind !== "leaf" || memberId === snapshot.viewer) return null;
-  if (member.verifier !== "token") {
+  if (member === undefined) return full([]);
+  if (member.kind !== "leaf" || memberId === snapshot.viewer) return later;
+  if (whole) {
     const { block, refusal } = memberDeleteImpact(graph, snapshot, member, now);
     if (block === null && refusal === null)
-      return { calls: [{ name: "member.delete", input: { memberId } }], all: true, others: [] };
+      return full([
+        { name: member.verifier === "token" ? "device.revoke" : "member.delete", input: { memberId } },
+      ]);
   }
+  const approves = [...graph.wires.values()].some(
+    ({ asks }) => asks === memberId || (asks !== null && graph.leavesOf.get(asks)?.has(memberId) === true),
+  );
   const control = (each: Graph) =>
     effectiveAudience(each, roomTarget(KITSHN_ROOM_ID), now).grants.filter(hasFullControl);
   const before = control(graph);
   const wires = new Set(
     before.filter((grant) => grant.leafId === memberId).map((grant) => grant.source.wireId),
   );
-  if (wires.size === 0) return null;
+  if (wires.size === 0) {
+    if (fullControl !== "no") return { calls: [], all: false, others: [], asks: [], approves };
+    return approves ? { refusal: `${name} approves requests for others. Change that after Resume.` } : later;
+  }
   const calls = [...wires].map((wireId): TakeOutCall => ({ name: "wire.delete", input: { wireId } }));
-  const { after, refusal } = callImpact(graph, snapshot, calls, [], now);
-  if (after === null || refusal !== null) return { refusal: refusal ?? "This cannot change before Resume." };
+  const { after, refusal } = callImpact(
+    graph,
+    snapshot,
+    calls.filter((call) => call.name !== "device.revoke"),
+    [],
+    now,
+  );
+  if (after === null || refusal !== null) return { refusal: refusal ?? later.refusal };
   const owners = checkK105(after, now);
   if (!owners.ok || !owners.owners.includes(snapshot.viewer))
     return { refusal: "You have full control through the same group. Change the group after Resume." };
-  const kept = new Set(control(after).map((grant) => grant.leafId));
-  const lost = new Set(before.map((grant) => grant.leafId).filter((id) => id !== memberId && !kept.has(id)));
-  return { calls, all: false, others: [...lost].map((id) => graph.members.get(id)?.name ?? id) };
+  const direct = (grants: ReturnType<typeof control>) =>
+    new Set(grants.filter((grant) => grant.asks === null).map((grant) => grant.leafId));
+  const nameOf = (id: MemberId) => graph.members.get(id)?.name ?? id;
+  const kept = control(after);
+  const any = new Set(kept.map((grant) => grant.leafId));
+  const still = direct(kept);
+  const rest = (ids: Iterable<MemberId>, lost: (id: MemberId) => boolean) =>
+    [...new Set(ids)].filter((id) => id !== memberId && lost(id)).map(nameOf);
+  return {
+    calls,
+    all: false,
+    others: rest(
+      before.map((grant) => grant.leafId),
+      (id) => !any.has(id),
+    ),
+    asks: rest(direct(before), (id) => any.has(id) && !still.has(id)),
+    approves,
+  };
 }
 
-/** Runs the calls in order, each with the passkey if kitshn asks for it. The first one that does not run throws. */
+/**
+ * Runs the calls in order, each with the passkey if kitshn asks for it. The first one that does not run throws. What is
+ * gone already counts as done, because an earlier try can have taken it away without an answer.
+ */
 export async function sendTakeOut(
-  send: (call: TakeOutCall, passkey: boolean) => Promise<OpResult<"member.delete"> | OpResult<"wire.delete">>,
+  send: (
+    call: Exclude<TakeOutCall, { readonly name: "device.revoke" }>,
+    passkey: boolean,
+  ) => Promise<OpResult<"member.delete"> | OpResult<"wire.delete">>,
+  revoke: (memberId: MemberId) => Promise<unknown>,
   calls: readonly TakeOutCall[],
 ): Promise<void> {
   for (const call of calls) {
+    if (call.name === "device.revoke") {
+      try {
+        await revoke(call.input.memberId);
+      } catch (error) {
+        if (!(error instanceof PluginOpRefused) || error.locked || error.code === null) throw error;
+        if (error.code !== "not-found") throw new TakeOutRefused(error.message);
+      }
+      continue;
+    }
     let result = await send(call, false);
     if (!result.ok && "error" in result && result.error.code === "passkey") result = await send(call, true);
-    if (!result.ok) throw new Error("askId" in result ? "This waits for an approval." : result.error.message);
+    if (result.ok) continue;
+    if ("askId" in result) throw new Error("This waits for an approval.");
+    if (result.error.code === "passkey") throw new Error(result.error.message);
+    if (result.error.code !== "not-found") throw new TakeOutRefused(result.error.message);
   }
 }
