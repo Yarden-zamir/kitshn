@@ -6,6 +6,7 @@ import {
   canCheckRoute,
   visibleConnection,
   KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   LEVELS,
   canUsePasskey,
@@ -62,7 +63,7 @@ import {
 import type { PolicyMap } from "../sharing/map.ts";
 import { sampleSql } from "../db/cost.ts";
 import { mayPublish } from "./content.ts";
-import { emptySites } from "./release-store.ts";
+import { siteHeads } from "./release-store.ts";
 import * as store from "../db/store.ts";
 import {
   CardIdSchema,
@@ -237,8 +238,7 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 
 interface Scope {
   readonly map?: PolicyMap;
-  /** The Sites without a file. */
-  readonly empty?: ReadonlySet<string>;
+  readonly heads?: ReturnType<typeof siteHeads>;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -290,6 +290,7 @@ function cardView(
   const target = cardTarget(card.id);
   const audience = effectiveAudience(scope.map?.display ?? scope.graph, target, scope.now);
   const all = controls(scope, target);
+  const head = scope.heads?.get(card.id);
   return {
     id: card.id,
     name: cardTitle(card),
@@ -298,7 +299,9 @@ function cardView(
     look: cardLook(card),
     roomId: card.roomId,
     placeId: card.placeId,
-    ...(scope.empty?.has(card.id)
+    // The name of a version starts with its time. `detached` (`changes.ts`) is none.
+    ...(head && /^\d/.test(head) && card.placeId === PLACE_EDGE_ID ? { release: head } : {}),
+    ...(head === ""
       ? {
           empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
             ? ("publish" as const)
@@ -384,14 +387,14 @@ export function readStateSummary(
   const registry = source.registry();
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
   const pauseMode = pauseModeOf(source.sql);
-  const empty = emptySites(source.sql);
+  const heads = siteHeads(source.sql);
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, { ...scope, empty }, card, pauseMode)),
+    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads }, card, pauseMode)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {
