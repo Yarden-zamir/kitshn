@@ -106,6 +106,10 @@ describe("createRegistry", () => {
     expect(() => createRegistry(plugins)).toThrow(RegistryError);
   });
 
+  it.each(["files.publish", "state.file_destination"])("names what takes the place of %s", (name) => {
+    expect(() => createRegistry([]).prepare(name, {})).toThrow(/is gone.*kitshn publish <file or folder>/);
+  });
+
   it("refuses an unknown op and input that does not decode", () => {
     const registry = createRegistry([plugin("demo")]);
     expect(() => registry.prepare("demo.nope", {})).toThrow(expect.objectContaining({ code: "not-found" }));

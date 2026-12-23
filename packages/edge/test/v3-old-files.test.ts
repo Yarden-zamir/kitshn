@@ -126,6 +126,9 @@ const OLD: Readonly<Record<string, Old>> = {
   },
 };
 
+/** What R2 still holds of the first uploads that had a key of their own. */
+const firstUploads = async (id: string) => (await bucket.list({ prefix: `site-files/${id}/` })).objects;
+
 const visit = async (url: string) => {
   // Each visit starts without the five seconds that a Worker remembers an address.
   const response = await serveHost(new Request(url), env, kernel(), undefined, createSiteCache());
@@ -271,11 +274,20 @@ describe.each(Object.keys(OLD))("%s", (kind) => {
     expect(await op("change.undo", { changeId })).toMatchObject({ ok: true });
     await online(old);
     await remove();
-    await runInDurableObject(kernel(), (instance) =>
-      instance.purgeDeletedSites(Date.now() + 366 * 24 * 60 * 60 * 1000),
+    // The alarm closes the public copy first. Until then the clean-up leaves the card alone.
+    await vi.waitFor(
+      async () => {
+        const purged = await runInDurableObject(kernel(), async (instance) => {
+          await instance.alarm();
+          return instance.purgeDeletedSites(Date.now() + 366 * 24 * 60 * 60 * 1000);
+        });
+        expect(purged).toContain(old.id);
+      },
+      { timeout: 10_000, interval: 100 },
     );
     expect(await inDb((sql) => getCard(sql, old.id))).toBeNull();
     await offline(old);
+    expect(await firstUploads(old.id)).toEqual([]);
   });
 
   it("goes offline with its files when somebody deletes them", async () => {
@@ -285,6 +297,7 @@ describe.each(Object.keys(OLD))("%s", (kind) => {
     if (kind === "an imported page") return online(old);
     expect(answer).toMatchObject({ ok: true });
     await offline(old);
+    expect(await firstUploads(old.id)).toEqual([]);
   });
 });
 
