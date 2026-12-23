@@ -178,10 +178,7 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 
 const refusalText = (result: PluginOpRefusal) =>
   "askId" in result && "identityRequest" in result && result.identityRequest === true
-    ? "Keep this tab open. Check the Inbox to continue." +
-      ("code" in result && typeof result.code === "string" && /^[a-f0-9]{8}$/.test(result.code)
-        ? " Matching code " + result.code
-        : "")
+    ? "Keep this tab open. Check the Inbox to continue."
     : "askId" in result
       ? "This change waits for an approval. It runs once someone approves the request." +
         (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")

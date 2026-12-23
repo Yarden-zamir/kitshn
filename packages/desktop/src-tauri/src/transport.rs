@@ -157,6 +157,8 @@ pub struct Request {
     target: String,
     text: String,
     effects: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision: Option<Value>,
     pub expires_at: u64,
     state: String,
     pub rows: Vec<Row>,

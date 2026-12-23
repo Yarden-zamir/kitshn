@@ -196,13 +196,11 @@ async function answer(
     requireValid(actor.device === keyId);
     if (challenge) requireValid(fingerprint(body.key as NativeKey) === keyId);
   }
-  const code = body.code === undefined ? undefined : string(body.code);
   if (challenge) {
     const { nonce, expires } = actions.issueProof(
       response,
       keyId === null ? "access" : { keyId },
       requirement,
-      code,
     );
     return json({ purpose, nonce, expires });
   }
@@ -215,7 +213,6 @@ async function answer(
         ? { method: "native", keyId, signature: string(body.signature) }
         : { method: "browser", keyId, response: body.credential },
     requirement,
-    code,
   );
   return json(accepted);
 }

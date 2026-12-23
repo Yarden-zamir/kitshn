@@ -550,7 +550,6 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
-        readonly code?: string;
         readonly continuation?: string;
         readonly requestRecovery?: "unavailable";
       };

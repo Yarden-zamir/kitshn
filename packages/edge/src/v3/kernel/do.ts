@@ -20,7 +20,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { supportsOperation, type LocalCall } from "./operation-references.ts";
+import { supportsOperation } from "./operation-references.ts";
 import type { OperationRequest } from "./operation-requests.ts";
 import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
@@ -4849,15 +4849,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const graph = automated || machineEvent ? unattendedGraph(sql) : loadGraph(sql);
     if (!automated && !machineEvent && forwardedCaller.verifier === "person") {
       const name = tool?.name ?? opName;
-      // An operation floor exists only in the policy reader. A person's map must not hide who else holds access.
-      const floored = supportsOperation(name)
-        ? this.identityBindings()?.runtime?.floors?.(name as LocalCall["op"]).length
-        : 0;
+      // A person's map must not hide who else holds access.
       const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
-      if (
-        (floored && store.identityEnabled(sql)) ||
-        (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
-      )
+      if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
         return error(
           403,
           "refused",

@@ -83,23 +83,6 @@ form input {
   background: var(--raised);
 }
 
-/* Keep a single verification and its action in the tray viewport. */
-.match-code {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 0.85rem;
-  font-weight: 700;
-}
-.match-code input {
-  width: 12ch;
-  padding: 6px;
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  background: var(--canvas);
-}
 main {
   padding: 0;
   gap: 0;
@@ -193,12 +176,6 @@ main .btn.quiet {
   color: var(--muted);
   padding-inline: 0;
   min-height: 28px;
-}
-.match-code {
-  margin-top: 6px;
-}
-.match-code input {
-  letter-spacing: 0.08em;
 }
 .connect {
   padding: 16px 20px;

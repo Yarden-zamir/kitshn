@@ -90,7 +90,6 @@ export interface Receipt {
   id: string;
   state: "checking" | "unknown" | "waiting" | "resume" | "ready" | "saving" | "committed" | "stale";
   parent?: string;
-  code?: string;
   effects?: readonly string[];
   expires?: number;
 }
@@ -108,7 +107,7 @@ function validateReview(value: unknown, proposal: Proposal): asserts value is Id
   );
 }
 
-// Keep the proposal and a digest, never matching codes, proofs or names from the effects.
+// Keep the proposal and a digest, never proofs or names from the effects.
 // The server checks the complete review again against the original session on retry.
 async function digest(review: IdentityReview) {
   const bytes = new TextEncoder().encode(canonicalJson(review));
@@ -228,7 +227,7 @@ export class SharingClient {
   }
 
   private async apply(id: string, result: Record<string, unknown>): Promise<Outcome> {
-    const { state, parent, code } = result;
+    const { state, parent } = result;
     if (state === "committed" || state === "stale") {
       this.update({ id, state });
       try {
@@ -247,8 +246,6 @@ export class SharingClient {
         request.expiresAt > Date.now() &&
         (request.state === "ready" || request.state === "pending"),
     );
-    const previous = this.receipts.find((r) => r.id === id);
-    const match = nonempty(code) && /^[\w-]{8}$/.test(code) ? code : previous?.code;
     this.update({
       id,
       parent,
@@ -258,7 +255,6 @@ export class SharingClient {
         request.expiresAt,
         ...request.rows.flatMap((row) => (row.answered && row.validUntil !== null ? [row.validUntil] : [])),
       ),
-      ...(match && { code: match }),
     });
     return "pending";
   }
@@ -266,11 +262,11 @@ export class SharingClient {
     const prior = this.receipts.find((r) => r.id === id);
     if (prior?.state === "saving" || prior?.state === "checking") return "pending";
     if (prior?.state === "committed" || prior?.state === "stale") return prior.state;
-    this.update({ id, state: "checking", ...(prior?.code && { code: prior.code }) });
+    this.update({ id, state: "checking" });
     try {
       return await this.apply(id, await this.send("status", { requestId: id }));
     } catch {
-      this.update({ id, state: "unknown", ...(prior?.code && { code: prior.code }) });
+      this.update({ id, state: "unknown" });
       return "pending";
     }
   };
