@@ -147,13 +147,14 @@ export function removed(deps: DriftDeps, cardId: CardId): void {
   if (changed) deps.changed();
 }
 
-/** Whether an app reads keys of `storeId`: its bags, its bindings, a `from` of its env, or its convention stores. */
+/** Whether an app reads keys of `storeId`: itself, its bags, its bindings, a `from` of its env, or its convention stores. */
 function readsStore(deps: DriftDeps, cardId: CardId, storeId: CardId): boolean {
   const apps = deps.stores?.apps;
   const env = apps?.envOf(cardId) ?? null;
   const bindings = apps?.bindings(cardId) ?? null;
   if (env === null || bindings === null) return false;
   const named = new Set<string>([
+    cardId,
     ...(env.secrets ?? []),
     ...(env.stores ?? []),
     ...(bindings.stores ?? []),

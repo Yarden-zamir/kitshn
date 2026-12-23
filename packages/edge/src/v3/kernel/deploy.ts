@@ -140,6 +140,7 @@ import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deplo
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
+  NO_REPO_CARD,
   deriveAppCardId,
   findCardByRepoKey,
   addMachineText,
@@ -779,11 +780,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let cardId: CardId;
           if (input.cardId !== undefined && input.cardId !== null) cardId = input.cardId;
           else {
-            if (!caller.oidcRepoId || repo === null)
-              throw new PluginError(
-                "invalid",
-                "Name a cardId, or call from a GitHub Actions run of the repo.",
-              );
+            if (!caller.oidcRepoId || repo === null) throw new PluginError("invalid", NO_REPO_CARD);
             cardId =
               findCardByRepoKey(graph, caller.oidcRepoId, input.key) ??
               deriveAppCardId(caller.oidcRepoId, repo, input.key);

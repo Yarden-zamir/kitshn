@@ -3678,6 +3678,10 @@ export type AdapterOperations = {
       };
       readonly candidate?: { readonly storeId: string; readonly key: string; readonly value: string | null };
       readonly previewStores?: { readonly [x: string]: string | null };
+      readonly given?: {
+        readonly params: globalThis.ReadonlyArray<string>;
+        readonly bagged: globalThis.ReadonlyArray<string>;
+      };
     };
     readonly output: {
       readonly cardId: string;
@@ -3702,7 +3706,8 @@ export type AdapterOperations = {
           | "ambiguous"
           | "wrong-kind"
           | "hidden"
-          | "preview-off";
+          | "preview-off"
+          | "given";
         readonly previewStatus:
           | "valid"
           | "default"
@@ -3713,13 +3718,14 @@ export type AdapterOperations = {
           | "ambiguous"
           | "wrong-kind"
           | "hidden"
-          | "preview-off";
+          | "preview-off"
+          | "given";
         readonly message: string | null;
         readonly previewMessage: string | null;
         readonly source: {
           readonly storeId: string;
           readonly storeKey: string;
-          readonly via: "from" | "alias" | "pin" | "wired" | "convention";
+          readonly via: "from" | "alias" | "pin" | "wired" | "convention" | "own";
         } | null;
         readonly candidates: globalThis.ReadonlyArray<string>;
       }>;
@@ -3740,7 +3746,7 @@ export type AdapterOperations = {
         readonly storeKey: string;
         readonly kind: "secret" | "value";
         readonly constraint: string;
-        readonly via: "from" | "alias" | "pin" | "wired" | "convention";
+        readonly via: "from" | "alias" | "pin" | "wired" | "convention" | "own";
         readonly status:
           | "valid"
           | "default"
@@ -3751,7 +3757,8 @@ export type AdapterOperations = {
           | "ambiguous"
           | "wrong-kind"
           | "hidden"
-          | "preview-off";
+          | "preview-off"
+          | "given";
         readonly previewStatus:
           | "valid"
           | "default"
@@ -3762,9 +3769,11 @@ export type AdapterOperations = {
           | "ambiguous"
           | "wrong-kind"
           | "hidden"
-          | "preview-off";
+          | "preview-off"
+          | "given";
         readonly message: string | null;
       }>;
+      readonly all: globalThis.ReadonlyArray<{ readonly cardId: string; readonly appKey: string | null }>;
       readonly wanted: globalThis.ReadonlyArray<{
         readonly cardId: string;
         readonly appKey: string | null;
@@ -3808,11 +3817,16 @@ export type AdapterOperations = {
           | { readonly kind: "literal"; readonly value: string };
       };
       readonly previewStores?: { readonly [x: string]: string | null };
+      readonly given?: {
+        readonly params: globalThis.ReadonlyArray<string>;
+        readonly bagged: globalThis.ReadonlyArray<string>;
+      };
     };
     readonly output: {
       readonly values: { readonly [x: string]: string };
       readonly secretKeys: globalThis.ReadonlyArray<string>;
       readonly missing: globalThis.ReadonlyArray<string>;
+      readonly reasons: { readonly [x: string]: string };
       readonly problems: globalThis.ReadonlyArray<{ readonly key: string; readonly message: string }>;
     };
   };

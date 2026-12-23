@@ -54,12 +54,18 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 
 ## Use a secret
 
-Put a key for one app on the Card of that app, and name that Card in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. No place is narrower: everybody with `control` on the Card can read the key, and could also take it from the running app. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
+Put a key for one app on the Card of that app, and name the key in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. No place is narrower: everybody with `control` on the Card can read the key, and could also take it from the running app. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
 
 ```sh
 pbpaste | kitshn vault set shop STRIPE_KEY
-# In the recipe: env: { STRIPE_KEY: secret.string({ from: "shop" }) }
+# In the recipe: env: { STRIPE_KEY: secret.string() }
 ```
+
+A new app has no Card yet. In GitHub Actions the first deploy makes it, and so does `kitshn apply` for a service. From a laptop, `kitshn deploy` needs a Card that exists: name it with `card` in the recipe. When a key is missing, the deploy stops and prints the link and the command for it. Add the key and deploy again.
+
+A `KITSHN_<KEY>` GitHub secret or variable wins over the Card. When both hold a key, the deploy and `kitshn check --server` say that the key on the Card is not used.
+
+Name a Card with `secret.string({ from: "<card>" })` only for a key that several apps share, or that pull request previews get too. In the short form, a preview takes no key from the Card of the production app.
 
 A Compose app also names the key under `environment` in its Compose file. A Site takes no keys.
 
