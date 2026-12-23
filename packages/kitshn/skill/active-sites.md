@@ -40,6 +40,7 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
+| `contact` | none | An email address or an `https://` link that a person reads [while sign-in is closed](active-sites.md#let-anyone-sign-in). It turns no feature on. |
 
 For owner-only editing, check who actually holds `control`, including inherited grants. A collection with `rules: { read: "view", create: "control", update: "control", delete: "control" }` allows all controllers to edit. Hiding the editor does not restrict writes. Test a valid same-origin write on a test Site. A signed-out visitor should get 401, a signed-in reader without permission should get 403 or a passkey challenge, and an authorized controller should succeed.
 
@@ -113,9 +114,18 @@ site({
 - **Public or private.** With an `everyone` Wire of `view`, anyone reads the Site and a login adds the level of this Wire. Without one, visitors sign in before they see any page.
 - **What opens.** Every route that the level allows, such as shared state, KV writes, hooks and queries with `level: "use"`. Give owner-only data the rule `control`. Op buttons and inbound webhooks still need a Member.
 - **Who they are.** `/_kitshn/me` gives `kind: "visitor"`, `name: null` and a random-looking `principalId`. It is the same at each login on this Site and differs on other Sites. The page gets no email, so ask for a contact in your form. The owner of the Cloudflare account can see the emails in Zero Trust. If you add the person as a Member later, their earlier rows stay under the visitor ID.
-- **How much they can write.** Each person gets 30 writes a minute on each route. A `createRateLimit` or hook limit of your own replaces that, but `false` does not turn it off for them. All of them together get 2,000 writes a day on each Site, so one busy person can use up the day for the others. Only a write that the Site accepted counts for the day. Members have no such limit.
+- **How much they can write.** Each person gets 30 writes a minute on each route. A `createRateLimit` or hook limit of your own replaces that, but `false` does not turn it off for them. One person gets 200 writes a day on each Site, and all of them together get 2,000. So a busy person has to wait until the next day (UTC), and the others go on. Only a write that the Site accepted counts for the day. Members have no such limit.
 - **Sign-in seats.** Cloudflare counts each new person as one of the 50 seats of the free plan. At 40 seats in use, kitshn closes these Sites to new logins without a Member until seats are free. People who are in stay in. When their session ends, they cannot come back until the Site opens, although they already hold a seat. That keeps seats for your own people. While you have such a Site, **Health** shows the count, and says when and why the Sites are closed. A seat becomes free when the person stays away for a month, or when you remove them in Cloudflare Zero Trust. The Cloudflare token from the installer can count the seats. Without a count, the Sites stay closed.
-- **When it stops.** At the end time of the Wire, when you remove it, and in Lockdown. A Pause closes a private Site and stops the writes on a public one. You cannot block one visitor.
+- **What people read while it is closed.** The login page of Cloudflare says: "This Site takes no new people at the moment. If you were here before, try again later." Add a contact with `contact: "ask@example.com"` in the recipe, or on the map under **Active Site**, **Visitors**. It is an email address or an `https://` link. kitshn fills in nothing by itself. If the recipe sets features of the Site, put the contact there, because the next deploy replaces what you set on the map.
+- **Block one person.** On the map, open the Site and choose **Active Site**, then **Visitors**. You see an ID for each person who left something, the busiest first, with the number of their rows and files. **Block** closes the Site for that person at their next request and ends their open live updates. Their rows stay until you delete them. **Unblock** takes it back. History shows both.
+  - A blocked person can come back with another email address.
+  - The block holds for this Site only, because each Site has its own IDs.
+  - What everybody can open without a login stays open to them once they sign out.
+  - Somebody who only reads leaves nothing, so the list does not show them. A page can show the person their own ID from `/_kitshn/me`.
+  - Members are not in this list. Change their Wires instead.
+  - An agent with `control` uses `site.visitors`, `site.block_visitor` and `site.unblock_visitor`. The buttons of a Site can never run them.
+- **When it stops.** At the end time of the Wire, when you remove it, and in Lockdown. A Pause closes a private Site and stops the writes on a public one.
+- **Uploads that start work.** If [an upload to the Site starts a command](events.md#work-on-an-uploaded-file), a stranger can start it too. The map says so when you add this Wire, and beside the command under **Events**.
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
