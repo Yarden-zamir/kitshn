@@ -118,8 +118,8 @@ const op = async (object: string, who: Who, name: string, input: object = {}, pa
       passkey,
     )
   ).json()) as Answer;
-const review = async (object: string) =>
-  (await op(object, "ana", "copies.returned")).data!["returned"] as ReturnedCopy;
+const review = async (object: string, who: Who = "ana") =>
+  (await op(object, who, "copies.returned")).data!["returned"] as ReturnedCopy;
 const resume = (object: string) => op(object, "ana", "pause.set", { paused: false }, true);
 
 /** The first contact with an object starts it, and with it the import. */
@@ -431,9 +431,9 @@ describe("the owners that the installer names", () => {
     expect((await request(object, "ana", "/api/state")).status).toBe(403);
     await inside(object, (sql) => {
       const { owners } = awaitsResume(sql)!;
-      expect(owners.map(({ wire, made }) => [wire !== null, made])).toEqual([
-        [true, true],
-        [true, false],
+      expect(owners.map(({ wire, was }) => [wire !== null, was])).toEqual([
+        [true, "nobody"],
+        [true, "guest"],
       ]);
       expect(owners[1]!.id).toBe("guest");
       expect([...loadGraph(sql).wires.values()].map(({ who }) => who)).toEqual(owners.map(({ id }) => id));
@@ -513,7 +513,8 @@ describe("the owners that the installer names", () => {
     expect((await resume(object)).ok).toBe(true);
     await inside(object, (sql) => {
       expect(store.leafIdOf(sql, "person", "new@example.com")).toBeNull();
-      expect(store.getMember(sql, "guest")).not.toBeNull();
+      // A guest again, with their own name. A Member would get everything that all people get.
+      expect(store.getMember(sql, "guest")!.body).toEqual({ name: "guest", guest: true });
       const full = [...wholeGraph(sql).wires.values()].filter(({ targetId }) => targetId === KITSHN_ROOM_ID);
       expect(full.map(({ who }) => who)).not.toContain("guest");
     });
@@ -536,8 +537,17 @@ describe("the owners that the installer names", () => {
       "ana@example.com",
       "dan@example.com",
     ]);
-    expect((await request(object, "new", "/api/state")).status).toBe(403);
-    expect((await request(object, "dan", "/api/state")).status).toBe(200);
+    // An unread body would hold up the next restart.
+    expect(await (await request(object, "new", "/api/state")).json()).toHaveProperty("error");
+    expect(await (await request(object, "dan", "/api/state")).json()).toHaveProperty("viewer");
+
+    // Whoever runs the installer controls the account. A run that names only them would else lock everybody out.
+    testInstaller.owners = ["new@example.com"];
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    expect((await review(object, "new")).owners.map(({ email }) => email)).toEqual(["new@example.com"]);
+    expect((await request(object, "dan", "/api/state")).status).toBe(403);
   });
 });
 
@@ -677,6 +687,20 @@ it("without the recovery key every secret keeps its name and asks for a new valu
   expect((await op(object, "ana", "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toEqual({
     value: "new",
   });
+});
+
+it("asks for a new value of a secret that its own key does not open", async () => {
+  const { bytes } = await fullCopy(false, undefined, (sql) => {
+    sql.exec(
+      "INSERT INTO \"values\" (card_id, key, value, encrypted) VALUES ('vault', 'OLDER', 'v1.AAAA.AAAA', 1)",
+    );
+  });
+  testInstaller.key = RECOVERY_KEY;
+  await install(bytes);
+  const object = crypto.randomUUID();
+  expect(await status(object)).toEqual(DONE);
+  await quiet(object);
+  expect((await review(object)).secrets).toEqual([{ cardId: "vault", name: "vault", keys: ["OLDER"] }]);
 });
 
 it("keeps its own key, and seals the secrets of the copy with it", async () => {

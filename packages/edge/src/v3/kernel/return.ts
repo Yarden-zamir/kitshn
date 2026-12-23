@@ -340,7 +340,8 @@ export class Returns {
   /**
    * At each start, with what came back. Another run of the installer can correct a wrong email: whom it names in addition
    * becomes an owner, and whom it names no more loses what the installer gave them. Everybody else stays as they are, so
-   * somebody whom a named owner took out stays out.
+   * somebody whom a named owner took out stays out. But a run never leaves everybody out, because whoever runs the
+   * installer controls the account: if nobody is left, whom it names gets in again.
    */
   started(): Returned | null {
     const storage = this.source.storage();
@@ -353,18 +354,21 @@ export class Returns {
     const went = returned.named.filter((email) => !named.includes(email));
     if (returned.resumedAt !== null || named.length === 0 || came.length + went.length === 0) return returned;
     return storage.transactionSync(() => {
-      const added = nameOwners(sql, came, Date.now());
+      const now = Date.now();
+      const added = nameOwners(sql, came, now);
       const gone = new Set(
         went.flatMap((email) => {
           const owner = returned.owners.find(({ id }) => id === store.leafIdOf(sql, "person", email));
           if (owner === undefined) return [];
-          if (owner.wire !== null) store.deleteWire(sql, owner.wire);
-          if (owner.made) store.deleteMember(sql, owner.id);
+          nameNoMore(sql, owner);
           return [owner.id];
         }),
       );
+      forgetGraph(sql);
       const owners = [...returned.owners.filter(({ id }) => !gone.has(id)), ...added];
-      const next = { ...returned, owners, named };
+      let next: Returned = { ...returned, owners, named };
+      if (ownersLeft(next, wholeGraph(sql), now).length === 0)
+        next = { ...next, owners: nameOwners(sql, named, now) };
       putReturned(sql, next);
       forgetGraph(sql);
       return next;
@@ -456,14 +460,15 @@ const approvalsOf = (copy: Copy): Returned["combinedApprovals"] => {
 function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Returned["owners"] {
   forgetGraph(sql);
   const known = checkK105(wholeGraph(sql), now);
-  const owners = emails.map((email) => {
+  const owners = emails.map((email): Returned["owners"][number] => {
     const found = store.leafIdOf(sql, "person", email);
     if (found !== null && known.ok && known.owners.includes(found as MemberId))
-      return { id: found, wire: null, made: false };
+      return { id: found, wire: null, was: "person" };
     const id = found ?? crypto.randomUUID();
     const wire = crypto.randomUUID();
-    // A guest leaves with the last share, and an owner does not.
-    if (found === null || store.isGuestBody(store.getMember(sql, id)!.body))
+    const was =
+      found === null ? "nobody" : store.isGuestBody(store.getMember(sql, id)!.body) ? "guest" : "person";
+    if (was === "nobody")
       store.putMember(sql, {
         id,
         kind: "leaf",
@@ -471,6 +476,8 @@ function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Re
         externalId: email,
         body: { name: email },
       });
+    // A guest leaves with the last share, and an owner does not.
+    if (was === "guest") putGuest(sql, id, false);
     store.putWire(sql, {
       id: wire,
       targetKind: "room",
@@ -482,10 +489,23 @@ function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Re
       asks: null,
       endsAt: null,
     });
-    return { id, wire, made: found === null };
+    return { id, wire, was };
   });
   forgetGraph(sql);
   return owners;
+}
+
+/** Takes back what `nameOwners` gave somebody. */
+function nameNoMore(sql: SqlStorage, { id, wire, was }: Returned["owners"][number]): void {
+  if (wire !== null) store.deleteWire(sql, wire);
+  if (was === "nobody") store.deleteMember(sql, id);
+  if (was === "guest") putGuest(sql, id, true);
+}
+function putGuest(sql: SqlStorage, id: string, guest: boolean): void {
+  const member = store.getMember(sql, id);
+  if (member === null || !isJsonObject(member.body)) return;
+  const { guest: _, ...body } = member.body;
+  store.putMember(sql, { ...member, body: guest ? { ...body, guest } : body });
 }
 
 // ── Into a kitshn with data ───────────────────────────────────────────────

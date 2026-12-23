@@ -198,6 +198,8 @@ if [ "${KITSHN_IMPORT:-none}" != none ]; then
     die "$KITSHN_IMPORT has no seal at its end. Use the file as kitshn wrote it."
   [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}" = 0 ] || [ -z "${KITSHN_IMPORT_KEY:-}" ] ||
     die "KITSHN_IMPORT_WITHOUT_KEY=1 is for a lost recovery key. With KITSHN_IMPORT_KEY, leave it out."
+  [ "${KITSHN_SET_STORES_KEY:-}" != 1 ] ||
+    die "KITSHN_SET_STORES_KEY=1 locks every secret that this kitshn holds. A copy that comes back needs no other key, so leave it out."
   [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}${KITSHN_IMPORT_REPLACE:-0}" != 11 ] ||
     die "nobody can check a copy without its recovery key, so it replaces no data. Leave KITSHN_IMPORT_WITHOUT_KEY or KITSHN_IMPORT_REPLACE out."
 elif [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}${KITSHN_IMPORT_REPLACE:-0}" != 00 ]; then
@@ -1690,8 +1692,10 @@ answer=$(said "$http_status" "$WORK/out")
 if [ "$answer" != yes ]; then
   # An answer that is not JSON, such as a proxy error page, has no errors list; its start says more.
   # It must not repeat a secret of this upload.
-  errors=$(jq -r --slurpfile secrets "$WORK/secrets" '[.errors[]? | "\(.code): \(.message)"] | join("; ") |
-    reduce ($secrets[].text | select(length > 0)) as $s (.; split($s) | join("***"))' "$WORK/out" 2>/dev/null || head -c 300 "$WORK/out")
+  errors=$(jq -Rrs --slurpfile secrets "$WORK/secrets" '
+    def hide: reduce ($secrets[].text | select(length > 0)) as $s (.; split($s) | join("***"));
+    . as $all | try (fromjson | [.errors[]? | "\(.code): \(.message)"] | join("; ") | hide) catch ($all | hide | .[0:300])
+  ' "$WORK/out" 2>/dev/null) || errors=""
   # Only a refusal says that nothing changed.
   [ "$answer" != no ] || trap 'rm -rf "$WORK"' EXIT
   die "the Worker upload failed ($http_status): $errors"
@@ -1832,6 +1836,16 @@ if [ "$settings" != "{}" ] && [ -n "$needs" ]; then
     exit 4
   fi
   kept "checked: the map works, machines that reported to it: $(jq -r .reached "$WORK/now"), public pages that answer as before: $(jq -r '.good // [] | length' "$WORK/before")"
+fi
+
+# Nothing needs the key of the copy any more. This comes last, because Cloudflare makes a version of its own for it.
+if [ "${1:-}" != --google-login ] && { [ "${copy_key:-}" = given ] || has_secret KITSHN_IMPORT_KEY; }; then
+  if ( api DELETE "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets/KITSHN_IMPORT_KEY" ) >/dev/null 2>&1; then
+    changed_worker "took the recovery key of the copy out of the Worker again"
+  else
+    say "  note:    the Worker still has the secret KITSHN_IMPORT_KEY, the recovery key of the copy. Nothing needs it any"
+    say "           more. The next run of this script takes it out, or you delete it at $WORKER_PAGE/production/settings"
+  fi
 fi
 
 say ""

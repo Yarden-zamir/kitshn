@@ -75,6 +75,8 @@ describe("a copy in another Cloudflare account", { timeout: 180_000 }, () => {
     expect(right.text).toContain("kitshn came back closed. Only ana@example.com gets in");
     expect(right.text).not.toContain(KEY);
     expect(kitshnKey()).not.toBe(KEY);
+    expect(right.text).toContain("took the recovery key of the copy out of the Worker again");
+    expect(cloudflare.variable("KITSHN_IMPORT_KEY")).toBeUndefined();
     expect(await status()).toEqual({ state: "done", code: null });
     await expect.poll(files).toEqual([]);
 
@@ -302,6 +304,26 @@ describe("what is there before the copy", { timeout: 240_000 }, () => {
     expect(await (await cloudflare.as(ANA, "/api/state")).text()).toContain("Just now");
   });
 
+  it("says when the key of the copy stays in the Worker, and the next update takes it out", async () => {
+    await account();
+    cloudflare.keepsSecrets = true;
+    const run = await cloudflare.install(env);
+    expect(run.status, run.text).toBe(0);
+    expect(run.text).toContain("the Worker still has the secret KITSHN_IMPORT_KEY");
+    expect(run.text).toContain("/production/settings");
+    await resume();
+    cloudflare.keepsSecrets = false;
+    const update = await cloudflare.install({});
+    expect(update.status, update.text).toBe(0);
+    expect(cloudflare.variable("KITSHN_IMPORT_KEY")).toBeUndefined();
+    expect((await op(ANA, "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toEqual({
+      value: SECRET,
+    });
+    const writes = cloudflare.writes.length;
+    expect((await cloudflare.install({})).text).not.toContain("KITSHN_IMPORT_KEY");
+    expect(cloudflare.writes.slice(writes)).not.toContainEqual(expect.stringContaining("/secrets/"));
+  });
+
   it("asks for the key on the terminal without showing it", async () => {
     await account();
     const lost = await cloudflare.install({ KITSHN_IMPORT: COPY }, "\n");
@@ -309,10 +331,12 @@ describe("what is there before the copy", { timeout: 240_000 }, () => {
     expect(lost.text).toContain("every secret needs a new value");
     const short = await cloudflare.install({ KITSHN_IMPORT: COPY }, "short\n");
     expect(short.text).toContain("at least 32 characters");
-    cloudflare.repeats = KEY;
-    const refused = await cloudflare.install({ KITSHN_IMPORT: COPY }, `${KEY}\n`);
-    expect(refused.text).toContain("10021: bad binding ***");
-    expect(refused.text).not.toContain(KEY);
+    for (const plain of [false, true]) {
+      Object.assign(cloudflare, { repeats: KEY, repeatsPlain: plain });
+      const refused = await cloudflare.install({ KITSHN_IMPORT: COPY }, `${KEY}\n`);
+      expect(refused.text).toContain(`${plain ? "<p>" : "10021: "}bad binding ***`);
+      expect(refused.text).not.toContain(KEY);
+    }
     const run = await cloudflare.install({ KITSHN_IMPORT: COPY }, `${KEY}\n`);
     expect(run.status, run.text).toBe(0);
     expect(run.text).toContain("Recovery key of the kitshn that made this copy (hidden");
@@ -357,6 +381,10 @@ describe("the file", { timeout: 60_000 }, () => {
       "it replaces no data",
     ],
     [{ KITSHN_IMPORT: COPY, KITSHN_IMPORT_REPLACE: "yes" }, "KITSHN_IMPORT_REPLACE to 0 or 1"],
+    [
+      { KITSHN_IMPORT: COPY, KITSHN_STORES_KEY: "k".repeat(32), KITSHN_SET_STORES_KEY: "1" },
+      "locks every secret",
+    ],
     [{ KITSHN_IMPORT_REPLACE: "1" }, "need KITSHN_IMPORT"],
   ])("stops for settings that contradict each other %#", async (env, message) => {
     await account();

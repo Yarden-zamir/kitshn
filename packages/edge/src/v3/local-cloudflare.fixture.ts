@@ -53,8 +53,11 @@ export class LocalCloudflare {
   silent = false;
   /** Runs once, just before the next upload of the Worker. */
   beforeUpload: (() => Promise<unknown>) | null = null;
-  /** The next upload of the Worker is refused, and the answer repeats this text. */
+  /** The next upload of the Worker is refused, and the answer repeats this text, as JSON or as the page of a proxy. */
   repeats: string | null = null;
+  repeatsPlain = false;
+  /** No secret of the Worker can go. */
+  keepsSecrets = false;
   /** Somebody else uploads another version right after the next one. */
   overtaken = false;
   private bindings: Binding[] = [];
@@ -286,7 +289,10 @@ export class LocalCloudflare {
       await before?.();
       const { repeats } = this;
       this.repeats = null;
-      if (repeats !== null) return refuse(400, 10021, `bad binding ${repeats}`);
+      if (repeats !== null)
+        return this.repeatsPlain
+          ? new Response(`<p>bad binding ${repeats}</p>`, { status: 400 })
+          : refuse(400, 10021, `bad binding ${repeats}`);
       const form = await request.formData();
       const metadata = JSON.parse(await (form.get("metadata") as Blob).text()) as { bindings: Binding[] };
       this.worker = await (form.get("worker.js") as Blob).text();
@@ -302,6 +308,13 @@ export class LocalCloudflare {
       }
       await this.run();
       return answer({ deployment_id: version.replaceAll("-", "") });
+    }
+    const secret = /\/scripts\/kitshn\/secrets\/([^/]+)$/.exec(path)?.[1];
+    if (secret !== undefined && method === "DELETE") {
+      if (this.keepsSecrets || !this.secrets.delete(secret)) return refuse(404, 10056, "not found");
+      this.versions += 1;
+      await this.run();
+      return answer(null);
     }
     switch (`${method} ${path}`) {
       case "GET /user/tokens/verify":

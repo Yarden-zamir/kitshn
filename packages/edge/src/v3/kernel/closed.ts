@@ -31,9 +31,13 @@ const Returned = Schema.Struct({
   /** kitshn has the keys that it made for itself, because it replaced its own data. */
   ownKeys: Schema.Boolean,
   combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
-  /** `wire`: the full control that the installer gave them, or null when they had it. `made`: nobody knew them before. */
+  /** `wire`: the full control that the installer gave them, or null when they had it. `was`: who they were to the copy. */
   owners: Schema.Array(
-    Schema.Struct({ id: Schema.String, wire: Schema.NullOr(Schema.String), made: Schema.Boolean }),
+    Schema.Struct({
+      id: Schema.String,
+      wire: Schema.NullOr(Schema.String),
+      was: Schema.Literals(["nobody", "guest", "person"]),
+    }),
   ),
   /** The emails that the installer named last. */
   named: Schema.Array(Schema.String),

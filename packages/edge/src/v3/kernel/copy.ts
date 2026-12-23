@@ -390,12 +390,12 @@ export async function openCopy(bytes: Uint8Array, masterKey: string): Promise<Co
 }
 
 /**
- * The copy with its secrets under the key `to` instead of `from`, so that a kitshn never needs the key of another one. A
- * secret that `from` does not open keeps its name and needs a new value.
+ * The copy with its secrets under the key `to`, so that a kitshn never needs the key of another one. A secret that `from`
+ * does not open keeps its name and needs a new value, also when both keys are the same.
  */
 export async function resealed(copy: Copy, from: string, to: string): Promise<Copy> {
   const values = copy.tables["values"];
-  if (values === undefined || from === to) return copy;
+  if (values === undefined) return copy;
   const [old, own] = await Promise.all([storeKey(from), storeKey(to)]);
   const at = (name: string) => values.columns.indexOf(name);
   const [card, key, value, encrypted] = [at("card_id"), at("key"), at("value"), at("encrypted")];

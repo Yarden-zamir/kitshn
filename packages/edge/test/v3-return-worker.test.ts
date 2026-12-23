@@ -115,7 +115,7 @@ it("lets a machine connect before Resume, tells it that only the named owner has
       before: null,
       ownKeys: false,
       combinedApprovals: "off",
-      owners: [{ id: "named", wire: null, made: false }],
+      owners: [{ id: "named", wire: null, was: "person" }],
       named: ["named@example.com"],
       leftovers: { closed: [], done: true },
       sitesChecked: true,
