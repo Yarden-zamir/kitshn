@@ -2317,10 +2317,13 @@ describe("kitshn op", () => {
     },
   );
 
-  it.each(["wire.set", "member.set"])("warns before overlapping access approvals for %s", async (name) => {
+  it.each([
+    ["wire.set", false],
+    ["member.set", true],
+  ])("says for %s whether another change has to wait for this one: %s", async (name, waits) => {
     expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
     expect(err[0]?.split("\n")[0]).toBe("kitshn: Run kitshn asks wait first");
-    expect(err.join(" ")).toContain("Finish this change");
+    expect(err.join(" ").includes("Finish this change")).toBe(waits);
     expect(err.join(" ")).toContain("/ask/first");
   });
 

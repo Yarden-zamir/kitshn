@@ -16,7 +16,6 @@ import {
   canonicalJson,
   capabilityConfig,
   cardTarget,
-  effectiveAudience,
   evaluateAnswer,
   evaluateRule,
   jobSpecHash,
@@ -421,7 +420,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       workload: card.capabilities.workload,
       data: card.capabilities.data,
       prior: activeSiteRevision(sql, card.id),
-      audience: effectiveAudience(graph, cardTarget(card.id), Date.now()),
       namespaces: workloadDriver(card) === "cf-worker" ? workerNamespaces(sql, card.id) : [],
       previews:
         workloadDriver(card) === "site"

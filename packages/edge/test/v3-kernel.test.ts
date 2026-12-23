@@ -6139,7 +6139,8 @@ describe("parity routes", () => {
         "INSERT INTO changes (at, member, summary, patch) VALUES (3000, 'ana', 'release.deploy_old', '[]')",
       );
       sql.exec(
-        "UPDATE asks SET created_at = 3000, spec = json_set(spec, '$.op', 'deploy.start') WHERE id = ?",
+        // Without its review, because that belongs to the operation that this row had.
+        "UPDATE asks SET created_at = 3000, spec = json_remove(json_set(spec, '$.op', 'deploy.start'), '$.review') WHERE id = ?",
         askId,
       );
     });

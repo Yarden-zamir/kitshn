@@ -1,8 +1,10 @@
 // Issue #786: two approvals for one app stand side by side, and a request that nobody can approve any more ends, says
 // so to both sides, and leads to the one that takes its place.
 import { describe, expect, it } from "vitest";
-import { getAsk, putMember, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, getAsk, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card, withCapability } from "../src/v3/db/testkit.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
+import type { JsonObject } from "@kitshn/core";
 import { inDb, wire } from "./kernel.ts";
 import { PAGE, agent, ana, call, deploy, live, manifestOf, seed, type Identity, type Site } from "./site.ts";
 
@@ -236,4 +238,104 @@ it("a new page asks again with a new request ID, and its first request leads the
   const next = await publish();
   expect(next.askId).toEqual(expect.any(String));
   expect(await page(site, first.askId)).toMatchObject({ changed: true, newer: next.askId });
+});
+
+describe("what ends a request", () => {
+  type Change = (site: Site) => Promise<unknown>;
+  const sql = (change: (sql: SqlStorage, site: Site) => void) => (site: Site) =>
+    inDb(site.object, (at) => change(at, site));
+  const as = (name: string, input: object) => async (site: Site) =>
+    expect(await op(site, ana, name, { cardId: site.cardId, ...input })).toMatchObject({ ok: true });
+  const config = (key: string, value: JsonObject) =>
+    sql((at, { cardId }) => putCard(at, withCapability(getCard(at, cardId)!, key, value)));
+  const CHANGES = {
+    notes: as("card.set_data", { notes: "other" }),
+    icon: as("card.set_data", { icon: "builtin" }),
+    tags: as("card.set_tags", { tags: ["disabled"] }),
+    name: as("card.set_data", { name: "Other" }),
+    room: as("card.move", { cardId: "web", toRoomId: "private" }),
+    release: config("workload", { driver: "compose", project: "web", hostnames: ["web.example.com"] }),
+    rules: config("data", { collections: {} }),
+    share: sql((at) =>
+      putWire(at, wire("new", { targetId: "web", targetKind: "card", who: "bob", level: "view" })),
+    ),
+    machine: sql((at) => putCard(at, { ...getCard(at, "web")!, placeId: "two" })),
+    computer: sql((at) =>
+      putCard(at, withCapability(getCard(at, "one")!, "place", { machine: { key: { kind: "waiting" } } })),
+    ),
+    group: sql((at) => addMemberEdge(at, "crew", "ana")),
+    replaced: sql((at) =>
+      putWire(at, wire("old", { targetId: "web", targetKind: "card", who: "bob", level: "use" })),
+    ),
+  } satisfies Record<string, Change>;
+  type Name = keyof typeof CHANGES;
+  const ALL = Object.keys(CHANGES) as Name[];
+
+  /** The app `web` on the machine `one`, bob with a Wire on it, and the group `crew` with bob in it. */
+  async function app(): Promise<Site> {
+    const { object } = await seed();
+    await inDb(object, (at) => {
+      for (const id of ["one", "two"])
+        putCard(at, card(id, { placeId: null, roomId: "team", capabilities: { place: { machine: {} } } }));
+      putCard(
+        at,
+        card("web", {
+          placeId: "one",
+          roomId: "team",
+          capabilities: { workload: { driver: "compose", project: "web" }, data: {} },
+        }),
+      );
+      putMember(at, {
+        id: "bob",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "bob@example.com",
+        body: { name: "Bob" },
+      });
+      putMember(at, { id: "crew", kind: "set", body: { name: "Crew" } });
+      addMemberEdge(at, "crew", "bob");
+      putWire(at, wire("old", { targetId: "web", targetKind: "card", who: "bob", level: "view" }));
+    });
+    return { object, cardId: "web" };
+  }
+  const share = (wireId: string | null, who: string, approver: string | null = null) => ({
+    wireId,
+    targetKind: "card",
+    targetId: "web",
+    who,
+    level: "view",
+    ops: null,
+    needsPasskey: false,
+    asks: approver,
+    endsAt: null,
+  });
+
+  const ITSELF = ["name", "room", "machine", "computer"] as const;
+  it.each<[string, object, readonly Name[]]>([
+    ["secrets.read", { cardId: "web", key: "KEY" }, ITSELF],
+    ["wire.set", share(null, "crew"), [...ITSELF, "group"]],
+    ["wire.set", share("old", "bob", "ana"), [...ITSELF, "replaced"]],
+    ["wire.delete", { wireId: "old" }, [...ITSELF, "replaced"]],
+    ["card.set_tags", { cardId: "web", tags: ["archived"] }, [...ITSELF, "tags"]],
+    ["card.set_data", { cardId: "web", notes: "mine" }, [...ITSELF, "notes", "icon"]],
+    // `replaced` is a share of the app too.
+    ["card.move", { cardId: "web", toRoomId: "private" }, [...ITSELF, "share", "replaced"]],
+    ["card.delete", { cardId: "web" }, [...ITSELF, "share", "replaced", "release", "rules"]],
+  ])("%s %j ends only with %j", async (name, input, ends) => {
+    const found: Name[] = [];
+    // One change for each app, so no change hides behind another one.
+    await Promise.all(
+      ALL.map(async (change) => {
+        const site = await app();
+        const asked = await op(site, agent, name, input);
+        expect(asked.askId, JSON.stringify(asked)).toEqual(expect.any(String));
+        expect(await page(site, asked.askId)).toMatchObject({ state: "pending" });
+        await CHANGES[change](site);
+        const { state, changed } = await page(site, asked.askId);
+        expect(changed).toBe(state === "expired");
+        if (changed) found.push(change);
+      }),
+    );
+    expect(found.toSorted()).toEqual([...ends].toSorted());
+  });
 });

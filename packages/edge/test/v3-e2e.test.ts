@@ -6907,6 +6907,49 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("an app that moved to another machine ends an approved command, and a new version of it does not (#786)", async () => {
+    const daemon = await execDaemon();
+    const before = (await inObject((sql) => getCard(sql, "groceries")))!;
+    const restart = { title: "Restart", level: "control", run: ["uptime"] };
+    const other = { ...restart, run: ["hostname"] };
+    const app = withCapability(before, "actions", { restart });
+    const put = (change: Partial<typeof before>) => inObject((sql) => putCard(sql, { ...app, ...change }));
+    await inObject((sql) =>
+      putCard(
+        sql,
+        legacyCard({ id: "other-box", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
+      ),
+    );
+    await put({});
+    await askingWires(["action.restart"], "groceries");
+    try {
+      const { thumbprint } = await sessionKey();
+      const run = () => op("partner", "action.restart", { cardId: "groceries", key: thumbprint });
+      const askId = askIdOf(await run());
+      expect((await approveOnce(askId)).status).toBe(200);
+      const next = async () => (await op("partner", "ask.read", { askId })).body.data;
+      // A release brings another address, other notes and another Action beside this one.
+      const released = withCapability(withCapability(app, "actions", { restart, other }), "workload", {
+        ...app.capabilities["workload"]!.config,
+        hostname: "new.example.com",
+      });
+      await put({ ...released, notes: "new" });
+      expect(await next()).toMatchObject({ state: "approved", nextAction: { kind: "retryExact" } });
+      await put({ placeId: "other-box" });
+      expect(await next()).toMatchObject({ state: "expired", nextAction: { kind: "resubmit" } });
+      const again = await run();
+      expect([again.status, askIdOf(again) === askId]).toEqual([202, false]);
+      expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
+    } finally {
+      await inObject((sql) => {
+        putCard(sql, before);
+        sql.exec("DELETE FROM cards WHERE id='other-box'");
+      });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
   it("defines Actions only by a deploy or actions.configure, runs a service only on Compose apps, and gives them only store keys that leave the host alone (A1, A2)", async () => {
     const daemon = await execDaemon();
     daemon.onRequest((message) =>

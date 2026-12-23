@@ -75,6 +75,7 @@ import { automaticMemberships } from "../db/schema.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { runView } from "./run-restarts.ts";
+import { bindsOf, boundCard } from "./ask-binds.ts";
 import {
   fittingPlaces,
   knownRepo,
@@ -1123,8 +1124,9 @@ export function memberReview(
   return { subjects, lines, gained };
 }
 
-/** Include the identities and conditions of access that changes, and the actual content revision of each target.
- * Never send this material to clients. A deploy answer also binds its chosen Room, recipients and machine. */
+/** What a request decides on, so that it ends when one of these is another one: who asks, whom it names, and the parts of
+ * each target that its operation reads or replaces (ask-binds.ts). Never send this material to clients. A deploy answer
+ * also binds its chosen Room, recipients and machine. */
 export function reviewKey(
   ordinary: Graph,
   ask: Pick<store.Ask, "argsHash" | "caller" | "approver">,
@@ -1133,27 +1135,19 @@ export function reviewKey(
   answer?: AskSpec["answer"],
 ) {
   const graph = reviewGraph(ordinary);
-  const audience =
-    spec.oneUse ||
-    moves.has(spec.op) ||
-    spec.op.startsWith("wire.") ||
-    spec.op.endsWith(".delete") ||
-    spec.deploy !== undefined ||
-    spec.op === "card.create" ||
-    spec.op === "room.create";
+  const { audience } = bindsOf(spec.op);
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
+    const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     const row =
-      target.targetKind === "room" ? graph.rooms.get(target.targetId) : graph.cards.get(target.targetId);
+      target.targetKind === "room"
+        ? graph.rooms.get(target.targetId)
+        : card && boundCard(graph, card, spec.op);
     if (!row) return null;
     const grants = audience
       ? effectiveAudience(graph, target, now).grants.filter((grant) => {
-          if (
-            spec.op !== "wire.delete" &&
-            spec.op.endsWith(".delete") &&
-            targetKey(grant.source.on) !== targetKey(target)
-          )
-            return false;
+          // A deletion says who loses their own access. What the Room gives them stays.
+          if (spec.op.endsWith(".delete") && targetKey(grant.source.on) !== targetKey(target)) return false;
           if (spec.deploy && !spec.deploy.transition && target.targetKind === "card") return false;
           return !answer?.grants?.some((g) => g.id === grant.source.wireId);
         })
@@ -1183,6 +1177,7 @@ export function reviewKey(
       : undefined;
   // A grant only describes combined requirements, so the exact ones go in beside it.
   const combined = combinedOf(graph, [
+    ...(spec.wire ? [spec.wire] : []),
     ...targets.flatMap((target) => target?.grants.map((grant) => grant.source.wireId) ?? []),
     ...(membership?.wires.map((wire) => wire.id) ?? []),
   ]);
@@ -1190,6 +1185,7 @@ export function reviewKey(
     caller: reviewMember(graph.members.get(ask.caller as MemberId)),
     approver: ask.approver,
     targets,
+    ...(spec.wire ? { wire: graph.wires.get(spec.wire as WireId) ?? null } : {}),
     members,
     ...(membership ? { membership } : {}),
     ...(combined.length ? { combined } : {}),

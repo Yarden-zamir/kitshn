@@ -19,6 +19,7 @@ import {
   requesterStillAsks,
   validateRequestedWire,
 } from "./op.ts";
+import { clientStands } from "./client-grants.ts";
 import { fittingPlaces } from "./placement.ts";
 import { activeSiteRevision } from "./release-store.ts";
 
@@ -59,6 +60,7 @@ export function endOf(
       version() ||
       changedFile(sql, graph, ask, spec, now) ||
       spec.review !== reviewKey(graph, ask, spec, now) ||
+      (spec.client !== undefined && !clientStands(sql, graph, spec.client.id, now)) ||
       (!requesterStillAsks(graph, ask, spec, now, now) && !waitsForMachine(graph, spec))
     )
       return "changed";
