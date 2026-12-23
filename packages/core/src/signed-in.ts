@@ -95,7 +95,9 @@ export function siteContactProblem(contact: string): string | null {
   if (!contact.startsWith("https://"))
     return /^[^@:/?#,;()[\]]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(contact) ? null : wrong;
   // A name before the host makes a link look like one to another place.
-  return URL.canParse(contact) && !/^https:\/\/[^/?#]*@/.test(contact) ? null : wrong;
+  if (!URL.canParse(contact)) return wrong;
+  const { username, password } = new URL(contact);
+  return username === "" && password === "" ? null : wrong;
 }
 
 /**

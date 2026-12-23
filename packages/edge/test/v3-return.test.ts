@@ -900,6 +900,26 @@ describe("a kitshn with data", () => {
     });
   });
 
+  it("takes the key of the visitor IDs with the blocks of the copy, and keeps its own for a copy without one", async () => {
+    const { object } = await running();
+    const key = () => inside(object, (sql) => store.getMeta(sql, "site_visitor_key"));
+    const back = async (inCopy: string | null) => {
+      const { bytes } = await fullCopy(false, undefined, (sql) => {
+        if (inCopy === null) store.deleteMeta(sql, "site_visitor_key");
+        else store.putMeta(sql, "site_visitor_key", inCopy);
+      });
+      await install(bytes, { replace: true });
+      await evictDurableObject(stub(object));
+      expect(await status(object)).toEqual(DONE);
+      await quiet(object);
+    };
+    await inside(object, (sql) => store.putMeta(sql, "site_visitor_key", "of-now"));
+    await back(null);
+    expect(await key()).toBe("of-now");
+    await back("of-the-copy");
+    expect(await key()).toBe("of-the-copy");
+  });
+
   const DAY = 24 * 60 * 60 * 1000;
   /** The name of a version that somebody made that many days from now. */
   const at = (days: number, letter: string) =>

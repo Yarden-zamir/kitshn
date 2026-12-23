@@ -378,6 +378,10 @@ describe("the list of visitors", () => {
     const { cardId, idOf } = await open("visitors-page");
     const eve = await idOf(EVE);
     await sqlOf(cardId, (sql) => {
+      // An import can bring any author.
+      sql.exec(
+        "INSERT INTO rows (collection, id, data_json, created_by, created_at, updated_at) VALUES ('asks', 'old', '{}', 'visitor-desk@example.com', 1, 1)",
+      );
       for (let i = 0; i < MAX_VISITORS_LIST + 1; i++)
         for (let row = 0; row <= i; row++)
           sql.exec(
@@ -389,6 +393,7 @@ describe("the list of visitors", () => {
     await block(cardId, eve);
     const { visitors, blocked, more } = (await list(cardId)).data as Record<string, any>;
     expect(visitors).toHaveLength(MAX_VISITORS_LIST);
+    expect(JSON.stringify(visitors)).not.toContain("@");
     expect(visitors[0]).toMatchObject({ rows: MAX_VISITORS_LIST + 1 });
     expect(blocked).toMatchObject([{ id: eve, rows: 0, files: 0, today: 0 }]);
     expect(more).toBe(true);

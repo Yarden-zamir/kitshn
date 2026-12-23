@@ -87,10 +87,15 @@ describe("the form of a Wire", () => {
     expect(screen.queryByText(SAYS, { exact: false })).toBeNull();
   });
 
-  it("never hides that it could not look", async () => {
-    form({ ...demoEvents(noWait, NOW), list: () => Promise.reject(new Error("offline")) });
+  it("never hides that it does not know yet, or could not look", async () => {
+    let fail: (error: Error) => void = () => {};
+    const list = () => new Promise<never>((_, reject) => (fail = reject));
+    form({ ...demoEvents(noWait, NOW), list });
     await pick(KERNEL_SETS.signedIn.name);
+    expect(screen.getByText(/looks whether an upload/)).toBeTruthy();
+    fail(new Error("offline"));
     expect(await screen.findByText(/could not read whether an upload/)).toBeTruthy();
+    expect(screen.queryByText(/looks whether an upload/)).toBeNull();
   });
 });
 

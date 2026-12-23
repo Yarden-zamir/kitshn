@@ -52,7 +52,7 @@ import {
 import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { createHash } from "node:crypto";
-import { canonicalJson } from "@kitshn/core/client";
+import { VISITOR_ID, canonicalJson } from "@kitshn/core/client";
 import { utcDay } from "@kitshn/core/usage";
 import { RECEIPT_SCHEMAS, actorKey, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
 
@@ -1354,7 +1354,8 @@ export class SiteData {
     const shut = new Set(blocked);
     const weight = (each: SiteVisitor) => each.rows + each.files + each.today;
     const open = [...seen.values()]
-      .filter(({ id }) => !shut.has(id))
+      // An import can bring any author, also an address.
+      .filter(({ id }) => VISITOR_ID.test(id) && !shut.has(id))
       .sort((a, b) => weight(b) - weight(a) || (a.id < b.id ? -1 : 1));
     return { visitors: open.slice(0, limit), blocked: kept, more: open.length > limit };
   }

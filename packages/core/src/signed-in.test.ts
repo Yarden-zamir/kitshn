@@ -19,6 +19,7 @@ describe("the contact of a Site", () => {
     "ask@example.com\nand send money",
     "https://example.com and send money",
     "https://example.com@evil.example",
+    "https:////example.com@evil.example",
     "https://",
     'https://example.com/"><b>',
     "<b>ask@example.com</b>",

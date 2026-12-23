@@ -59,7 +59,12 @@ export function UploadStarts(props: {
 
 function Starts({ graph, card, source }: { graph: Graph; card: Card; source: EventsSource }) {
   const { state } = useLoad((call) => source.list(call), card.id);
-  if (state.status === "loading") return null;
+  if (state.status === "loading")
+    return (
+      <p className="matrix-note" role="note">
+        kitshn looks whether an upload to this Site starts a command.
+      </p>
+    );
   const events = state.status === "ready" ? cardEvents(graph, card, state.data) : null;
   const handlers = events?.subscriptions.filter(({ spec }) => spec.on === "site.uploaded") ?? [];
   return (

@@ -558,14 +558,16 @@ const KEPT_KINDS = [
 const KEPT_META = [
   "publishing_zones",
   "push_vapid_jwk",
-  "site_visitor_key",
   RECOVERY_KEY_SEEN,
 ] as const satisfies readonly MetaKey[];
+/** Kept only when the copy has none: the copy brings the blocked visitors, and their IDs belong to its own key. */
+const VISITOR_KEY = "site_visitor_key" satisfies MetaKey;
 const KEPT_META_OF = ["daemon-installation:", "site-hook-client:"] as const;
 
 type Row = Record<string, SqlStorageValue>;
 interface Kept {
   readonly rows: Readonly<Record<string, readonly Row[]>>;
+  readonly visitorKey: string | null;
   readonly machines: ReadonlyMap<string, store.Json>;
   /** Each Site with files or data in this account, also a deleted one. */
   readonly sites: readonly {
@@ -597,6 +599,7 @@ function takeAlong(sql: SqlStorage): Kept {
       secrets: all("SELECT * FROM secrets WHERE name NOT GLOB 'passkey-cli:*'"),
       meta: all(`SELECT * FROM meta WHERE key IN (${sqlList(KEPT_META)})${metaOf}`),
     },
+    visitorKey: store.getMeta(sql, VISITOR_KEY),
     machines: machinesOf(sql),
     sites: siteIds(sql).map((id) => ({
       id,
@@ -607,7 +610,8 @@ function takeAlong(sql: SqlStorage): Kept {
   };
 }
 
-function giveBack(sql: SqlStorage, { rows, machines, sites }: Kept, before: string, now: number): void {
+function giveBack(sql: SqlStorage, kept: Kept, before: string, now: number): void {
+  const { rows, visitorKey, machines, sites } = kept;
   sql.exec("DELETE FROM cf_objects");
   sql.exec(`DELETE FROM plugin_kv WHERE plugin_kind IN (${sqlList(KEPT_KINDS)})`);
   sql.exec(`DELETE FROM meta WHERE key IN ('publishing_zones', '${RECOVERY_KEY_SEEN}')`);
@@ -619,6 +623,8 @@ function giveBack(sql: SqlStorage, { rows, machines, sites }: Kept, before: stri
         ...Object.values(row),
       );
     }
+  if (visitorKey !== null && store.getMeta(sql, VISITOR_KEY) === null)
+    store.putMeta(sql, VISITOR_KEY, visitorKey);
   // The credentials in the copy can belong to a computer that was cut off since.
   const returned = machinesOf(sql);
   for (const cardId of returned.keys()) {
