@@ -1,0 +1,25 @@
+/* The section "Copies" in Settings. What is wrong and what to do is never cut away. */
+.copies:focus-visible {
+  outline: none;
+}
+.copies .row-text {
+  display: block;
+  white-space: normal;
+}
+/* The key stays on one line of most phones. */
+.copies .ops-secret {
+  font-size: 0.76rem;
+}
+.copies-note {
+  font-size: 0.85rem;
+}
+/* A wide button goes below the words when both do not fit. */
+.copies .row-line {
+  flex-wrap: wrap;
+}
+.copies .row-hit {
+  flex-basis: 10rem;
+}
+.copies .row-action {
+  margin-inline-start: auto;
+}

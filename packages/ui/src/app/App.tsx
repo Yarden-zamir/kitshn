@@ -144,6 +144,7 @@ import {
   type SetPause,
 } from "../panels/PauseDialog.tsx";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
+import { ownsKitshn } from "../panels/copies.ts";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
@@ -420,6 +421,8 @@ export function App({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [actionSelection, setActionSelection] = useState<ActionSelection | null>(null);
   const [panel, setPanel] = useState<PanelName | null>(left.panel);
+  /** The section of Settings that a button led to. */
+  const [settingsAt, setSettingsAt] = useState<"copies" | null>(null);
   /** Where a deep link opened the History (a card, Room or Member); null from the Panels menu. */
   const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(left.history);
   /** Counts the live events that may add History entries, so an open History can refresh. */
@@ -630,6 +633,7 @@ export function App({
     setOpenCard(null);
     setSelection(NO_CARDS);
     setHistoryInit(null);
+    setSettingsAt(null);
     if (name === "who") setWhoInit((before) => ({ memberId: mapWho, nonce: before.nonce + 1 }));
     setPanel(name);
   };
@@ -1430,6 +1434,10 @@ export function App({
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
                 onOpenSettings={() => openPanel("settings")}
+                onOpenCopies={() => {
+                  openPanel("settings");
+                  setSettingsAt("copies");
+                }}
                 onResume={() => setPauseOpen(true)}
                 onConnectAgain={connectAgain}
                 onOpenRoom={(roomId) => {
@@ -1539,6 +1547,8 @@ export function App({
                 demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}
+                owner={ownsKitshn(ready, snapshot.viewer, now)}
+                section={settingsAt}
                 canSwitchIdentity={snapshot.canSwitchIdentity === true}
                 now={now}
                 theme={theme}

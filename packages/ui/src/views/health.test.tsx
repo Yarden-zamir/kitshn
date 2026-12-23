@@ -424,6 +424,41 @@ describe("what counts as Fix now", () => {
   });
 });
 
+describe("the copies of kitshn", () => {
+  const DAYS = 24 * HOUR;
+  const last = (at: number) => ({ at, bytes: 1, unknown: [] });
+  const failing = (since: number) => ({
+    at: NOW,
+    since,
+    beforeUpdate: false,
+    message: "The storage refused the copy.",
+  });
+  const none = { missing: null, last: null, problem: null, keySeen: true } as const;
+  const found = (copies: NonNullable<HealthInput["copies"]> | null) =>
+    only("copies_failing", healthIssues(input({ copies })));
+
+  it.each([
+    ["a copy that fails for more than two days", { ...none, problem: failing(NOW - 2 * DAYS - 1) }],
+    ["no storage and no copy", { ...none, missing: "storage" }],
+    ["no key and an old copy", { ...none, missing: "recovery-key", last: last(NOW - 3 * DAYS) }],
+  ] as const)("are one entry that leads to them: %s", (_, copies) => {
+    expect(found(copies)).toMatchObject([{ when: "later", fix: { kind: "copies" } }]);
+  });
+
+  it.each([
+    [
+      "one bad night, also when the last copy is old",
+      { ...none, last: last(NOW - 30 * DAYS), problem: failing(NOW - DAYS) },
+    ],
+    ["a quiet kitshn that needs no new copy", { ...none, last: last(NOW - 30 * DAYS) }],
+    ["a fresh installation", none],
+    ["storage that went away today", { ...none, missing: "storage", last: last(NOW - DAYS) }],
+    ["a viewer who does not own kitshn", null],
+  ] as const)("are no entry: %s", (_, copies) => {
+    expect(found(copies)).toEqual([]);
+  });
+});
+
 describe("useHealth", () => {
   it("reads once when it opens, with each event while it is open, and nothing when it closes", async () => {
     vi.useFakeTimers();
@@ -499,6 +534,7 @@ describe("HealthView", () => {
     const calls = {
       onOpenActivity: vi.fn(),
       onOpenSettings: vi.fn(),
+      onOpenCopies: vi.fn(),
       onResume: vi.fn(),
       onOpenRoom: vi.fn(),
       onConnectAgain: vi.fn((placeId: string) => () => onConnectAgain(placeId)),

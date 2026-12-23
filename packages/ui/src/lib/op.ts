@@ -444,7 +444,7 @@ export async function fetchWithAuthRedirect(
 }
 
 /** Checks the outer shape only. The Worker owns the output schema, so `data` passes as is. */
-function isOpResult(value: unknown): value is OpResult<OpName> {
+export function isOpResult(value: unknown): value is OpResult<OpName> {
   if (!isRecord(value)) return false;
   if (value.ok === true) return "data" in value;
   if (value.ok !== false) return false;
@@ -560,7 +560,7 @@ async function resultOf(name: string, response: Response): Promise<PluginOpResul
   return body as PluginOpResult;
 }
 
-export const jsonBody = (input: unknown): RequestInit => ({
+export const jsonBody = (input: unknown) => ({
   headers: { "content-type": "application/json" },
   body: JSON.stringify(input),
 });
