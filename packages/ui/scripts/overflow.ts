@@ -16,6 +16,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
 import type { CopyState } from "../src/panels/demo-copies.ts";
+import type { ReturnState } from "../src/rooms/demo-returned.ts";
 import { build, preview } from "vite";
 
 type Theme = "light" | "dark";
@@ -50,6 +51,8 @@ const LONG_NAMES: readonly (readonly [string, string])[] = [
   ['"example/riffle"', '"example-org/release-pipeline-deployer"'],
   ['"example/trek-site"', '"example-org/trek-site-preview-builder"'],
   ['leaf("claude-laptop", "claude-laptop"', 'leaf("claude-laptop", "claude-laptop-of-the-build-machine"'],
+  // Without a space or a hyphen, a line can break only inside a word.
+  ['"night agent"', '"nightly_backup_verification_and_cleanup_of_previews"'],
   ['"riffle.example.com"', '"riffle-feed-preview.home-lab.example-organisation.com"'],
   [
     'ops: ["compose.deploy", "compose.logs"]',
@@ -87,6 +90,14 @@ const COPIES: Readonly<Record<CopyState, true>> = {
   many: true,
   slow: true,
   "not-now": true,
+};
+/** Every state of kitshn after it came back from a copy that the demo has. */
+const RETURNS: Readonly<Record<ReturnState, true>> = {
+  nothing: true,
+  everything: true,
+  unchecked: true,
+  many: true,
+  left: true,
 };
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
@@ -403,6 +414,32 @@ function smallText(): string[] {
       continue;
     const size = Number.parseFloat(getComputedStyle(el).fontSize) * scale;
     if (size > 0 && size < 10.9) found.add(`.${[...el.classList].join(".")} shows at ${size.toFixed(1)}px`);
+  }
+  return [...found];
+}
+
+/**
+ * Runs in the page. The buttons and the words inside `selector` that a box above them clips at a side. `measure` does not
+ * see them: a box that clips and itself fits counts as holding what is in it.
+ */
+function cutAway(selector: string): string[] {
+  const root = document.querySelector(selector)!;
+  const found = new Set<string>();
+  const check = (el: Element, { left, right }: DOMRect, text: string) => {
+    for (let up: Element | null = el; up !== null; up = up === root ? null : up.parentElement) {
+      if (getComputedStyle(up).overflowX === "visible") continue;
+      const box = up.getBoundingClientRect();
+      if (right > box.right + 1 || left < box.left - 1) found.add(text.trim().slice(0, 60));
+    }
+  };
+  for (const button of root.querySelectorAll("button"))
+    check(button.parentElement!, button.getBoundingClientRect(), `button ${button.textContent}`);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node.textContent?.trim() === "" || node.parentElement!.closest(".sr-only")) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    check(node.parentElement!, range.getBoundingClientRect(), node.textContent!);
   }
   return [...found];
 }
@@ -745,6 +782,34 @@ const CHECKS: readonly Check[] = [
         await copies.getByRole("button", { name: "Download" }).click();
         await copies.getByRole("status").waitFor();
       }
+    },
+  })),
+  ...Object.keys(RETURNS).map((state): Check => ({
+    name: `returned-${state}`,
+    path: `?demo=1&returned=${state}`,
+    async open(page) {
+      if (state === "left") {
+        await page.getByRole("button", { name: /^Health/ }).click();
+        await page.getByRole("button", { name: "Open the list" }).click();
+      }
+      const view = page.locator(".return-dialog");
+      await view.locator(".rows").first().waitFor();
+      // The main button never needs a scroll.
+      await inWindow(page, ".return-dialog .panel-foot");
+      if (state === "everything") await view.getByRole("button", { name: /^Take out nightly/ }).click();
+      // Its group loses control with it, so the sentence names the others.
+      if (state === "unchecked") await view.getByRole("button", { name: /^Take out t3/ }).click();
+      if (state === "many") await view.getByRole("button", { name: "Show names" }).click();
+      if (state === "left") {
+        await view
+          .getByRole("button", { name: /^New token/ })
+          .first()
+          .click();
+        await view.getByRole("group", { name: /^New token/ }).waitFor();
+      }
+      await inWindow(page, ".return-dialog .panel-foot");
+      const cut = await page.evaluate(cutAway, ".return-dialog");
+      if (cut.length > 0) throw new Error(`cut at the side: ${cut.join("; ")}`);
     },
   })),
   map("history-diff", async (page) => {
