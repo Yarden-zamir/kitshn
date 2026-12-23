@@ -5,7 +5,7 @@
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
-import { capabilityConfig } from "@kitshn/core/client";
+import { capabilityConfig, previewOf } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
@@ -358,6 +358,8 @@ export function StoreEditor({
       setSealNew(null);
     });
 
+  /** A preview takes no key from the card of the production app, whatever the switch of the key says. */
+  const ownVia = previewOf(card) === null ? "its own card, not in previews" : "its own card";
   const readers =
     usage === null
       ? []
@@ -537,7 +539,7 @@ export function StoreEditor({
                           {[
                             ref.kind,
                             ref.constraint === ref.kind ? null : ref.constraint,
-                            ref.via === "own" ? "its own card" : ref.via,
+                            ref.via === "own" ? ownVia : ref.via,
                           ]
                             .filter((part) => part !== null)
                             .join(" · ")}

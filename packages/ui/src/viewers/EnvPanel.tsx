@@ -882,8 +882,9 @@ function AmbiguousPick(props: EnvRowProps) {
 }
 
 /**
- * Where a new value goes: the source of the key, its alias store, its convention store, the first wired store, else the
- * card of the app. A key that the recipe or the map gives a source, or that has a default, never comes from that card.
+ * Where a new value goes: the source of the key, its alias store, its convention store, the card of the app, else the
+ * first wired store, which other apps may read too. A key that the recipe or the map gives a source, or that has a
+ * default, never comes from the card of the app.
  */
 function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
   // Any card holds a key of either kind, so every reaching card fits.
@@ -891,7 +892,7 @@ function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
   const aliased = props.bindings.aliases?.[props.entry.key];
   const elsewhere =
     spec.from !== undefined || aliased !== undefined || (spec.kind === "value" && spec.default !== undefined);
-  if (!elsewhere && !fit.includes(props.card.id)) fit.push(props.card.id);
+  if (!elsewhere && !fit.includes(props.card.id)) fit.unshift(props.card.id);
   const first =
     props.entry.source?.storeId ??
     aliased?.storeId ??
@@ -1067,20 +1068,20 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
   })();
 
   const previewPart = (() => {
+    if (spec.preview === "block")
+      return <p className="muted">Never sent to previews (recipe: preview off).</p>;
+    if (spec.kind === "value" && typeof spec.preview === "object")
+      return (
+        <p className="muted">
+          Previews get <code>{spec.preview.value}</code> from the recipe.
+        </p>
+      );
     const ownKey = target === card.id && spec.from === undefined && !props.reaching.includes(card.id);
     if (ownKey && previewOf(card) === null)
       return (
-        <span className="muted">
+        <p className="muted">
           Previews take no key from this card. To share it, add <code>from: "{card.id}"</code> in the recipe.
-        </span>
-      );
-    if (spec.preview === "block")
-      return <span className="muted">Never sent to previews (recipe: preview off).</span>;
-    if (spec.kind === "value" && typeof spec.preview === "object")
-      return (
-        <span className="muted">
-          Previews get <code>{spec.preview.value}</code> from the recipe.
-        </span>
+        </p>
       );
     return (
       <Field
@@ -1117,7 +1118,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
             {destination}
             {storeKey !== entry.key && `.${storeKey}`}
           </MenuButton>
-          <span className="muted">only {storeKindFor(spec.kind)}s</span>
+          <span className="muted">only {storeKindFor(spec.kind)}</span>
         </div>
         <span className="label">Value</span>
         <div className="env-edit-value">

@@ -1,5 +1,5 @@
 import { buildGraph, type CardId } from "@kitshn/core/client";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
@@ -121,6 +121,34 @@ describe("Env & Stores panel", () => {
       true,
     );
     expect(await screen.findByRole("listitem", { name: "SESSION_KEY: Valid" })).toBeTruthy();
+  });
+
+  it("names the card of the app as the place of a key, and sets a missing one there before a shared store", async () => {
+    const { source, set } = renderEnv("notes-api");
+    expect((await row("WEBHOOK_SECRET")).textContent).toContain("on this card");
+    expect((await row("WEBHOOK_SECRET")).getAttribute("aria-label")).toBe("WEBHOOK_SECRET: Valid");
+    await source.stores.delete("notes-api" as CardId, "WEBHOOK_SECRET", false, true);
+    cleanup();
+    render(
+      <EnvPanel
+        card={buildGraph(demoGraph(Date.now())).cards.get("notes-api" as CardId)!}
+        graph={buildGraph(demoGraph(Date.now()))}
+        stores={source.stores}
+        recipes={source.recipes}
+      />,
+    );
+    await userEvent.click(within(await row("WEBHOOK_SECRET")).getByRole("button", { name: "Fix" }));
+    const editor = screen.getByRole("group", { name: "Set WEBHOOK_SECRET" });
+    // A preview does not read this card, so the editor offers no preview value and says how to share the key.
+    expect(editor.textContent).toContain(
+      'Previews take no key from this card. To share it, add from: "notes-api"',
+    );
+    await userEvent.type(within(editor).getByLabelText("New value for WEBHOOK_SECRET"), "whsec_new_value");
+    // The check of the unsaved value already counts it as a key of this card.
+    expect(await within(editor).findByText("Valid")).toBeTruthy();
+    await userEvent.click(within(editor).getByRole("button", { name: "Save to notes-api" }));
+    expect(set).toHaveBeenCalledWith("notes-api", "WEBHOOK_SECRET", "whsec_new_value", false, true);
+    expect(await screen.findByRole("listitem", { name: "WEBHOOK_SECRET: Valid" })).toBeTruthy();
   });
 
   it("detaches a convention store by turning the convention off, after a dialog that lists the keys", async () => {

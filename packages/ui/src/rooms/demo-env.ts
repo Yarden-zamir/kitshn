@@ -99,6 +99,8 @@ export const DEMO_ENV_VALUES: Readonly<Record<string, Readonly<Record<string, st
   "shared-smtp": { SMTP_USER: "mailer@notes.app", SMTP_PASS: "smtp-Hn4pQ8xw", API_TOKEN: "tok_smtp_2b81" },
   flags: { MAX_UPLOAD: "25", UPSTREAM: "https://api.notes.internal/v2", THEME: "paper" },
   "notes-api-values": { CACHE_TTL: "86400" },
+  // On the card of the app itself, with no mention of it in the recipe.
+  "notes-api": { WEBHOOK_SECRET: "whsec_demo_5f1c" },
   "unused-secrets": { MAIL_PASS: "legacy-mail-pass-01", DB_PASSWORD: "old-db-pass-123456789" },
 };
 export const DEMO_ENV_PREVIEW_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -126,6 +128,7 @@ const notesEnv = (before: boolean): EnvSchema => ({
 });
 
 const apiEnv = (before: boolean): EnvSchema => ({
+  WEBHOOK_SECRET: { kind: "secret", minLength: 8, description: "Signs the calls of the payment service" },
   UPSTREAM: { kind: "value", type: "url" },
   MAX_UPLOAD: { kind: "value", type: "int", min: 1, max: 50, default: "10" },
   CACHE_TTL: { kind: "value", type: "int", min: 1, max: 3600, default: "300" },
