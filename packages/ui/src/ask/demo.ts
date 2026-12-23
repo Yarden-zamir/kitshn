@@ -12,7 +12,7 @@ import {
 import { DURATIONS, type AskView } from "./model.ts";
 import { demoCallAsks } from "./demo-calls.ts";
 import { demoAnsweredAsks, demoDeployAsks } from "./demo-deploy.ts";
-import { demoReleaseAsks } from "./demo-releases.ts";
+import { CHANGES_ON_TAP, demoEndedAsks, demoReleaseAsks } from "./demo-releases.ts";
 import { demoKindAsks } from "./demo-kinds.ts";
 import { answerDemoAsk, readDemoQueue, unanswered } from "./demo-queue.ts";
 import type { AskSource } from "./source.ts";
@@ -245,6 +245,7 @@ const wait = () => new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
  */
 export function demoSource({ moves = true }: { readonly moves?: boolean } = {}): AskSource {
   let wires = 0;
+  let tapped = false;
   return {
     // The move that waits for the viewer comes after the first Ask: the queue opens on the deploy Ask as before.
     load: async (askId) => {
@@ -252,9 +253,12 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
       const queue = readDemoQueue();
       return unanswered(
         [
-          ...[...demoAnsweredAsks(now), ...demoCallAsks(now), ...demoReleaseAsks(now)].filter(
-            (ask) => ask.id === askId,
-          ),
+          ...[
+            ...demoAnsweredAsks(now),
+            ...demoCallAsks(now),
+            ...demoReleaseAsks(now),
+            ...demoEndedAsks(now, tapped),
+          ].filter((ask) => ask.id === askId),
           ...demoAsks(now),
           ...(moves ? demoMoveAsks(now).toAnswer : []),
           ...demoDeployAsks(now),
@@ -265,6 +269,14 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
       );
     },
     async answer(input) {
+      if (input.askId === CHANGES_ON_TAP) {
+        await wait();
+        tapped = true;
+        return {
+          ok: false,
+          error: { code: "refused", message: "Something that this request decides on changed." },
+        };
+      }
       answerDemoAsk(input.askId, input.answer === "approve" ? "approved" : "denied");
       await wait();
       const timed = input.answer === "approve" && input.duration !== "once";

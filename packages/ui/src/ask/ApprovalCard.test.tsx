@@ -222,6 +222,29 @@ describe("ApprovalCard", () => {
     expect(screen.queryByRole("link", { name: "Open the newer request" })).toBeNull();
   });
 
+  it("says before the tap that the request ended after a change, and leads to the new one or the run", () => {
+    const outdated = (state: Partial<Extract<AskView["state"], { status: "outdated" }>>) => {
+      cleanup();
+      renderCard(makeAsk({ state: { status: "outdated", by: null, newer: null, ...state } }));
+      for (const name of [/^Approve/, "Deny", "1 hour"])
+        expect(screen.queryByRole("button", { name })).toBeNull();
+      return screen.getByRole("status").textContent;
+    };
+    expect(outdated({})).toBe(
+      "ENDEDSomething that this request decides on changed, so nobody can approve it any more.Nothing ran. The caller can send the call again.",
+    );
+    expect(outdated({ by: "Ana" })).toContain("Ana approved it. Something that it decides on changed before");
+    const url = "https://github.com/example/shop/actions/runs/1";
+    const run = { state: "byHand", why: null, url } as const;
+    expect(outdated({ run })).toContain("Start its run on GitHub again. It then makes a new request.");
+    expect(screen.getByRole("link", { name: "Open the run on GitHub" }).getAttribute("href")).toBe(url);
+    expect(outdated({ run, newer: "ask/2" as AskView["id"] })).toContain("A new request took its place.");
+    expect(screen.queryByRole("link", { name: "Open the run on GitHub" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open the new request" }).getAttribute("href")).toBe(
+      "/ask/ask%2F2",
+    );
+  });
+
   it("says what happens with the run that waits, and links it when only a person can start it", () => {
     const url = "https://github.com/example/shop/actions/runs/1";
     const shown = (state: AskView["state"]) => {

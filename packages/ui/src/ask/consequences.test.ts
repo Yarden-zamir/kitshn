@@ -103,8 +103,8 @@ describe("what cannot be undone", () => {
     const move = demoDeployAsks(NOW)[2]!;
     const { retire, deletes } = move.deploy!.transition!;
     expect(blocks(move)[0]!.lines).toEqual([
-      `Retire "${retire}"`,
-      ...deletes.map((item) => `Permanently delete "${item}"`),
+      `Retire ${retire}`,
+      ...deletes.map((item) => `Permanently delete ${item}`),
     ]);
   });
 

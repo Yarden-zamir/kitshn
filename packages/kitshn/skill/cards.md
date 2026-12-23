@@ -95,7 +95,7 @@ This recovery path covers every new page and file from the map. A **new version*
 
 Check the recipient, access level, card or Room and expiry before you approve.
 **Approve once** authorizes one change. A permanent Wire stays in effect until someone removes it.
-Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` tells the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
+Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` and `resubmit` tell the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
 
 A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes after **Approve once**. If you approve for longer, it controls the Rooms that it makes in that time without asking. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
 

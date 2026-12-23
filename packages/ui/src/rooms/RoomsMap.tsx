@@ -35,6 +35,7 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { useLater } from "../lib/hooks.ts";
 import { readUiPrefs, useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -861,6 +862,7 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
   const [landedRooms, setLandedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
+  const later = useLater();
   /** The selected top-level Rooms: a marquee over a Room head, or Shift, ⌘ or Ctrl and a click on a Room tab. */
   const [pickedRooms, setSelectedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
   /** The selected Rooms that still exist: a Room deleted over the socket leaves the selection. */
@@ -1572,12 +1574,12 @@ export function RoomsMap(props: RoomsMapProps) {
   const land = (target: Target) => {
     const key = targetKey(target);
     setLanded(key);
-    setTimeout(() => setLanded((current) => (current === key ? null : current)), LAND_MS);
+    later(() => setLanded((current) => (current === key ? null : current)), LAND_MS);
   };
   const landRooms = (roomIds: readonly RoomId[]) => {
     const next: ReadonlySet<RoomId> = new Set(roomIds);
     setLandedRooms(next);
-    setTimeout(() => setLandedRooms((current) => (current === next ? NO_ROOMS : current)), LAND_MS);
+    later(() => setLandedRooms((current) => (current === next ? NO_ROOMS : current)), LAND_MS);
   };
 
   const roomName = (roomId: RoomId) => graph.rooms.get(roomId)?.name ?? roomId;

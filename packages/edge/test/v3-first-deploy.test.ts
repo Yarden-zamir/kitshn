@@ -148,7 +148,7 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     await shareRoom(object, "eve");
     expect(await respond(object, second, { wires: [] })).toMatchObject({
       ok: false,
-      error: { code: "refused", message: expect.stringContaining("The effects changed") },
+      error: { code: "refused", message: expect.stringContaining("decides on changed") },
     });
     const third = await asked(object);
     expect(third).not.toBe(second);

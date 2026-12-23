@@ -463,7 +463,7 @@ describe("moving a card to a site (release.deploy)", () => {
     });
     const says = (kind: string) =>
       view.decision.lines.filter((line) => line.kind === kind).map(({ text }) => text);
-    expect(says("final")).toContain('Permanently delete "KV namespace CACHE (ns-cache)"');
+    expect(says("final")).toContain("Permanently delete KV namespace CACHE (ns-cache)");
     expect(says("decides")).toEqual([
       "Hook submit: Whoever may use the app can make it send a POST to api at the path /submit. It checks visitors with Turnstile, with the key TOKEN of Storefront",
       "Publishes 1 file.",
@@ -1472,29 +1472,24 @@ describe("Site release recovery", () => {
     expect((await op(object, ana, "release.activate", { ...input, manifest })).body.error?.code).toBe(
       "passkey",
     );
+    // Nobody approved this release, so it does not depend on who can open the app (#786).
     await inDb(object, (sql) => putWire(sql, wire("reader", { who: "repo:acme/other", level: "view" })));
-    expect(await readiness()).toMatchObject({ reason: "changed" });
-    await inDb(object, (sql) => {
-      deleteWire(sql, "reader");
-      putWire(sql, wire("w-owner", { needsPasskey: true, asks: "repo:acme/other" }));
-    });
+    expect(await readiness()).toMatchObject({ reason: "caller-proof" });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { needsPasskey: true, asks: "repo:acme/other" })),
+    );
     expect(await readiness()).toMatchObject({ reason: "changed" });
     expect(await deletes(object)).toEqual([]);
   });
 
-  it("replans an unchanged local artifact after the audience changes", async () => {
+  it("replans an unchanged local artifact after the app moved to another Room", async () => {
     const object = await seed();
     const { cardId, manifest } = toSite("web", ["web.example.com"]);
     const plan = () => op(object, ana, "release.deploy", { cardId, manifest });
     const first = (await plan()).body.data!;
     const ref = { cardId, revision: first["revision"] };
     expect((await upload(object, ana, cardId, ref.revision)).ok).toBe(true);
-    await inDb(object, (sql) =>
-      putWire(
-        sql,
-        wire("new-reader", { who: "repo:acme/other", targetKind: "card", targetId: cardId, level: "view" }),
-      ),
-    );
+    expect((await op(object, ana, "card.move", { cardId, toRoomId: "private" })).body.ok).toBe(true);
     expect((await op(object, ana, "release.activate", { ...ref, manifest })).body.error?.code).toBe(
       "refused",
     );

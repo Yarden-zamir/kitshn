@@ -35,7 +35,9 @@ import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
 /** The lines of the inputs for this approver. `titled`: a title of its own takes the place of the `ask` text. */
-export type Inputs = (approver: MemberId, titled: boolean) => readonly AskLine[];
+export type Inputs = (approver: MemberId, titled: boolean, asked?: Asked) => readonly AskLine[];
+/** Each thing that the lines read by name, such as `["open","shop"]`, with the answer. */
+export type Asked = Map<string, unknown>;
 export const inputsOf =
   (
     sql: SqlStorage,
@@ -45,8 +47,26 @@ export const inputsOf =
     input: unknown,
     caller: MemberId,
   ): Inputs =>
-  (approver, titled) =>
-    inputLines(contract, input, askNames(sql, graph, approver, now, caller), titled);
+  (approver, titled, asked) =>
+    inputLines(contract, input, askNames(sql, graph, approver, now, caller, asked), titled);
+
+/** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */
+export function heardNow(
+  sql: SqlStorage,
+  graph: Graph,
+  approver: MemberId,
+  now: number,
+  caller: MemberId,
+  asked: readonly string[],
+): readonly unknown[] {
+  const again: Asked = new Map();
+  const names = askNames(sql, graph, approver, now, caller, again);
+  return asked.map((key) => {
+    const [name, ...ids] = JSON.parse(key) as [keyof AskNames, ...string[]];
+    (names[name] as (...args: unknown[]) => unknown)(...ids, ...(name === "storedActions" ? [{}] : []));
+    return again.get(key);
+  });
+}
 
 const deployState = Schema.decodeUnknownOption(CardDeployStateSchema);
 const ReleaseProgress = Schema.Struct({ release: Schema.String });
@@ -111,6 +131,43 @@ export function chosenRelease(
  * else the id stays. Two cards or Rooms with one name show their ids too.
  */
 export function askNames(
+  sql: SqlStorage,
+  graph: Graph,
+  approver: MemberId,
+  now: number,
+  caller: MemberId,
+  asked?: Asked,
+): AskNames {
+  const names = plainNames(sql, graph, approver, now, caller);
+  if (asked === undefined) return names;
+  const card = (id: string) => graph.cards.get(id as CardId);
+  /** What an answer depends on, where the answer holds more or takes a part of the call. */
+  const basis: Readonly<Record<string, (id: string, other: string) => unknown>> = {
+    storedActions: (id) => {
+      const found = card(id);
+      return found && [actionsOf(found), definerHolds(graph, found, now)];
+    },
+    // Of a workload the lines say the driver and the rights on the host. Each deploy writes the rest.
+    config: (id, capability) => {
+      const config = names.config(id, capability);
+      return capability === "workload" ? [config?.["driver"], config?.["hostAccess"]] : config;
+    },
+  };
+  return Object.fromEntries(
+    Object.entries(names).map(([name, read]: [string, (...args: never[]) => unknown]) => [
+      name,
+      (...args: never[]) => {
+        const answer = read(...args);
+        const ids = args.filter((arg) => typeof arg === "string") as readonly string[];
+        const held = basis[name];
+        asked.set(JSON.stringify([name, ...ids]), held ? held(ids[0]!, ids[1]!) : answer);
+        return answer;
+      },
+    ]),
+  ) as unknown as AskNames;
+}
+
+function plainNames(
   sql: SqlStorage,
   graph: Graph,
   approver: MemberId,
