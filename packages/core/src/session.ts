@@ -62,9 +62,17 @@ export const sessionUrl = (host: string, passId: string) =>
 
 /**
  * WebSocket close codes of a Session. `pass`: no valid Pass or proof. `revoked`: a Wire that the Session needs went
- * away, or kitshn locked down. `lease`: the machine heard nothing from kitshn for `LEASE_MS`.
+ * away, or kitshn locked down. `lease`: the machine heard nothing from kitshn for `LEASE_MS`. `update`: somebody chose
+ * "Update now" for the machine.
  */
-export const SESSION_CLOSE = { ended: 1000, protocol: 4400, pass: 4401, revoked: 4403, lease: 4408 } as const;
+export const SESSION_CLOSE = {
+  ended: 1000,
+  protocol: 4400,
+  pass: 4401,
+  revoked: 4403,
+  lease: 4408,
+  update: 4409,
+} as const;
 
 // ── Frames ──────────────────────────────────────────────────────────────────
 

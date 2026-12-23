@@ -158,6 +158,7 @@ import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
 import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
+import { CardWaits } from "../rooms/CardWaits.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { ViewNav } from "./ViewNav.tsx";
 import {
@@ -2393,6 +2394,15 @@ function CardPanel({
             History
           </Button>
         </div>
+        <CardWaits
+          card={card}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          source={source}
+          gateOptions={gateOpts}
+          nav={nav}
+        />
         {mismatch === NOT_HERE && !app && <p className="muted">{howToReturn(card)}</p>}
         {empty && (
           <p className="muted">

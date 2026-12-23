@@ -23,7 +23,7 @@ import {
 import { join } from "node:path";
 import { JobHub, type JobOutcome, type JobRunner, type recoveryFiles } from "./connect.ts";
 import type { SessionServer } from "./sessions.ts";
-import type { JobCommand } from "./protocol.ts";
+import type { JobCommand, WaitingUpdate } from "./protocol.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { readJson } from "./plugins/common.ts";
 import { isRelease } from "./protocol.ts";
@@ -68,6 +68,11 @@ export class UpdateHub extends JobHub {
   readonly #file: string;
   #receipt: number | undefined;
   #waiting: { id: number; stop: AbortController } | undefined;
+  /**
+   * Since when an update waits. A newer release and an attempt that gave up do not start it again, else a terminal that
+   * is open for days would always look like a short wait.
+   */
+  #since: number | undefined;
 
   constructor(
     files: ReturnType<typeof recoveryFiles>,
@@ -93,6 +98,13 @@ export class UpdateHub extends JobHub {
       this.#receipt = saved.id;
       this.#fail(saved.id, saved.version, "The daemon restarted while waiting for Sessions.");
     }
+  }
+
+  /** What `session-health` says of the update, or null when none waits. */
+  waits(now = Date.now()): WaitingUpdate | null {
+    if (!this.#waiting && this.sessions.size === 0) this.#since = undefined;
+    if (this.#since === undefined) return null;
+    return { waitedMs: Math.max(0, now - this.#since), ...this.sessions.open() };
   }
 
   /** Capture the exact attempt starting now. A newer release can supersede a download, but
@@ -152,6 +164,7 @@ export class UpdateHub extends JobHub {
       this.#waiting = undefined;
       return this.#fail(id, version, "Cannot save the pending update.");
     }
+    this.#since ??= Date.now();
     if (this.sessions.size) this.report(waiting(version, this.sessions.size));
     void this.sessions.waitForIdle(UPDATE_WAIT_MS, stop.signal).then((idle) => {
       if (stop.signal.aborted)
@@ -171,7 +184,7 @@ export class UpdateHub extends JobHub {
             try {
               return await jobs.run(cmd, progress);
             } finally {
-              if (this.#waiting?.id === id) this.#waiting = undefined;
+              if (this.#waiting?.id === id) this.#waiting = this.#since = undefined;
             }
           },
         },

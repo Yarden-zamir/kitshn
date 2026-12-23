@@ -1000,9 +1000,31 @@ export const TunnelSample = Schema.Struct({
   state: Schema.Literals(TUNNEL_STATES),
   observedAt: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8640000000000000 })),
 });
+/** The `reason` of a `sessions-close` for "Update now". Whoever has the Session open reads it. */
+export const UPDATE_REASON = "Somebody updates the machine now.";
+/** The open Jobs that a daemon names one by one. The Worker keeps them with the socket, which has little room. */
+export const OPEN_MAX = 20;
+const Elapsed = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+/** An update that waits, and what is open meanwhile. `count` also has the Sessions that are not in `open`. */
+export const WaitingUpdate = Schema.Struct({
+  waitedMs: Elapsed,
+  count: Elapsed,
+  /** `follows`: the Session only watches the Job, which goes on without it. */
+  open: Schema.Array(
+    Schema.Struct({ jobId: JobId, follows: Schema.optionalKey(Schema.Literal(true)) }),
+  ).check(Schema.isMaxLength(OPEN_MAX)),
+});
+export type WaitingUpdate = typeof WaitingUpdate.Type;
 /** Messages from the daemon to the Worker. */
 export const DaemonV3Message = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("session-health"), sample: TunnelSample }),
+  Schema.Struct({
+    type: Schema.Literal("session-health"),
+    sample: TunnelSample,
+    /** How long the tunnel has had one connection to Cloudflare instead of four. */
+    singleMs: Schema.optionalKey(Elapsed),
+    /** null: no update waits. An older daemon leaves it out. */
+    update: Schema.optionalKey(Schema.NullOr(WaitingUpdate)),
+  }),
   Schema.Struct({ type: Schema.Literal("answer"), signature: Text, protocol: Text }),
   Schema.Struct({
     type: Schema.Literal("status"),

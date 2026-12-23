@@ -109,6 +109,7 @@ function fakeJobs(rows: readonly JobView[] = []) {
       } as never,
     })),
     stop: vi.fn<JobsSource["stop"]>(async () => ({ ok: true, data: {} })),
+    update: vi.fn<JobsSource["update"]>(async () => ({ ok: true, data: { closed: 1 } })),
     sessions: idleSessions,
   } satisfies JobsSource;
 }

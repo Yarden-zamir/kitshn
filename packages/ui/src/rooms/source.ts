@@ -103,6 +103,8 @@ export interface RoomsSnapshot {
    * machine leaves it. Optional: a Worker before protocol 4.6 omits it from `/api/state`.
    */
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
+  /** The runs that wait for a machine and the apps that are closed (waits.ts). An older Worker sends none. */
+  readonly waits?: KernelState["waits"];
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
@@ -249,6 +251,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   cardAlerts: state.cardAlerts,
   ...(state.cardIssues === undefined ? {} : { cardIssues: state.cardIssues }),
   ...(state.liveMachines === undefined ? {} : { liveMachines: state.liveMachines }),
+  ...(state.waits === undefined ? {} : { waits: state.waits }),
 });
 
 /** The snapshot with the new health of one card; a healthy card leaves the map. */

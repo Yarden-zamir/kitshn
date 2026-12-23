@@ -3,6 +3,8 @@
 // so the CLI refuses a name or a size before the call that the daemon would refuse after it. Pure: no Node imports.
 
 export const BEAM_OP = "beam.send";
+/** The program name of each half of a `kitshn cp`, which runs inside a Session of `exec.run`. */
+export const COPY_COMMAND = "kitshn-cp-v1";
 
 /** The largest file of one beam: 2 GB. A Session has no cap of its own, so the daemon enforces this one. */
 export const MAX_BEAM_BYTES = 2_000_000_000;

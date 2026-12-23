@@ -5,6 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   canCheckRoute,
   visibleConnection,
+  type UpdateWait,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   LEVELS,
@@ -103,6 +104,8 @@ export interface IntrospectSource {
   readonly registry: () => Registry;
   readonly off: () => readonly PluginOff[];
   readonly machine: (placeId: CardId) => MachineReport;
+  /** Why the update of a machine waits, as a viewer may know it. */
+  readonly update?: (graph: Graph, viewer: MemberId, placeId: CardId, now: number) => UpdateWait | undefined;
   readonly deployment: () => Deployment | null;
   readonly flags: () => {
     readonly reconcileEnabled: boolean;
@@ -375,7 +378,7 @@ const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId)
 };
 
 export function readStateSummary(
-  source: Pick<IntrospectSource, "sql" | "registry" | "deployment" | "machine">,
+  source: Pick<IntrospectSource, "sql" | "registry" | "deployment" | "machine" | "update">,
   graph: Graph,
   viewer: MemberId,
   now: number,
@@ -396,7 +399,13 @@ export function readStateSummary(
       .filter((card) => isMachineCard(card))
       .map((card) => {
         const checkAllowed = canCheckRoute(graph, viewer, card.id, now);
-        return { ...machineInfo(card, source.machine(card.id), checkAllowed), checkAllowed };
+        const machine = machineInfo(card, source.machine(card.id), checkAllowed);
+        const update = source.update?.(graph, viewer, card.id, now);
+        return {
+          ...machine,
+          ...(update && machine.connection ? { connection: { ...machine.connection, update } } : {}),
+          checkAllowed,
+        };
       }),
     members: visible.members.map((member) => ({
       id: member.id,

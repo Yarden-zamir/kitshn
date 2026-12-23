@@ -82,30 +82,37 @@ export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
         />
       )}
       {asking === "undo" && last?.undo && (
-        <Confirm
-          heading="Undo going back?"
-          action="Undo with passkey"
+        <UndoGoBack
+          at={last.undo.at}
           onClose={() => setAsking(null)}
           run={async () => {
             await sites.undoGoBack(cardId, last.change);
             reload();
           }}
-        >
-          <p>
-            The app gets back its data of <strong>{fullTime(last.undo.at)}</strong>.
-          </p>
-          <ul>
-            <li>
-              What people wrote since then leaves the app. To see it again, go back to a time before this
-              Undo.
-            </li>
-            <Always />
-          </ul>
-        </Confirm>
+        />
       )}
     </section>
   );
 }
+
+/** The way back to the data that the app had when it closed. */
+export const UndoGoBack = (props: {
+  readonly at: number;
+  readonly onClose: () => void;
+  readonly run: () => Promise<void>;
+}) => (
+  <Confirm heading="Undo going back?" action="Undo with passkey" onClose={props.onClose} run={props.run}>
+    <p>
+      The app gets back its data of <strong>{fullTime(props.at)}</strong>.
+    </p>
+    <ul>
+      <li>
+        What people wrote since then leaves the app. To see it again, go back to a time before this Undo.
+      </li>
+      <Always />
+    </ul>
+  </Confirm>
+);
 
 const tagOf = ({ state, kind }: SiteChange): readonly [TagTone, string] => {
   switch (state) {

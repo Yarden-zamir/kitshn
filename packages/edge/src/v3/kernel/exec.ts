@@ -45,6 +45,7 @@ import {
   type Requirement,
   type RunsAt,
   machinePlace,
+  openText,
   PLACE_EDGE_ID,
   afterOf,
   isRecord,
@@ -97,6 +98,7 @@ import {
 } from "./passes.ts";
 import { parsePublicKey } from "./ssh.ts";
 import { seesCard } from "./stats.ts";
+import { openJobs, openWork, type MachineUpdate } from "./waits.ts";
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
 export const PORT_KIND = "port";
@@ -133,6 +135,10 @@ export interface ExecRuntime extends SessionHosts, RedeemDeps {
   ) => Promise<unknown>;
   /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
+  /** Why the machine still runs an older version, or null. */
+  readonly update: (placeId: CardId) => MachineUpdate | null;
+  /** Closes what "Update now" names. False: the machine is offline. */
+  readonly closeForUpdate: (placeId: CardId, jobIds: readonly JobId[]) => boolean;
   /** Signs an SSH user certificate (ssh.ts); null when kitshn has no SSH CA (no KITSHN_STORES_KEY). */
   readonly sshCertificate: ((request: SshCertRequest) => Promise<string>) | null;
 }
@@ -678,6 +684,56 @@ function planOf(
         runtime,
         publish,
       });
+    }
+    case "place.update": {
+      const runtime = machines();
+      const input = decodeOr(() => decodeExecOpInput(op, rawInput));
+      const card = targetCard(sql, graph, caller, input.cardId, "place", def.level, op, now);
+      const requirements = [need(card.id, def.level, op)];
+      // Only what the machine itself calls open now: the caller names no other Job, and closes nothing that they did
+      // not read about. What ended meanwhile needs no close.
+      const closing = () => {
+        const waits = runtime.update(card.id);
+        return waits === null
+          ? null
+          : openJobs(sql, card.id, waits.open).filter(({ jobId }) => input.jobIds.includes(jobId as JobId));
+      };
+      const work = (closing() ?? []).map(({ jobId, job, follows }) => ({
+        jobId,
+        what: job === null ? null : openWork(job, follows),
+        who: null,
+      }));
+      let sent: ReturnType<typeof openJobs> = [];
+      return {
+        op,
+        requirements,
+        // No name of a person: whoever approves may not see their work.
+        text: textOf(input, card, requirements, {
+          work: work.length === 0 ? "what is open" : openText({ count: work.length, open: work }),
+        }),
+        bound: input,
+        read: false,
+        lowersAccess: false,
+        runsOnApproval: null,
+        session: null,
+        check: () => {
+          if (!runtime.connected(card.id)) throw offline(card.id);
+          if (closing() === null) throw invalid("No update waits on this machine.");
+        },
+        write: () => {
+          sent = closing() ?? [];
+          // A command that this ends was stopped. It did not fail.
+          for (const { jobId, follows } of sent) if (!follows) requestJobStop(sql, jobId);
+        },
+        finish: async () => {
+          const jobIds = sent.map(({ jobId }) => jobId as JobId);
+          if (jobIds.length > 0 && !runtime.closeForUpdate(card.id, jobIds)) {
+            for (const jobId of jobIds) clearJobStop(sql, jobId);
+            throw offline(card.id);
+          }
+          return { closed: jobIds.length };
+        },
+      };
     }
     case "jobs.list":
     case "jobs.get": {

@@ -84,6 +84,8 @@ export interface KernelState {
    * does not send it.
    */
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
+  /** The runs that wait for a machine and the apps that are closed. An older Worker sends none. */
+  readonly waits?: import("@kitshn/core/client").CardWaits;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;

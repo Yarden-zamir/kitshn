@@ -22,6 +22,7 @@ import {
   isPlaceCard,
   issueMuteKey,
   linksOf,
+  openText,
   opPatternCovers,
   parseIssueMuteKey,
   roomTarget,
@@ -63,6 +64,7 @@ import { cardFace } from "../rooms/face.ts";
 import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import { RESTART_TUNNEL, runsFor, runsText } from "../rooms/waits.ts";
 
 /** An address that a Worker outside kitshn holds, and that an owner may give to the card. */
 export interface Takeover {
@@ -76,7 +78,7 @@ export interface Takeover {
 /** The one button of an issue. The view gates it, and says whom to ask when the viewer may not press it. */
 export type Fix =
   | { readonly kind: "card"; readonly cardId: CardId; readonly label?: string }
-  | { readonly kind: "restart" | "redeploy" | "activity"; readonly cardId: CardId }
+  | { readonly kind: "restart" | "redeploy" | "activity" | "update"; readonly cardId: CardId }
   | { readonly kind: "sign-in"; readonly cardId: CardId; readonly slotId: string }
   | { readonly kind: "allow-run"; readonly cardId: CardId; readonly runId: string }
   | { readonly kind: "room"; readonly roomId: RoomId }
@@ -116,6 +118,9 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   reconcile_off: "Reconciliation off",
   copies_failing: "No working copy of kitshn",
   return_left: "Left to do after a return",
+  update_waits: "Update of a machine waits",
+  tunnel_single: "Tunnel with one connection",
+  site_closed: "App closed while it goes back in time",
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
   usage_quota: "Free plan limit near",
@@ -176,7 +181,14 @@ const issue = (draft: Draft): Issue => ({
 
 export interface HealthInput extends Pick<
   RoomsSnapshot,
-  "pauseMode" | "cardHealth" | "cardAlerts" | "cardIssues" | "connections" | "liveMachines" | "placements"
+  | "pauseMode"
+  | "cardHealth"
+  | "cardAlerts"
+  | "cardIssues"
+  | "connections"
+  | "liveMachines"
+  | "placements"
+  | "waits"
 > {
   readonly graph: Graph;
   readonly now: number;
@@ -199,6 +211,15 @@ const DAY = 24 * HOUR;
 const ENDS_SOON_MS = DAY;
 /** A daemon that restarts or updates comes back within this time, so nobody needs to hear of it. */
 const RECONNECT_MS = 2 * MINUTE;
+/**
+ * How long something waits before it is news. A machine that somebody uses for a day waits with its update until the
+ * evening. So only a wait that also took a whole night without a pause needs a person.
+ */
+const UPDATE_WAITS_MS = DAY;
+/** A line at home drops connections often, and the tunnel opens them again within minutes. */
+const TUNNEL_SINGLE_MS = HOUR;
+/** Going back in time closes an app for up to half a minute, and kitshn tries again by itself for the first two. */
+const SITE_CLOSED_MS = 5 * MINUTE;
 
 const title = (graph: Graph, cardId: string) => {
   const card = graph.cards.get(cardId as CardId);
@@ -255,6 +276,9 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
     const ran = diagnostics?.plugins.machines.find((each) => each.placeId === machine.id)?.version ?? null;
     const current = diagnostics?.plugins.runtime.version ?? null;
     const old = ran !== null && current !== null && ran !== current;
+    const runs = runsFor(input, machine.id);
+    // No entry of its own: the machine is on the list already, and this says why it matters.
+    const waiting = runs.length === 0 ? null : runsText(runs);
     return [
       issue({
         id: `machine:${machine.id}`,
@@ -265,11 +289,13 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
         text:
           apps.length > 0
             ? `Offline, so ${names(apps)} ${apps.length === 1 ? "is" : "are"} down. Turn it on.`
-            : old
-              ? "Asleep with an old version. It updates itself when it wakes."
-              : "Offline. Nothing runs on it.",
+            : waiting !== null
+              ? `Offline, and ${waiting} wait${waiting === "1 run" ? "s" : ""} for it. Turn it on.`
+              : old
+                ? "Asleep with an old version. It updates itself when it wakes."
+                : "Offline. Nothing runs on it.",
         since,
-        detail: "It connects by itself once it is on.",
+        detail: `${apps.length > 0 && waiting !== null ? `${waiting} also wait${waiting === "1 run" ? "s" : ""} for it. ` : ""}It connects by itself once it is on.`,
         facts: ran === null ? [] : [["Version", ran]],
         cardId: machine.id,
         fix: { kind: "card", cardId: machine.id },
@@ -294,6 +320,64 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
     ];
   });
   return [...away, ...legacy];
+}
+
+/** What waits for longer than usual, and only when a person can end it (waits.ts has the line of each card). */
+function waitIssues(input: HealthInput): Issue[] {
+  const { graph, now } = input;
+  const long = (since: number | null | undefined, ms: number) => since != null && now - since >= ms;
+  const machines = [...graph.cards.values()].flatMap((card): Issue[] => {
+    const { agent, update, tunnel } = input.connections?.[card.id] ?? {};
+    if (agent !== "connected" || !isMachineCard(card)) return [];
+    const base = { icon: "machine", name: cardFace(card).title, cardId: card.id, when: "later" } as const;
+    return [
+      ...(update?.why === "open" && update.open.length > 0 && long(update.since, UPDATE_WAITS_MS)
+        ? [
+            issue({
+              ...base,
+              id: `update:${card.id}`,
+              kind: "update_waits",
+              text: `Its update waits for ${openText(update)}.`,
+              since: update.since,
+              detail: "It starts by itself once nothing is open there.",
+              fix: { kind: "update", cardId: card.id },
+            }),
+          ]
+        : []),
+      ...(long(tunnel?.singleSince, TUNNEL_SINGLE_MS)
+        ? [
+            issue({
+              ...base,
+              id: `tunnel:${card.id}`,
+              kind: "tunnel_single",
+              text: "Its tunnel has 1 connection instead of 4. If that one breaks, its public pages close.",
+              since: tunnel!.singleSince!,
+              detail: `Run ${RESTART_TUNNEL} on it.`,
+              fix: { kind: "card", cardId: card.id },
+            }),
+          ]
+        : []),
+    ];
+  });
+  const closed = Object.entries(input.waits?.closed ?? {}).flatMap(([id, wait]): Issue[] => {
+    const card = graph.cards.get(id as CardId);
+    if (card === undefined || !long(wait.since, SITE_CLOSED_MS)) return [];
+    return [
+      issue({
+        id: `closed:${card.id}`,
+        kind: "site_closed",
+        when: "now",
+        icon: "clock",
+        name: cardFace(card).title,
+        text: "Closed, because the earlier data that it goes back to does not open.",
+        since: wait.since,
+        detail: "kitshn tries again every minute. Undo on its card opens it with the data from before.",
+        cardId: card.id,
+        fix: { kind: "card", cardId: card.id },
+      }),
+    ];
+  });
+  return [...closed, ...machines];
 }
 
 /** What a sick app does, in words. */
@@ -1041,6 +1125,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     // First, because it explains much of what follows.
     ...returnIssues(input),
     ...machineIssues(input, offline),
+    ...waitIssues(input),
     ...apps.filter(current),
     ...cloudflareIssues(input),
     ...reportedIssues(input).filter(current),

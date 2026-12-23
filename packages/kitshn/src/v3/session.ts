@@ -130,7 +130,9 @@ export function closeText(code: number, reason: string): string {
           ? "the machine lost its link to kitshn, so it closed the Session"
           : code === SESSION_CLOSE.protocol
             ? "the Session broke its protocol"
-            : "the Session closed";
+            : code === SESSION_CLOSE.update
+              ? "the machine closed the Session to update. It is back in a moment"
+              : "the Session closed";
   return `${what} (${code}${reason === "" ? "" : `: ${reason}`}).`;
 }
 

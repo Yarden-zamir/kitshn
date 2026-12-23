@@ -99,6 +99,8 @@ import {
   type PlaceClient,
   type PluginReport,
   type StateScope,
+  UPDATE_REASON,
+  type WaitingUpdate,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
@@ -145,6 +147,7 @@ import {
   type StatsRuntime,
 } from "./stats.ts";
 import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
+import type { MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
   SERVICE_ACTION_UPDATE,
@@ -465,6 +468,8 @@ export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: 
 interface Attachment {
   readonly generation?: string;
   readonly tunnel?: TunnelReport;
+  /** The update that the daemon said to wait with. null: it waits with none. Missing: it is too old to say. */
+  readonly update?: (Pick<MachineUpdate, "count" | "open"> & { readonly since: number }) | null;
   readonly lastSeen?: number;
   /** The version of the kernel that heard the report of `lastSeen`. */
   readonly kernel?: string;
@@ -543,6 +548,12 @@ function readUpdateAttempt(
   }
   return { release: raw, id: -1 };
 }
+
+const waitingSince = ({ waitedMs, count, open }: WaitingUpdate, now: number) => ({
+  since: now - waitedMs,
+  count,
+  open,
+});
 
 function evidence(a: Attachment): MachineConnection {
   return {
@@ -661,6 +672,8 @@ const COMPOSE_ROLLBACK_OP = "compose.rollback";
 /** The close reason of the Sessions of a Job whose Wire went away, and of every Session in a lockdown. */
 export const REVOKED_REASON = "revoked";
 export const LOCKDOWN_REASON = "lockdown";
+/** An update that is on its way for less time than this is no news. */
+const UPDATE_STARTS_MS = 5 * 60_000;
 
 /**
  * A5: the Job kinds that live in the daemon process itself, with no job-shim: a dial Session (`exec.ssh`,
@@ -803,6 +816,44 @@ export class ConnectBridge {
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
       ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
     };
+  }
+
+  /**
+   * Why a connected machine still runs an older version, or null. It reads one row, and none for a machine that is up
+   * to date.
+   */
+  update(placeId: CardId, now: number): MachineUpdate | null {
+    const { release } = this.config;
+    const attachment = this.socketOf(placeId)?.attachment;
+    if (!attachment || this.config.upgradeLegacy === false || !isRelease(release)) return null;
+    const { version, update } = attachment;
+    if (version === null || version === "dev" || version === release) return null;
+    if (update) return { why: update.count > 0 ? "open" : "starting", ...update };
+    const sent = readUpdateAttempt(this.ctx.storage.sql, placeId);
+    // The daemon says each minute what it does, and a download takes a moment.
+    if (sent?.release !== release || now - sent.id < UPDATE_STARTS_MS) return null;
+    return update === null
+      ? { why: "failed", since: null, count: 0, open: [] }
+      : { why: "unsaid", since: sent.id, count: 0, open: [] };
+  }
+
+  /**
+   * "Update now": closes these Jobs, so that the update that waits for them starts. The map learns it at once, not with
+   * the next report. False: the machine went offline.
+   */
+  closeForUpdate(placeId: CardId, jobIds: readonly JobId[]): boolean {
+    const found = this.socketOf(placeId);
+    if (found === null) return false;
+    const { socket, attachment } = found;
+    send(socket, { type: "sessions-close", jobIds, reason: UPDATE_REASON });
+    if (attachment.update) {
+      const open = attachment.update.open.filter(({ jobId }) => !jobIds.includes(jobId));
+      const count = attachment.update.count - (attachment.update.open.length - open.length);
+      const next = { ...attachment, update: { ...attachment.update, count, open } };
+      socket.serializeAttachment(next);
+      this.publishConnection(next);
+    }
+    return true;
   }
 
   /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
@@ -1093,13 +1144,27 @@ export class ConnectBridge {
         if (this.socketOf(attachment.placeId)?.socket !== socket || !attachment.generation) return;
         const now = Date.now();
         // The accepted socket orders frames even when the daemon clock steps back.
-        const next = {
+        let next: Attachment = {
           ...attachment,
           lastSeen: now,
           ...this.heardBy(),
-          tunnel: { state: message.sample.state, observedAt: now },
+          tunnel: {
+            state: message.sample.state,
+            observedAt: now,
+            ...(message.singleMs === undefined ? {} : { singleSince: now - message.singleMs }),
+          },
+          ...(message.update === undefined
+            ? {}
+            : { update: message.update && waitingSince(message.update, now) }),
         };
-        socket.serializeAttachment(next);
+        try {
+          socket.serializeAttachment(next);
+        } catch (error) {
+          // A long report of plugins can leave no room for the names of the Jobs. Then only their number stays.
+          if (!next.update?.open.length) throw error;
+          next = { ...next, update: { ...next.update, open: [] } };
+          socket.serializeAttachment(next);
+        }
         this.publishConnection(next);
         return;
       }

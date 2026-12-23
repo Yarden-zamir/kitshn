@@ -818,7 +818,7 @@ describe("/connect metrics and health (protocol 4.1)", () => {
     await worker.next("answer");
     worker.send({ type: "accepted", fingerprint: "fp", protocol: "4.0.0" });
     await worker.next("exposures");
-    connection().reportTunnel({ state: "ready", observedAt: 100 });
+    connection().reportTunnel({ sample: { state: "ready", observedAt: 100 } });
     connection().cardHealth(C("shop"), oom);
     connection().refreshStatus();
     await worker.next(

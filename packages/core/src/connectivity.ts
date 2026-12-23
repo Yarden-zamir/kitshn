@@ -23,7 +23,97 @@ export const TUNNEL_STATES = [
   "unconfirmed",
   "rejected",
 ] as const;
-export type TunnelReport = { readonly state: (typeof TUNNEL_STATES)[number]; readonly observedAt: number };
+export type TunnelReport = {
+  readonly state: (typeof TUNNEL_STATES)[number];
+  readonly observedAt: number;
+  /** Since when the tunnel holds one connection to Cloudflare. It normally holds four. */
+  readonly singleSince?: number;
+};
+/** What an open Session does on a machine. `logs` follows something that goes on without it. */
+export const OPEN_WORK = [
+  "terminal",
+  "command",
+  "transfer",
+  "action",
+  "connection",
+  "deploy",
+  "logs",
+] as const;
+export type OpenWork = (typeof OPEN_WORK)[number];
+/**
+ * `open`: something is open there. `starting`: nothing is, and the update is on its way. `unsaid`: the daemon is too old
+ * to say. `failed`: the last update did not work.
+ */
+export const UPDATE_WAITS = ["open", "starting", "unsaid", "failed"] as const;
+/** Why a machine that is connected still runs an older version. */
+export interface UpdateWait {
+  readonly why: (typeof UPDATE_WAITS)[number];
+  readonly since: number | null;
+  /** All that is open. `open` holds what a daemon names one by one, so it can be shorter. */
+  readonly count: number;
+  /** `what` and `who` are null for work that the viewer may not see. */
+  readonly open: readonly {
+    readonly jobId: string;
+    readonly what: OpenWork | null;
+    readonly who: string | null;
+  }[];
+}
+/** Runs that start once one of `machines` is back. `more`: there can be more than `count`. */
+export interface RunsWait {
+  readonly cardId: CardId;
+  readonly machines: readonly CardId[];
+  readonly count: number;
+  readonly more?: boolean;
+  readonly since: number;
+}
+/** An app that is closed while its data goes back to `to`. `stuck`: it does not open, and kitshn keeps trying. */
+export interface SiteWait {
+  readonly since: number;
+  readonly to: number;
+  readonly stuck: boolean;
+  /** Undo opens the app again with its data of `at`. null: it cannot now. */
+  readonly undo: { readonly change: number; readonly at: number } | null;
+}
+/** What the cards of one viewer wait for, except the update of a machine (`MachineConnection.update`). */
+export interface CardWaits {
+  readonly runs: readonly RunsWait[];
+  readonly closed: Readonly<Record<string, SiteWait>>;
+}
+
+const WORK_WORDS: Readonly<Record<OpenWork, readonly [state: string, name: string]>> = {
+  terminal: ["open", "terminal"],
+  command: ["running", "command"],
+  transfer: ["running", "transfer"],
+  action: ["running", "Action"],
+  connection: ["open", "connection"],
+  deploy: ["running", "deploy"],
+  logs: ["open", "log view"],
+};
+const andList = (parts: readonly string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+const counted = (count: number, name: string) => `${count} ${name}${count === 1 ? "" : "s"}`;
+/** `1 open terminal of Alex and 2 running commands`. Work that the viewer may not see only counts. */
+export function openText({ count, open }: Pick<UpdateWait, "count" | "open">): string {
+  const seen = open.filter((each) => each.what !== null);
+  const groups = [...Map.groupBy(seen, ({ what, who }) => `${what} ${who}`).values()].map((group) => {
+    const { what, who } = group[0]!;
+    const [state, name] = WORK_WORDS[what!];
+    return `${counted(group.length, name).replace(" ", ` ${state} `)}${who === null ? "" : ` of ${who}`}`;
+  });
+  const hidden = count - seen.length;
+  if (hidden <= 0) return andList(groups);
+  if (groups.length > 0) return andList([...groups, `${hidden} more that you can't see`]);
+  return hidden === 1 ? "something open that you can't see" : `${hidden} open things that you can't see`;
+}
+/** What "Update now" closes: `the terminal`, `2 commands`, `1 terminal and 1 command`. It closes only what has a name. */
+export function closesText({ count, open }: Pick<UpdateWait, "count" | "open">): string {
+  if (open.length < count) return `${open.length} of the ${count} things that are open there`;
+  const names = open.flatMap(({ what }) => (what === null ? [] : [WORK_WORDS[what][1]]));
+  if (names.length < count)
+    return count === 1 ? "what is open there" : `the ${count} things that are open there`;
+  if (count === 1) return `the ${names[0]}`;
+  return andList([...Map.groupBy(names, (name) => name)].map(([name, group]) => counted(group.length, name)));
+}
 export interface MachineConnection {
   readonly agent: "connected" | "legacy" | "disconnected";
   readonly generation: string | null;
@@ -32,6 +122,8 @@ export interface MachineConnection {
   readonly tunnelAgeMs?: number;
   readonly checkAllowed?: boolean;
   readonly lastSeen: number | null;
+  /** Missing on a machine that is up to date. */
+  readonly update?: UpdateWait;
 }
 export function visibleConnection(info: MachineConnection, allowed: boolean): MachineConnection {
   if (allowed) return info;
