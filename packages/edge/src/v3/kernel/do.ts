@@ -363,7 +363,7 @@ import { newerRequest } from "./first-deploy.ts";
 import { nextRestart, runRestarts } from "./run-restarts.ts";
 import type { WorkflowRun } from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
-import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
+import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
   NO_CHANGE,
@@ -5072,6 +5072,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const reply = await handleMcp(mcpBody, tools, {
         discoveryScope: () =>
           pauseModeOf(sql) === "off" ? discoveryScope(graph, memberId, Date.now()) : null,
+        rawBodyTools: () => rawBodyTools(this.registry()),
         call: (name, input, hint) =>
           this.op({ ...caller, ask: { ...hint, labels, noAsk: passive } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
