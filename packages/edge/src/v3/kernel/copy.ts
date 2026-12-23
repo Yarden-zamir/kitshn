@@ -29,6 +29,7 @@ import { signedOutAt, signOutEverybody } from "./content.ts";
 import { loadGraph } from "./graph.ts";
 import { syncSchedules } from "./schedules.ts";
 import { copySealKey } from "./secrets.ts";
+import { open, seal, storeKey } from "../plugins/stores.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 
 /** The form of the document. A change of it needs a new number here, and a stored copy of the old one in the tests. */
@@ -386,6 +387,30 @@ export async function openCopy(bytes: Uint8Array, masterKey: string): Promise<Co
       "seal",
     );
   return parseCopy(bytes);
+}
+
+/**
+ * The copy with its secrets under the key `to` instead of `from`, so that a kitshn never needs the key of another one. A
+ * secret that `from` does not open keeps its name and needs a new value.
+ */
+export async function resealed(copy: Copy, from: string, to: string): Promise<Copy> {
+  const values = copy.tables["values"];
+  if (values === undefined || from === to) return copy;
+  const [old, own] = await Promise.all([storeKey(from), storeKey(to)]);
+  const at = (name: string) => values.columns.indexOf(name);
+  const [card, key, value, encrypted] = [at("card_id"), at("key"), at("value"), at("encrypted")];
+  const rows = await Promise.all(
+    values.rows.map(async (row) => {
+      if (row[encrypted] !== 1 || row[value] === "") return row;
+      const place = [String(row[card]), String(row[key])] as const;
+      const again = await open(old, ...place, String(row[value])).then(
+        (plain) => seal(own, ...place, plain),
+        () => "",
+      );
+      return row.with(value, again);
+    }),
+  );
+  return { ...copy, tables: { ...copy.tables, values: { ...values, rows } } };
 }
 
 /** Reads a copy whose recovery key is lost. Nobody can say whether the file changed, and its secrets stay closed. */

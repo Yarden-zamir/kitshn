@@ -31,8 +31,11 @@ const Returned = Schema.Struct({
   /** kitshn has the keys that it made for itself, because it replaced its own data. */
   ownKeys: Schema.Boolean,
   combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
-  owners: Schema.Array(Schema.Struct({ id: Schema.String, added: Schema.Boolean })),
-  /** The emails that the installer named last. Only a change of them names owners again. */
+  /** `wire`: the full control that the installer gave them, or null when they had it. `made`: nobody knew them before. */
+  owners: Schema.Array(
+    Schema.Struct({ id: Schema.String, wire: Schema.NullOr(Schema.String), made: Schema.Boolean }),
+  ),
+  /** The emails that the installer named last. */
   named: Schema.Array(Schema.String),
   /** The addresses that no card names and that kitshn closed in Cloudflare (reconcile/leftovers.ts). */
   leftovers: Schema.Struct({ closed: Schema.Array(Schema.String), done: Schema.Boolean }),

@@ -1905,6 +1905,7 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
       bucket: () => bucket,
       masterKey: () => "recovery-key-with-at-least-32-characters",
       origin: () => ({ address: "home.example.com", account: "account" }),
+      left: () => {},
       background: () => {},
       record: () => {},
       tellOwners: () => {},

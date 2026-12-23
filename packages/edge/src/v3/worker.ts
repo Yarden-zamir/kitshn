@@ -177,6 +177,8 @@ export interface V3Env {
   readonly DEPLOY_TRUSTED_ACTORS?: string;
   /** A copy of kitshn that comes back (kernel/return.ts). `public/install` writes it. */
   readonly KITSHN_IMPORT?: string;
+  /** The recovery key of the kitshn that made that copy. It opens the copy and nothing else. */
+  readonly KITSHN_IMPORT_KEY?: string;
   /** Comma-separated emails. A fresh, empty store seeds them as the owners of the top Room `kitshn` (K-105). */
   readonly OWNER_EMAILS?: string;
   /** Local development only: the email to act as. Honoured only on localhost, and only while `ACCESS_TEAM_DOMAIN` is empty. */
@@ -524,6 +526,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override masterKey(): string | null {
     return this.env.KITSHN_STORES_KEY || null;
+  }
+  protected override copyKey(): string | null {
+    return this.env.KITSHN_IMPORT_KEY || null;
   }
 
   protected override importSetting() {

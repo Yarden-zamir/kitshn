@@ -198,6 +198,11 @@ function choose(
     if (before !== undefined)
       gone.push(...[...stored].filter((revision) => !known.has(revision) && revision !== before));
   }
+  // A Site that came back without its files needs none that no release names. Only a copy of kitshn kept them.
+  if (live === undefined) {
+    const known = new Set([...versions, ...drafts.map(({ row }) => row)].map((row) => row.revision));
+    gone.push(...[...stored].filter((revision) => !known.has(revision)));
+  }
   let open = false;
   for (const { row, ends } of drafts) {
     if (ends > now) continue;
@@ -221,7 +226,7 @@ function choose(
     }
     gone.push(row.revision);
   }
-  const kept = new Set(keptVersions(sql, cardId, now).map(({ revision }) => revision));
+  const kept = keptVersions(sql, cardId);
   return {
     files: gone.filter((revision) => stored.has(revision) && !kept.has(revision)),
     rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now && !kept.has(revision)),
@@ -237,7 +242,6 @@ function nextDue(sql: SqlStorage, cardId: string, now: number): number | null {
   // A version that is not confirmed yet asks for its own pass.
   if (site.live?.state === "confirmed") times.push(site.wentLive + VIEW_MS);
   times.push(pageEnds(sql, site, now) ?? Infinity);
-  times.push(...keptVersions(sql, cardId, now).map(({ until }) => until));
   const next = Math.min(Infinity, ...times.filter((time) => time > now));
   return next === Infinity ? null : next;
 }

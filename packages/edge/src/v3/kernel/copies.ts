@@ -17,7 +17,7 @@ export const COPY_WAIT_MS = 10_000;
 /** So many unknown entries the note names. */
 const UNKNOWN_SHOWN = 20;
 const STATE_KEY = "installation_copy";
-const SEEN_KEY = "recovery_key_seen";
+export const RECOVERY_KEY_SEEN = "recovery_key_seen";
 
 export type CopyBucket = Pick<R2Bucket, "put" | "get" | "list" | "delete">;
 
@@ -73,6 +73,8 @@ export interface CopiesSource {
   /** KITSHN_STORES_KEY, which is the recovery key. */
   masterKey(): string | null;
   origin(): CopyOrigin;
+  /** Takes the names of the copies that are in the bucket after the clean-up of a day. */
+  left(names: ReadonlySet<string>): void;
   /** Keeps the object awake for work that nobody waits for. */
   background(work: Promise<void>): void;
   /** Writes into History what an owner did. */
@@ -245,6 +247,7 @@ export class Copies {
       // The bucket takes 1,000 names in one call.
       const gone = old.filter(({ at }) => at < now - COPIES_KEPT_MS).slice(0, 1000);
       if (gone.length > 0) await within(needs.bucket.delete(gone.map(({ name }) => COPIES_PREFIX + name)));
+      this.source.left(new Set(copies.filter((copy) => !gone.includes(copy)).map(({ name }) => name)));
     } catch (error) {
       this.failed(error, now);
     }
@@ -274,7 +277,7 @@ export class Copies {
         this.source.bucket() === null ? "storage" : this.source.masterKey() === null ? "recovery-key" : null,
       last: last && { at: last.at, bytes: last.bytes, unknown: last.unknown },
       problem: problem && { ...problem, since: problem.since ?? problem.at },
-      keySeen: store.getMeta(this.source.sql(), SEEN_KEY) !== null,
+      keySeen: store.getMeta(this.source.sql(), RECOVERY_KEY_SEEN) !== null,
     };
   }
 
@@ -407,7 +410,7 @@ export class Copies {
             const memberId = owner(context);
             const key = this.source.masterKey();
             if (key === null) throw new PluginError("offline", "This kitshn has no recovery key.");
-            store.putMetaIfAbsent(sql, SEEN_KEY, String(Date.now()));
+            store.putMetaIfAbsent(sql, RECOVERY_KEY_SEEN, String(Date.now()));
             this.source.record(memberId, "Looked at the recovery key of this kitshn");
             this.source.tellOwners(memberId, "looked at the recovery key of this kitshn");
             return { key };

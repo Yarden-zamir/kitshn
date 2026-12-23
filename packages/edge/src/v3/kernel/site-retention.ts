@@ -40,10 +40,10 @@ const KEPT = [
 type KeptRelease = Pick<ReleaseRow, (typeof KEPT)[number]>;
 
 const KEPT_KIND = "site-kept";
-/** A version of a Site, or null for a Site without one, and until when nothing of it goes for good. */
+/** A version of a Site, or null for a Site without one, and the copy of kitshn that is worth little without it. */
 interface KeptVersion {
   readonly revision: string | null;
-  readonly until: number;
+  readonly copy: string;
 }
 
 function keptOf(sql: SqlStorage, cardId: string): readonly KeptVersion[] {
@@ -51,26 +51,34 @@ function keptOf(sql: SqlStorage, cardId: string): readonly KeptVersion[] {
   return blob === null ? [] : (JSON.parse(new TextDecoder().decode(blob)) as KeptVersion[]);
 }
 
-/**
- * An older copy of kitshn takes the place of a state that lives on only in a safety copy (return.ts). Until that one is
- * gone, the version of the Site that it needs stays, and no purge of a deleted Site starts.
- */
-export function keepSite(sql: SqlStorage, cardId: string, revision: string | null, until: number): void {
-  const others = keptOf(sql, cardId).filter((kept) => kept.revision !== revision);
-  store.putPluginKv(
-    sql,
-    KEPT_KIND,
-    cardId,
-    new TextEncoder().encode(JSON.stringify([...others, { revision, until }])).buffer as ArrayBuffer,
-  );
+function putKept(sql: SqlStorage, cardId: string, kept: readonly KeptVersion[]): void {
+  if (kept.length === 0) return store.deletePluginKv(sql, KEPT_KIND, cardId);
+  const blob = new TextEncoder().encode(JSON.stringify(kept)).buffer as ArrayBuffer;
+  store.putPluginKv(sql, KEPT_KIND, cardId, blob);
 }
 
-/** The versions that stay at `now`, each with its end. The first look after the last end forgets them. */
-export function keptVersions(sql: SqlStorage, cardId: string, now: number): readonly KeptVersion[] {
-  const kept = keptOf(sql, cardId);
-  const left = kept.filter(({ until }) => until > now);
-  if (kept.length > 0 && left.length === 0) store.deletePluginKv(sql, KEPT_KIND, cardId);
-  return left;
+/**
+ * An older copy of kitshn takes the place of a state that lives on only in the safety copy `copy` (return.ts). As long as
+ * that one is in the bucket, the version of the Site that it needs stays, and no purge of a deleted Site starts.
+ */
+export const keepSite = (sql: SqlStorage, cardId: string, revision: string | null, copy: string): void =>
+  putKept(sql, cardId, [...keptOf(sql, cardId), { revision, copy }]);
+
+/** The versions that no clean-up of a Site may touch. */
+export const keptVersions = (sql: SqlStorage, cardId: string): ReadonlySet<string | null> =>
+  new Set(keptOf(sql, cardId).map(({ revision }) => revision));
+
+/** Lets go of each version whose copy is not among `copies`, the ones that are left in the bucket. */
+export function releaseSites(sql: SqlStorage, copies: ReadonlySet<string>, now: number): void {
+  for (const { scope_key } of sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", KEPT_KIND)
+    .toArray()) {
+    const kept = keptOf(sql, scope_key);
+    const left = kept.filter(({ copy }) => copies.has(copy));
+    if (left.length === kept.length) continue;
+    putKept(sql, scope_key, left);
+    pruneAt(sql, scope_key, now);
+  }
 }
 
 /** Every Site that has files or data here: on the map, deleted and not purged yet, or kept. */
@@ -194,12 +202,11 @@ export function canRestoreSite(sql: SqlStorage, cardId: string): boolean {
 
 /** A purge that began goes on, because its files are gone in part. */
 const purgeAt = (sql: SqlStorage, site: DeletedSite) =>
-  site.retryAt ??
-  Math.max(site.deletedAt + SITE_RETENTION_MS, ...keptOf(sql, site.cardId).map(({ until }) => until));
+  site.retryAt ?? (keptOf(sql, site.cardId).length > 0 ? Infinity : site.deletedAt + SITE_RETENTION_MS);
 
 export function nextSitePurge(sql: SqlStorage): number | null {
-  const times = deletedSites(sql).map((site) => purgeAt(sql, site));
-  return times.length ? Math.min(...times) : null;
+  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)));
+  return next === Infinity ? null : next;
 }
 
 /** Claim before the first external delete. Partial deletion or a lost response can never reopen Undo. */

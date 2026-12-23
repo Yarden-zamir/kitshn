@@ -23,8 +23,8 @@ import type { KvKind, MetaKey } from "../db/moves.ts";
 import { sqlList, V3_VERSION_KEY } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { ReturnedCopy, ReturnedState } from "@kitshn/core/client";
-import { forgetGraph, ownersLeft, putReturned, returnedCopy, type Returned } from "./closed.ts";
-import { COPIES_KEPT_MS, within, type Copies, type CopyBucket } from "./copies.ts";
+import { awaitsResume, forgetGraph, ownersLeft, putReturned, returnedCopy, type Returned } from "./closed.ts";
+import { RECOVERY_KEY_SEEN, within, type Copies, type CopyBucket } from "./copies.ts";
 import {
   COPY_MAX_BYTES,
   CopyError,
@@ -32,6 +32,7 @@ import {
   machineWaits,
   openCopy,
   openUnchecked,
+  resealed,
   type Copy,
   type CopyRefusal,
 } from "./copy.ts";
@@ -40,7 +41,7 @@ import { identitySwitchedOn } from "./identity-switch.ts";
 import { retireMachine } from "./join.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
 import { OWNERS_SET_ID } from "./owners.ts";
-import { activeSiteRevision, emptySites, pruneAt, reserveSite, revisionPrefix } from "./release-store.ts";
+import { activeSiteRevision, reserveSite, revisionPrefix, siteHeads } from "./release-store.ts";
 import { DELETED_SITES_KIND, keepSite, siteIds, trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
 import { PREVIEW_PREFIX } from "../plugins/stores.ts";
@@ -53,8 +54,11 @@ const Asked = Schema.Struct({
   file: Schema.String.check(Schema.isPattern(new RegExp(`^${FILES_PREFIX}[0-9A-Za-z]{32}\\.json$`))),
   /** The seal at the end of the file, by which kitshn knows the same copy again. */
   seal: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
-  /** The person has no recovery key and said so. */
-  unchecked: Schema.Boolean,
+  /**
+   * The recovery key that opens the copy: `given`: `KITSHN_IMPORT_KEY`. `own`: the one of this kitshn. `lost`: the person
+   * has none and said so.
+   */
+  key: Schema.Literals(["given", "own", "lost"]),
   /** The person said that the copy replaces the data of this kitshn. */
   replace: Schema.Boolean,
 });
@@ -74,9 +78,9 @@ const decodeTried = Schema.decodeUnknownOption(Schema.fromJsonString(Tried));
 /** What `GET /join/import-status` answers. It names nobody and nothing. */
 export interface ImportStatus {
   /**
-   * `empty`: nobody did anything here yet. `ready`: it holds data. `done`: the copy came back. `waiting`: it holds
-   * nothing and tries again by itself. `failed`: it holds nothing and needs another run of the installer. `refused`: it
-   * kept its data.
+   * `empty`: nobody did anything here yet. `ready`: it holds data. `done`: the copy came back, and kitshn is closed until
+   * Resume. `waiting`: it holds nothing and tries again by itself. `failed`: it holds nothing and needs another run of
+   * the installer. `refused`: it kept its data.
    */
   readonly state: "empty" | "ready" | "done" | "waiting" | "failed" | "refused";
   readonly code: CopyRefusal | null;
@@ -86,12 +90,13 @@ export interface ImportStatus {
 const WAIT_MS = 25_000;
 /** kitshn asks the storage again at most this often. */
 const RETRY_MS = 5_000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ReturnSource {
   storage(): DurableObjectStorage;
   bucket(): CopyBucket | null;
   masterKey(): string | null;
+  /** `KITSHN_IMPORT_KEY`, the recovery key of the kitshn that made the copy. It opens the copy and nothing else. */
+  copyKey(): string | null;
   account(): string;
   copies(): Pick<Copies, "beforeReturn">;
   /** `OWNER_EMAILS`, the owners that the installer names. */
@@ -108,21 +113,23 @@ const WORK_TABLES = [
   "member_edges",
   "asks",
   "jobs",
+  "values",
 ];
 /**
- * Whether a copy would replace something that somebody made. A start and the first visit alone make the two Rooms, the
- * cards of the domains and the owners that the installer names, so that kitshn still counts as empty: on a bad day many
- * people find the copy only after they looked at the empty map. Everything that a person does stands in History, and the
- * other rows show it once History is gone.
+ * Whether a copy would replace something that somebody made, so that it needs their word. A start and the first visit
+ * alone make the two Rooms, the cards of the domains and the owners that the installer names, so that kitshn still counts
+ * as empty: on a bad day many people find the copy only after they looked at the empty map. It can overlook a setting,
+ * for example Pause. That loses nothing, because `bring` keeps a copy of every map that it replaces.
  */
 export function holdsData(sql: SqlStorage): boolean {
-  if (!store.hasTable(sql, "meta") || store.getMeta(sql, V3_VERSION_KEY) === null) return false;
+  if (!hasMap(sql)) return false;
   // This runs before `migrateV3`, so an old database can lack a table. Then an owner is enough.
   if (!WORK_TABLES.every((table) => store.hasTable(sql, table)))
     return store.hasTable(sql, "members") && store.holdsMembers(sql);
   const { found } = sql
     .exec<{ found: number }>(
       `SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM asks) OR EXISTS (SELECT 1 FROM jobs)
+         OR EXISTS (SELECT 1 FROM "values")
          OR EXISTS (SELECT 1 FROM meta WHERE key = '${TRIED_KEY}')
          OR EXISTS (SELECT 1 FROM rooms WHERE id NOT IN (?1, ?2))
          OR EXISTS (SELECT 1 FROM cards c WHERE c.id != ?3 AND NOT EXISTS (
@@ -138,6 +145,8 @@ export function holdsData(sql: SqlStorage): boolean {
     .one();
   return found === 1;
 }
+const hasMap = (sql: SqlStorage) =>
+  store.hasTable(sql, "meta") && store.getMeta(sql, V3_VERSION_KEY) !== null;
 
 export class Returns {
   private failure: { readonly code: CopyRefusal; readonly at: number } | null = null;
@@ -191,7 +200,7 @@ export class Returns {
     const { sql } = this.source.storage();
     const asked = this.asked(setting);
     const outcome = asked === null ? undefined : this.outcome(sql, asked);
-    if (outcome === null) return { state: "done", code: null };
+    if (outcome === null) return { state: awaitsResume(sql) === null ? "ready" : "done", code: null };
     if (outcome !== undefined) return { state: "refused", code: outcome };
     return { state: holdsData(sql) ? "ready" : "empty", code: null };
   }
@@ -224,19 +233,23 @@ export class Returns {
     const left = () => Math.max(0, end - Date.now());
     const storage = this.source.storage();
     const bucket = this.source.bucket();
-    const masterKey = this.source.masterKey();
+    const own = this.source.masterKey();
+    const given = asked.key === "given" ? this.source.copyKey() : own;
     if (bucket === null) throw new CopyError("This kitshn has no storage.", "no-storage");
-    if (masterKey === null || masterKey.length < 32) throw new CopyError("No recovery key.", "no-key");
+    if (own === null || given === null || given.length < 32)
+      throw new CopyError("No recovery key.", "no-key");
     const owners = this.source.owners();
     if (owners.length === 0) throw new CopyError("The installer named no owner.", "no-owner");
     if (data && !asked.replace) throw new CopyError("This kitshn holds data.", "not-empty");
+    // Nobody replaces their data with a file that nobody can check.
+    const checked = asked.key !== "lost";
+    if (data && !checked) throw new CopyError("A kitshn with data takes no unchecked copy.", "no-key");
     const bytes = await this.file(bucket, asked.file, left);
-    // A kitshn with data takes only a copy of its own, and the seal proves that.
-    const checked = data || !asked.unchecked;
-    const copy = checked ? await openCopy(bytes, masterKey) : openUnchecked(bytes);
+    // kitshn keeps its own key for good. A key that changed could no longer read what it sealed before.
+    const copy = checked ? await resealed(await openCopy(bytes, given), given, own) : openUnchecked(bytes);
     if (data && copy.account !== this.source.account())
       throw new CopyError("The copy belongs to another account.", "other-account");
-    const before = data ? await this.source.copies().beforeReturn(left()) : null;
+    const before = await this.keepBefore(storage.sql, data, left);
     const tried = this.tried(storage.sql);
     const now = Date.now();
     storage.transactionSync(() => {
@@ -253,9 +266,11 @@ export class Returns {
       }
       if (zones !== null && store.getMeta(sql, "publishing_zones") === null)
         store.putMeta(sql, "publishing_zones", zones);
-      if (kept !== null) giveBack(sql, kept, now);
+      if (kept !== null) giveBack(sql, kept, before!, now);
       else if (copy.account === this.source.account()) distrustCloudflare(sql, now);
       if (!checked) sql.exec(`UPDATE "values" SET value = '' WHERE encrypted = 1`);
+      // Nobody saw the key of this kitshn yet, only the one of the kitshn that made the copy.
+      if (!data && (!checked || given !== own)) store.deleteMeta(sql, RECOVERY_KEY_SEEN);
       store.putMeta(sql, PAUSE_MODE_KEY, "lockdown");
       this.note(sql, asked.file, null, tried);
       const named = nameOwners(sql, owners, now);
@@ -289,6 +304,17 @@ export class Returns {
     });
   }
 
+  /** Keeps a copy of the map that goes away, also of one that looks empty. Its name, or null where no map is. */
+  private async keepBefore(sql: SqlStorage, data: boolean, left: () => number): Promise<string | null> {
+    if (!hasMap(sql)) return null;
+    try {
+      return await this.source.copies().beforeReturn(left());
+    } catch (error) {
+      // The bucket gave the file a moment ago, so an empty kitshn waits for it instead of staying shut.
+      throw data ? error : new CopyError(String(error), "storage");
+    }
+  }
+
   private async file(bucket: CopyBucket, name: string, left: () => number): Promise<Uint8Array> {
     let bytes: ArrayBuffer | undefined;
     try {
@@ -306,8 +332,9 @@ export class Returns {
   }
 
   /**
-   * At each start, with what came back: takes the owners that the installer names now, so a wrong email needs only
-   * another run of the installer. Without a change of that setting, somebody whom a named owner took out stays out.
+   * At each start, with what came back. Another run of the installer can correct a wrong email: whom it names in addition
+   * becomes an owner, and whom it names no more loses what the installer gave them. Everybody else stays as they are, so
+   * somebody whom a named owner took out stays out.
    */
   started(): Returned | null {
     const storage = this.source.storage();
@@ -316,18 +343,21 @@ export class Returns {
     if (returned === null) return null;
     this.goOn(returned);
     const named = this.source.owners();
-    if (
-      returned.resumedAt !== null ||
-      named.length === 0 ||
-      named.toSorted().join() === returned.named.toSorted().join()
-    )
-      return returned;
+    const came = named.filter((email) => !returned.named.includes(email));
+    const went = returned.named.filter((email) => !named.includes(email));
+    if (returned.resumedAt !== null || named.length === 0 || came.length + went.length === 0) return returned;
     return storage.transactionSync(() => {
-      const added = new Set(returned.owners.flatMap(({ id, added }) => (added ? [id] : [])));
-      const owners = nameOwners(sql, named, Date.now()).map((owner) => ({
-        ...owner,
-        added: owner.added || added.has(owner.id),
-      }));
+      const added = nameOwners(sql, came, Date.now());
+      const gone = new Set(
+        went.flatMap((email) => {
+          const owner = returned.owners.find(({ id }) => id === store.leafIdOf(sql, "person", email));
+          if (owner === undefined) return [];
+          if (owner.wire !== null) store.deleteWire(sql, owner.wire);
+          if (owner.made) store.deleteMember(sql, owner.id);
+          return [owner.id];
+        }),
+      );
+      const owners = [...returned.owners.filter(({ id }) => !gone.has(id)), ...added];
       const next = { ...returned, owners, named };
       putReturned(sql, next);
       forgetGraph(sql);
@@ -423,8 +453,9 @@ function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Re
   const owners = emails.map((email) => {
     const found = store.leafIdOf(sql, "person", email);
     if (found !== null && known.ok && known.owners.includes(found as MemberId))
-      return { id: found, added: false };
+      return { id: found, wire: null, made: false };
     const id = found ?? crypto.randomUUID();
+    const wire = crypto.randomUUID();
     // A guest leaves with the last share, and an owner does not.
     if (found === null || store.isGuestBody(store.getMember(sql, id)!.body))
       store.putMember(sql, {
@@ -435,7 +466,7 @@ function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Re
         body: { name: email },
       });
     store.putWire(sql, {
-      id: crypto.randomUUID(),
+      id: wire,
       targetKind: "room",
       targetId: KITSHN_ROOM_ID,
       who: id,
@@ -445,7 +476,7 @@ function nameOwners(sql: SqlStorage, emails: readonly string[], now: number): Re
       asks: null,
       endsAt: null,
     });
-    return { id, added: true };
+    return { id, wire, made: found === null };
   });
   forgetGraph(sql);
   return owners;
@@ -502,6 +533,7 @@ const KEPT_META = [
   "publishing_zones",
   "push_vapid_jwk",
   "site_visitor_key",
+  RECOVERY_KEY_SEEN,
 ] as const satisfies readonly MetaKey[];
 const KEPT_META_OF = ["daemon-installation:", "site-hook-client:"] as const;
 
@@ -549,10 +581,10 @@ function takeAlong(sql: SqlStorage): Kept {
   };
 }
 
-function giveBack(sql: SqlStorage, { rows, machines, sites }: Kept, now: number): void {
+function giveBack(sql: SqlStorage, { rows, machines, sites }: Kept, before: string, now: number): void {
   sql.exec("DELETE FROM cf_objects");
   sql.exec(`DELETE FROM plugin_kv WHERE plugin_kind IN (${sqlList(KEPT_KINDS)})`);
-  sql.exec("DELETE FROM meta WHERE key = 'publishing_zones'");
+  sql.exec(`DELETE FROM meta WHERE key IN ('publishing_zones', '${RECOVERY_KEY_SEEN}')`);
   for (const [table, list] of Object.entries(rows))
     for (const row of list) {
       const columns = Object.keys(row);
@@ -576,13 +608,12 @@ function giveBack(sql: SqlStorage, { rows, machines, sites }: Kept, now: number)
   for (const [cardId, machine] of machines)
     if (!returned.has(cardId) && isJsonObject(machine)) retireMachine(sql, machine, now);
   // The copy of the state before is worth little without the files of its Sites. So nothing of a Site goes for good while
-  // that copy is there. A daily run removes it, so it can stay a day longer than its time.
-  const until = now + COPIES_KEPT_MS + DAY_MS;
+  // that copy is there.
   for (const { id, card, revision, deleted } of sites) {
-    keepSite(sql, id, revision, until);
-    if (store.getCard(sql, id) !== null) pruneAt(sql, id, until);
+    keepSite(sql, id, revision, before);
+    if (store.getCard(sql, id) !== null) continue;
     // Nothing else knows any more that a Site without a card still has files.
-    else if (card !== null) trackSiteCard(sql, id, card, null, now);
+    if (card !== null) trackSiteCard(sql, id, card, null, now);
     else if (deleted !== null) store.putPluginKv(sql, DELETED_SITES_KIND, id, deleted);
   }
 }
@@ -672,7 +703,9 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
         key.startsWith(PREVIEW_PREFIX) ? `${key.slice(PREVIEW_PREFIX.length)} (preview)` : key,
       ),
     })),
-    sites: [...emptySites(sql).keys()].filter((id) => graph.cards.has(id as CardId)).map(card),
+    sites: [...siteHeads(sql)]
+      .filter(([id, revision]) => revision === "" && graph.cards.has(id as CardId))
+      .map(([id]) => card(id)),
     // After Resume it matters only while a share needs it.
     combinedApprovals: resumed && (identitySwitchedOn(sql) || !holdsCombined(graph)) ? "off" : combined,
   };
@@ -715,9 +748,11 @@ export function reviewReturn(source: ReviewSource): ReturnedCopy | null {
     from: { address: returned.address, sameAccount: returned.sameAccount },
     checked: returned.checked,
     before: returned.before,
-    owners: returned.owners.flatMap(({ id, added }) => {
+    owners: returned.owners.flatMap(({ id, wire }) => {
       const member = left.includes(id as MemberId) ? store.getMember(sql, id) : null;
-      return member?.kind === "leaf" ? [{ memberId: id as MemberId, email: member.externalId, added }] : [];
+      return member?.kind === "leaf"
+        ? [{ memberId: id as MemberId, email: member.externalId, added: wire !== null }]
+        : [];
     }),
     ...workOf(source, graph, returned),
   };

@@ -228,12 +228,13 @@ export const testRelease = { version: "3.0.0-test" };
 export const testBucket = { wrap: (bucket: R2Bucket): R2Bucket | null => bucket };
 
 /** What the installer gives the test Worker. It counts for each object that starts, as a new version does. */
-export const testInstaller: { asked?: string; owners: string[]; account: string | null; key: string | null } =
-  {
-    owners: [],
-    account: null,
-    key: null,
-  };
+export const testInstaller: {
+  asked?: string;
+  owners: string[];
+  account: string | null;
+  key: string | null;
+  copyKey: string | null;
+} = { owners: [], account: null, key: null, copyKey: null };
 
 export class TestKitshnV3 extends KitshnV3 {
   readonly cf = new FakeCloudflare();
@@ -326,6 +327,9 @@ export class TestKitshnV3 extends KitshnV3 {
   }
   protected override masterKey(): string {
     return testInstaller.key ?? TEST_MASTER_KEY;
+  }
+  protected override copyKey() {
+    return testInstaller.copyKey;
   }
   protected override importSetting() {
     return testInstaller.asked;

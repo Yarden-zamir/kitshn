@@ -149,7 +149,13 @@ import * as store from "../db/store.ts";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
 import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
-import { claimSitePurge, deletedSites, forgetPurgedSite, nextSitePurge } from "./site-retention.ts";
+import {
+  claimSitePurge,
+  deletedSites,
+  forgetPurgedSite,
+  nextSitePurge,
+  releaseSites,
+} from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { isLibraryCard, singleFileKey } from "./library.ts";
@@ -784,6 +790,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const installation = this.installation();
       return { address: installation?.host ?? "", account: installation?.account ?? "" };
     },
+    left: (names) =>
+      this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
     record: (memberId, did) => void this.recordChange(memberId, did),
     tellOwners: (memberId, did) =>
@@ -798,6 +806,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     storage: () => this.ctx.storage,
     bucket: () => this.releaseBucket(),
     masterKey: () => this.masterKey(),
+    copyKey: () => this.copyKey(),
     account: () => this.installation()?.account ?? "",
     copies: () => this.copies,
     owners: () => this.namedOwners(),
@@ -821,6 +830,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The request of the installer to bring a copy back, `KITSHN_IMPORT`. */
   protected importSetting(): string | undefined {
     return undefined;
+  }
+  /** The recovery key of the kitshn that made that copy, `KITSHN_IMPORT_KEY`. */
+  protected copyKey(): string | null {
+    return null;
   }
   /** The owners that the installer names, `OWNER_EMAILS`. */
   protected namedOwners(): readonly string[] {
