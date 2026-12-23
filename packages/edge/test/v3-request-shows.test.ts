@@ -53,6 +53,8 @@ const deployed = (active: string) => (sql: SqlStorage) =>
 async function seed() {
   const box = await machine("box");
   await inDb((sql) => {
+    // The tests share one installation, and a caller has at most 10 open requests.
+    sql.exec("DELETE FROM asks");
     const groceries = getCard(sql, "groceries")!;
     putRoom(sql, { id: "vaults", parentRoomId: null, name: "Vaults" });
     putCard(sql, {
@@ -351,6 +353,34 @@ it("tells the page where its text says the card, and not where the caller wrote 
       text: "set the Actions of Shop (shop)",
       spots: [{ at: 19, length: 11, is: "card" }],
     });
+  } finally {
+    daemon.socket.close();
+  }
+});
+
+it("says where the command of an Action runs, with the folder that the machine gets", async () => {
+  const { daemon } = await seed();
+  const run = { title: "Sync", level: "use", run: ["bin/sync"] };
+  const where = async (driver: string, action: object, cwd?: string) => {
+    await inDb((sql) => {
+      const shop = withCapability(getCard(sql, "shop")!, "workload", { driver });
+      putCard(sql, withCapability(shop, "actions", { sync: { ...run, ...action } }));
+    });
+    const input = { cardId: "shop", detach: true, ...(cwd === undefined ? {} : { cwd }) };
+    return texts(await ask("action.sync", input), "decides").filter((text) => /^Runs/.test(text));
+  };
+  try {
+    expect(await where("compose", { service: "web" })).toEqual([
+      "Runs in the service web, in its own folder",
+    ]);
+    expect(await where("compose", { service: "web" }, "/data")).toEqual([
+      "Runs in the service web, in the folder /data",
+    ]);
+    expect(await where("compose", {})).toEqual(["Runs on the machine itself, in the home folder"]);
+    expect(await where("compose", { cwd: "/srv" }, "/tmp")).toEqual([
+      "Runs on the machine itself, in the folder /srv",
+    ]);
+    expect(await where("service", {})).toEqual(["Runs on the machine itself, in the folder of the app"]);
   } finally {
     daemon.socket.close();
   }

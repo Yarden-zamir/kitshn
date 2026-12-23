@@ -1,8 +1,15 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, type MemberId, type SubscriptionSpec } from "@kitshn/core";
+import {
+  KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
+  type AskId,
+  type MemberId,
+  type SubscriptionSpec,
+} from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  getAsk,
   getCard,
   getJob,
   putCard,
@@ -42,18 +49,21 @@ type OpAnswer = {
   error?: { code: string; message: string };
 };
 
+const headersOf = (object: string, who: Who) => ({
+  [TEST_OBJECT_HEADER]: object,
+  [TEST_IDENTITY_HEADER]: JSON.stringify({
+    verifier: "person",
+    externalId: `${who}@example.com`,
+    passkeyApp: false,
+  }),
+});
 async function op(object: string, who: Who, name: string, input: unknown): Promise<OpAnswer> {
   const response = await worker.fetch(
     new Request(`https://kit.example.com/op/${name}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        [TEST_OBJECT_HEADER]: object,
-        [TEST_IDENTITY_HEADER]: JSON.stringify({
-          verifier: "person",
-          externalId: `${who}@example.com`,
-          passkeyApp: false,
-        }),
+        ...headersOf(object, who),
       },
       body: JSON.stringify(legacyOpInput(name, input)),
     }),
@@ -251,6 +261,59 @@ describe("actions.configure with http Actions", () => {
     // A plain value is a key too.
     const value = await configure(object, { verify: { ...verify, headers: {} } }, "bob");
     expect(value.error?.message).toContain("values.read.ACCOUNT");
+  });
+});
+
+describe("the address of an http Action", () => {
+  const address = (key: string) => `${UPSTREAM}?key=${key}&page=2`;
+  const ping = (key: string) => ({ ping: { kind: "http", title: "Ping", level: "use", url: address(key) } });
+  /** Everything that a reader of the request, of History or of the Job can get. */
+  const written = async (object: string) => {
+    const history = await worker.fetch(
+      new Request("https://kit.example.com/api/history?category=all", { headers: headersOf(object, "ana") }),
+      testEnv,
+    );
+    expect(history.status).toBe(200);
+    const rows = await inDb(object, (sql) => [
+      sql.exec("SELECT * FROM asks").toArray(),
+      sql.exec("SELECT * FROM jobs").toArray(),
+    ]);
+    return `${await history.text()}${JSON.stringify(rows)}`;
+  };
+
+  it("keeps the values of its query out of the request, History and the Job, and an approval covers them", async () => {
+    const object = await seed();
+    expect((await configure(object, ping("first-key"))).ok).toBe(true);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob", { who: "bob", level: "use", ops: ["action.ping"], asks: "ana" })),
+    );
+    const ask = async () => (await op(object, "bob", "action.ping", { cardId: "vault" })).askId!;
+    const approve = (askId: string) =>
+      op(object, "ana", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      });
+    const first = await ask();
+    const spec = await inDb(object, (sql) => JSON.stringify(getAsk(sql, first as AskId)!.spec));
+    expect(spec).toContain(`(GET ${UPSTREAM}?key=(hidden)&page=(hidden))`);
+    expect(spec).toContain("kitshn makes the call itself, not a machine.");
+    expect(await written(object)).not.toContain("first-key");
+    expect((await approve(first)).ok).toBe(true);
+    // The page reads the same, but the call is another one.
+    expect((await configure(object, ping("second-key"))).ok).toBe(true);
+    const second = await ask();
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+    expect((await approve(second)).ok).toBe(true);
+    upstream(() => Promise.reject(new Error(`cannot reach ${address("second-key")}`)));
+    const ran = await op(object, "bob", "action.ping", { cardId: "vault" });
+    expect(calls.map(({ url }) => url)).toEqual([address("second-key")]);
+    expect(JSON.stringify(ran)).toContain("key=(hidden)");
+    expect(JSON.stringify(ran)).not.toContain("second-key");
+    expect(await written(object)).not.toContain("second-key");
   });
 });
 

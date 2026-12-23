@@ -16,7 +16,8 @@ import {
   WAIT_TIMEOUT_MS,
   actionAfter,
   actionAsk,
-  actionShows,
+  actionShowsAt,
+  addressText,
   paramWords,
   said,
   actionOp,
@@ -42,6 +43,7 @@ import {
   type Level,
   type MemberId,
   type Requirement,
+  type RunsAt,
   machinePlace,
   PLACE_EDGE_ID,
   afterOf,
@@ -395,10 +397,14 @@ interface Plan {
   readonly text: AskText;
   /** The input that an approval binds (K-1714). */
   readonly bound: unknown;
+  /** What the approval binds besides the text, because the text hides it: the exact address of an `http` Action. */
+  readonly hidden?: string;
   readonly read: boolean;
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
   readonly runsOnApproval: { readonly placeId: CardId } | null;
+  /** Where the command of an Action runs. An `http` Action has no such place. */
+  readonly runsAt?: RunsAt;
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
@@ -444,7 +450,7 @@ export async function runExec(
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    askBinding(plugins.askKey, plan.text.text, bound),
+    askBinding(plugins.askKey, plan.text.text, plan.hidden === undefined ? bound : [bound, plan.hidden]),
   ]);
   const command = approved === null ? plugins.command : undefined;
   const replay = command?.replay();
@@ -492,7 +498,9 @@ export async function runExec(
           sql,
           graph,
           now,
-          isExecOpName(plan.op) ? execOps[plan.op] : { shows: actionShows, ask: actionAsk },
+          isExecOpName(plan.op)
+            ? execOps[plan.op]
+            : { shows: actionShowsAt(plan.runsAt ?? null), ask: actionAsk },
           bound,
         ),
         ...(run === undefined ? {} : { run }),
@@ -897,7 +905,12 @@ function actionPlan(
     argv: showValue(built.argv),
   };
   const text = renderCardText(actionAsk, input, words, graph, card.id);
-  return launchPlan({
+  const runsAt = {
+    service: action.service ?? null,
+    supervised: workloadDriver(card) === "service",
+    cwd: input.cwd,
+  };
+  const plan = launchPlan({
     sql,
     caller,
     kind: "action",
@@ -907,11 +920,11 @@ function actionPlan(
     spec: {
       kind: "action",
       cardId: card.id,
-      service: action.service ?? null,
-      ...(workloadDriver(card) === "service" ? { supervised: true } : {}),
+      service: runsAt.service,
+      ...(runsAt.supervised ? { supervised: true } : {}),
       ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
-      cwd: input.cwd,
+      cwd: runsAt.cwd,
       env: {},
       tty: false,
       stdin: input.stdin,
@@ -927,6 +940,7 @@ function actionPlan(
     runtime,
     publish,
   });
+  return { ...plan, runsAt };
 }
 
 /**
@@ -951,7 +965,10 @@ function httpActionPlan(
     throw invalid("An http Action runs on no machine: it takes no cwd and no stores.");
   const op = actionOp(actionName);
   const requirements = [need(card.id, action.level, op), ...httpActionGrants(card.id, action)];
-  const words = { action: showValue(actionName), argv: showValue([action.method ?? "GET", action.url]) };
+  const words = {
+    action: showValue(actionName),
+    argv: said`${action.method ?? "GET"} ${addressText(action.url)}`.text,
+  };
   const text = renderCardText(actionAsk, requested, words, graph, card.id);
   let run: Promise<HttpActionRun> | null = null;
   return {
@@ -959,6 +976,7 @@ function httpActionPlan(
     requirements,
     text,
     bound: requested,
+    hidden: action.url,
     read: false,
     lowersAccess: false,
     runsOnApproval: null,

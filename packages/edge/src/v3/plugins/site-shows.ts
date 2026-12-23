@@ -1,6 +1,7 @@
 // The Active Site features of a site on the page of a request (`site.configure`): who may do what, which app or address
 // a hook calls, and what starts by itself stand on the first screen. Limits and storage details stand in Details.
 import {
+  addressText,
   deciding,
   decides,
   detail,
@@ -57,9 +58,9 @@ const size = (bytes: number | undefined) => (bytes === undefined ? null : sizeTe
 function hookLine(name: string, { target, level = "use" }: HookConfig, names: AskNames): Said {
   const where =
     target.kind === "card"
-      ? said`${names.card(target.cardId)} at the path ${target.path}`
+      ? said`${names.card(target.cardId)} at the path ${addressText(target.path)}`
       : said`the address that ${keyOf(target.urlStore, names)} holds`;
-  return said`Hook ${name}: ${WHO[level]} can make it send data to ${where}`;
+  return said`Hook ${name}: ${WHO[level]} can make it send a ${target.method ?? "POST"} to ${where}`;
 }
 const hookShows: Shows<HookConfig> = {
   target: details("Method", ({ method }: HookConfig["target"]) =>

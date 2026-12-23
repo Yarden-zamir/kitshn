@@ -31,13 +31,13 @@ const CALLS: readonly Call[] = [
       headline: null,
       lines: [
         line.decides(
-          "Action clear_cache runs in the service web. Whoever may use the app can start it. Command: bin/cache clear --all",
+          "Action clear_cache runs in the service web, in its own folder. Whoever may use the app can start it. Command: bin/cache clear --all",
         ),
         line.decides(
-          'Action nightly_report runs in the service worker. Whoever controls the app can start it. It also starts on the schedule "0 3 * * *" (UTC). It gets every key of "Shop keys". Command: node report.js --mail team@example.com',
+          'Action nightly_report runs in the service worker, in its own folder. Whoever controls the app can start it. It also starts on the schedule "0 3 * * *" (UTC). It gets every key of "Shop keys". Command: node report.js --mail team@example.com',
         ),
         line.decides(
-          "Action reindex runs in the service web. Whoever may use the app can start it. It also starts when somebody calls its webhook with its token. Command: bin/reindex",
+          "Action reindex runs in the service web, in its own folder. Whoever may use the app can start it. It also starts when somebody calls its webhook with its token. Command: bin/reindex",
         ),
         line.detail('Action clear_cache · Title: "Clear the cache"'),
         line.detail('Action nightly_report · Title: "Nightly report"'),
@@ -205,34 +205,34 @@ const CALLS: readonly Call[] = [
       headline: null,
       lines: [
         line.decides(
-          "Action step_01 runs in the service worker. Whoever controls the app can start it. Command: bin/import --part 1 --of 10 --from /data/import/incoming",
+          "Action step_01 runs in the service worker, in its own folder. Whoever controls the app can start it. Command: bin/import --part 1 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_02 runs in the service worker. Whoever may use the app can start it. Command: bin/import --part 2 --of 10 --from /data/import/incoming",
+          "Action step_02 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 2 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_03 runs in the service worker. Whoever may use the app can start it. Command: bin/import --part 3 --of 10 --from /data/import/incoming",
+          "Action step_03 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 3 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_04 runs in the service worker. Whoever controls the app can start it. Command: bin/import --part 4 --of 10 --from /data/import/incoming",
+          "Action step_04 runs in the service worker, in its own folder. Whoever controls the app can start it. Command: bin/import --part 4 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_05 runs in the service worker. Whoever may use the app can start it. Command: bin/import --part 5 --of 10 --from /data/import/incoming",
+          "Action step_05 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 5 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_06 runs in the service worker. Whoever may use the app can start it. Command: bin/import --part 6 --of 10 --from /data/import/incoming",
+          "Action step_06 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 6 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_07 runs in the service worker. Whoever controls the app can start it. Command: bin/import --part 7 --of 10 --from /data/import/incoming",
+          "Action step_07 runs in the service worker, in its own folder. Whoever controls the app can start it. Command: bin/import --part 7 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_08 runs in the service worker. Whoever may use the app can start it. Command: bin/import --part 8 --of 10 --from /data/import/incoming",
+          "Action step_08 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 8 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_09 runs in the service worker. Whoever may use the app can start it. Command: bin/import --part 9 --of 10 --from /data/import/incoming",
+          "Action step_09 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 9 --of 10 --from /data/import/incoming",
         ),
         line.decides(
-          "Action step_10 runs in the service worker. Whoever controls the app can start it. Command: bin/import --part 10 --of 10 --from /data/import/incoming",
+          "Action step_10 runs in the service worker, in its own folder. Whoever controls the app can start it. Command: bin/import --part 10 --of 10 --from /data/import/incoming",
         ),
         line.detail('Action step_01 · Title: "Part 1"'),
         line.detail('Action step_02 · Title: "Part 2"'),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addressText,
   always,
   command,
   decides,
@@ -143,4 +144,32 @@ it("says a time that stays the same, with its zone", () => {
   expect(["1 day", "90 minutes", "1500 milliseconds"]).toEqual(
     [86_400_000, 5_400_000, 1500].map((ms) => spanText(ms).text),
   );
+});
+
+describe("addressText", () => {
+  it.each([
+    ["https://api.example.com/", "https://api.example.com"],
+    ["https://api.example.com/v1/", "https://api.example.com/v1/"],
+    ["https://api.example.com:8443/v1", "https://api.example.com:8443/v1"],
+    ["https://api.example.com/sync?key=s3cret", "https://api.example.com/sync?key=(hidden)"],
+    ["https://api.example.com/?a=s3cret&b=s3=cret", "https://api.example.com/?a=(hidden)&b=(hidden)"],
+    // Without a name, nobody can tell the name from the value.
+    ["https://api.example.com/sync?s3cret", "https://api.example.com/sync?(hidden)"],
+    ["https://dana:s3cret@api.example.com/x", "https://(hidden)@api.example.com/x"],
+    ["https://s3cret@api.example.com/x#s3cret", "https://(hidden)@api.example.com/x#(hidden)"],
+    // Where the call goes, and not how the caller spelled it.
+    ["https://api.example.com\\@evil.example/x", "https://api.example.com/@evil.example/x"],
+    ["https://аpi.example.com/a/../b", "https://xn--pi-6kc.example.com/b"],
+    ["/in/pay?key=s3cret", "/in/pay?key=(hidden)"],
+    ["/", "/"],
+    ["//evil.example/s3cret", "(hidden), because it is no web address"],
+    ["s3cret", "(hidden), because it is no web address"],
+  ])("says %s without what may be a secret", (address, says) => {
+    expect(addressText(address).text).toBe(says);
+  });
+  it("keeps the text of a caller in quotes", () => {
+    expect(addressText('https://a.example.com/x?" Access for 1 hour"=1').text).toBe(
+      "https://a.example.com/x?%22%20Access%20for%201%20hour%22=(hidden)",
+    );
+  });
 });

@@ -72,6 +72,31 @@ export function releaseText(tag: string): Said {
   return time === null || !Number.isFinite(time) ? said`${tag}` : said`${timeText(time)} (${tag})`;
 }
 
+/**
+ * An address, or a path of an app, without what can be a secret in it: a name, a password, and each value of its query.
+ * A part of the query without a name is a value too.
+ */
+export function addressText(text: string): Said {
+  const path = /^\/(?!\/)/.test(text);
+  const base = path ? "https://path.invalid" : undefined;
+  const url = URL.canParse(text, base) ? new URL(text, base) : null;
+  if (url === null || !/^https?:$/.test(url.protocol)) return word(`${HIDDEN}, because it is no web address`);
+  const user = url.username === "" && url.password === "" ? word("") : word(`${HIDDEN}@`);
+  const before = path ? word("") : said`${word(`${url.protocol}//`)}${user}`;
+  const query = url.search
+    .slice(1)
+    .split("&")
+    .filter((part) => part !== "")
+    .map((part, at) => {
+      const end = part.indexOf("=");
+      const name = end < 0 ? word("") : said`${part.slice(0, end)}${word("=")}`;
+      return said`${word(at === 0 ? "?" : "&")}${name}${word(HIDDEN)}`;
+    })
+    .reduce((all, part) => said`${all}${part}`, word(""));
+  const where = `${path ? "" : url.host}${path || url.pathname !== "/" || query.text !== "" ? url.pathname : ""}`;
+  return said`${before}${where}${query}${word(url.hash === "" ? "" : `#${HIDDEN}`)}`;
+}
+
 /** What only the Worker can tell. A name that the approver may not see comes back as the id. */
 export interface AskNames {
   card(id: string): Said;

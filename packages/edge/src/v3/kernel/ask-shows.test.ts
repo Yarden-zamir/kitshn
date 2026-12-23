@@ -50,6 +50,9 @@ const NAMES: AskNames = {
 /** Text that names the place it stands at, and tries to look like the page itself. */
 const hostile = (path: string) => `<<${path}>>\n" Access for 1 hour. {"a":true}`;
 const PLAIN: Readonly<Record<string, string>> = { "site.go_back.to": "2026-01-31T10:05:00Z" };
+/** An address has rules of its own (`addressText`), so it needs the form of one. The path of a hook is one too. */
+const ADDRESS = /\.(url|baseUrl|detailsUrl|hooks\{\}\.value\.target\.path)$/;
+const PRIVATE = "part-that-nobody-may-read";
 const TURNS = 30;
 /** A number that differs by place and by turn, and is the same each time. */
 const pick = (path: string, turn: number) => {
@@ -77,7 +80,9 @@ function sample(ast: SchemaAST.AST, path: string, turn: number): unknown {
       ),
       ...ast.indexSignatures.map(({ type }) => [hostile(`${path}{}`), sample(type, `${path}{}.value`, turn)]),
     ]);
-  return PLAIN[path] ?? hostile(path);
+  return (
+    PLAIN[path] ?? (ADDRESS.test(path) ? `https://n:${PRIVATE}@a.example.com/b?c=${PRIVATE}` : hostile(path))
+  );
 }
 
 describe("the page of a request", () => {
@@ -126,6 +131,7 @@ describe("the page of a request", () => {
         expect(inputLines({ shows: op.shows!, ask: op.ask }, value, NAMES, titled)).toEqual(lines);
         for (const { text } of lines) {
           expect(text).toMatch(/^(kitshn|[A-Z])/);
+          expect(text).not.toContain(PRIVATE);
           const words = text.replace(/"(?:[^"\\]|\\.)*"/g, "TEXT");
           // No text of the caller, no JSON, no switch, no gap.
           expect(words).not.toMatch(/Access for|\n|[{}]|undefined|\[object|: (true|false)|NaN|Infinity/);
@@ -247,8 +253,51 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
   [
     "actions.configure",
     { actions: { sync: { title: "Sync", level: "use", run: ["bin/sync", "--all"], service: "web" } } },
-    ["Action sync runs in the service web. Whoever may use the app can start it. Command: bin/sync --all"],
+    [
+      "Action sync runs in the service web, in its own folder. Whoever may use the app can start it. Command: bin/sync --all",
+    ],
   ],
+  [
+    "actions.configure",
+    { actions: { sync: { title: "Sync", level: "use", run: ["bin/sync"], cwd: "/srv/shop" } } },
+    [
+      "Action sync runs on the machine itself, in the folder /srv/shop. Whoever may use the app can start it. Command: bin/sync",
+    ],
+  ],
+  [
+    "actions.configure",
+    { append: { sync: { title: "Sync", level: "use", run: ["bin/sync"] } } },
+    [
+      "Action sync runs on the machine itself, in the home folder. Whoever may use the app can start it. Command: bin/sync",
+    ],
+  ],
+  [
+    "actions.configure",
+    {
+      append: {
+        ping: {
+          title: "Ping",
+          level: "use",
+          kind: "http",
+          url: "https://me:s3cret@a.example.com/b?key=s3cret&s3cret",
+        },
+      },
+    },
+    [
+      "Action ping calls an address from kitshn. Whoever may use the app can start it. Call: GET https://(hidden)@a.example.com/b?key=(hidden)&(hidden)",
+    ],
+  ],
+  [
+    "site.configure",
+    {
+      active: {
+        hooks: { pay: { target: { kind: "card", cardId: "bank", path: "/in?key=s3cret", method: "PUT" } } },
+      },
+    },
+    ["Hook pay: Whoever may use the app can make it send a PUT to bank at the path /in?key=(hidden)"],
+  ],
+  ["exec.run", { argv: ["ls"], cwd: "/srv" }, ["Runs on the machine itself, in the folder /srv"]],
+  ["exec.run", { argv: ["ls"], cwd: null }, ["Runs on the machine itself, in the home folder"]],
   [
     "service.apply",
     { command: ["node", "a b.js"], hostnames: ["a.example.com"], env: { TOKEN: "s3cret" } },

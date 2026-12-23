@@ -3,6 +3,7 @@
 // at each run as the Member who runs it (the caller, or `grantedBy` for a scheduled or webhook run) and never logs:
 // every error text loses the values of those keys first. kitshn follows no redirect and reads at most 64 KB of the answer.
 import {
+  addressText,
   cardTarget,
   expandSecretVariants,
   fillKeyRefs,
@@ -155,7 +156,9 @@ export async function runHttpCheck(
     // Every key value of the run, in each form that an error may print it (K-1834).
     return fail(
       scrubSecrets(
-        `The call failed: ${error instanceof Error ? error.message : String(error)}`,
+        `The call failed: ${error instanceof Error ? error.message : String(error)}`
+          .replaceAll(parsed.href, addressText(parsed.href).text)
+          .replaceAll(action.url, addressText(action.url).text),
         expandSecretVariants(secrets),
       ),
     );

@@ -6,6 +6,8 @@ import { ExecutionSchema } from "./event-ops.ts";
 import { Effect, Schema } from "effect";
 import { READS, lost, type After, type AskTemplate } from "./ask.ts";
 import {
+  always,
+  type Said,
   PLUMBING,
   TARGET,
   command,
@@ -196,8 +198,35 @@ const ACTION_ASK = {
   text: "run the Action {action} ({argv})[ with {params}][ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
 } satisfies AskTemplate;
 
+/** Where a command runs, as the machine picks it. `supervised`: the app is a service, which has a folder of its own. */
+export interface RunsAt {
+  readonly service: string | null;
+  readonly supervised: boolean;
+  readonly cwd: string | null;
+}
+export function runsIn({ service, supervised, cwd }: RunsAt): Said {
+  const folder =
+    cwd !== null
+      ? said`the folder ${cwd}`
+      : service !== null
+        ? said`its own folder`
+        : supervised
+          ? said`the folder of the app`
+          : said`the home folder`;
+  return service === null
+    ? said`on the machine itself, in ${folder}`
+    : said`in the service ${service}, in ${folder}`;
+}
+/** Also when the text names the folder: a call that names none has one too. */
+const runsLine = (at?: RunsAt) =>
+  always(
+    decides.line(
+      (cwd: string | null) => said`Runs ${runsIn(at ?? { service: null, supervised: false, cwd })}`,
+    ),
+  );
+
 const runShows = {
-  cwd: decides("Folder"),
+  cwd: runsLine(),
   secrets: decides("Reads every key of", (ids: readonly string[], _input: unknown, names) =>
     ids.length === 0 ? null : said`${ids.map((id) => names.card(id))}`,
   ),
@@ -210,14 +239,22 @@ const runShows = {
   notify: details.when("kitshn tells the caller when it ends."),
   key: PLUMBING,
 } satisfies Omit<Shows<(typeof actionRunInput)["Type"]>, "cardId" | "params">;
-/** The `shows` of `action.<name>`. The command of the Action stands in the text, with its params filled in. */
-export const actionShows = {
+/** The command of the Action stands in the text, with its params filled in. */
+const actionShows = {
   cardId: TARGET,
   params: decides("Params", (params: Readonly<Record<string, string | number>>) =>
     Object.keys(params).length === 0 ? null : said`${paramWords(params)}`,
   ),
   ...runShows,
 } satisfies Shows<(typeof actionRunInput)["Type"]>;
+/** The `shows` of `action.<name>`. `at`: where its command runs, or null when kitshn makes the call itself. */
+export const actionShowsAt = (at: RunsAt | null) => ({
+  ...actionShows,
+  cwd:
+    at === null
+      ? always(decides.line(() => said`kitshn makes the call itself, not a machine.`))
+      : runsLine(at),
+});
 /** The params of an Action as an Ask names them. */
 export const paramWords = (params: Readonly<Record<string, string | number>>) =>
   Object.keys(params)

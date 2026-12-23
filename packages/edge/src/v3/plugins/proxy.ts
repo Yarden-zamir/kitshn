@@ -26,6 +26,7 @@ import {
   BY_CALL,
   READS,
   TARGET,
+  addressText,
   deciding,
   decides,
   details,
@@ -326,7 +327,7 @@ type ConfigureInput = typeof ConfigureInput.Type;
 
 const ruleText = ({ methods, path }: ProxyRouteRule) => said`${methods} ${path}`;
 const proxyShows: Shows<ProxyConfig> = {
-  baseUrl: decides("Calls"),
+  baseUrl: decides("Calls", (url: string) => addressText(url)),
   rules: decides("Allows", (rules: ProxyConfig["rules"]) => (rules ?? []).map(ruleText)),
   methods: decides("Allows", (methods: ProxyConfig["methods"], { rules }: ProxyConfig) =>
     rules !== undefined ? null : methods === undefined ? said`every call` : said`${methods} on every path`,

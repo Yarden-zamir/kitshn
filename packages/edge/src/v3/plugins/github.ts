@@ -17,6 +17,7 @@ import {
   type AskNames,
   type Said,
   TARGET,
+  addressText,
   decides,
   details,
   leftOut,
@@ -795,7 +796,9 @@ export function githubPlugin(config: GithubConfig): Plugin {
                 said`${level} at ${path}, line ${startLine}: ${title === undefined ? message : [title, message]}`,
             ),
           ),
-          detailsUrl: details("Links to"),
+          detailsUrl: details("Links to", (url: string | undefined) =>
+            url === undefined ? null : addressText(url),
+          ),
         },
         after: BY_CALL,
         async run(context, input) {

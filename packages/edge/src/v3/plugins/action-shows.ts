@@ -1,6 +1,7 @@
 // The Actions of a card on the page of a request (`actions.configure` and every deploy): one line for each, with what
 // runs, where, and who or what starts it. Its other settings stand in Details.
 import {
+  addressText,
   command,
   deciding,
   details,
@@ -8,6 +9,7 @@ import {
   keyRefsOf,
   leftOut,
   parts,
+  runsIn,
   said,
   spanText,
   targetOf,
@@ -32,14 +34,12 @@ const STARTS = {
   wake: said`when the machine connects again`,
   webhook: said`when somebody calls its webhook with its token`,
 };
-function mainLine(name: string, action: RecipeAction, names: AskNames): Said {
-  const { schedule, trigger, service, secrets = [] } = action;
+function mainLine(name: string, action: RecipeAction, names: AskNames, supervised: boolean): Said {
+  const { schedule, trigger, service = null, cwd = null, secrets = [] } = action;
   const http = action.kind === "http";
   const where = http
     ? said`calls an address from kitshn`
-    : service === undefined
-      ? said`runs on the machine itself`
-      : said`runs in the service ${service}`;
+    : said`runs ${runsIn({ service, supervised, cwd })}`;
   const who = action.level === "use" ? said`Whoever may use the app` : said`Whoever controls the app`;
   const alone = [
     ...(schedule === undefined ? [] : [said`on the schedule ${schedule} (UTC)`]),
@@ -53,7 +53,7 @@ function mainLine(name: string, action: RecipeAction, names: AskNames): Said {
   const also = alone.length === 0 ? said`` : said` It also starts ${alone}.`;
   const rest = reads.reduce((before, each) => said`${before}${each}`, said``);
   const what = http
-    ? said`Call: ${action.method ?? "GET"} ${action.url ?? ""}`
+    ? said`Call: ${action.method ?? "GET"} ${addressText(action.url ?? "")}`
     : said`Command: ${command(action.run ?? [])}`;
   return said`Action ${name} ${where}. ${who} can start it.${also}${rest} ${what}`;
 }
@@ -82,7 +82,7 @@ const actionShows: Shows<RecipeAction> = {
       .sort()
       .map((name) => said`Param ${name}: ${paramText(params![name]!)}`),
   ),
-  cwd: details("Folder"),
+  cwd: IN_LINE,
   headers: details.names("Headers"),
   body: details.content("Body"),
   expectStatus: details("Passes with the status", (status: RecipeAction["expectStatus"]) =>
@@ -104,16 +104,17 @@ const actionShows: Shows<RecipeAction> = {
   webhookNonce: MADE_HERE,
 };
 
-function actionLines(actions: Actions, names: AskNames): AskLine[] {
+function actionLines(actions: Actions, input: unknown, names: AskNames): AskLine[] {
+  const supervised = names.config(targetOf(input), "workload")?.["driver"] === "service";
   const all = Object.keys(actions).sort();
   return [
-    ...all.map((name) => deciding(mainLine(name, actions[name]!, names))),
+    ...all.map((name) => deciding(mainLine(name, actions[name]!, names, supervised))),
     ...all.flatMap((name) => inside(said`Action ${name}`, actionShows, actions[name]!, names)),
   ];
 }
 /** One Action more. The others stay as they are. */
-export const addedAction = parts((actions: Actions | undefined, _input: unknown, names) =>
-  actionLines(actions ?? {}, names),
+export const addedAction = parts((actions: Actions | undefined, input: unknown, names) =>
+  actionLines(actions ?? {}, input, names),
 );
 /** The whole set of Actions: those that the call does not name go. Missing: the card keeps the ones that it has. */
 export const allActions = parts((actions: Actions | null | undefined, input: unknown, names) => {
@@ -121,7 +122,7 @@ export const allActions = parts((actions: Actions | null | undefined, input: unk
   const before = Object.keys(names.config(targetOf(input), "actions") ?? {}).sort();
   const gone = before.filter((name) => !Object.hasOwn(actions ?? {}, name));
   return [
-    ...actionLines(actions ?? {}, names),
+    ...actionLines(actions ?? {}, input, names),
     ...(gone.length === 0 ? [] : [deciding(said`Removes the Actions: ${gone}`)]),
     ...(before.length === 0 && Object.keys(actions ?? {}).length === 0
       ? [deciding(said`The app has no Actions after this.`)]
