@@ -1,6 +1,6 @@
 // The releases of `?demo=1`: a new version of a Site says what changes. packages/edge/src/v3/kernel/ask-demo.test.ts holds
 // what each one sends and checks these texts against the Worker.
-import { line } from "@kitshn/core/client";
+import { line, type AskId } from "@kitshn/core/client";
 import { asksOf, type Call } from "./demo-calls.ts";
 import type { AskView } from "./model.ts";
 
@@ -152,3 +152,24 @@ const RELEASES: readonly Call[] = [
 /** An approval of a release counts once. */
 export const demoReleaseAsks = (now: number): AskView[] =>
   asksOf(RELEASES, now).map((ask) => ({ ...ask, oneUse: true }));
+
+/** The app changes while the approver reads this one, so its answer is refused and the request ends. */
+export const CHANGES_ON_TAP = "ask-changes-on-tap";
+
+/** Requests that ended because the app changed, each only on its own page. `tapped`: the approver tried `CHANGES_ON_TAP`. */
+export function demoEndedAsks(now: number, tapped: boolean): AskView[] {
+  const asked = demoReleaseAsks(now).find((ask) => ask.id === "ask-release-files")!;
+  const url = "https://github.com/example/report/actions/runs/1234567890";
+  const ended = (id: string, state: Partial<Extract<AskView["state"], { status: "outdated" }>>): AskView => ({
+    ...asked,
+    id: id as AskId,
+    state: { status: "outdated", by: null, newer: null, ...state },
+  });
+  return [
+    ended("ask-changed", {}),
+    ended("ask-changed-new", { newer: "ask-release-shares" as AskId }),
+    ended("ask-changed-run", { run: { state: "byHand", why: null, url } }),
+    ended("ask-changed-approved", { by: "dana@example.com" }),
+    tapped ? ended(CHANGES_ON_TAP, {}) : { ...asked, id: CHANGES_ON_TAP as AskId },
+  ];
+}

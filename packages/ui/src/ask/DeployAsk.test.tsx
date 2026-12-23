@@ -324,9 +324,9 @@ describe("move-to-site Ask", () => {
     // What the move retires and deletes for good, named before the approval.
     const final = screen.getByRole("region", { name: "Cannot be undone" });
     expect([...final.querySelectorAll("li")].map((line) => line.textContent)).toEqual([
-      'Retire "Worker script kitshn-blog"',
-      'Permanently delete "KV namespace CACHE"',
-      'Permanently delete "any Durable Object data of the Worker"',
+      "Retire Worker script kitshn-blog",
+      "Permanently delete KV namespace CACHE",
+      "Permanently delete any Durable Object data of the Worker",
     ]);
     expect(screen.getByText(moveToSite.command).closest("details")?.open).toBe(false);
     // Nothing to pick: no Room menu, no Wires, no Duration strip.

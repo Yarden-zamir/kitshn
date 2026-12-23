@@ -9,7 +9,7 @@ import { runOperationRequest, type OperationRequest } from "./operation-requests
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
-import { bindDrop, dropAudience } from "./site-drop.ts";
+import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
   loginOfMember,
@@ -179,12 +179,12 @@ import {
   fingerprint,
   answersAsk,
   askAudience,
-  askState,
   askUrl,
   decodeSpec,
   ownRequest,
   encodeSpec,
   markUsed,
+  pendingAsks,
   keepRepoLine,
   recordAnswer,
   requirementsText,
@@ -208,8 +208,20 @@ import {
   undoMoves,
   type RowPatch,
 } from "./changes.ts";
-import { chosenRelease, inputsOf, type Inputs } from "./ask-names.ts";
-import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import {
+  askState,
+  endOf,
+  heardAs,
+  isGone,
+  followed,
+  releaseOf,
+  somebodyCanAnswer,
+  versionChanged,
+} from "./ask-state.ts";
+import { bindsOf } from "./ask-binds.ts";
+import { keepApprovals } from "./ask-keep.ts";
+import { chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -1117,6 +1129,8 @@ async function run(
             requirements,
             after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
             inputs,
+            // Two requests for the notes and the icon of a card do not touch each other.
+            ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
             ...(spots.length > 0 ? { spots } : {}),
             ...(call.op === "routes.configure" && route
               ? {
@@ -1141,6 +1155,7 @@ async function run(
                   oneUse: true,
                   askable,
                   onAsk: (id: string) => save(null, id),
+                  sameCall: sameDrop(plugins.askKey, { ...draft, siteDrop: draft.siteDrop }),
                   ...pageAsk(
                     graph,
                     caller.memberId,
@@ -1314,6 +1329,7 @@ async function run(
       used?.id as AskId | undefined,
     );
     if (save && "cardId" in result) save(result.cardId, used?.id ?? null);
+    if (used !== null) keepApprovals(sql, graph, used.id as AskId, plugins.askKey, now);
     plugins.command?.confirm(result, used?.id);
     return result;
   });
@@ -1554,6 +1570,8 @@ export function gate(
     /** As in `gateDeployEnsure`: what the caller may lack and still ask for. */
     askable?: readonly Requirement[];
     publish?: AskSpec["publish"];
+    sameCall?: string;
+    fields?: AskSpec["fields"];
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     /** What the call sends, in the words of its contract. The op may not leave it out. */
@@ -1712,6 +1730,7 @@ export function gate(
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
+    !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
     saysTheSame(approval, call.inputs)
   ) {
     command?.requireExactAsk(approval.id);
@@ -2214,13 +2233,13 @@ function checkApprover(graph: Graph, asks: MemberId | null) {
   if (problem !== null) throw invalid(problem);
 }
 
-function checkShare(graph: Graph, share: OpInput<"wire.share">, now: number) {
+export function checkShare(graph: Graph, share: OpInput<"wire.share">, now: number) {
   const problem = shareProblem(graph, share, now);
   if (problem !== null) throw invalid(problem);
 }
 
 /** An approved retry cannot create a useful Wire after its end or without its Members. */
-function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now: number) {
+export function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now: number) {
   if (
     proposal.endsAt !== null &&
     (proposal.endsAt <= now || !Number.isFinite(new Date(proposal.endsAt).getTime()))
@@ -2289,6 +2308,9 @@ export function createAsk(
     deploy?: AskSpec["deploy"];
     askable?: readonly Requirement[];
     again?: boolean;
+    release?: AskSpec["release"];
+    sameCall?: string;
+    fields?: AskSpec["fields"];
     publish?: AskSpec["publish"];
     oneUse?: boolean;
     personPasskey?: boolean;
@@ -2324,6 +2346,12 @@ export function createAsk(
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID);
   const creator = createsRoom ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver) : null;
+  const [first] = ask.requirements;
+  const release =
+    ask.release ??
+    (bindsOf(op).version && first?.targetKind === "card"
+      ? { cardId: first.targetId, live: activeSiteRevision(storage.sql, first.targetId) }
+      : undefined);
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
     callerPasskey: caller.passkey,
@@ -2339,6 +2367,9 @@ export function createAsk(
     ...(ask.personAsks ? { personAsks: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
+    ...(release ? { release } : {}),
+    ...(ask.fields ? { fields: ask.fields } : {}),
+    ...(ask.sameCall ? { sameCall: ask.sameCall } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
@@ -2376,7 +2407,8 @@ export function createAsk(
   const { undo, access } = ask.after;
   const headline = ask.headline ?? proposal.headline;
   const known = new Set(lines.map(({ text }) => text));
-  const inputs = ask.inputs?.(approver, headline !== undefined) ?? [];
+  const asked: Asked = new Map();
+  const inputs = ask.inputs?.(approver, headline !== undefined, asked) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
@@ -2385,27 +2417,57 @@ export function createAsk(
   const spec: AskSpec = {
     ...base,
     ...review,
+    ...(asked.size
+      ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
+      : {}),
+    ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
+      ? { answerable: true }
+      : {}),
     review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, ...review }, now),
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const { created, recovery, ended } = storage.transactionSync(() => {
-    // An older decision cannot revive if the graph later returns to its old shape.
-    storage.sql.exec(
-      "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true')) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
-      caller.memberId,
-      op,
-      argsHash,
-      now,
-    );
+  const { created, recovery, ended, gone } = storage.transactionSync(() => {
     const prior = store.findPendingAsk(
       storage.sql,
       { caller: caller.memberId, shape: op, target: targetKey(firstPending.requirement), argsHash },
       now,
     );
-    const changed = prior && decodeSpec(prior.spec).review !== spec.review;
-    command?.requireExactAsk(changed ? undefined : prior?.id);
+    const over = (each: store.Ask) => {
+      const old = decodeSpec(each.spec);
+      return old.review !== spec.review || endOf(storage.sql, graph, each, old, now) !== null;
+    };
+    const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
+    const id = same ?? crypto.randomUUID();
+    // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.
+    storage.sql.exec(
+      "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true'), '$.newer', ?) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
+      id,
+      caller.memberId,
+      op,
+      argsHash,
+      now,
+    );
+    // The binding of a release holds the state before it, and of a new page its request ID. The same call finds its
+    // ended request by `sameCall` then.
+    const others = ask.sameCall
+      ? sameCalls(storage.sql, caller.memberId, ask.sameCall, now).filter(
+          (each) =>
+            each.id !== prior?.id &&
+            endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed",
+        )
+      : [];
+    const gone = [...(changed ? [prior] : []), ...others];
+    for (const each of gone)
+      storage.sql.exec(
+        each.state === "pending"
+          ? "UPDATE asks SET state='expired', spec=json_set(spec,'$.newer',?) WHERE id=?"
+          : "UPDATE asks SET spec=json_set(spec,'$.superseded',json('true'),'$.newer',?) WHERE id=?",
+        id,
+        each.id,
+      );
+    command?.requireExactAsk(id);
     // One open request for each app: the newest, whatever changed in it.
     const ended =
       ask.app === undefined ? [] : openRequests(storage.sql, ask.app, now).filter((open) => open.id !== same);
@@ -2414,21 +2476,28 @@ export function createAsk(
         "UPDATE asks SET state='expired', spec=json_set(spec,'$.replaced',json('true')) WHERE id=?",
         id,
       );
-    if (prior && changed) storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
-    const result = store.createAsk(
-      storage.sql,
-      {
-        id: crypto.randomUUID(),
-        caller: caller.memberId,
-        shape: op,
-        target: targetKey(firstPending.requirement),
-        spec: encodeSpec(spec),
-        argsHash,
-        approver,
-        expiresAt: ask.client?.expiresAt ?? now + ASK_TTL_MS,
-      },
-      now,
-    );
+    const row = {
+      id,
+      caller: caller.memberId,
+      shape: op,
+      target: targetKey(firstPending.requirement),
+      spec: encodeSpec(spec),
+      argsHash,
+      approver,
+      expiresAt: ask.client?.expiresAt ?? now + ASK_TTL_MS,
+    };
+    let result = store.createAsk(storage.sql, row, now);
+    // Requests that nobody can approve any more take no place.
+    if (result.kind === "capped") {
+      for (const each of pendingAsks(storage.sql, now))
+        if (each.caller === caller.memberId && askState(storage.sql, graph, each, now) === "expired")
+          storage.sql.exec(
+            "UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json(?)) WHERE id=?",
+            String(endOf(storage.sql, graph, each, decodeSpec(each.spec), now) === "changed"),
+            each.id,
+          );
+      result = store.createAsk(storage.sql, row, now);
+    }
     // Inside the transaction, so that no older request ends without a newer one.
     if (result.kind === "capped")
       throw new OpFailure(
@@ -2446,17 +2515,18 @@ export function createAsk(
     ask.onAsk?.(result.ask.id);
     caller.siteAction?.action.asked(result.ask.id);
     const recovery = command?.associate(result.ask.id);
-    return { created: result, recovery, ended };
+    return { created: result, recovery, ended, gone };
   });
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
       ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
-  if (ended.length > 0)
+  // An open page of a request that ended leads to the new one.
+  if (ended.length + gone.length > 0)
     events.push({
       event: { type: "graph.changed", changeId: null },
-      to: [...new Set(ended.flatMap((open) => askAudience(graph, open, now)))],
+      to: [...new Set([...ended, ...gone].flatMap((open) => askAudience(graph, open, now)))],
     });
   return {
     result: {
@@ -2468,6 +2538,23 @@ export function createAsk(
     ...(recovery ? { storedAskReference: true } : {}),
   };
 }
+
+/** The requests of this caller for one call that nobody used yet, whatever else its binding holds. */
+const sameCalls = (sql: SqlStorage, caller: MemberId, key: string, now: number): store.Ask[] =>
+  sql
+    .exec<store.AskRow>(
+      `SELECT * FROM asks WHERE json_extract(spec,'$.sameCall')=? AND caller=? AND state IN ('pending','approved')
+         AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL`,
+      key,
+      caller,
+      now,
+    )
+    .toArray()
+    .map(store.ask);
+
+/** What an approver reads whose tap came too late. The page of the request says the same. */
+const REQUEST_ENDED =
+  "Something that this request decides on changed, so nobody can approve it any more. The caller can send the call again.";
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
@@ -2552,6 +2639,9 @@ export async function gateDeployEnsure(
      * that writes, after a long wait (a move to a site that stops a Compose app first), so a failure before the write
      * keeps the approval for the next try.
      */
+    /** What the approval of a release decides on besides the card, and what tells the same call from another one. */
+    readonly release?: AskSpec["release"];
+    readonly sameCall?: string;
     onAsk?: (id: string) => void;
     /** The release of a page: what the Ask binds and shows (page.ts). */
     readonly page?: ReturnType<typeof pageAsk>;
@@ -2654,6 +2744,8 @@ export async function gateDeployEnsure(
       ...(newApp ? { newApp, oneUse: true } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
+      ...(options.release ? { release: options.release } : {}),
+      ...(options.sameCall ? { sameCall: options.sameCall } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
       ...options.page,
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
@@ -2752,7 +2844,7 @@ function askNewApp(
 }
 
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
-function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
+export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = spec.callerPasskey
     ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
@@ -3018,8 +3110,14 @@ async function answer(
       return outcome;
     });
   const asked = store.getAsk(sql, input.askId);
-  if (asked && appExists(graph, asked) && answersAsk(graph, asked, caller.memberId, now))
-    throw new OpFailure("invalid", APP_EXISTS);
+  if (asked && answersAsk(graph, asked, caller.memberId, now)) {
+    if (appExists(graph, asked)) throw new OpFailure("invalid", APP_EXISTS);
+    if (
+      asked.state === "pending" &&
+      endOf(sql, graph, asked, decodeSpec(asked.spec), now, true) === "changed"
+    )
+      throw new OpFailure("refused", REQUEST_ENDED);
+  }
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
   const askCaller = ask.caller as MemberId;
@@ -3256,18 +3354,13 @@ async function answer(
       "refused",
       "The caller no longer holds the same request authority. Submit the call again.",
     );
+  // The form of the page, such as its Rooms, is not part of the request, so the request itself stays open.
   if (
-    (input.review !== undefined && input.review !== displayReview(graph, ask, spec, now)) ||
-    (spec.review === undefined
-      ? input.review === undefined
-      : spec.review !== reviewKey(graph, ask, spec, now))
+    input.review === undefined
+      ? spec.review === undefined
+      : input.review !== displayReview(graph, ask, spec, now)
   )
-    throw new OpFailure(
-      "refused",
-      run
-        ? "The call is no longer the one that the Ask showed. Submit it for a fresh review."
-        : "The effects changed. Submit the call again for a fresh review.",
-    );
+    throw new OpFailure("refused", "The request shows something else by now. Look at it again.");
   const restarts = spec.repoRun !== undefined && plugins.restartsRun?.(spec.repoRun) === true;
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
@@ -3321,6 +3414,7 @@ async function answer(
         null,
         spec.client ? "Withdraw this connection from its approval or access page." : null,
       );
+    if (origins.length) keepApprovals(sql, graph, askId, plugins.askKey, now);
     const status =
       origins.length || until !== undefined ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
@@ -3413,7 +3507,11 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
       };
     }
   }
-  if (ask.expiresAt <= now || store.decideAsk(sql, askId, "denied") === null)
+  // The page of a request that ended leads to the one that takes its place.
+  if (
+    (ask.state === "pending" && askState(sql, graph, ask, now) === "expired") ||
+    store.decideAsk(sql, askId, "denied") === null
+  )
     throw new OpFailure("invalid", "The Ask is no longer pending.");
   closeClientAsk(sql, ask, "denied");
   const to = askAudience(graph, ask, now);
@@ -3429,7 +3527,19 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
     next,
     nextAction,
   });
-  const state = askState(ask, now);
+  // The ways of a first deploy to end have words of their own below.
+  if (!spec.exists && !spec.replaced && endOf(sql, graph, ask, spec, now, true) === "changed") {
+    const newer = followed(sql, spec);
+    // Only the caller sends its call again, and only it knows the new request.
+    if (ask.caller !== caller.memberId) return step(REQUEST_ENDED, { kind: "stop", reason: "changed" });
+    return step(
+      newer === null
+        ? "Something that this request decides on changed, so it ended and nothing ran. Send the same call again to make a new request."
+        : `Something that this request decides on changed, so it ended and nothing ran. The request ${newer.id} took its place.`,
+      { kind: "resubmit", reason: "changed", ...(newer === null ? {} : { askId: newer.id as AskId }) },
+    );
+  }
+  const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
       if (unboundUpload(spec.op)) return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
@@ -3462,13 +3572,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         reason: "expired",
       });
     case "approved":
-      if (spec.superseded)
-        return step("The effects changed. Review the new request.", { kind: "stop", reason: "superseded" });
-      if (spec.revoked)
-        return step("The approval was withdrawn. Check remaining access before retrying.", {
-          kind: "stop",
-          reason: "withdrawn",
-        });
+      // What ran comes first, whatever became of the approval since.
       if (spec.client)
         return step("Access was granted. Return to the original app to finish connecting.", {
           kind: "returnToClient",
@@ -3500,16 +3604,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
-      if (
-        spec.op === "release.deploy" &&
-        sql
-          .exec(
-            "SELECT 1 FROM site_releases WHERE caller=? AND json_extract(plan,'$.approvalId')=? LIMIT 1",
-            ask.caller,
-            ask.id,
-          )
-          .toArray().length
-      )
+      if (releaseOf(sql, ask))
         return step("A release exists. Check its progress before continuing.", {
           kind: "verify",
           reason: spec.usedAt === null ? "unconfirmed" : "consumed",
@@ -3518,6 +3613,13 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
           reason: "consumed",
+        });
+      if (spec.superseded)
+        return step("Another approval took the place of this one.", { kind: "stop", reason: "superseded" });
+      if (spec.revoked)
+        return step("The approval was withdrawn. Check remaining access before retrying.", {
+          kind: "stop",
+          reason: "withdrawn",
         });
       if (spec.answer?.duration !== "once" && spec.answer?.until === undefined)
         return step("Check the current grants before retrying the call.", {
@@ -3538,31 +3640,33 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
       if (isPaused(sql)) return step(PAUSED_MESSAGE, { kind: "verify", reason: "paused" });
       try {
-        const applies = (accepted: boolean) =>
-          reusable(graph, ask, spec.requirements, now, {
-            requestedWire: spec.requestedWire,
-            callerProvedAt: now,
-            accepted,
-          });
-        if (applies(false))
+        if (reusable(graph, ask, spec.requirements, now, usedByCaller(spec, now)))
           return step("Approved. Retry the exact same call (same op, same input) now: it runs once.", {
             kind: "retryExact",
           });
-        if (applies(true))
+        if (!approvalLapsed(graph, ask, spec, now))
           return step(
             "The passkey login of this approval is more than ten minutes old. Make the call again to make a new Ask.",
             { kind: "stop", reason: "expired" },
           );
       } catch (error) {
-        if (!(error instanceof MissingError || error instanceof OpFailure || error instanceof GraphError))
-          throw error;
+        if (!isGone(error)) throw error;
       }
+      // An approval of new versions for a day.
       return step("The original approval no longer applies. Check access and review the changes.", {
         kind: "stop",
         reason: "changed",
       });
   }
 }
+
+const usedByCaller = (spec: AskSpec, now: number) => ({
+  requestedWire: spec.requestedWire,
+  callerProvedAt: now,
+});
+/** Whether the call of this approval would make a new request, also right after a fresh passkey login. */
+export const approvalLapsed = (graph: Graph, ask: store.Ask, spec: AskSpec, now: number): boolean =>
+  !reusable(graph, ask, spec.requirements, now, { ...usedByCaller(spec, now), accepted: true });
 
 /**
  * `ask.read`: the state of one Ask for its caller, its approvers and the holders of `ask.read` on the top Room. For anyone else it reads as
@@ -3589,7 +3693,7 @@ function readAsk(
   const own = ownRequest(ask, spec, caller.memberId);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
-    state: askState(ask, now),
+    state: askState(sql, graph, ask, now, true),
     askUrl: askUrl(host, ask.id),
     op: spec.op,
     text: own?.text ?? spec.text,

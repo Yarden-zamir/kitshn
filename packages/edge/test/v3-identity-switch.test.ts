@@ -1090,7 +1090,7 @@ scenario("an approver reads what a change does to combined access, and approves 
   for (const answer of asked)
     expect(await f.op("ask.answer", answer)).toMatchObject({
       ok: false,
-      error: { message: expect.stringMatching(/effects changed/) },
+      error: { message: expect.stringMatching(/decides on changed/) },
     });
 });
 

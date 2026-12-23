@@ -7,7 +7,9 @@ import {
   effectiveWires,
   evaluateAnswer,
   type evaluateRule,
+  EVERYONE_MEMBER_ID,
   getLeaf,
+  isRestrictedVerifier,
   isActive,
   KITSHN_ROOM_ID,
   leavesOf,
@@ -56,6 +58,16 @@ export const askPerson = (
     approvers: peopleWhoHold(graph, requirement, now),
   })),
 });
+
+/** The leaves that may answer for a Member. Everyone stands for each login. */
+export function loginsOf(graph: Graph, approverId: MemberId): MemberId[] {
+  const leaves = leavesOf(graph, approverId);
+  const asked = leaves.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : leaves;
+  return [...asked].filter((id) => {
+    const member = graph.members.get(id);
+    return member?.kind === "leaf" && id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(member.verifier);
+  });
+}
 
 /**
  * Whether one of these leaves can say yes to one of these calls at this moment, by the rule that judges the answer. A

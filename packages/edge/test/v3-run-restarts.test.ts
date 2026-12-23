@@ -194,6 +194,23 @@ describe("the run that waits for an approval", () => {
     expect(await reruns(object)).toEqual(["777 1"]);
   });
 
+  it("is for a person to start when its request ended because of a change (#786)", async () => {
+    const object = await seed();
+    const askId = await asked(object);
+    expect(await view(object, askId)).toMatchObject({ state: "pending", run: null });
+    await inDb(object, (sql) =>
+      sql.exec(
+        `UPDATE rooms SET name='Another name' WHERE id IN
+           (SELECT json_extract(need.value,'$.targetId') FROM asks, json_each(asks.spec,'$.requirements') need)`,
+      ),
+    );
+    expect(await view(object, askId)).toMatchObject({
+      state: "expired",
+      changed: true,
+      run: { state: "byHand", why: null, url: URL_OF_RUN },
+    });
+  });
+
   it("is for the owner to start when there is no GitHub App", async () => {
     const { object, askId, page } = await approved((github) => (github.app = false));
     expect(await page()).toEqual({ state: "byHand", why: null, url: URL_OF_RUN });

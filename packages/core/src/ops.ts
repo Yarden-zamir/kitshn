@@ -326,7 +326,7 @@ const AskStatus = Schema.Struct({
   used: Schema.Boolean,
   /** What the caller does next, in plain words. */
   next: Schema.String,
-  /** Only the requester can receive retryExact. Older replies without guidance are observational. */
+  /** Only the requester can receive retryExact or resubmit. Older replies without guidance are observational. */
   nextAction: Schema.optionalKey(
     Schema.Union([
       Schema.Struct({
@@ -343,6 +343,12 @@ const AskStatus = Schema.Struct({
       Schema.Struct({
         kind: Schema.Literal("stop"),
         reason: Schema.Literals(["superseded", "withdrawn", "expired", "denied", "cancelled", "changed"]),
+      }),
+      /** Nothing ran. `askId`: the new request, once somebody sent the call again. */
+      Schema.Struct({
+        kind: Schema.Literal("resubmit"),
+        reason: Schema.Literal("changed"),
+        askId: Schema.optionalKey(AskId),
       }),
     ]),
   ),
@@ -920,7 +926,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. Only retryExact permits the original client to repeat the exact input. Without it, check the outcome. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
     read: "caller",
   }),
   "change.undo": defineOp({

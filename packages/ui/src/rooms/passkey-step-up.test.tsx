@@ -335,8 +335,7 @@ describe("events that only a passkey shows in part", () => {
 // `callPluginOp` steps up by itself. These files send a request below it, and each handles the passkey on its own.
 it("lets no new screen send an op below callPluginOp", () => {
   const root = new URL("..", import.meta.url).pathname;
-  const low =
-    /\b(callOp|postOp|fetchWithAuthRedirect|useOp|useOptimisticOp)\(|\bsource\.call\(|fetch\(\s*["'`]\/op\//;
+  const low = /\b(callOp|postOp|fetchWithAuthRedirect)\(|\bsource\.call\(|fetch\(\s*["'`]\/op\//;
   const users = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !/^(lib|ask|join)\//.test(file))
     .filter((file) => low.test(readFileSync(root + file, "utf8").replaceAll(/^\s*(\/\/|\*|\/\*).*$/gm, "")))

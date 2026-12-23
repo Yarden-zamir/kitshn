@@ -89,7 +89,7 @@ The entry receives the selected destinations through its policy lease. Each dest
 
 ### 2.3 Requests & Approvals (`Asks`)
 
-The [kernel](../../packages/edge/src/v3/kernel/asks.ts) computes redacted effects. It binds the decision to the caller, input, requirements, material state and approver choices. A caller's intent provides context only. The kernel checks both parties again before it spends consent. A material change requires fresh review.
+The [kernel](../../packages/edge/src/v3/kernel/asks.ts) computes redacted effects. It binds the decision to the caller, input, requirements, material state and approver choices. A caller's intent provides context only. The kernel checks both parties again before it spends consent. A material change ends the request: its page offers no answer, and [the same call makes a new one](../internals/agent-rights.md#consent-and-revocation).
 
 A request shows every input of its call. Each operation gives each input a place in `shows`, next to its `ask` text: the first screen (`decides`), Details (`details`) or neither, with the reason (`leftOut`). The [places](../../packages/core/src/ask-inputs.ts) turn a value into words, quote the text of the caller and hide the values of free names. The page states what the call will do, not what the caller wrote. So an input that is left out also has words: what stays or what kitshn chooses, from the function that the call itself uses. An operation does not compile without a place for each input. [One test](../../packages/edge/src/v3/kernel/ask-shows.test.ts) walks all of them and lists each optional input that says nothing when it is left out, with the reason. See [approval/inputs](../internals/agent-rights.md#consent-and-revocation) for what this binds.
 
