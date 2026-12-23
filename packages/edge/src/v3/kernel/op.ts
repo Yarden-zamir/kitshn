@@ -2217,7 +2217,12 @@ function refusal(
   share?: OpInput<"wire.share">,
 ): OpFailure {
   if (verdict.reason !== "missing")
-    return new OpFailure("refused", refusalSentence({ reason: verdict.reason }));
+    return new OpFailure(
+      "refused",
+      refusalSentence({
+        reason: verdict.reason === "grant-above-caller" ? "more-than-you-hold" : verdict.reason,
+      }),
+    );
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(
