@@ -28,7 +28,7 @@ const now = Date.now();
 const HOLDS = "You hold a share here";
 const LIMIT = `${HOLDS}, but its requirements allow only these changes: renaming a Room`;
 const ASKS = `${HOLDS}, but this call cannot ask for its approvals. Make this change in the map.`;
-const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId }) as const;
+const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId, self: true }) as const;
 const verification = (maxAgeMs: number | null, ...methods: string[]) =>
   ({ kind: "verification", methods, maxAgeMs }) as const;
 const TWO = [approval("jo"), approval("owner")];

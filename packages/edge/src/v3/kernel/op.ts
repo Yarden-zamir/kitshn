@@ -4712,7 +4712,9 @@ function memberDelete(
     throw invalid(
       `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
     );
-  const approves = approvedWires(sql, graph).filter((wire) => wire.approvers.includes(memberId));
+  const approves = approvedWires(sql, graph).filter((wire) =>
+    wire.approvals.some((each) => each.memberId === memberId),
+  );
   if (approves.length > 0)
     throw invalid(
       `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,

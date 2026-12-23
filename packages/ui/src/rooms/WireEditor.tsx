@@ -1,6 +1,7 @@
 // Activated installations review every edit against the same revision, including
 // ordinary invitations and removals. Only legacy maps send direct Wire operations.
 import {
+  mayAskThemselves,
   LEVELS,
   isAddress,
   localTimeZone,
@@ -829,6 +830,12 @@ export function WireEditor(props: WireEditorProps) {
               change={setRows}
               error={error}
               limit={limit}
+              mayAsk={(approver) =>
+                who !== null &&
+                graph.members.has(who) &&
+                graph.members.has(approver) &&
+                mayAskThemselves(graph, who, approver)
+              }
               approvers={(selected, choose) => (
                 <MemberChoices
                   members={[...graph.members.values()]

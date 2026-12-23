@@ -90,6 +90,7 @@ export function Requirements({
   rows,
   change,
   approvers,
+  mayAsk,
   error,
   limit,
 }: {
@@ -97,6 +98,8 @@ export function Requirements({
   rows: readonly WireRequirement[];
   change: (rows: readonly WireRequirement[]) => void;
   approvers: (id: MemberId | null, choose: (id: MemberId) => void) => ReactNode;
+  /** Whether somebody who gets this share can also give the approval of this Member. */
+  mayAsk: (approver: MemberId) => boolean;
   error: string | null;
   /** What the Wire allows with these rows, when that is less than its scope. */
   limit: string | null;
@@ -152,9 +155,19 @@ export function Requirements({
               </Button>
             </div>
             {row.kind === "approval" && (
-              <div className="pick">
-                {approvers(row.memberId || null, (memberId) => replace({ ...row, memberId }))}
-              </div>
+              <>
+                <div className="pick">
+                  {approvers(row.memberId || null, (memberId) => replace({ ...row, memberId }))}
+                </div>
+                {/* It shows only where it matters, or where it says no already. */}
+                {(!row.self || (row.memberId && mayAsk(row.memberId))) && (
+                  <Checkbox
+                    label="May approve their own requests"
+                    checked={row.self}
+                    onChange={() => replace({ ...row, self: !row.self })}
+                  />
+                )}
+              </>
             )}
             {row.kind === "verification" && (
               <>
@@ -297,7 +310,7 @@ export function Requirements({
       )}
       {adding && (
         <div className="identity-stack identity-row">
-          <Button size="sm" onClick={() => add({ kind: "approval", memberId: "" as MemberId })}>
+          <Button size="sm" onClick={() => add({ kind: "approval", memberId: "" as MemberId, self: true })}>
             Approval by Member or set
           </Button>
           <Button

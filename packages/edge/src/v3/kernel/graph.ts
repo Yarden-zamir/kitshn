@@ -45,6 +45,7 @@ export const toWire = (row: store.Wire): Wire => {
     ops: row.ops,
     needsPasskey: row.needsPasskey,
     asks: row.asks as MemberId | null,
+    ...(row.self === false ? { self: false as const } : {}),
     endsAt: row.endsAt,
   };
   return row.targetKind === "room"

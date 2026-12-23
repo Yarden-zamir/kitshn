@@ -178,7 +178,11 @@ export const PolicyFields = {
   requirements: Schema.optionalKey(
     Schema.Array(
       Schema.Union([
-        Schema.Struct({ kind: Schema.Literal("approval"), memberId: Schema.String }),
+        Schema.Struct({
+          kind: Schema.Literal("approval"),
+          memberId: Schema.String,
+          self: Schema.Boolean,
+        }),
         Schema.Struct({
           kind: Schema.Literal("verification"),
           methods: Schema.Array(Schema.String),

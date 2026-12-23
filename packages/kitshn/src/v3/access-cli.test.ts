@@ -121,8 +121,8 @@ describe("access dispatch", () => {
     const policy = {
       defaultAgeMs: 600000,
       requirements: [
-        { kind: "approval", memberId: "jo" },
-        { kind: "approval", memberId: "sam" },
+        { kind: "approval", memberId: "jo", self: true },
+        { kind: "approval", memberId: "sam", self: true },
         { kind: "verification", methods: ["trusted-device"], maxAgeMs: null },
         { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 0 },
         {

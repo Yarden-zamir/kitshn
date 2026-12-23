@@ -85,7 +85,7 @@ export function describeRequirements(
       .map((row) => {
         switch (row.kind) {
           case "approval":
-            return "Approval by " + name(row.memberId);
+            return "Approval by " + name(row.memberId) + (row.self ? "" : ", never for their own request");
           case "verification": {
             const age = row.maxAgeMs ?? defaultAgeMs;
             const unavailable = (id: string) =>

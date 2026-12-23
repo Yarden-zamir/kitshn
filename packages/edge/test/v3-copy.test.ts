@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, TABLE_FATES } from "../src/v3/db/moves.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
+import { identityEnabled } from "../src/v3/db/store.ts";
 import {
   COPY_FORM,
   COPY_MAX_BYTES,
@@ -439,6 +440,15 @@ describe("a stored copy", () => {
       expect(store.membersOf(sql, "friends")).toEqual(["bob", "eve"]);
       const { value } = store.getValue(sql, "vault", "TOKEN")!;
       expect(await open(await storeKey(RECOVERY_KEY), "vault", "TOKEN", value)).toBe(SECRET);
+      // An approval from before "may approve their own requests" allowed it. A later one says what it says.
+      const asks = identityEnabled(sql) ? sql.exec("SELECT * FROM wire_requirements").toArray() : [];
+      expect(asks.length > 0).toBe(file.includes("schema-21"));
+      if (asks.length > 0) {
+        const both = store.extendedWires(sql).find(({ id }) => id === "w-both");
+        expect(both?.approvals).toEqual([
+          { kind: "approval", memberId: "ana", self: !stored[file]!.includes(String.raw`\"self\":false`) },
+        ]);
+      }
       // Nothing of it was lost on the way.
       const before = rowsOf(stored[file]!);
       const after = copiedRows(sql) as Record<string, unknown[]>;

@@ -253,7 +253,12 @@ it("signs out the other login behind a request that the person did not start, af
   expect(screen.queryByText("This wasn’t me")).toBeNull();
   own.unmount();
   await show(false);
+  const shown = vi.spyOn(Element.prototype, "scrollIntoView");
   click("This wasn’t me");
+  // Below the fold of a phone it would look as if nothing happened.
+  expect(shown).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  expect(shown.mock.contexts[0]).toBe(screen.getByRole("group", { name: "This wasn’t me" }));
+  shown.mockRestore();
   expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
     "sign out Chrome on a Mac?",
   );

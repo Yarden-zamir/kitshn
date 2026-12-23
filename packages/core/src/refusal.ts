@@ -13,6 +13,7 @@ interface Reason<F> {
   readonly text: (facts: F, name: Name) => Text;
 }
 /** It tells the reader only about their own call. */
+const list = (names: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
 const own = <F = object>(text: (facts: F) => Text): Reason<F> => ({ names: () => [], text });
 const about = <F extends { readonly who: MemberId }>(text: (name: string, facts: F) => Text): Reason<F> => ({
   names: ({ who }) => [who],
@@ -201,10 +202,19 @@ const REASONS = {
     message: `${name} can't do this verification yet.`,
     next: verifyAdvice(facts),
   })),
+  "only-they-can-approve": {
+    names: ({ approvers }) => approvers,
+    text: ({ approvers }, name) => ({
+      message: `Everybody who gets this share would need ${list(approvers.map(name))}, and nobody can approve their own request here.`,
+      next: "Let them approve their own requests, or choose somebody else.",
+    }),
+  } satisfies Reason<{ readonly approvers: readonly MemberId[] }> as Reason<{
+    readonly approvers: readonly MemberId[];
+  }>,
   "nobody-can-approve": {
     names: ({ approvers }) => approvers,
     text: ({ approvers }, name) => ({
-      message: `Not enough different people can approve. This share needs ${new Intl.ListFormat("en", { type: "conjunction" }).format(approvers.map(name))}.`,
+      message: `Not enough different people can approve. This share needs ${list(approvers.map(name))}.`,
       next: "Add another person to one of them, or choose another approver.",
     }),
   } satisfies Reason<{ readonly approvers: readonly MemberId[] }> as Reason<{

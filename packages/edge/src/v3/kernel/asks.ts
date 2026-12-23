@@ -72,6 +72,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
+import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { runView } from "./run-restarts.ts";
@@ -957,7 +958,7 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
-type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt"> & {
+type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];
   readonly requirements?: readonly WireRequirement[] | undefined;
@@ -967,13 +968,18 @@ const requirementsOf = (graph: Graph, grant: Permission) => {
   const id = grant.source?.wireId ?? grant.id;
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
-/** Everybody whose approval a Wire needs. A combined Wire can need several. */
-const approversOf = (graph: Graph, wire: Permission): readonly MemberId[] =>
-  requirementsOf(graph, wire)?.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])) ??
-  (wire.asks === null ? [] : [wire.asks]);
+/** Every approval that a Wire needs. A combined Wire can need several. */
+const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
+  requirementsOf(graph, wire)?.filter((row) => row.kind === "approval") ??
+  (wire.asks === null ? [] : [{ memberId: wire.asks, self: wire.self !== false }]);
+const approversOf = (graph: Graph, wire: Permission) =>
+  approvalsOf(graph, wire).map(({ memberId }) => memberId);
 const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
 const permission = (graph: Graph, grant: Permission) => {
-  const approvers = approversOf(graph, grant).map((id) => showValue(nameOf(graph, id)));
+  const approvers = approvalsOf(graph, grant).map(
+    ({ memberId, self }) =>
+      showValue(nameOf(graph, memberId)) + (self ? "" : " (never for their own request)"),
+  );
   return [
     grant.level,
     grant.ops?.join(", "),

@@ -99,7 +99,7 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
       ? parseWireRequirements(w.requirements).map((row) => {
           switch (row.kind) {
             case "approval":
-              return "approval by " + row.memberId;
+              return "approval by " + row.memberId + (row.self ? "" : ", never for their own request");
             case "signed-check":
               return `signed check ${row.predicate} for ${row.subject} by ${row.issuers.join(" or ")} ${canonicalJson(row.parameters)}`;
             case "verification": {

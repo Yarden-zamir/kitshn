@@ -10983,7 +10983,7 @@ describe("external app consent", () => {
               ops: null,
               endsAt: null,
               requirements: [
-                { kind: "approval", memberId: "ana" as MemberId },
+                { kind: "approval", memberId: "ana" as MemberId, self: true },
                 { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 },
               ],
             },

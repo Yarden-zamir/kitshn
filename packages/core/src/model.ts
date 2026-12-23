@@ -183,6 +183,8 @@ export type Wire = Target & {
   readonly needsPasskey: boolean;
   /** null: run at once. A Member: ask this Member first. */
   readonly asks: MemberId | null;
+  /** false: the person who asks may not give the approval of `asks` themselves. Without it, they may. */
+  readonly self?: false;
   /** Epoch ms. null: permanent. */
   readonly endsAt: number | null;
 };

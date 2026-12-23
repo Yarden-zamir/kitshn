@@ -388,7 +388,7 @@ test("demands a separate decision from an independently authorized approver", as
   const review = await api.review({
     ...base(),
     viewer: "carol",
-    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana" }] }],
+    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana", self: true }] }],
   });
   const pending = api.commit(review);
   expect(pending.state).toBe("pending");
@@ -424,7 +424,7 @@ test("an exact sharing retry after login loss preserves approvals across unrelat
   const proposal = () => ({
     ...base(),
     viewer: "carol",
-    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana" }] }],
+    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana", self: true }] }],
   });
   const review = await api.review(proposal());
   const unsubmitted = await api.review(proposal());

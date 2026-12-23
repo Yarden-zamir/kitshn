@@ -56,6 +56,8 @@ function oracle(input: GraphInput) {
     const member = memberOf(leaf);
     return member?.kind === "leaf" ? member.verifier : null;
   };
+  const personOf = (leaf: MemberId) =>
+    input.members.find((member) => member.kind === "identity" && member.leafIds.includes(leaf))?.id ?? leaf;
   const isPerson = (leaf: MemberId) => verifierOf(leaf) === "person";
   /**
    * A Wire reaches a caller through its own leaf, or through `everyone` unless `ownOnly`. Only a person proves a
@@ -82,8 +84,15 @@ function oracle(input: GraphInput) {
     if (isRestrictedVerifier(verifierOf(leaf))) return "refuse";
     const wires = covering(leaf, need, passkey, now, ownOnly);
     if (wires.some((w) => w.asks === null)) return "run";
+    // Somebody else answers, or a login of the same person if the Wire lets them.
     return wires.some(
-      (w) => w.asks !== null && leaves(w.asks).some((id) => !isRestrictedVerifier(verifierOf(id))),
+      (w) =>
+        w.asks !== null &&
+        leaves(w.asks).some((id) =>
+          personOf(id) === personOf(leaf)
+            ? w.self !== false && isPerson(id)
+            : !isRestrictedVerifier(verifierOf(id)),
+        ),
     )
       ? "ask"
       : "refuse";

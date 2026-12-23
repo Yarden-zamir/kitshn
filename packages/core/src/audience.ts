@@ -27,6 +27,7 @@ export interface Grant {
   readonly ops: readonly string[] | null;
   readonly needsPasskey: boolean;
   readonly asks: MemberId | null;
+  readonly self?: false;
   readonly endsAt: number | null;
   readonly source: { readonly wireId: WireId; readonly who: MemberId; readonly on: Target };
 }
@@ -59,6 +60,7 @@ export function effectiveAudience(graph: Graph, target: Target, now: number): Au
         ops: wire.ops,
         needsPasskey: wire.needsPasskey,
         asks: wire.asks,
+        ...(wire.self === false ? { self: false as const } : {}),
         endsAt: wire.endsAt,
         source: {
           wireId: wire.id,

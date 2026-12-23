@@ -25,6 +25,7 @@ import {
   putMember,
   putMeta,
   putRoom,
+  getRoom,
   putWire,
   recentChanges,
   type StoredPolicyWire,
@@ -205,6 +206,7 @@ const combined = (
   approvers: string[],
   rest: Partial<Omit<StoredPolicyWire, "asks" | "needsPasskey" | "requirements">> = {},
   recentPasskey = false,
+  self = true,
 ): StoredPolicyWire => ({
   id: "all",
   targetKind: "room",
@@ -215,7 +217,7 @@ const combined = (
   endsAt: null,
   ...rest,
   requirements: [
-    ...approvers.map((id) => ({ kind: "approval" as const, memberId: id as MemberId })),
+    ...approvers.map((id) => ({ kind: "approval" as const, memberId: id as MemberId, self })),
     ...(recentPasskey
       ? [{ kind: "verification" as const, methods: ["access-passkey"], maxAgeMs: 600_000 }]
       : []),
@@ -313,6 +315,7 @@ scenario("the map stays readable while a combined Wire is suspended", async (f) 
   const { revision } = identitySnapshot(f.sql);
   const requirements = ["owner", "sam"].map((memberId) => ({
     kind: "approval" as const,
+    self: true,
     memberId: memberId as MemberId,
   }));
   const both = {
@@ -690,7 +693,7 @@ scenario("the recipient is no approver among several, and an ended Wire holds no
   for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
   const shrink = (...memberIds: string[]) =>
     f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
-  f.share(combined(["sam", "crew"], { who: "alice", endsAt: Date.now() + 60 * MINUTE }));
+  f.share(combined(["sam", "crew"], { who: "alice", endsAt: Date.now() + 60 * MINUTE }, false, false));
   // Alice cannot approve her own request.
   expect(await shrink("alice")).toMatchObject({ ok: false, error: { code: "invalid" } });
   const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
@@ -715,7 +718,7 @@ scenario("a recipient always leaves a group, also the last one", async (f) => {
   putMember(f.sql, { kind: "set", id: "agents", body: { name: "Agents" } });
   addMemberEdge(f.sql, "agents", "bot");
   f.share(
-    combined(["leads", "alice"], { who: "crew" }),
+    combined(["leads", "alice"], { who: "crew" }, false, false),
     combined(["sam", "owner"], { id: "two", who: "agents" }),
   );
   const crew = (...memberIds: string[]) =>
@@ -1447,4 +1450,76 @@ scenario("shares with a new person the same way, and never on combined control",
   expect(dana()).toBe(guest);
   f.share({ id: "dana-garden", delete: true });
   expect(dana()).toBeNull();
+});
+
+for (const on of [true, false])
+  scenario(
+    `the ordinary rule keeps a person from their own request, combined approvals ${on ? "on" : "off"}`,
+    async (f) => {
+      const { sql } = f;
+      await f.turnOn();
+      putMember(sql, {
+        kind: "leaf",
+        id: "sam-work",
+        verifier: "person",
+        externalId: "sam-work@example.com",
+        body: {},
+      });
+      putMember(sql, { kind: "identity", id: "Sam", body: {} });
+      for (const id of ["sam", "sam-work"]) addMemberEdge(sql, "Sam", id);
+      putMember(sql, { kind: "set", id: "team", body: {} });
+      for (const id of ["Sam", "owner"]) addMemberEdge(sql, "team", id);
+      putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+      const full = {
+        targetKind: "room",
+        targetId: "garden",
+        level: "control",
+        ops: null,
+        endsAt: null,
+      } as const;
+      putWire(sql, { ...full, id: "direct", who: "sam-work", asks: null, needsPasskey: false });
+      const asking = (self: boolean) =>
+        f.share({
+          ...full,
+          id: "asks",
+          who: "sam",
+          requirements: [{ kind: "approval", memberId: "team" as MemberId, self }],
+        });
+      if (!on) {
+        asking(false);
+        expect(await f.set(false)).toMatchObject({ ok: true });
+        // The ordinary rule enforces this share in full, so it stays on.
+        expect(await f.status()).toMatchObject({ state: "off", suspendedWires: 0 });
+      } else asking(false);
+      const ask = async (name: string) =>
+        approve(await f.op("room.rename", { roomId: "garden", name }, { person: "sam", passkey: false }));
+      const first = await ask("Orchard");
+      expect(await f.op("ask.answer", first, { person: "sam-work" })).toMatchObject({ ok: false });
+      expect(getRoom(sql, "garden")?.name).toBe("Garden");
+      expect(await f.op("ask.answer", first)).toMatchObject({ ok: true });
+      expect(await rename("Orchard")).toMatchObject({ ok: true });
+      expect(getRoom(sql, "garden")?.name).toBe("Orchard");
+      if (!on) return;
+      asking(true);
+      expect(await f.op("ask.answer", await ask("Meadow"), { person: "sam-work" })).toMatchObject({
+        ok: true,
+      });
+      expect(await rename("Meadow")).toMatchObject({ ok: true });
+      expect(getRoom(sql, "garden")?.name).toBe("Meadow");
+    },
+  );
+
+scenario("nobody leaves a group while a share would then need its own asker", async (f) => {
+  const { sql } = f;
+  await f.turnOn();
+  putMember(sql, { kind: "set", id: "team", body: { name: "Team" } });
+  for (const id of ["sam", "owner"]) addMemberEdge(sql, "team", id);
+  putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const shrink = () =>
+    f.op("member.set", { kind: "set", memberId: "team", name: "Team", memberIds: ["sam"] });
+  const asks = (self: boolean) => f.share(combined(["team"], { who: "sam" }, false, self));
+  asks(false);
+  expect(await shrink()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  asks(true);
+  expect(await shrink()).toMatchObject({ ok: true });
 });

@@ -298,7 +298,7 @@ it("requires a complete unprotected Wire for an offline slot, a job and a named 
         caller: { leafId: ana, externalId: email, verifier: "person" },
         input: {},
       });
-    const requires = [{ kind: "approval", memberId: ana }] as const;
+    const requires = [{ kind: "approval", memberId: ana, self: true }] as const;
     const slot = {
       ...wire,
       id: "slot",

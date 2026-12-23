@@ -24,13 +24,12 @@ import {
   type WireId,
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
-import { mayHoldDuty } from "./guest.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
-export { covers, coversScope } from "./rule-scope.ts";
+export { covers, coversScope, mayAskThemselves } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -157,8 +156,12 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     if (mine.some((grant) => grant.asks === null)) continue;
     // An approver with nobody who can answer does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
-      (approver) =>
-        [...leavesOf(graph, approver)].some((id) => id === request.caller || mayHoldDuty(getLeaf(graph, id))),
+      (approver) => {
+        const self = mine.some((grant) => grant.asks === approver && grant.self !== false);
+        return [...leavesOf(graph, approver)].some((id) =>
+          isApprover(graph, id, approver, request.caller, self),
+        );
+      },
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -262,7 +265,15 @@ export interface AnswerRequest {
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
   if (!callerLeaves(graph, request.ask.caller).size) return refuseWithoutHints(request.ask.requirements);
-  if (!isApprover(graph, request.approver, request.ask.approverId, request.ask.caller))
+  const { caller, approverId, requirements } = request.ask;
+  // Every Wire that the caller asks through says that they cannot give this approval themselves.
+  const self = !ruleScope(graph, requirements, now, "defer")
+    .candidates(caller)
+    .some((mine) => {
+      const asking = mine.filter((grant) => grant.asks === approverId);
+      return asking.length > 0 && asking.every((grant) => grant.self === false);
+    });
+  if (!isApprover(graph, request.approver, approverId, caller, self))
     return { verdict: "refuse", reason: "not-approver" };
   const scope = ruleScope(graph, request.ask.requirements, now, request.passkey);
   if (!scope.canRun(request.approver, (grant) => grant.asks === null))

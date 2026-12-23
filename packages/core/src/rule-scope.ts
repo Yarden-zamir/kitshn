@@ -11,6 +11,7 @@ import {
   type Graph,
   type Level,
   type MemberId,
+  principalOf,
 } from "./model.ts";
 import type { Requirement } from "./rule.ts";
 
@@ -50,9 +51,28 @@ export function ruleScope(
   };
 }
 
-/** Whether `leaf` answers for the approver `approval`. A guest can only confirm a request of their own (`access/guest`). */
-export function isApprover(graph: Graph, leaf: MemberId, approval: MemberId, caller: MemberId) {
-  if (leaf !== caller && !mayHoldDuty(getLeaf(graph, leaf))) return false;
+/**
+ * Whether `leaf` may give the approval of `approval`. For a request of their own, a person may only if `self` says so,
+ * and from a login of theirs, never from a token. A guest can only confirm a request of their own (`access/guest`).
+ */
+export function isApprover(
+  graph: Graph,
+  leaf: MemberId,
+  approval: MemberId,
+  caller: MemberId,
+  self: boolean,
+) {
+  const member = getLeaf(graph, leaf);
+  const own = principalOf(graph, leaf).id === principalOf(graph, caller).id;
+  if (own ? !self || member.verifier !== "person" : !mayHoldDuty(member)) return false;
   const members = leavesOf(graph, approval);
   return [...callerLeaves(graph, leaf)].some((id) => members.has(id));
+}
+
+/** Whether the choice `self` of this approver can matter for the people who get the share. */
+export function mayAskThemselves(graph: Graph, who: MemberId, approver: MemberId) {
+  const asking = new Set([...leavesOf(graph, who)].map((id) => principalOf(graph, id).id));
+  return [...leavesOf(graph, approver)].some(
+    (id) => getLeaf(graph, id).verifier === "person" && asking.has(principalOf(graph, id).id),
+  );
 }

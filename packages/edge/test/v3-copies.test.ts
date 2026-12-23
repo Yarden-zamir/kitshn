@@ -255,7 +255,7 @@ describe("who gets a copy or the key", () => {
           revision: identitySnapshot(sql).revision,
           wires: [
             owns("bob", [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 }]),
-            owns("eve", [{ kind: "approval", memberId: "ana" as never }]),
+            owns("eve", [{ kind: "approval", memberId: "ana" as never, self: true }]),
           ],
         },
         { extendedWrites: true, supported: () => true, authorize: () => true },

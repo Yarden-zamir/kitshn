@@ -41,8 +41,8 @@ const settings = {
 const origin = "https://" + settings.KITSHN_HOST;
 const input = { roomId: "garden", name: "Orchard" };
 const verification = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
-const approval = { kind: "approval", memberId: "owner" };
-const second = { kind: "approval", memberId: "jo" };
+const approval = { kind: "approval", memberId: "owner", self: true };
+const second = { kind: "approval", memberId: "jo", self: true };
 const owner = {
   id: "admin",
   targetKind: "room",
@@ -1473,7 +1473,7 @@ scenario(
     addMemberEdge(sql, "team", "owner");
     addMemberEdge(sql, "team", "jo");
     putWire(sql, { ...owner, id: "second", who: "jo" });
-    await grant([approval, { kind: "approval", memberId: "team" }]);
+    await grant([approval, { kind: "approval", memberId: "team", self: true }]);
     const sam = await login("sam");
     const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
     const response = await admin.action(askId, "approve");
@@ -1880,6 +1880,93 @@ scenario("an approver whose own share asks for a trusted device verifies there, 
     error: { reason: "request-closed", message: "This request already ran." },
   });
 });
+
+const by = (memberId: string, self: boolean) => ({ kind: "approval", memberId, self });
+scenario(
+  "a share where only the asking person could approve is refused when somebody saves it",
+  async (f) => {
+    const { admin, snapshot, sql } = f;
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "sam");
+    addMemberEdge(sql, "team", "jo");
+    const review = async (who: string, ...requirements: unknown[]) => {
+      const response = await admin.post("sharing/review", {
+        viewer: "owner",
+        revision: (await snapshot()).revision,
+        requestId: crypto.randomUUID(),
+        wires: [
+          {
+            id: crypto.randomUUID(),
+            targetKind: "room",
+            targetId: "garden",
+            level: "use",
+            ops: null,
+            endsAt: null,
+            who,
+            requirements,
+          },
+        ],
+      });
+      const { error } = await response.json<{ error?: { reason: string; message: string; next: string } }>();
+      return error ? [error.reason, error.message] : response.status;
+    };
+    const refused = (name: string) => [
+      "only-they-can-approve",
+      `Everybody who gets this share would need ${name}, and nobody can approve their own request here.`,
+    ];
+    expect(await review("sam", by("sam", false))).toEqual(refused("sam"));
+    expect(await review("sam", by("jo", true), by("sam", false))).toEqual(refused("sam"));
+    expect(await review("sam", by("sam", true))).toBe(200);
+    expect(await review("sam", by("jo", true), by("sam", true))).toBe(200);
+    // Somebody else in the group can answer, so the same choice is fine there.
+    expect(await review("sam", by("team", false))).toBe(200);
+    expect(await review("team", by("sam", false))).toBe(200);
+    // Two approvals from one person stay impossible, whatever the choice says.
+    expect((await review("team", by("sam", true), by("sam", false))) !== 200).toBe(true);
+  },
+);
+
+for (const self of [true, false])
+  scenario(
+    `one of two approvers approves their own request only if the share says so (${self})`,
+    async (f) => {
+      const { sql, login, grant, room } = f;
+      putMember(sql, {
+        kind: "leaf",
+        id: "sam-work",
+        verifier: "person",
+        externalId: "sam-work@example.com",
+        body: {},
+      });
+      putMember(sql, { id: "Sam", kind: "identity", body: {} });
+      for (const id of ["sam", "sam-work"]) addMemberEdge(sql, "Sam", id);
+      putMember(sql, { id: "team", kind: "set", body: {} });
+      for (const id of ["Sam", "jo"]) addMemberEdge(sql, "team", id);
+      // The other address of Sam, and jo, can do this without asking.
+      for (const who of ["sam-work", "jo"])
+        putWire(sql, { ...owner, id: "direct-" + who, who, targetId: "garden" });
+      await grant(
+        [approval, by("team", self)].sort((a, b) => (a.memberId < b.memberId ? -1 : 1)),
+        "sam",
+      );
+      const sam = await login("sam");
+      const run = (parent?: string) => sam.op("room.rename", input, parent);
+      const { askId } = await (await run()).json<{ askId: string }>();
+      const open = async (id: string) => {
+        const [view] = await (await login(id)).inbox(askId);
+        return view?.rows.flatMap((row) => row.actions) ?? [];
+      };
+      expect(await open("sam-work")).toEqual(self ? ["approve"] : []);
+      expect(await open("jo")).toEqual(["approve", "deny"]);
+      for (const id of ["owner", self ? "sam-work" : "jo"]) {
+        const approver = await login(id);
+        const response = await approver.action(askId, "approve");
+        expect((await approver.post("respond", { response })).status).toBe(200);
+      }
+      expect(await (await run(askId)).json()).toMatchObject({ ok: true });
+      expect(room()).toBe("Orchard");
+    },
+  );
 
 scenario(
   "a refused share says why, and names nobody whom the reader cannot see",
