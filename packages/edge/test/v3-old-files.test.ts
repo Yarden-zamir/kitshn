@@ -260,6 +260,18 @@ describe.each(Object.keys(OLD))("%s", (kind) => {
     await soon(changed, { status: 200, body: "new" });
   });
 
+  it("comes back with its first release, not with the files from before it", async () => {
+    const old = await world(kind);
+    await publish(old.id, old.next);
+    const [url, text] = [Object.keys(old.online)[0]!, "new"];
+    await soon(url, { status: 200, body: text });
+    const changeId = await made("card.delete", { cardId: old.id }, "changeId");
+    await offline(old);
+    expect(await op("change.undo", { changeId })).toMatchObject({ ok: true });
+    await soon(url, { status: 200, body: text });
+    for (const each of Object.keys(old.online)) expect((await visit(each)).body).toMatch(/^new/);
+  });
+
   it("stays online in another Room", async () => {
     const old = await world(kind);
     expect(await op("card.move", { cardId: old.id, toRoomId: "other" })).toMatchObject({ ok: true });
