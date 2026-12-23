@@ -200,7 +200,7 @@ jobs:
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
           ! grep -q '^import' dist/index.d.ts
-      # The release compiles each daemon ahead of time on its own platform (K-601). This runner is linux-x64.
+      # The release compiles this daemon ahead of time too, on its own platform (K-601). This runner is linux-x64.
       - name: Build the native daemon for this runner (K-618)
         env:
           KITSHN_SHA: ${{ needs.source.outputs.sha }}

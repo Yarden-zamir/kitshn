@@ -1,6 +1,6 @@
 # Optional Windows builder
 
-The [release workflow](../../.github/workflows/edge.yml) builds each daemon on its own platform. Bun compiles a daemon ahead of time only for the machine that runs the compiler. GitHub runners build Linux, and the release builds [the daemons for Macs on Linux](delivery.md#check-the-candidate). The Windows daemon builds on GitHub's `windows-latest` runner unless you set up a Windows builder. A fork or a repository without the setup needs no change.
+The [release workflow](../../.github/workflows/edge.yml) builds the daemons for Linux and Windows on their own platforms, because Bun compiles a daemon ahead of time only for the machine that runs the compiler. Those for Macs [build on Linux](delivery.md#check-the-candidate) without that step. The Windows daemon builds on GitHub's `windows-latest` runner unless you set up a Windows builder. A fork or a repository without the setup needs no change.
 
 ## What the builder does
 
