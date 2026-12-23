@@ -1,7 +1,7 @@
 // What the first screen of a request says, from the fields that the Worker sends (`AskDecision` of
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
-import type { Access, AskDecision, RequestView } from "@kitshn/core/client";
+import { showValue, type Access, type AskDecision, type RequestView } from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
@@ -94,18 +94,21 @@ export const changesOf = (decision: AskDecision): readonly string[] =>
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The text of the call with the names of its card and Room in place of their ids. Details keep the exact text. */
-function named(ask: AskView): string {
-  let text = ask.command;
-  for (const each of [ask.card, ask.room])
-    if (each && each.name !== each.id)
-      text = text
-        .replaceAll(`"${each.name}" (${each.id})`, each.name)
-        .replace(
-          new RegExp(`(?<![\\w-])${each.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g"),
-          () => each.name,
-        );
-  return text;
+/**
+ * The text of the call with names in place of ids, only where the Worker says that kitshn put the target (`askText`).
+ * Anywhere else the same word is text of the caller, such as a part of a command. Details keep the exact text.
+ */
+function named({ command, spots = [], card, room }: AskView): string {
+  let text = "";
+  let from = 0;
+  for (const { at, length, is } of spots) {
+    const target = is === "card" ? card : room;
+    const shown = command.slice(at, at + length);
+    if (!target || (shown !== target.id && shown !== `${showValue(target.name)} (${target.id})`)) continue;
+    text += command.slice(from, at) + target.name;
+    from = at + length;
+  }
+  return text + command.slice(from);
 }
 
 /** One sentence that says what happens. `whole`: it is the full text of the call, so nothing else must show it. */

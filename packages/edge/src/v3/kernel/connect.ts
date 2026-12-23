@@ -133,7 +133,6 @@ import {
   withHostAccess,
 } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { chosenRelease } from "./ask-names.ts";
 import { ComposeDeployFields, passesOn } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import {
@@ -2321,16 +2320,7 @@ export class ConnectBridge {
                   `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
               // The approval said which release starts, so the machine does not choose another one.
-              const chosen =
-                context.caller.approvalId === undefined || plugin.external
-                  ? {}
-                  : chosenRelease(
-                      this.ctx.storage.sql,
-                      loadGraph(this.ctx.storage.sql),
-                      cardId,
-                      name,
-                      rawInput,
-                    );
+              const chosen = plugin.external ? {} : (context.chosenRelease ?? {});
               // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
               if (
                 !plugin.external &&

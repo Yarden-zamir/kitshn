@@ -273,6 +273,11 @@ const CALLS: readonly Call[] = [
   ],
 ];
 
+/** Where kitshn put the card (`askText`). */
+const spotOf = (command: string, label: string) => {
+  const at = command.indexOf(label);
+  return at < 0 ? {} : { spots: [{ at, length: label.length, is: "card" as const }] };
+};
 export const demoCallAsks = (now: number): AskView[] =>
   CALLS.map(([id, op, level, [cardId, name], intent, command, decision]) => ({
     id: id as AskId,
@@ -283,6 +288,7 @@ export const demoCallAsks = (now: number): AskView[] =>
     op,
     level,
     command,
+    ...spotOf(command, `"${name}" (${cardId})`),
     decision,
     intent,
     requested: "once",

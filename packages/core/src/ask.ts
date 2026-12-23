@@ -159,20 +159,26 @@ const sortKeys = (value: unknown): unknown =>
 const PLAIN_WORD = /^[A-Za-z0-9@%+=:,./_-]+$/;
 
 /**
- * The characters that JSON leaves as they are but that change how a text reads: the line and paragraph separators,
- * which break a line, and the BiDi marks, embeddings, overrides and isolates, which reorder it.
+ * An emoji with what joins its parts, which stays, or else one character that nobody can see: a control, a zero-width
+ * character, a soft hyphen, a tag, a line separator or a direction mark. No lookbehind: Safari before 16.4 has none.
  */
-const INVISIBLE = new Set([
-  0x061c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068,
-  0x2069,
-]);
+const EMOJI = String.raw`\p{Extended_Pictographic}\p{Emoji_Modifier}?\uFE0F?`;
+const UNSEEN = new RegExp(
+  String.raw`(${EMOJI}(?:\u200D${EMOJI})*|[0-9#*]\uFE0F\u20E3)|[\p{Cc}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\u2028\u2029\uFFF9-\uFFFB]`,
+  "gu",
+);
 
-/** JSON text with each `INVISIBLE` character as its `\uXXXX` escape, so the approver sees it. */
+/** JSON text with each character that nobody can see as its `\uXXXX` escape, so the approver sees it. */
 const visible = (json: string) =>
-  Array.from(json, (char) => {
-    const code = char.codePointAt(0)!;
-    return INVISIBLE.has(code) ? `\\u${code.toString(16).padStart(4, "0")}` : char;
-  }).join("");
+  json.replace(
+    UNSEEN,
+    (found, emoji?: string) =>
+      emoji ??
+      Array.from(
+        { length: found.length },
+        (_, at) => `\\u${found.charCodeAt(at).toString(16).padStart(4, "0")}`,
+      ).join(""),
+  );
 
 /** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
 export function showValue(value: unknown): string {
@@ -238,6 +244,64 @@ export function renderAsk(
       });
     })
     .join("");
+}
+
+/** Where a text says the card or the Room of the call by its id, or a card by its label `Name (id)`. */
+export interface AskSpot {
+  readonly at: number;
+  readonly length: number;
+  readonly is: "card" | "room";
+}
+/** An Ask text, and where kitshn put its targets. */
+export interface AskText {
+  readonly text: string;
+  readonly spots: readonly AskSpot[];
+}
+/** `shown`: what the text says for the target. `render` makes the text with something else there. */
+interface AskTarget {
+  readonly shown: string;
+  readonly is: AskSpot["is"];
+  readonly render: (instead: string) => string;
+}
+/**
+ * The page shows names where kitshn put a target, and nowhere else: the same word in a command or a note is not the
+ * card. So look where the template puts it, and never for the word.
+ */
+export function askText(text: string, targets: readonly AskTarget[]): AskText {
+  let mark = "spot";
+  while (text.includes(mark)) mark += "0";
+  const spots = targets.flatMap(({ shown, is, render }) => {
+    let at = 0;
+    return render(mark)
+      .split(mark)
+      .slice(0, -1)
+      .map((before): AskSpot => {
+        const spot = { at: at + before.length, length: shown.length, is };
+        at = spot.at + shown.length;
+        return spot;
+      });
+  });
+  return { text, spots: spots.sort((a, b) => a.at - b.at) };
+}
+/** The text of a kernel op, which names its targets by these input fields. */
+export function askTextOf<I extends object>(render: (input: I) => string, input: I): AskText {
+  const values = input as Readonly<Record<string, unknown>>;
+  return askText(
+    render(input),
+    ["cardId", "placeId", "roomId", "targetId"].flatMap((field): AskTarget[] => {
+      const id = values[field];
+      const room = field === "roomId" || (field === "targetId" && values["targetKind"] === "room");
+      return typeof id !== "string" || id === ""
+        ? []
+        : [
+            {
+              shown: showValue(id),
+              is: room ? "room" : "card",
+              render: (instead) => render({ ...input, [field]: instead }),
+            },
+          ];
+    }),
+  );
 }
 
 /** The shortest key of `askBinding`: 256 bits. */

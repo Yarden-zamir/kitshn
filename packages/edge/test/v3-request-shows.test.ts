@@ -104,6 +104,20 @@ async function seed() {
           ops: [{ name: "compose.rollback", mode: "call", level: "control" }],
         },
         {
+          plugin: "site",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["site"] },
+          ops: [{ name: "site.rollback", mode: "call", level: "control" }],
+        },
+        {
+          plugin: "localhost",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["local-port"] },
+          ops: [{ name: "localhost.share", mode: "call", level: "control" }],
+        },
+        {
           plugin: "acme",
           version: "1.0.0",
           external: true,
@@ -222,6 +236,53 @@ it("names the release of a rollback that names none, starts that one, and asks a
   }
 });
 
+it("sends a Site on a machine the release that its page named", async () => {
+  const { daemon } = await seed();
+  try {
+    await inDb((sql) => {
+      putCard(sql, withCapability(getCard(sql, "shop")!, "workload", { driver: "site", hostnames: [] }));
+      RELEASES.forEach((revision, at) =>
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,routed_at) VALUES (?,'shop','owner',?,'{}','confirmed',?,?,'{}',?)",
+          revision,
+          revision,
+          at === 0 ? 1 : 0,
+          JSON.stringify({ placeId: "box" }),
+          Date.now(),
+        ),
+      );
+    });
+    const asked = await ask("site.rollback", { cardId: "shop" });
+    expect(texts(asked, "decides")).toEqual([
+      "Starts the release of: 18 Dec 2026, 09:15:00 UTC (20261218091500-bbbbbbb)",
+    ]);
+    expect(await approve(asked.askId)).toMatchObject({ ok: true });
+    await op("site.rollback", { cardId: "shop" }, PARTNER);
+    expect((await daemon.until("op"))?.["input"]).toMatchObject({ release: RELEASES[1] });
+  } finally {
+    daemon.socket.close();
+  }
+});
+
+it("asks again when everybody can open the app since the approval", async () => {
+  const { daemon } = await seed();
+  const share = { cardId: "shop", port: 5173, hostname: "shop.example.com" };
+  try {
+    await inDb((sql) =>
+      putCard(sql, withCapability(getCard(sql, "shop")!, "workload", { driver: "local-port" })),
+    );
+    const first = await ask("localhost.share", share);
+    expect(texts(first, "public")).toEqual([]);
+    expect(await approve(first.askId)).toMatchObject({ ok: true });
+    await inDb((sql) => putWire(sql, wire("open", { who: "everyone", level: "view" })));
+    const second = await ask("localhost.share", share);
+    expect(second.askId).not.toBe(first.askId);
+    expect(texts(second, "public")).toHaveLength(1);
+  } finally {
+    daemon.socket.close();
+  }
+});
+
 it("does not run a call on an approval whose page said something else", async () => {
   const { daemon } = await seed();
   const run = { title: "Sync", level: "control", run: ["true"], service: "web", secrets: ["vault-7"] };
@@ -273,6 +334,23 @@ it("shows an approver the id of a card that they may not see, and its name to wh
     expect(approver).toBe("groceries-agent");
     expect(JSON.stringify(spec)).toContain("every key of vault-7");
     expect(JSON.stringify(spec)).not.toContain("Payroll keys");
+  } finally {
+    daemon.socket.close();
+  }
+});
+
+it("tells the page where its text says the card, and not where the caller wrote the same word", async () => {
+  const { daemon } = await seed();
+  try {
+    const asked = await ask("card.set_data", { cardId: "shop", name: "shop" });
+    expect(asked).toMatchObject({
+      text: "change the card shop: name shop",
+      spots: [{ at: 16, length: 4, is: "card" }],
+    });
+    expect(await ask("actions.configure", { cardId: "shop", actions: {} })).toMatchObject({
+      text: "set the Actions of Shop (shop)",
+      spots: [{ at: 19, length: 11, is: "card" }],
+    });
   } finally {
     daemon.socket.close();
   }

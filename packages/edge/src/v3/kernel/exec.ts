@@ -3,6 +3,7 @@
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
+  type AskText,
   ACTION_NAME,
   EVERYONE_MEMBER_ID,
   JOB_OUTPUT_MAX_BYTES,
@@ -72,10 +73,9 @@ import { unattendedGraph } from "./unattended.ts";
 import {
   OpFailure,
   PAUSED_MESSAGE,
-  cardLabel,
   gate,
   pauseModeOf,
-  renderText,
+  renderCardText,
   siteButtonRefusal,
   type Caller,
   type OpOutcome,
@@ -392,7 +392,7 @@ interface Plan {
   readonly op: string;
   /** Empty for the caller of a Job on `jobs.get`, `jobs.output` and `jobs.stop`: they need no Wire. */
   readonly requirements: readonly Requirement[];
-  readonly text: string;
+  readonly text: AskText;
   /** The input that an approval binds (K-1714). */
   readonly bound: unknown;
   readonly read: boolean;
@@ -444,7 +444,7 @@ export async function runExec(
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    askBinding(plugins.askKey, plan.text, bound),
+    askBinding(plugins.askKey, plan.text.text, bound),
   ]);
   const command = approved === null ? plugins.command : undefined;
   const replay = command?.replay();
@@ -484,7 +484,7 @@ export async function runExec(
       caller,
       {
         op: plan.op,
-        text: plan.text,
+        ...plan.text,
         hash,
         requirements: plan.requirements,
         after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
@@ -564,10 +564,10 @@ function planOf(
     card: Card,
     requirements: readonly Requirement[],
     context: Readonly<Record<string, string>> = {},
-  ) =>
+  ): AskText =>
     def.ask === undefined
-      ? requirementsText(op, requirements)
-      : renderText(def.ask, input, { ...context, card: cardLabel(graph, card.id) });
+      ? { text: requirementsText(op, requirements), spots: [] }
+      : renderCardText(def.ask, input, context, graph, card.id);
   switch (op) {
     case "exec.run": {
       const runtime = machines();
@@ -687,7 +687,7 @@ function planOf(
       return {
         op,
         requirements: own ? [] : needed,
-        text: requirementsText(op, needed),
+        text: { text: requirementsText(op, needed), spots: [] },
         bound: input,
         read: true,
         lowersAccess: false,
@@ -890,14 +890,13 @@ function actionPlan(
     secrets: [...new Set([...(action.secrets ?? []), ...requested.secrets])],
   };
   const requirements = [need(card.id, action.level, op), ...storeRequirements(graph, input.secrets)];
-  const text = renderText(actionAsk, input, {
-    card: cardLabel(graph, card.id),
+  const params = Object.keys(requested.params).length === 0 ? null : said`${paramWords(requested.params)}`;
+  const words = {
     action: showValue(actionName),
-    ...(Object.keys(requested.params).length === 0
-      ? {}
-      : { params: said`${paramWords(requested.params)}`.text }),
+    ...(params === null ? {} : { params: params.text }),
     argv: showValue(built.argv),
-  });
+  };
+  const text = renderCardText(actionAsk, input, words, graph, card.id);
   return launchPlan({
     sql,
     caller,
@@ -952,11 +951,8 @@ function httpActionPlan(
     throw invalid("An http Action runs on no machine: it takes no cwd and no stores.");
   const op = actionOp(actionName);
   const requirements = [need(card.id, action.level, op), ...httpActionGrants(card.id, action)];
-  const text = renderText(actionAsk, requested, {
-    card: cardLabel(graph, card.id),
-    action: showValue(actionName),
-    argv: showValue([action.method ?? "GET", action.url]),
-  });
+  const words = { action: showValue(actionName), argv: showValue([action.method ?? "GET", action.url]) };
+  const text = renderCardText(actionAsk, requested, words, graph, card.id);
   let run: Promise<HttpActionRun> | null = null;
   return {
     op,
@@ -1151,7 +1147,7 @@ export async function startScheduledAction(input: {
     options: { secrets, stdin: false, detach: true },
     notify: action.notify ?? "never",
     requirements: input.requirements,
-    text: "",
+    text: { text: "", spots: [] },
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     actionName: input.name,
@@ -1269,7 +1265,7 @@ interface LaunchInput {
   /** The notify policy of an Action, which wins over `options.notify`. */
   readonly notify?: ActionNotify;
   readonly requirements: readonly Requirement[];
-  readonly text: string;
+  readonly text: AskText;
   readonly bound: unknown;
   readonly summary: string;
   /** The Action of an `action` Job. */
@@ -1467,7 +1463,7 @@ interface SessionInput {
   readonly placeId: CardId;
   readonly spec: JobSpec;
   readonly requirements: readonly Requirement[];
-  readonly text: string;
+  readonly text: AskText;
   readonly bound: unknown;
   readonly summary: string;
   readonly keyThumbprint: string;

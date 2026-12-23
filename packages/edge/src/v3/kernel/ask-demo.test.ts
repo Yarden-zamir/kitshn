@@ -4,6 +4,7 @@ import {
   type AskDecision,
   cardTarget,
   inputLines,
+  askText,
   renderAsk,
   said,
   type After,
@@ -140,11 +141,17 @@ describe("the demo requests", () => {
   it.each(asks)("$id says what the Worker says", (ask) => {
     const op = ops[ask.op]!;
     const input = Schema.decodeUnknownSync(op.input)({ cardId: ask.card!.id, ...CALLS[ask.id] });
-    const context = { card: `"${ask.card!.name}" (${ask.card!.id})` };
-    expect({ command: ask.command, decision: ask.decision }).toEqual({
-      command: op.ask
-        ? renderAsk(op.ask, input, context)
-        : requirementsText(ask.op, [{ ...cardTarget(ask.card!.id), level: ask.level, op: null }]),
+    const shown = `"${ask.card!.name}" (${ask.card!.id})`;
+    const render = (card: string) => renderAsk(op.ask!, input, { card });
+    const { text, spots } = op.ask
+      ? askText(render(shown), [{ shown, is: "card", render }])
+      : {
+          text: requirementsText(ask.op, [{ ...cardTarget(ask.card!.id), level: ask.level, op: null }]),
+          spots: [],
+        };
+    expect({ command: ask.command, spots: ask.spots ?? [], decision: ask.decision }).toEqual({
+      command: text,
+      spots,
       decision: decisionOf(
         classified(
           inputLines(op, input, names, false),

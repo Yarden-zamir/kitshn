@@ -173,6 +173,8 @@ export interface OpContext {
   readonly authorized?: () => boolean;
   /** Check authority again after staging bytes, immediately before switching the active slot. */
   readonly canActivate?: () => boolean;
+  /** The release that the page of an approved rollback named, as the input field that the machine takes. */
+  readonly chosenRelease?: Readonly<Record<string, string>>;
   readonly caller: PluginCaller;
   readonly now: number;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */

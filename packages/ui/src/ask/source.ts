@@ -69,6 +69,7 @@ type Review = KernelAsk & {
   readonly oneUse?: boolean;
   readonly decision?: AskDecision;
   readonly newVersions?: boolean;
+  readonly spots?: AskView["spots"];
   readonly review?: string;
   readonly effects?: readonly string[];
   readonly byYou?: boolean;
@@ -160,6 +161,7 @@ export function toAskView(ask: Review): AskView {
     op: ask.op,
     level: shown.map((need) => need.level).reduce(higherLevel),
     command: ask.text,
+    ...(ask.spots && ask.spots.length > 0 && { spots: ask.spots }),
     intent: ask.intent,
     requested: view.requested,
     needsPasskey: ask.needsPasskey,

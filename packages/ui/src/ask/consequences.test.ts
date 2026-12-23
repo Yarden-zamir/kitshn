@@ -8,6 +8,7 @@ import {
   kernelOps,
   line,
   type AskDecision,
+  type CardId,
   type OpInput,
 } from "@kitshn/core";
 import { renderAsk } from "../../../core/src/ask.ts";
@@ -223,4 +224,23 @@ it("counts a machine that lost its guard as another request", () => {
   expect(revisionOf(ask({ composeGuard: false }))).not.toBe(revisionOf(ask({})));
   // Whether it is online now changes nothing that the approver decides.
   expect(revisionOf(ask({ online: false }))).toBe(revisionOf(ask({})));
+});
+
+it("puts a name in place of an id only where kitshn put the target", () => {
+  const text = (over: Partial<AskView>) => sentenceOf(decided({}, over)).text;
+  const card = { id: "box" as CardId, name: "Office" };
+  const label = "Office (box)";
+  const command = `run echo "${label}" box on ${label}`;
+  const run = { op: "exec.run", card, command };
+  const spot = { at: command.lastIndexOf(label), length: label.length, is: "card" as const };
+  expect(text({ ...run, spots: [spot] })).toBe(`Run echo "${label}" box on Office`);
+  const notes = { op: "card.set_data", card, command: "change the card box: notes box" };
+  expect(text({ ...notes, spots: [{ at: 16, length: 3, is: "card" }] })).toBe(
+    "Change the card Office: notes box",
+  );
+  // A request from before the Worker said the spots, or a spot of something else, keeps the id.
+  expect(text(run)).toBe(`Run echo "${label}" box on ${label}`);
+  expect(text({ ...notes, spots: [{ at: 21, length: 5, is: "card" }] })).toBe(
+    "Change the card box: notes box",
+  );
 });

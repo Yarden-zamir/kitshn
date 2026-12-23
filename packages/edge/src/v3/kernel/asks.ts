@@ -155,6 +155,14 @@ const AskSpec = Schema.Struct({
   /** A kernel op, or a `<plugin>.<op>` that the registry knew when the Ask was made. */
   op: Schema.String,
   text: Schema.String,
+  /** Where `text` says the card or the Room by its id (`askText`). */
+  spots: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ at: Schema.Int, length: Schema.Int, is: Schema.Literals(["card", "room"]) }),
+    ),
+  ),
+  /** `effects` hold what the call sends (`inputsOf`). Missing: a deploy or page, or a request from before that rule. */
+  inputs: Schema.optionalKey(Schema.Literal(true)),
   /** Every requirement of the call: the approver must hold all of them (no granting above one's own level). */
   requirements: Schema.Array(RequirementSchema),
   /** The requirements that only an `asks` Wire covers; an approval with a duration grants a Wire for each. */
@@ -660,6 +668,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     approverName: nameOf(graph, ask.approver),
     op: spec.op,
     text: spec.text,
+    spots: spec.spots ?? [],
     requirements: spec.requirements,
     pending: spec.pending,
     pendingGrants:
@@ -724,6 +733,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     : {
         ...view,
         text: own.text,
+        spots: [],
         approver: own.approver,
         approverName: own.approver,
         requirements: [],
