@@ -5917,7 +5917,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await waitDaemonStatus("vps-1");
       await put("svc", "service", "svc.example.com");
       await put("app", "compose", "app.example.com");
-      const { thumbprint } = await sessionKey();
+      const { pair, thumbprint } = await sessionKey();
       const deploy = {
         "compose.deploy": (who: Who, hostnames?: string[], cardId = "app") =>
           op(who, "compose.deploy", { cardId, compose: "services: {}", ...(hostnames && { hostnames }) }),
@@ -5939,7 +5939,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         await dropWires();
         daemon.socket.close();
       };
-      return { daemon, machine, deploy, reached, close };
+      return { daemon, machine, pair, deploy, reached, close };
     }
     const text = (answer: { body: unknown }) =>
       (answer.body as { error?: { message: string } }).error?.message ?? "";
@@ -6006,7 +6006,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     it.each(["compose.deploy", "service.apply", "service.publish"] as const)(
       "needs use on the zone card for a new address of %s, asks for it, and needs nothing for a held one",
       async (name) => {
-        const { deploy, reached, close } = await deploys();
+        const { daemon, pair, deploy, reached, close } = await deploys();
         const id = name === "compose.deploy" ? "app" : "svc";
         const zone = "zone-example_com";
         try {
@@ -6026,8 +6026,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           expect(asked.status).toBe(202);
           expect(await held(id)).toEqual([`${id}.example.com`]);
           expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
-          expect((await deploy[name]("partner", ["free.example.com"])).status).toBe(200);
+          const run = await deploy[name]("partner", ["free.example.com"]);
+          expect(run.status).toBe(200);
           expect(await held(id)).toEqual(["free.example.com"]);
+          // The approval still covers the Pass when the machine redeems it.
+          if (name === "service.publish") {
+            const grant = run.body.data as { pass: string; jobId: string; placeId: string };
+            expect(await redeem(daemon, grant, pair, "n")).toMatchObject({ ok: true });
+          }
           // The card holds it now, so the approval that is spent is not missed.
           expect((await deploy[name]("partner", ["free.example.com"])).status).toBe(200);
         } finally {
