@@ -1,9 +1,24 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Refusal } from "@kitshn/core";
 import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 export const randomId = () => randomBytes(32).toString("base64url");
 export const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
 export class IdentityUnavailable extends Error {}
+/** A refusal that says why (`refusal.ts` in core). */
+export class Refused extends IdentityUnavailable {
+  constructor(readonly refusal: Refusal) {
+    super(refusal.reason);
+  }
+}
+/** Goes on only if `condition` holds. Otherwise the person reads `refusal`. */
+export function allow(condition: unknown, refusal: Refusal): asserts condition {
+  if (!condition) throw new Refused(refusal);
+}
+/** For a message that no current client of kitshn sends. */
+export function wellFormed(condition: unknown): asserts condition {
+  allow(condition, { reason: "malformed" });
+}
 export function requireValid(condition: unknown): asserts condition {
   if (!condition) throw new IdentityUnavailable("Identity verification unavailable or expired");
 }

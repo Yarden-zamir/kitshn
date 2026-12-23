@@ -5,7 +5,17 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
-import { digest, IdentityUnavailable, requireValid, type Session, type Sessions } from "./session.ts";
+import {
+  digest,
+  IdentityUnavailable,
+  Refused,
+  requireValid,
+  type Session,
+  type Sessions,
+} from "./session.ts";
+import { distinctName, refusalText, type MemberId, type Refusal } from "@kitshn/core";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import { decodeResponse, decodeViews, identityTag, type Transport } from "./transport.ts";
 
 const cookie = "__Host-kitshn-login";
@@ -217,6 +227,13 @@ async function answer(
   return json(accepted);
 }
 
+/** The refusal in words, with only the names that this reader can see. */
+function explain(s: Sessions, reader: Session, refusal: Refusal) {
+  const { visible } = policyMap(identitySnapshot(s.sql), reader.member as MemberId, s.now());
+  const seen = { members: new Map(visible.members.map((member) => [member.id, member])) };
+  return refusalText(refusal, (id) => (seen.members.has(id) ? distinctName(seen, id) : null));
+}
+
 export async function identityHttp(
   ctx: DurableObjectState,
   runtime: Transport,
@@ -228,6 +245,7 @@ export async function identityHttp(
   const url = new URL(request.url);
   const path = url.pathname.slice((passkey ? PROOF_PREFIX : IDENTITY_PREFIX).length);
   let status = 403;
+  let reader: Session | undefined;
   try {
     const token = string(request.headers.get(ACCESS_JWT_HEADER));
     requireValid(url.origin === s.auth.origin);
@@ -291,6 +309,7 @@ export async function identityHttp(
     }
     actor = s.current(actor.id);
     status = 409;
+    reader = actor;
     if (events) {
       const { 0: clientSocket, 1: server } = new WebSocketPair();
       ctx.acceptWebSocket(server, [identityTag]);
@@ -345,6 +364,8 @@ export async function identityHttp(
     return reply;
   } catch (error) {
     if (dailyLimit(error)) throw error;
+    if (reader && error instanceof Refused)
+      return json({ error: { code: "refused", ...explain(s, reader, error.refusal) } }, status);
     return json({ error: status === 403 ? "reconnect" : "unavailable" }, status);
   }
 }

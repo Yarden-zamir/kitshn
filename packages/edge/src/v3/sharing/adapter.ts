@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { ASK_BINDING_KEY_BYTES, canonicalJson, RECEIPT_TTL, type MemberId } from "@kitshn/core";
 import { changeIdentity, identitySnapshot } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
-import { IdentityUnavailable, requireValid, type Sessions } from "../identity/session.ts";
+import { allow, IdentityUnavailable, requireValid, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
@@ -36,17 +36,11 @@ function enabled(s: Sessions, h: SharingHooks) {
   // migrateV3 verifies the private receipt table on activation and every wake.
   return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
-function writable(s: Sessions, h: SharingHooks, now: number) {
-  return (
-    enabled(s, h) &&
-    h.extendedWrites() === true &&
-    projectionReady(s.sql, now) &&
-    pauseModeOf(s.sql) === "off" &&
-    typeof h.changed === "function" &&
-    typeof h.stage === "function" &&
-    typeof h.allowed === "function" &&
-    typeof h.providers === "function"
-  );
+/** Why this kitshn takes no change of sharing now, or null. */
+function blocked(s: Sessions, h: SharingHooks, now: number) {
+  if (!enabled(s, h) || h.extendedWrites() !== true) return "switched-off";
+  if (!projectionReady(s.sql, now)) return "starting";
+  return pauseModeOf(s.sql) === "off" ? null : "paused";
 }
 function owner(s: Sessions, h: SharingHooks, member: string) {
   // Includes the current person mapping, membership generation and Access authority.
@@ -81,11 +75,21 @@ function pending(s: Sessions, parent: string) {
   return { ...stored(row), subject: row.owner };
 }
 
+/** What the policy decided, for the person who shares. */
+const DECISIONS = {
+  missing: "needs-control",
+  "grant-above-caller": "more-than-you-hold",
+  infeasible: "approvals-missing",
+  "search-limit": "too-many-shares",
+} as const;
+
 function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const { proposal: p, session } = ticket;
   const now = s.now();
   const active = live(s, session, p.viewer);
-  requireValid(writable(s, h, now) && (active || ticket.frozen));
+  const reason = blocked(s, h, now);
+  allow(reason === null, { reason: reason! });
+  allow(active || ticket.frozen, { reason: "signed-out" });
   const before = current(s, h, identitySnapshot(s.sql));
   const subject = owner(s, h, p.viewer);
   // Only a stored review can advance the optimistic write revision. Recompute its
@@ -103,7 +107,8 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const source = index(before.source, s.auth.trustVersion());
   const origin = source.origin(who(p.viewer), s.auth.installation, call);
   const decision = source.plan({ origin, op, id: p.requestId }, operation, now);
-  requireValid(decision?.decision);
+  allow(decision, { reason: "changed" });
+  allow(decision.decision, { reason: DECISIONS[decision.refused ?? "missing"] });
   const effects = [
     ...decision.ask.effects,
     ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label),
@@ -118,7 +123,7 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
     revisionProof: ticket.frozen?.revisionProof ?? fingerprint(subject, [session, p.revision, reviewKey]),
   };
   const binding = fingerprint(subject, review);
-  requireValid(!ticket.frozen || ticket.frozen.binding === binding);
+  allow(!ticket.frozen || ticket.frozen.binding === binding, { reason: "changed" });
   return { before, after, operation, subject, call, review, binding };
 }
 
@@ -147,7 +152,7 @@ function save(
         state.source.input.wires.toSorted((a, b) => (a.id < b.id ? -1 : 1));
       return (
         previous.revision === before.snapshot.revision &&
-        writable(s, h, s.now()) &&
+        blocked(s, h, s.now()) === null &&
         canonicalJson(sorted(result)) === canonicalJson(sorted(after)) &&
         result.checkK105(s.now()).ok &&
         h.changed(previous, actual, member) === undefined
@@ -266,7 +271,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       trust: map.admin && manageTrust ? trust : { ...trust, providers: [] },
       wires: map.sources,
       methods: state.source.settings.methods(member),
-      extendedWrites: (manageTrust || map.canEdit) && writable(s, h, now),
+      extendedWrites: (manageTrust || map.canEdit) && blocked(s, h, now) === null,
       manageTrust,
       signedChecks: h.signedChecks !== false,
     };
@@ -274,7 +279,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
   async function review(input: unknown) {
     const session = authenticate();
     const proposal = decodeProposal(structuredClone(input));
-    requireValid(proposal.viewer === member);
+    allow(proposal.viewer === member, { reason: "another-account" });
     await checkKeys(proposal);
     authenticate();
     const prior = record(s, proposal.requestId, owner(s, h, member));

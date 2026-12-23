@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import type { MemberId } from "./model.ts";
+import { REFUSAL_REASONS, refusalText, type Refusal } from "./refusal.ts";
+
+const who = "dana" as MemberId;
+/** Enough facts for every reason. */
+const refusal = (reason: string) =>
+  ({
+    reason,
+    who,
+    approvers: [who],
+    short: true,
+    predicate: "built",
+    problem: "Not here.",
+  }) as unknown as Refusal;
+const visible = () => "Dana";
+
+describe("refusals", () => {
+  it.each(REFUSAL_REASONS)("%s says what stopped the person", (reason) => {
+    const { message, next } = refusalText(refusal(reason), visible);
+    for (const text of next === null ? [message] : [message, next])
+      expect(text).toMatch(/^(kitshn|[A-Z]).*\.$/);
+    expect(message + next).not.toMatch(/undefined|unavailable|wire/i);
+  });
+  it("names nobody whom the reader cannot see", () => {
+    for (const reason of REFUSAL_REASONS) {
+      const named = refusalText(refusal(reason), visible);
+      const unseen = refusalText(refusal(reason), () => null);
+      if (JSON.stringify(named).includes("Dana")) expect(unseen.reason).toBe("hidden");
+      expect(JSON.stringify(unseen)).not.toMatch(/dana/i);
+    }
+  });
+});

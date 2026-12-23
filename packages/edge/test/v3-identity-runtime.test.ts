@@ -1554,6 +1554,40 @@ scenario(
 );
 
 scenario(
+  "a refused share says why, and names nobody whom the reader cannot see",
+  async ({ sql, login, admin, snapshot }) => {
+    const review = async (from: typeof admin, viewer: string, targetId: string, requirements: unknown[]) => {
+      const scope = { targetKind: "card", targetId, level: "use", ops: null, endsAt: null };
+      const response = await from.post("sharing/review", {
+        viewer,
+        revision: (await snapshot()).revision,
+        requestId: crypto.randomUUID(),
+        wires: [{ ...scope, id: crypto.randomUUID(), who: "sam", requirements }],
+      });
+      return [response.status, await response.json()];
+    };
+    const always = { kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 };
+    expect(await review(admin, "owner", "app", [always])).toEqual([
+      409,
+      {
+        error: {
+          code: "refused",
+          reason: "cannot-verify",
+          message: "sam can't do this verification yet.",
+          next: expect.stringContaining("trusted device"),
+        },
+      },
+    ]);
+    // Sam may share the Card, and cannot see jo.
+    putWire(sql, { ...owner, id: "sams", who: "sam", targetKind: "card", targetId: "app" });
+    const [status, body] = await review(await login("sam"), "sam", "app", [second]);
+    expect(status).toBe(409);
+    expect(body).toMatchObject({ error: { reason: "approver-not-visible" } });
+    expect(JSON.stringify(body)).not.toMatch(/\bjo\b/);
+  },
+);
+
+scenario(
   "an owner whose share asks for nothing changes the default at once",
   async ({ sql, login, snapshot }) => {
     const browser = await login("owner", true);

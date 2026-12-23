@@ -96,6 +96,16 @@ function devices(value: unknown): value is Device[] {
 const api = "/api/identity/";
 const protectedApi = "/op/passkey/identity/";
 class Refused extends Error {}
+/** kitshn said no and why. Views show the message as it is. */
+export class Refusal extends Error {}
+
+/** The reason that kitshn sent, in one text, or null. */
+async function reasonOf(result: Response) {
+  const data: unknown = await result.json().catch(() => null);
+  if (!isRecord(data) || !isRecord(data.error)) return null;
+  const { message, next } = data.error;
+  return string(message) ? message + (string(next) ? " " + next : "") : null;
+}
 
 // Mutations never go through a redirect or automatic retry, even after Access renewal.
 async function post(path: string, body: unknown, signal: AbortSignal) {
@@ -114,6 +124,10 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"));
   if (result.status === 401 || result.status === 403) throw new Refused();
+  if (result.status === 409) {
+    const reason = await reasonOf(result);
+    if (reason !== null) throw new Refusal(reason);
+  }
   check(result.ok && !result.redirected);
   const data: unknown = await result.json();
   signal.throwIfAborted();
