@@ -36,10 +36,12 @@ export function ownsKitshn(graph: Graph, viewer: MemberId, now: number): boolean
   return owners.ok && owners.owners.includes(viewer);
 }
 
-/** `Today 3:00`, `Dec 5, 3:00`. `inside` a sentence: `today 3:00`. */
+/** `Today 3:00`, `Dec 5, 3:00`. `inside` a sentence: `today 3:00`. The day and the time each stay on one line. */
 export function copyTime(at: number, now: number, inside = false): string {
-  const day = dayLabel(at, now);
-  const time = new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const day = dayLabel(at, now).replace(/\s/g, "\u00a0");
+  const time = new Date(at)
+    .toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    .replace(/\s/g, "\u00a0");
   if (day !== "Today" && day !== "Yesterday") return `${day}, ${time}`;
   return `${inside ? day.toLowerCase() : day} ${time}`;
 }
