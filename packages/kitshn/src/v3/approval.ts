@@ -1,51 +1,83 @@
-import { approvalDecision } from "@kitshn/core/client";
+import { approvalDecision, askResubmits } from "@kitshn/core/client";
 import type { OpAnswer } from "./client.ts";
 import { pollAsk, type Remote } from "./remote.ts";
 
-/** The answer of the call, or why it did not run. `problem`: why the CLI could not read the request any more. */
-export type Approved<T> =
-  | { readonly stopped: null; readonly answer: OpAnswer<T> }
-  | {
-      readonly stopped: "pending" | "aborted" | "denied" | "expired" | "resubmit" | "verify";
-      readonly askId: string;
-      readonly problem?: string | undefined;
-    };
+/** Why a call that waits for its approval does not go out. `problem`: why the CLI could not read the request any more. */
+export interface Stopped {
+  readonly stopped: "pending" | "aborted" | "denied" | "expired" | "resubmit" | "verify";
+  readonly askId: string;
+  readonly problem?: string | undefined;
+}
+/** The call can go out: on the approval of `askId`, or `again` because that request ended and nothing ran on it. */
+export interface Ready {
+  readonly stopped: null;
+  readonly askId: string;
+  readonly again: boolean;
+}
 
 /**
- * Waits for the approval of the call that `answer` asks for, then runs it with `send`. When a request ends because
- * something that it decides on changed, `send` makes a new one, once for each change and all within `ms`. It never sends
- * a call again that somebody approved and that may have run.
+ * Waits for the requests of one call, all within `ms`. The answer always comes from what kitshn says about the request:
+ * whether a newer one took its place, whether the call ran already, and what to do next. So nothing goes out a second
+ * time that may have run. A call goes out for a new request only while time is left, and only when somebody could have
+ * answered the one before.
  */
+export function approvals(
+  remote: Remote,
+  options: {
+    readonly ms: number;
+    readonly signal?: AbortSignal | undefined;
+    /** Shows the link of each request before the wait. */
+    readonly waiting: (askId: string, recoveryLost: boolean) => void;
+  },
+): (op: string, askId: string, recoveryLost: boolean) => Promise<Ready | Stopped> {
+  const until = Date.now() + options.ms;
+  let sentAgain = false;
+  return async (op, first, recoveryLost) => {
+    options.waiting(first, recoveryLost);
+    for (let askId = first; ;) {
+      const left = Math.max(0, until - Date.now());
+      const { state, data, problem, waited } = await pollAsk(remote, askId, left, options.signal);
+      if (state === "pending" || state === "aborted") return { stopped: state, askId, problem };
+      const decision = approvalDecision(data, askId, op);
+      if (decision === "retryExact") return { stopped: null, askId, again: false };
+      if (decision !== "resubmit") return { stopped: decision, askId };
+      const newer = askResubmits(data)?.askId ?? null;
+      if (newer !== null && newer !== askId) {
+        // The same call went out from somewhere else already.
+        askId = newer;
+        options.waiting(askId, false);
+        continue;
+      }
+      // A new request that nobody could ever approve ended for a reason that another one cannot get past.
+      if ((sentAgain && !waited) || Date.now() >= until) return { stopped: "resubmit", askId };
+      sentAgain = true;
+      return { stopped: null, askId, again: true };
+    }
+  };
+}
+
+/** The answer of the call, or why it did not run. */
+export type Approved<T> = { readonly stopped: null; readonly answer: OpAnswer<T> } | Stopped;
+
+/** Waits for the approval of the call that `answer` asks for, then runs it with `send`. */
 export async function runApproved<T>(
   remote: Remote,
   op: string,
   answer: OpAnswer<T>,
-  options: {
-    readonly ms: number;
-    readonly signal?: AbortSignal;
-    readonly send: () => Promise<OpAnswer<T>>;
-    /** Shows the link of each request before the wait. */
-    readonly waiting: (askId: string, recoveryLost: boolean) => void;
-  },
+  options: Parameters<typeof approvals>[1] & { readonly send: () => Promise<OpAnswer<T>> },
 ): Promise<Approved<T>> {
-  const until = Date.now() + options.ms;
-  for (let sentAgain = false; ; sentAgain = true) {
+  const next = approvals(remote, options);
+  for (;;) {
     if (answer.ok || !("askId" in answer) || answer.identityRequest) return { stopped: null, answer };
-    const { askId } = answer;
-    options.waiting(askId, answer.requestRecovery === "unavailable");
-    const left = Math.max(0, until - Date.now());
-    const { state, data, problem, waited } = await pollAsk(remote, askId, left, options.signal);
-    if (state === "pending" || state === "aborted") return { stopped: state, askId, problem };
-    const decision = approvalDecision(data, askId, op);
-    if (decision === "retryExact") return { stopped: null, answer: await options.send() };
-    // A new request that nobody could ever approve ended for a reason that another one cannot get past.
-    if (decision !== "resubmit" || (sentAgain && !waited)) return { stopped: decision, askId };
+    const step = await next(op, answer.askId, answer.requestRecovery === "unavailable");
+    if (step.stopped !== null) return step;
     answer = await options.send();
+    if (!step.again) return { stopped: null, answer };
   }
 }
 
 /** Why a call that needed an approval did not run. */
 export const stoppedText = (op: string, stopped: "denied" | "expired" | "resubmit"): string =>
   stopped === "resubmit"
-    ? `The request for ${op} ended again because something that it decides on changed. Nothing ran. Run the same command again.`
+    ? `The request for ${op} ended because something that it decides on changed. Nothing ran. Run the same command again.`
     : `${op} approval ${stopped}.`;

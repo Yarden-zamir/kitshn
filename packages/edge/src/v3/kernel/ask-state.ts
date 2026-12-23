@@ -10,7 +10,17 @@ import {
   type MemberId,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { answersAsk, decodeSpec, pendingAsks, reviewKey, type AskSpec } from "./asks.ts";
+import {
+  answersAsk,
+  decodeSpec,
+  fingerprint,
+  pendingAsks,
+  requestedGrant,
+  reviewKey,
+  type AskSpec,
+} from "./asks.ts";
+import { heardNow } from "./ask-names.ts";
+import { canAnswer, loginsOf } from "./person-gate.ts";
 import { OpFailure, approvalLapsed, checkShare, requesterStillAsks, validateRequestedWire } from "./op.ts";
 import { clientStands } from "./client-grants.ts";
 import { fittingPlaces } from "./placement.ts";
@@ -23,22 +33,44 @@ export type Ended = "changed" | "time";
 export const isGone = (error: unknown) =>
   error instanceof MissingError || error instanceof OpFailure || error instanceof GraphError;
 
-/** Why no answer and no approval of this request leads to its call any more, or null while one can. */
+/** Whether another version of the Site is live than when the call asked. */
+export const versionChanged = (sql: SqlStorage, { release }: Pick<AskSpec, "release">) =>
+  release !== undefined && activeSiteRevision(sql, release.cardId) !== release.live;
+
+/** The binding of what the lines read by name. */
+export const heardAs = (ask: Pick<store.Ask, "argsHash">, answers: readonly unknown[]) =>
+  fingerprint(
+    ask.argsHash,
+    answers.map((answer) => answer ?? null),
+  );
+
+/** Whether the page would describe the call in the same words now. */
+const saysTheSame = (sql: SqlStorage, graph: Graph, ask: store.Ask, { names }: AskSpec, now: number) =>
+  names === undefined ||
+  names.heard ===
+    heardAs(ask, heardNow(sql, graph, ask.approver as MemberId, now, ask.caller as MemberId, names.asked));
+
+/**
+ * Why no answer and no approval of this request leads to its call any more, or null while one can. `lines`: also when the
+ * page would describe the call in other words now. That can read rows for each request, so a list leaves it out.
+ */
 export function endOf(
   sql: SqlStorage,
   graph: Graph,
   ask: store.Ask,
   spec: AskSpec,
   now: number,
+  lines = false,
 ): Ended | null {
-  if (spec.newer !== undefined) return "changed";
+  // Work that started wins, whatever changed since.
+  if (ask.state === "approved" && started(sql, ask, spec)) return null;
+  if (spec.newer !== undefined || spec.changed) return "changed";
   if (ask.state === "expired") return "time";
   if (ask.state === "denied") return null;
-  const version = () =>
-    spec.release !== undefined && activeSiteRevision(sql, spec.release.cardId) !== spec.release.live;
+  const another = () => versionChanged(sql, spec) || (lines && !saysTheSame(sql, graph, ask, spec, now));
   try {
     if (ask.state === "approved")
-      return usable(sql, ask, spec, now) && (version() || approvalLapsed(graph, ask, spec, now))
+      return usable(ask, spec, now) && (another() || approvalLapsed(graph, ask, spec, now))
         ? "changed"
         : null;
     if (ask.expiresAt <= now) return "time";
@@ -49,9 +81,10 @@ export function endOf(
     if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
     if (spec.share) checkShare(graph, spec.share, now);
     if (
-      version() ||
+      another() ||
       spec.review !== reviewKey(graph, ask, spec, now) ||
       (spec.client !== undefined && !clientStands(sql, graph, spec.client.id, now)) ||
+      (spec.answerable && !somebodyCanAnswer(graph, ask, spec, now)) ||
       (!requesterStillAsks(graph, ask, spec, now, now) && !waitsForMachine(graph, spec))
     )
       return "changed";
@@ -63,22 +96,38 @@ export function endOf(
   }
 }
 
+/** Whether one of its approvers could say yes now, also with a passkey login that they do not have yet. */
+export const somebodyCanAnswer = (
+  graph: Graph,
+  ask: Pick<store.Ask, "caller" | "approver">,
+  spec: AskSpec,
+  now: number,
+) =>
+  canAnswer(
+    graph,
+    loginsOf(graph, ask.approver as MemberId).filter((login) => login !== ask.caller),
+    {
+      caller: ask.caller as MemberId,
+      approverId: ask.approver as MemberId,
+      requestedWire: requestedGrant(spec),
+    },
+    [spec.requirements],
+    now,
+  );
+
 /** A new app that no machine fits yet. Its page says how to add one, and then goes on. */
 const waitsForMachine = (graph: Graph, { newApp, placeCriteria }: AskSpec) =>
   newApp !== undefined &&
   placeCriteria !== undefined &&
   fittingPlaces(graph, placeCriteria, () => ({ online: false, version: null, os: null })).length === 0;
 
-/** A one-time approval that waits for its call. A release that started on it says itself how far it got. */
-const usable = (sql: SqlStorage, ask: store.Ask, spec: AskSpec, now: number) =>
-  spec.answer?.duration === "once" &&
-  spec.usedAt === null &&
-  !spec.revoked &&
-  !spec.superseded &&
-  !spec.run &&
-  !spec.client &&
-  ask.expiresAt > now &&
-  !releaseOf(sql, ask);
+/** Whether the call of an approval ran or may have run: it says itself how far it got. */
+export const started = (sql: SqlStorage, ask: store.Ask, spec: AskSpec) =>
+  spec.usedAt !== null || spec.run !== undefined || spec.client !== undefined || releaseOf(sql, ask);
+
+/** A one-time approval that waits for its call. */
+const usable = (ask: store.Ask, spec: AskSpec, now: number) =>
+  spec.answer?.duration === "once" && !spec.revoked && !spec.superseded && ask.expiresAt > now;
 
 /** Whether a release started on this approval. */
 export const releaseOf = (sql: SqlStorage, ask: Pick<store.Ask, "id" | "caller" | "shape">): boolean =>
@@ -92,8 +141,14 @@ export const releaseOf = (sql: SqlStorage, ask: Pick<store.Ask, "id" | "caller" 
     .toArray().length > 0;
 
 /** The state that a reader sees. An approval that no longer runs its call reads as expired. */
-export const askState = (sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): store.Ask["state"] =>
-  endOf(sql, graph, ask, decodeSpec(ask.spec), now) === null ? ask.state : "expired";
+export const askState = (
+  sql: SqlStorage,
+  graph: Graph,
+  ask: store.Ask,
+  now: number,
+  lines = false,
+): store.Ask["state"] =>
+  endOf(sql, graph, ask, decodeSpec(ask.spec), now, lines) === null ? ask.state : "expired";
 
 const open = (sql: SqlStorage, graph: Graph, now: number, of: (ask: store.Ask) => boolean) =>
   pendingAsks(sql, now).filter((ask) => of(ask) && askState(sql, graph, ask, now) === "pending");

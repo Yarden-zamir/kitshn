@@ -10,19 +10,24 @@ import {
   type MemberId,
   type RoomId,
 } from "@kitshn/core";
+import { APPROVED_UNTIL, VERSION_APPROVALS, WAITING_APPROVALS, sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { BINDS } from "./ask-binds.ts";
-import { ASK_TTL_MS, approvalEnds, decodeSpec, reviewKey, type AskSpec } from "./asks.ts";
+import { approvalEnds, decodeSpec, reviewKey, type AskSpec } from "./asks.ts";
 import { isGone } from "./ask-state.ts";
 import { loadGraph } from "./graph.ts";
+import { isPerson } from "./person-gate.ts";
 import { approvalLapsed } from "./op.ts";
 import { opensToNobodyNew, viewersOf } from "./page.ts";
 import { dropAudience, findDrop } from "./site-drop.ts";
 
-const SAYS_WHO_OPENS = Object.keys(BINDS).filter((op) => BINDS[op]!.audience === "approver");
+const SAYS_WHO_OPENS = sqlList(Object.keys(BINDS).filter((op) => BINDS[op]!.audience === "approver"));
 
+/** Two logins of one person. A token in the same account acts for them and does not know what they saw. */
 const samePerson = (graph: Graph, a: MemberId, b: MemberId) =>
-  a === b || (graph.identityOf.has(a) && graph.identityOf.get(a) === graph.identityOf.get(b));
+  isPerson(graph, a) &&
+  isPerson(graph, b) &&
+  (a === b || (graph.identityOf.has(a) && graph.identityOf.get(a) === graph.identityOf.get(b)));
 
 /** `askId`: the approval of the change that this transaction wrote. `before`: the map without that change. */
 export function keepApprovals(
@@ -35,12 +40,12 @@ export function keepApprovals(
   const by = decodeSpec(store.getAsk(sql, askId)!.spec).answer!.by as MemberId;
   const others = sql
     .exec<store.AskRow>(
-      // An approval of new versions of a page goes on for a day after the answer.
-      `SELECT * FROM asks WHERE state='approved' AND expires_at>? AND id<>?
-         AND shape IN (${SAYS_WHO_OPENS.map(() => "?").join(",")})`,
-      now - ASK_TTL_MS,
+      // Each half has an index of its own, so the approvals that ran cost nothing. An approval of new versions of a page
+      // goes on for a day after the answer.
+      `SELECT * FROM asks INDEXED BY asks_waiting WHERE ${WAITING_APPROVALS} AND expires_at>?1 AND id<>?2 AND shape IN (${SAYS_WHO_OPENS})
+       UNION SELECT * FROM asks INDEXED BY asks_versions WHERE ${VERSION_APPROVALS} AND ${APPROVED_UNTIL}>?1 AND id<>?2`,
+      now,
       askId,
-      ...SAYS_WHO_OPENS,
     )
     .toArray()
     .map(store.ask)

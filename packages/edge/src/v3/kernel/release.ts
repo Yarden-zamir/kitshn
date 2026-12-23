@@ -78,7 +78,7 @@ import {
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
-import { askNames } from "./ask-names.ts";
+import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -923,8 +923,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                 }
               : {
                   spots,
-                  inputs: (approver: MemberId) =>
-                    releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId)),
+                  inputs: (approver: MemberId, _titled: boolean, asked?: Asked) =>
+                    releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId, asked)),
                 }),
             ...(repoRun ? { repoRun } : {}),
             ...(caller.noAsk ? { noAsk: true } : {}),

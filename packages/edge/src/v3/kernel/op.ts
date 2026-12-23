@@ -208,10 +208,20 @@ import {
   undoMoves,
   type RowPatch,
 } from "./changes.ts";
-import { askState, endOf, isGone, followed, releaseOf } from "./ask-state.ts";
+import {
+  askState,
+  endOf,
+  heardAs,
+  isGone,
+  followed,
+  releaseOf,
+  somebodyCanAnswer,
+  versionChanged,
+} from "./ask-state.ts";
+import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
-import { chosenRelease, inputsOf, type Inputs } from "./ask-names.ts";
-import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -1119,6 +1129,8 @@ async function run(
             requirements,
             after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
             inputs,
+            // Two requests for the notes and the icon of a card do not touch each other.
+            ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
             ...(spots.length > 0 ? { spots } : {}),
             ...(call.op === "routes.configure" && route
               ? {
@@ -1559,6 +1571,7 @@ export function gate(
     askable?: readonly Requirement[];
     publish?: AskSpec["publish"];
     sameCall?: string;
+    fields?: AskSpec["fields"];
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     /** What the call sends, in the words of its contract. The op may not leave it out. */
@@ -1717,6 +1730,7 @@ export function gate(
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
+    !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
     saysTheSame(approval, call.inputs)
   ) {
     command?.requireExactAsk(approval.id);
@@ -2296,6 +2310,7 @@ export function createAsk(
     again?: boolean;
     release?: AskSpec["release"];
     sameCall?: string;
+    fields?: AskSpec["fields"];
     publish?: AskSpec["publish"];
     oneUse?: boolean;
     personPasskey?: boolean;
@@ -2331,6 +2346,12 @@ export function createAsk(
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID);
   const creator = createsRoom ? creatorWire(graph, caller, KITSHN_ROOM_ID, now, approver) : null;
+  const [first] = ask.requirements;
+  const release =
+    ask.release ??
+    (bindsOf(op).version && first?.targetKind === "card"
+      ? { cardId: first.targetId, live: activeSiteRevision(storage.sql, first.targetId) }
+      : undefined);
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
     callerPasskey: caller.passkey,
@@ -2346,7 +2367,8 @@ export function createAsk(
     ...(ask.personAsks ? { personAsks: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
-    ...(ask.release ? { release: ask.release } : {}),
+    ...(release ? { release } : {}),
+    ...(ask.fields ? { fields: ask.fields } : {}),
     ...(ask.sameCall ? { sameCall: ask.sameCall } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
@@ -2385,7 +2407,8 @@ export function createAsk(
   const { undo, access } = ask.after;
   const headline = ask.headline ?? proposal.headline;
   const known = new Set(lines.map(({ text }) => text));
-  const inputs = ask.inputs?.(approver, headline !== undefined) ?? [];
+  const asked: Asked = new Map();
+  const inputs = ask.inputs?.(approver, headline !== undefined, asked) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
@@ -2394,11 +2417,17 @@ export function createAsk(
   const spec: AskSpec = {
     ...base,
     ...review,
+    ...(asked.size
+      ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
+      : {}),
+    ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
+      ? { answerable: true }
+      : {}),
     review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, ...review }, now),
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const { created, recovery, ended } = storage.transactionSync(() => {
+  const { created, recovery, ended, gone } = storage.transactionSync(() => {
     const prior = store.findPendingAsk(
       storage.sql,
       { caller: caller.memberId, shape: op, target: targetKey(firstPending.requirement), argsHash },
@@ -2426,10 +2455,11 @@ export function createAsk(
       ? sameCalls(storage.sql, caller.memberId, ask.sameCall, now).filter(
           (each) =>
             each.id !== prior?.id &&
-            endOf(storage.sql, graph, each, decodeSpec(each.spec), now) === "changed",
+            endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed",
         )
       : [];
-    for (const each of [...(changed ? [prior] : []), ...others])
+    const gone = [...(changed ? [prior] : []), ...others];
+    for (const each of gone)
       storage.sql.exec(
         each.state === "pending"
           ? "UPDATE asks SET state='expired', spec=json_set(spec,'$.newer',?) WHERE id=?"
@@ -2461,7 +2491,11 @@ export function createAsk(
     if (result.kind === "capped") {
       for (const each of pendingAsks(storage.sql, now))
         if (each.caller === caller.memberId && askState(storage.sql, graph, each, now) === "expired")
-          storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", each.id);
+          storage.sql.exec(
+            "UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json(?)) WHERE id=?",
+            String(endOf(storage.sql, graph, each, decodeSpec(each.spec), now) === "changed"),
+            each.id,
+          );
       result = store.createAsk(storage.sql, row, now);
     }
     // Inside the transaction, so that no older request ends without a newer one.
@@ -2481,17 +2515,18 @@ export function createAsk(
     ask.onAsk?.(result.ask.id);
     caller.siteAction?.action.asked(result.ask.id);
     const recovery = command?.associate(result.ask.id);
-    return { created: result, recovery, ended };
+    return { created: result, recovery, ended, gone };
   });
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
       ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
-  if (ended.length > 0)
+  // An open page of a request that ended leads to the new one.
+  if (ended.length + gone.length > 0)
     events.push({
       event: { type: "graph.changed", changeId: null },
-      to: [...new Set(ended.flatMap((open) => askAudience(graph, open, now)))],
+      to: [...new Set([...ended, ...gone].flatMap((open) => askAudience(graph, open, now)))],
     });
   return {
     result: {
@@ -3077,7 +3112,10 @@ async function answer(
   const asked = store.getAsk(sql, input.askId);
   if (asked && answersAsk(graph, asked, caller.memberId, now)) {
     if (appExists(graph, asked)) throw new OpFailure("invalid", APP_EXISTS);
-    if (asked.state === "pending" && endOf(sql, graph, asked, decodeSpec(asked.spec), now) === "changed")
+    if (
+      asked.state === "pending" &&
+      endOf(sql, graph, asked, decodeSpec(asked.spec), now, true) === "changed"
+    )
       throw new OpFailure("refused", REQUEST_ENDED);
   }
   const ask = pendingAsk(sql, input.askId, now);
@@ -3490,7 +3528,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
     nextAction,
   });
   // The ways of a first deploy to end have words of their own below.
-  if (!spec.exists && !spec.replaced && endOf(sql, graph, ask, spec, now) === "changed") {
+  if (!spec.exists && !spec.replaced && endOf(sql, graph, ask, spec, now, true) === "changed") {
     const newer = followed(sql, spec);
     // Only the caller sends its call again, and only it knows the new request.
     if (ask.caller !== caller.memberId) return step(REQUEST_ENDED, { kind: "stop", reason: "changed" });
@@ -3501,7 +3539,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
       { kind: "resubmit", reason: "changed", ...(newer === null ? {} : { askId: newer.id as AskId }) },
     );
   }
-  const state = askState(sql, graph, ask, now);
+  const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
       if (unboundUpload(spec.op)) return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
@@ -3534,13 +3572,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         reason: "expired",
       });
     case "approved":
-      if (spec.superseded)
-        return step("Another approval took the place of this one.", { kind: "stop", reason: "superseded" });
-      if (spec.revoked)
-        return step("The approval was withdrawn. Check remaining access before retrying.", {
-          kind: "stop",
-          reason: "withdrawn",
-        });
+      // What ran comes first, whatever became of the approval since.
       if (spec.client)
         return step("Access was granted. Return to the original app to finish connecting.", {
           kind: "returnToClient",
@@ -3581,6 +3613,13 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
           reason: "consumed",
+        });
+      if (spec.superseded)
+        return step("Another approval took the place of this one.", { kind: "stop", reason: "superseded" });
+      if (spec.revoked)
+        return step("The approval was withdrawn. Check remaining access before retrying.", {
+          kind: "stop",
+          reason: "withdrawn",
         });
       if (spec.answer?.duration !== "once" && spec.answer?.until === undefined)
         return step("Check the current grants before retrying the call.", {
@@ -3654,7 +3693,7 @@ function readAsk(
   const own = ownRequest(ask, spec, caller.memberId);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
-    state: askState(sql, graph, ask, now),
+    state: askState(sql, graph, ask, now, true),
     askUrl: askUrl(host, ask.id),
     op: spec.op,
     text: own?.text ?? spec.text,

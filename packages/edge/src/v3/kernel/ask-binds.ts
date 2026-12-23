@@ -1,11 +1,23 @@
 // What a request is bound to (`approval/bound-parts`): it ends when one of these is another one. Each request is bound to
 // which card or Room it is about, to its name, its Room and its machine, to the people that it names, and to a Wire that
 // it replaces or removes. This table adds what the operation reads or replaces.
-import { isRecord, type BuiltInCapability, type Card, type CardParts, type Graph } from "@kitshn/core";
+import {
+  externalCapability,
+  isRecord,
+  type BuiltInCapability,
+  type Card,
+  type CardParts,
+  type Graph,
+} from "@kitshn/core";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
+import { envBindings } from "./recipes.ts";
 
 type Look = Exclude<keyof CardParts, "name" | "capabilities">;
-/** `config`: every capability. `action`: the one Action that runs. */
-type Part = Look | BuiltInCapability | "config" | "action";
+/**
+ * `config`: every capability. `action`: the one Action that runs. `bindings`: where an app takes its keys from.
+ * `imported`: the addresses that a page from kitshn 2 still names, which a release clears.
+ */
+type Part = Look | BuiltInCapability | "config" | "action" | "bindings" | "imported";
 export interface Binds {
   readonly parts: readonly Part[];
   /**
@@ -13,6 +25,8 @@ export interface Binds {
    * same person approved that change too (ask-keep.ts).
    */
   readonly audience: "none" | "approver" | "anyone";
+  /** It deletes the files of a Site, so another live version ends the request too. */
+  readonly version?: true;
 }
 
 const to = (...parts: Part[]): Binds => ({ parts, audience: "none" });
@@ -24,7 +38,8 @@ const REPO = to("repo");
 const WORKLOAD = to("workload");
 const SITE = to("workload", "data");
 const DATA = to("data");
-const RELEASE = saysWhoOpens("workload", "data");
+const RELEASE = saysWhoOpens("workload", "data", "imported");
+const withVersion = (binds: Binds): Binds => ({ ...binds, version: true });
 
 /** One entry for each operation that can ask. ask-binds.test.ts fails for one that has none. */
 export const BINDS: Readonly<Record<string, Binds>> = {
@@ -102,9 +117,10 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "card.create": saysWhoOpens(),
   "card.move": saysWhoOpens(),
   // Undo brings back what the deletion took, but not a version that somebody published after the approval.
-  "card.delete": withAudience("config"),
+  "card.delete": withVersion(withAudience("config")),
   "card.set_place": WORKLOAD,
   "card.stage_icon": to("icon"),
+  // Of these, only the ones that the call names (`AskSpec.fields`).
   "card.set_data": to("icon", "notes"),
   "card.set_tags": to("tags"),
   // The request does not say which capability in a form that kitshn could read again.
@@ -164,9 +180,9 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "cf-app.assets_upload": WORKLOAD,
   "cf-app.deploy": WORKLOAD,
   "cf-app.teardown": WORKLOAD,
-  "files.delete": WORKLOAD,
+  "files.delete": withVersion(WORKLOAD),
   "site.rollback": SITE,
-  "site.remove": SITE,
+  "site.remove": withVersion(SITE),
   "site.go_back": SITE,
   "site.undo_go_back": SITE,
   "site.configure": SITE,
@@ -178,11 +194,12 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "site.kv_patch": DATA,
   "site.kv_delete": DATA,
   "github.link_repo": REPO,
+  // kitshn keeps no time of the last write of a value, so another value does not end these.
   "secrets.set": to("values_meta"),
   "secrets.delete": to("values_meta"),
   "values.set": to("values_meta"),
   "values.delete": to("values_meta"),
-  "stores.set_bindings": ITSELF,
+  "stores.set_bindings": to("bindings"),
   "proxy.configure": to("proxy"),
   "accounts.configure": to("accounts"),
   "accounts.login": to("accounts"),
@@ -205,8 +222,8 @@ function computerOf(graph: Graph, placeId: Card["placeId"]): unknown {
   return isRecord(machine) ? (machine["key"] ?? null) : null;
 }
 
-/** The parts of a card that a request for `op` is bound to. */
-export function boundCard(graph: Graph, card: Card, op: string): object {
+/** The parts of a card that a request for `op` is bound to. `fields`: the ones that the call changes, when it says so. */
+export function boundCard(graph: Graph, card: Card, op: string, fields?: readonly string[]): object {
   const { capabilities, id, name, roomId, placeId, ...look } = card;
   const config = (key: BuiltInCapability) => capabilities[key]?.config ?? null;
   const part = (key: Part) => {
@@ -215,6 +232,10 @@ export function boundCard(graph: Graph, card: Card, op: string): object {
         return capabilities;
       case "action":
         return config("actions")?.[op.slice(ACTION.length)] ?? null;
+      case "bindings":
+        return envBindings(card);
+      case "imported":
+        return capabilities[externalCapability(KITSHN2_PLUGIN)]?.config ?? null;
       case "icon":
       case "notes":
       case "tags":
@@ -225,5 +246,6 @@ export function boundCard(graph: Graph, card: Card, op: string): object {
     }
   };
   const computer = computerOf(graph, capabilities.place ? id : placeId);
-  return { id, name, roomId, placeId, computer, parts: bindsOf(op).parts.map(part) };
+  const parts = bindsOf(op).parts.filter((key) => fields === undefined || fields.includes(key));
+  return { id, name, roomId, placeId, computer, parts: parts.map(part) };
 }

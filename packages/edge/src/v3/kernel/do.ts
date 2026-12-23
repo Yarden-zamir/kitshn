@@ -5139,7 +5139,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         askView(ask, graph, now, {
           viewer: memberId,
           machineStatus: (id) => this.machineStatus(id),
-          ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now),
+          ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
           newer:
             newer !== null && (newer.caller === memberId || answersAsk(graph, newer, memberId, now))
               ? newer.id

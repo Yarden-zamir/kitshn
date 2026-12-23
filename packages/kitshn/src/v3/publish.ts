@@ -2,7 +2,6 @@
 // `siteDrop`, then `sendRelease`), and remembers on this machine which page it made from which path. It saves each
 // request before it sends it, so the same command continues after a lost answer, and never makes a second page.
 import {
-  askResubmits,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   SESSION_HOST_PREFIX,
@@ -42,9 +41,10 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
+import { approvals, stoppedText } from "./approval.ts";
 import { HttpAnswerError, askLink, type OpAnswer } from "./client.ts";
 import { EXIT, askStaysOpen, dataOf, isRecord, nameWithId, safeText, usage, type CliIo } from "./common.ts";
-import { pollAsk, readState, type CardRef, type Remote } from "./remote.ts";
+import { readState, type CardRef, type Remote } from "./remote.ts";
 import { roomOf, zoneOf } from "./share.ts";
 import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
 import { uploadOne } from "./site-upload.ts";
@@ -286,10 +286,12 @@ function chooseRoom(state: State, options: PublishOptions): string {
 
 /** A step that waits for an Ask. The same step runs once someone approves it. */
 class Waiting extends Error {
+  readonly op: string;
   readonly askId: string;
   readonly lost: boolean;
-  constructor(askId: string, lost: boolean) {
+  constructor(op: string, askId: string, lost: boolean) {
     super("Waiting for approval.");
+    this.op = op;
     this.askId = askId;
     this.lost = lost;
   }
@@ -298,6 +300,8 @@ class Waiting extends Error {
 class Changed extends Error {}
 
 const LIVE: ReadonlySet<string> = new Set(["routing", "cleanup", "confirmed"]);
+/** The release of the request exists, so the same request ID continues it. */
+const STARTED: ReadonlySet<string> = new Set(["staging", "activating", ...LIVE]);
 const STOPPED: ReadonlySet<string> = new Set(["expired", "changed", "superseded"]);
 /** How often a new address is checked, one second apart. */
 const ROUTE_CHECKS = 8;
@@ -320,7 +324,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
 
   const settle = (name: string, answer: OpAnswer): unknown => {
     if (!answer.ok && "askId" in answer && !answer.identityRequest)
-      throw new Waiting(answer.askId, answer.requestRecovery === "unavailable");
+      throw new Waiting(name, answer.askId, answer.requestRecovery === "unavailable");
     if (!answer.ok && "error" in answer && answer.error.message === RELEASE_CHANGED) throw new Changed();
     return dataOf(client, name, answer);
   };
@@ -515,9 +519,12 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     return release;
   };
 
-  const until = options.approvalMs === null ? null : Date.now() + options.approvalMs;
+  const waiting = (askId: string, lost: boolean) => {
+    say(`Waiting for approval: ${askLink(client.server, askId)}`);
+    if (lost) say(ASK_RECOVERY_LIMIT);
+  };
+  const next = options.approvalMs === null ? null : approvals(remote, { ms: options.approvalMs, waiting });
   let retried = false;
-  let resent = false;
   const approved = new Set<string>();
   let release: SiteRelease | null = null;
   while (release === null) {
@@ -539,33 +546,44 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
         return fail("The page changed while this ran. Check it on the map, then run the same command again.");
       }
       if (!(error instanceof Waiting)) throw error;
-      const askUrl = askLink(client.server, error.askId);
       const address = saved.host ? `https://${saved.host}` : null;
-      say(`Waiting for approval: ${askUrl}`);
-      if (error.lost) say(ASK_RECOVERY_LIMIT);
+      let { askId } = error;
+      let problem: string | undefined;
       // One approval that does not run the step never starts a loop.
-      const left = until === null || approved.has(error.askId) ? 0 : until - Date.now();
-      const {
-        state: answer,
-        data,
-        problem,
-        waited,
-      } = left > 0
-        ? await pollAsk(remote, error.askId, left)
-        : { state: "pending", data: null, waited: false };
-      if (answer === "denied") return declined(saved);
-      if (askResubmits(data) && (waited || !resent)) {
-        // The request ended because the page changed. The new one shows the current state.
-        same = false;
-        resent = true;
-        row = await inspect(saved.requestId, saved.cardId);
-        saved = await restart(saved);
-        continue;
+      if (next === null || approved.has(askId)) waiting(askId, error.lost);
+      else {
+        const step = await next(error.op, askId, error.lost);
+        if (step.stopped === null && step.askId === askId && !step.again) {
+          approved.add(askId);
+          continue;
+        }
+        if (step.stopped === null) {
+          // The page changed, or another run of this command asked again. The new request shows the current state.
+          same = false;
+          const other = store?.read() ?? null;
+          row = await inspect(saved.requestId, saved.cardId);
+          saved =
+            !step.again && other !== null && other.requestId !== saved.requestId && other.digest === digest
+              ? save(other)
+              : await restart(saved);
+          continue;
+        }
+        if (step.stopped === "denied") return declined(saved);
+        if (step.stopped === "verify") {
+          // The approval ran something. The request says what, and the same request ID only continues it.
+          row = await inspect(saved.requestId, saved.cardId);
+          if (row === undefined || !STARTED.has(row.state))
+            return fail(
+              `Somebody approved the page ${saved.name}, and kitshn cannot tell whether it is live. Check it on the map before you run the same command again.`,
+            );
+          approved.add(askId);
+          continue;
+        }
+        if (step.stopped === "resubmit" || step.stopped === "expired")
+          return fail(stoppedText("the page", step.stopped));
+        ({ askId, problem } = step);
       }
-      if (answer === "approved") {
-        approved.add(error.askId);
-        continue;
-      }
+      const askUrl = askLink(client.server, askId);
       if (problem !== undefined) say(askStaysOpen(problem));
       say(
         `${address ? `The page ${JSON.stringify(saved.name)} will be at ${address}` : `The new version of ${JSON.stringify(saved.name)} is not live yet`}. Run the same command again after the approval.`,
@@ -583,7 +601,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
             version: null,
             viewers: null,
             leftOut: source.leftOut,
-            askId: error.askId,
+            askId,
             askUrl,
           }),
         );

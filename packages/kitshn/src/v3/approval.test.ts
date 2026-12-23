@@ -4,11 +4,11 @@ import type { OpAnswer, OpClient } from "./client.ts";
 import type { Remote } from "./remote.ts";
 
 const OP = "wire.share";
-type Read = "pending" | "changed" | "approved" | "denied" | "used";
+type Read = "pending" | "changed" | "newer" | "approved" | "denied" | "used";
 const reply = (askId: string, read: Read) => ({
   askId,
   op: OP,
-  state: read === "changed" ? "expired" : read === "used" ? "approved" : read,
+  state: read === "changed" || read === "newer" ? "expired" : read === "used" ? "approved" : read,
   job: null,
   used: read === "used",
   expiresAt: Date.now() + 60_000,
@@ -16,11 +16,13 @@ const reply = (askId: string, read: Read) => ({
   nextAction:
     read === "changed"
       ? { kind: "resubmit", reason: "changed" }
-      : read === "approved"
-        ? { kind: "retryExact" }
-        : read === "used"
-          ? { kind: "verify", reason: "consumed" }
-          : { kind: "wait" },
+      : read === "newer"
+        ? { kind: "resubmit", reason: "changed", askId: `ask-${Number(askId.slice(4)) + 1}` }
+        : read === "approved"
+          ? { kind: "retryExact" }
+          : read === "used"
+            ? { kind: "verify", reason: "consumed" }
+            : { kind: "wait" },
 });
 
 /** Each request answers its reads in order. The call runs once its request is approved. */
@@ -81,8 +83,21 @@ describe("a call that waits for its approval", () => {
     expect(sent).toBe(1);
   });
 
-  it("waits for the new request only within the first time limit", async () => {
-    const { result } = await waitFor([["changed"], []], 0);
-    expect(result).toEqual({ stopped: "pending", askId: "ask-2", problem: undefined });
+  it("asks nobody again after the time limit", async () => {
+    const { result, sent } = await waitFor([["changed"], []], 0);
+    expect(result).toEqual({ stopped: "resubmit", askId: "ask-1" });
+    expect(sent).toBe(1);
+  });
+
+  it("follows the request that took the place of its own, and sends the call only for that one", async () => {
+    const { result, sent, shown } = await waitFor([
+      ["pending", "newer"],
+      ["pending", "approved"],
+    ]);
+    expect(result).toEqual({ stopped: null, answer: { ok: true, data: "ran" } });
+    expect([sent, shown]).toEqual([2, ["ask-1", "ask-2"]]);
+    // The other sender used the approval already.
+    const used = await waitFor([["newer"], ["used"]]);
+    expect([used.result.stopped, used.sent]).toEqual(["verify", 1]);
   });
 });

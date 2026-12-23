@@ -176,7 +176,15 @@ const AskSpec = Schema.Struct({
   newer: Schema.optionalKey(Schema.String),
   /** Tells the same call from another one where the binding of its approval holds more than the call. */
   sameCall: Schema.optionalKey(Schema.String),
-  /** The version of the Site that was live when a release asked. */
+  /** The limit of open requests closed this one, after what it decides on changed. */
+  changed: Schema.optionalKey(Schema.Boolean),
+  /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
+  answerable: Schema.optionalKey(Schema.Boolean),
+  /** The fields that the call changes, where the request depends on no other (`boundCard`). */
+  fields: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the lines of the inputs read from the map, so that a reader learns when they would say something else. */
+  names: Schema.optionalKey(Schema.Struct({ asked: Schema.Array(Schema.String), heard: Schema.String })),
+  /** The version of the Site that was live when the call asked, for a call that replaces or deletes it. */
   release: Schema.optionalKey(Schema.Struct({ cardId: Schema.String, live: Schema.NullOr(Schema.String) })),
   oneUse: Schema.optionalKey(Schema.Boolean),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
@@ -1143,7 +1151,7 @@ export function reviewKey(
     const row =
       target.targetKind === "room"
         ? graph.rooms.get(target.targetId)
-        : card && boundCard(graph, card, spec.op);
+        : card && boundCard(graph, card, spec.op, spec.fields);
     if (!row) return null;
     const grants = audience
       ? effectiveAudience(graph, target, now).grants.filter((grant) => {

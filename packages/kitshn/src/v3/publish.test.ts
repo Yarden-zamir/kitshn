@@ -81,6 +81,32 @@ function gate(request: Request): Reply | null {
   return ask(request.askId);
 }
 
+/** `ask.read` of a request, by what it tells its caller to do next. */
+function askReply(
+  askId: string,
+  kind: "wait" | "retryExact" | "resubmit" | "verify" | "denied",
+  more: object = {},
+) {
+  const state = {
+    wait: "pending",
+    retryExact: "approved",
+    resubmit: "expired",
+    verify: "approved",
+    denied: "denied",
+  };
+  const request = requests.find((each) => each.askId === askId);
+  return {
+    askId,
+    op: request?.draft && !request.cardId ? "card.create" : "release.deploy",
+    state: state[kind],
+    job: null,
+    used: kind === "verify",
+    expiresAt: Date.now() + 60_000,
+    answer: { duration: "once" },
+    nextAction: { kind: kind === "denied" ? "stop" : kind, reason: "changed", ...more },
+  };
+}
+
 function answer(call: Recorded): Reply {
   const name = call.path.replace("/op/", "");
   // oxlint-disable-next-line typescript/no-explicit-any
@@ -196,10 +222,12 @@ function answer(call: Recorded): Reply {
     }
     case "ask.read":
       if (readFailures.length) return readFailures.shift()!;
-      return run({
-        state:
-          requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "approved",
-      });
+      return run(
+        askReply(
+          input.askId,
+          requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "retryExact",
+        ),
+      );
     case "ask.cancel": {
       const request = requests.find((each) => each.askId === input.askId)!;
       if (request.state !== "asked") return refuse("The Ask is no longer pending.");
@@ -387,9 +415,11 @@ describe("kitshn publish", () => {
   it("asks again by itself when the page changed while the request waited", async () => {
     asks = true;
     files(REPORT);
-    const reply = (state: string, kind: string) => run({ state, nextAction: { kind, reason: "changed" } });
-    readFailures.push(reply("pending", "wait"), reply("expired", "resubmit"), reply("pending", "wait"));
+    const reads = ["wait", "resubmit", "wait"] as const;
+    let read = 0;
     before = (name) => {
+      if (name === "ask.read" && read < reads.length)
+        readFailures.push(run(askReply(`ask-${requests.length}`, reads[read++]!)));
       // The third read belongs to the new request, and somebody approves that one.
       if (name === "ask.read" && requests.length === 2) decide("staging");
     };
@@ -397,6 +427,53 @@ describe("kitshn publish", () => {
     expect(requests.map((request) => request.state)).toEqual(["cancelled", "confirmed"]);
     expect(out).toEqual(["https://report.example.com"]);
     expect(cards).toHaveLength(1);
+  });
+
+  it("sends nothing again when the approval ran something that kitshn does not name", async () => {
+    asks = true;
+    files(REPORT);
+    before = (name) => {
+      if (name === "ask.read") readFailures.push(run(askReply("ask-1", "verify")));
+    };
+    expect(await publish(["report", "--wait-for-approval", "20"])).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Check it on the map before you run the same command again");
+    expect(calls("card.create")).toHaveLength(1);
+    expect(calls("release.inspect").length).toBeGreaterThan(0);
+  });
+
+  it("continues the release that an approval started", async () => {
+    asks = true;
+    files(REPORT);
+    before = (name) => {
+      if (name !== "ask.read") return;
+      decide("staging");
+      readFailures.push(run(askReply("ask-1", "verify")));
+    };
+    expect(await publish(["report", "--wait-for-approval", "20"]), err.join("\n")).toBe(EXIT.ok);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("waits for the request that took the place of its own", async () => {
+    asks = true;
+    files(REPORT);
+    let read = 0;
+    before = (name) => {
+      if (name !== "ask.read") return;
+      read += 1;
+      if (read === 1) readFailures.push(run(askReply("ask-1", "resubmit", { askId: "ask-other" })));
+      else if (read === 2) readFailures.push(run({ ...askReply("ask-other", "wait"), op: "card.create" }));
+      else if (read === 3) readFailures.push(run({ ...askReply("ask-other", "denied"), op: "card.create" }));
+    };
+    expect(await publish(["report", "--wait-for-approval", "20"])).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("/ask/ask-other");
+    expect(err.join("\n")).toContain("was declined");
+    expect(calls("ask.read").map(({ input }) => (input as { askId: string }).askId)).toEqual([
+      "ask-1",
+      "ask-other",
+      "ask-other",
+    ]);
+    // It sent its own call once.
+    expect(calls("card.create")).toHaveLength(1);
   });
 
   it("starts a new request for changed files, and reports a declined one", async () => {

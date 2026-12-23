@@ -4,9 +4,24 @@ import { describe, expect, it } from "vitest";
 import { addMemberEdge, getAsk, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card, withCapability } from "../src/v3/db/testkit.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
-import type { JsonObject } from "@kitshn/core";
+import type { AskId, JsonObject } from "@kitshn/core";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { keepApprovals } from "../src/v3/kernel/ask-keep.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { inDb, wire } from "./kernel.ts";
-import { PAGE, agent, ana, call, deploy, live, manifestOf, seed, type Identity, type Site } from "./site.ts";
+import {
+  PAGE,
+  agent,
+  ana,
+  call,
+  deploy,
+  live,
+  manifestOf,
+  pageOf,
+  seed,
+  type Identity,
+  type Site,
+} from "./site.ts";
 
 /** Like `op`, with the reply as it is. */
 const op = async (site: Site, who: Identity, name: string, input: unknown, requestId?: string) =>
@@ -44,6 +59,8 @@ const notes = (site: Site, requestId?: string) =>
 let turn = 0;
 const changeNotes = (site: Site) =>
   op(site, ana, "card.set_data", { cardId: site.cardId, notes: `from ana ${++turn}` });
+
+const carl = { verifier: "person", externalId: "carl@example.com" };
 
 describe("a request that nobody can approve any more", () => {
   it("ends before the tap, for both sides, and nothing answers it", async () => {
@@ -160,8 +177,104 @@ describe("a request that nobody can approve any more", () => {
     let last = await ask(0);
     for (let at = 1; last.askId; at += 1) last = await ask(at);
     expect(last.error?.message).toMatch(/pending Asks/);
+    const [first] = await inbox(site, agent, "mine");
     await changeNotes(site);
     expect((await ask(1000)).askId).toEqual(expect.any(String));
+    // The limit closed it. Its caller still learns that the same call can go out again.
+    expect(await row(site, first)).toBe("expired");
+    expect(await read(site, first)).toMatchObject({ nextAction: { kind: "resubmit", reason: "changed" } });
+  });
+
+  it("ends when its only approver lost the right, and waits for one who needs a passkey", async () => {
+    const site = await seed();
+    const { askId } = await notes(site);
+    await inDb(site.object, (sql) => {
+      putMember(sql, { id: "carl", kind: "leaf", ...carl, body: { name: "Carl" } });
+      putWire(sql, wire("carl", { who: "carl" }));
+      putWire(sql, wire("owner", { needsPasskey: true }));
+    });
+    expect(await page(site, askId)).toMatchObject({ state: "pending" });
+    await inDb(site.object, (sql) => sql.exec("DELETE FROM wires WHERE id='owner'"));
+    expect(await read(site, askId)).toMatchObject({
+      state: "expired",
+      nextAction: { kind: "resubmit", reason: "changed" },
+    });
+    expect(await inbox(site, agent, "mine")).toEqual([]);
+  });
+
+  it("ends before the tap when the page would say something else about the call", async () => {
+    const site = await seed();
+    await inDb(site.object, (sql) =>
+      putCard(
+        sql,
+        card("api", {
+          placeId: "place-edge",
+          roomId: "team",
+          capabilities: { workload: { driver: "cf-worker", script: "api", hostnames: ["api.example.com"] } },
+        }),
+      ),
+    );
+    const send = () => op(site, agent, "cf-app.deploy", { cardId: "api", module: "export default {}" });
+    const { askId } = await send();
+    expect(await page(site, askId)).toMatchObject({ state: "pending" });
+    const open = wire("open", { targetKind: "card", targetId: "api", who: "everyone", level: "view" });
+    await inDb(site.object, (sql) => putWire(sql, open));
+    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
+    expect(await answer(site, askId)).toMatchObject({ ok: false });
+    const { askId: next } = await send();
+    expect(next).not.toBe(askId);
+    expect((await pageOf(site, next)).first).toContain(
+      "Anyone on the internet can open this app. Everyone may view it.",
+    );
+  });
+
+  it("tells an open page about the request that took its place", async () => {
+    const site = await seed();
+    const { askId } = await notes(site);
+    const { webSocket } = await call(site.object, ana, "/ws", { headers: { Upgrade: "websocket" } });
+    const events: { type: string }[] = [];
+    webSocket!.accept();
+    webSocket!.addEventListener("message", ({ data }) => void events.push(JSON.parse(String(data))));
+    await changeNotes(site);
+    await expect.poll(() => events.some(({ type }) => type === "graph.changed")).toBe(true);
+    events.length = 0;
+    await notes(site);
+    await expect
+      .poll(() => events.map(({ type }) => type).toSorted())
+      .toEqual(["ask.created", "graph.changed"]);
+    expect(await page(site, askId)).toMatchObject({ newer: expect.any(String) });
+    webSocket!.close();
+  });
+
+  it("counts again when somebody took the change back", async () => {
+    const site = await seed();
+    const { askId } = await notes(site);
+    await answer(site, askId);
+    const { data } = await changeNotes(site);
+    expect(await read(site, askId)).toMatchObject({ state: "expired" });
+    expect(await op(site, ana, "change.undo", { changeId: data.changeId })).toMatchObject({ ok: true });
+    expect(await read(site, askId)).toMatchObject({ nextAction: { kind: "retryExact" } });
+    expect(await notes(site)).toMatchObject({ ok: true });
+  });
+});
+
+describe("a deletion", () => {
+  it.each<[string, object]>([
+    ["card.delete", {}],
+    ["files.delete", { path: null }],
+  ])("%s takes only the version that its page meant", async (name, input) => {
+    const site = await seed();
+    await live(site, PAGE);
+    const remove = () => op(site, agent, name, { cardId: site.cardId, ...input });
+    const waiting = (await remove()).askId;
+    await live(site, { ...PAGE, "index.html": "two" });
+    expect(await page(site, waiting)).toMatchObject({ state: "expired", changed: true });
+    const { askId } = await remove();
+    expect(await answer(site, askId)).toMatchObject({ ok: true });
+    await live(site, { ...PAGE, "index.html": "three" });
+    expect((await remove()).askId).toEqual(expect.any(String));
+    expect(await read(site, askId)).toMatchObject({ nextAction: { kind: "resubmit", reason: "changed" } });
+    expect(await inDb(site.object, (sql) => getCard(sql, site.cardId))).not.toBeNull();
   });
 });
 
@@ -196,6 +309,34 @@ describe("a request for a release", () => {
       state: "approved",
       nextAction: { kind: "verify", reason: "unconfirmed" },
     });
+    // Another request for the same files changes nothing about that.
+    const next = await deploy(site, agent, manifest, "again");
+    expect(next.askId).not.toBe(askId);
+    await inDb(site.object, (sql) =>
+      sql.exec(
+        "UPDATE asks SET spec=json_set(spec,'$.superseded',json('true'),'$.newer',?) WHERE id=?",
+        next.askId,
+        askId,
+      ),
+    );
+    expect(await read(site, askId)).toMatchObject({
+      state: "approved",
+      nextAction: { kind: "verify", reason: "unconfirmed" },
+    });
+    expect(await page(site, askId)).toMatchObject({ state: "approved", changed: false });
+  });
+
+  it("ends when the page of kitshn 2 behind the app names another address", async () => {
+    const site = await seed();
+    await live(site, PAGE);
+    const { askId } = await deploy(site, agent, await manifestOf({ "index.html": "two" }));
+    await inDb(site.object, (sql) =>
+      putCard(
+        sql,
+        withCapability(getCard(sql, site.cardId)!, "external:kitshn2", { address: "old.example.com" }),
+      ),
+    );
+    expect(await page(site, askId)).toMatchObject({ state: "expired", changed: true });
   });
 });
 
@@ -256,6 +397,8 @@ describe("what ends a request", () => {
     room: as("card.move", { cardId: "web", toRoomId: "private" }),
     release: config("workload", { driver: "compose", project: "web", hostnames: ["web.example.com"] }),
     rules: config("data", { collections: {} }),
+    bindings: config("workload", { driver: "compose", project: "web", envBindings: { stores: ["one"] } }),
+    imported: config("external:kitshn2", { address: "old.example.com" }),
     share: sql((at) =>
       putWire(at, wire("new", { targetId: "web", targetKind: "card", who: "bob", level: "view" })),
     ),
@@ -317,10 +460,16 @@ describe("what ends a request", () => {
     ["wire.set", share("old", "bob", "ana"), [...ITSELF, "replaced"]],
     ["wire.delete", { wireId: "old" }, [...ITSELF, "replaced"]],
     ["card.set_tags", { cardId: "web", tags: ["archived"] }, [...ITSELF, "tags"]],
-    ["card.set_data", { cardId: "web", notes: "mine" }, [...ITSELF, "notes", "icon"]],
+    ["card.set_data", { cardId: "web", notes: "mine" }, [...ITSELF, "notes"]],
+    ["card.set_data", { cardId: "web", icon: "builtin" }, [...ITSELF, "icon"]],
     // `replaced` is a share of the app too.
     ["card.move", { cardId: "web", toRoomId: "private" }, [...ITSELF, "share", "replaced"]],
-    ["card.delete", { cardId: "web" }, [...ITSELF, "share", "replaced", "release", "rules"]],
+    [
+      "card.delete",
+      { cardId: "web" },
+      [...ITSELF, "share", "replaced", "release", "rules", "bindings", "imported"],
+    ],
+    ["stores.set_bindings", { cardId: "web", bindings: { stores: ["two"] } }, [...ITSELF, "bindings"]],
   ])("%s %j ends only with %j", async (name, input, ends) => {
     const found: Name[] = [];
     // One change for each app, so no change hides behind another one.
@@ -462,6 +611,46 @@ describe("two approvals of one person for one app", () => {
       expect([ok, (await activate(staged.data!.revision)).ok], who).toEqual([stays, stays]);
       if (!stays) expect(next).not.toBe(askId);
     }
+  });
+
+  it("a token in the account of the approver is not the same person", async () => {
+    const { site, release, share } = await seedOwners();
+    const bot = { verifier: "token", externalId: "ana-bot.access" };
+    await inDb(site.object, (sql) => {
+      putMember(sql, { id: "ana-bot", kind: "leaf", ...bot, body: { name: "ana-bot" } });
+      addMemberEdge(sql, "ana-both", "ana-bot");
+      addMemberEdge(sql, "owners", "ana-bot");
+    });
+    const { askId } = await release();
+    await approve(site, askId);
+    await approve(site, (await share()).askId, bot);
+    expect(await share()).toMatchObject({ ok: true });
+    expect((await release()).askId).toEqual(expect.any(String));
+    expect(await read(site, askId)).toMatchObject({ nextAction: { kind: "resubmit" } });
+  });
+
+  it("reads only the approvals that can still run", async () => {
+    const { site, release } = await seedOwners();
+    const { askId } = await release();
+    await approve(site, askId);
+    const cost = (old: number) =>
+      inDb(site.object, (sql) => {
+        sql.exec("DELETE FROM asks WHERE id LIKE 'old-%'");
+        for (let at = 0; at < old; at += 1)
+          sql.exec(
+            `INSERT INTO asks SELECT ?, caller, shape, target, json_set(spec,'$.usedAt',1), args_hash, approver, state,
+               created_at, expires_at FROM asks WHERE id=?`,
+            `old-${at}`,
+            askId!,
+          );
+        const graph = loadGraph(sql);
+        const tracked = trackSql(sql);
+        // `share` is the change that was approved. Here it stands for any other one.
+        sql.exec("UPDATE asks SET caller=caller WHERE id=?", askId!);
+        keepApprovals(tracked.sql, graph, askId as AskId, new Uint8Array(32), Date.now());
+        return tracked.cost().rowsRead;
+      });
+    expect(await cost(40)).toBe(await cost(0));
   });
 
   it("a share that nobody approved ends the approval of a release, also one by its approver", async () => {

@@ -4,7 +4,6 @@
 // otherwise deploy the suggestion that the approver changed (#721).
 import {
   asTarget,
-  EVERYONE_MEMBER_ID,
   callerLeaves,
   canonicalJson,
   cardTarget,
@@ -13,9 +12,7 @@ import {
   effectiveAudience,
   evaluateRule,
   hasFullControl,
-  isRestrictedVerifier,
   KITSHN_ROOM_ID,
-  leavesOf,
   line,
   roomTarget,
   showValue,
@@ -30,7 +27,7 @@ import { PluginError } from "../plugins/contract.ts";
 import { decodeSpec, type AskSpec } from "./asks.ts";
 import { followed } from "./ask-state.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
-import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
+import { canAnswer, loginsOf, isPerson, mapHolders } from "./person-gate.ts";
 import {
   addMachineText,
   findCardByRepoKey,
@@ -155,16 +152,6 @@ export function approverAgain(
     canAnswer(graph, loginsOf(graph, approverId), { caller: memberId, approverId }, calls, now);
   const order = named.includes(earlier) ? [earlier, ...named] : [...named, earlier];
   return [...new Set(order)].find(canApprove) ?? null;
-}
-
-/** The leaves that may answer for a Member. Everyone stands for each login. */
-function loginsOf(graph: Graph, approverId: MemberId): MemberId[] {
-  const leaves = leavesOf(graph, approverId);
-  const asked = leaves.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : leaves;
-  return [...asked].filter((id) => {
-    const member = graph.members.get(id);
-    return member?.kind === "leaf" && id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(member.verifier);
-  });
 }
 
 // ── A new app of a trusted repository (`deploys/new-app`) ───────────────────────────────
