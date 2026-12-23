@@ -3896,7 +3896,7 @@ describe("the SiteDO submission outbox", () => {
     const midnight = (Math.floor(now / DAY_MS) + 1) * DAY_MS;
     const budget = (used: number) =>
       runInDurableObject(kernel(), (_, state) =>
-        putMeta(state.storage.sql, "event_rows:" + new Date(now).toISOString().slice(0, 10), String(used)),
+        putMeta(state.storage.sql, `event_rows:${new Date(now).toISOString().slice(0, 10)}`, String(used)),
       );
     await budget(EVENT_ROWS_PER_DAY);
     const response = await write(host, "/_kitshn/data/orders?id=browser", emails.ana, "POST", { n: 1 });

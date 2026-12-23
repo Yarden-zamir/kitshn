@@ -278,7 +278,8 @@ const formatUtcTime = (ms: number) => `${new Date(ms).toISOString().slice(11, 19
 
 const confirmBody = (email: string, userCode: string, createdAt: number, code: string, csrf: string) => `
 <p>Signed in as <strong>${escapeHtml(email)}</strong>.</p>
-<p>Approve only if you ran <strong>kitshn login --passkey</strong> yourself just now (started at ${escapeHtml(formatUtcTime(createdAt))}) and this code matches your terminal.</p>
+<p>Approve only if you ran <strong>kitshn login --passkey</strong> or <strong>kitshn export</strong> yourself just now (started at ${escapeHtml(formatUtcTime(createdAt))}) and this code matches your terminal.</p>
+<p>For ten minutes, that computer can then do everything that needs your passkey. It can change who has access, export this kitshn and read the recovery key.</p>
 <p class="code">${escapeHtml(userCode)}</p>
 <form method="POST" action="${escapeHtml(`${PASSKEY_CLI_PATH}?code=${encodeURIComponent(code)}`)}">
 <input type="hidden" name="code" value="${escapeHtml(code)}">

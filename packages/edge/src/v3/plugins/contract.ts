@@ -212,6 +212,8 @@ interface OpBase<I extends Schema.Top> {
    * what it needs depends on the graph. The kernel then checks neither, like for a `caller` read.
    */
   readonly gate?: "handler";
+  /** Only a person who just used a passkey calls it, so it is no tool of an agent. Its handler checks that. */
+  readonly inPerson?: true;
   /**
    * This call reaches only the caller's own data, such as the clipboard of its principal, so `requires` names nothing
    * for it. The kernel still checks Pause and refuses site buttons; the handler refuses `everyone` and previews.
