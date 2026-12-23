@@ -131,7 +131,9 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
         ? revisionOf(latest) === waiting.revision
           ? null
           : "The request changed, so nothing was sent. Look at it again."
-        : "Someone else answered this request first.";
+        : latest?.state.status === "outdated"
+          ? "The request ended before your answer, so nothing was sent."
+          : "Someone else answered this request first.";
     if (text === null) return;
     waiting.decide("undo");
     setNotice({ text });
@@ -192,7 +194,15 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
         dispatch({ type: "answered", id: input.askId, state: answerState(input, result.data) });
         return;
       }
-      setNotice({ text: message! });
+      // The screen can be older than what refused the answer. An ended request says so itself.
+      const fresh = keepalive
+        ? undefined
+        : await source.load(input.askId).then(
+            (list) => list.find((each) => each.id === input.askId),
+            () => undefined,
+          );
+      if (fresh && fresh.state.status !== "pending") dispatch({ type: "live", ask: fresh });
+      if (fresh?.state.status !== "outdated") setNotice({ text: message! });
     } catch (error) {
       unreached(error, "answer");
     } finally {
@@ -382,7 +392,7 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
       <p className="ask-note">No requests wait for you.</p>
     ) : (
       <Gone
-        text="This request is closed. It was decided, or the caller canceled it."
+        text="This request is closed. It was decided, the caller canceled it, or something that it decides on changed."
         actions={
           next && (
             <Button variant="primary" onClick={next.go}>

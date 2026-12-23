@@ -75,6 +75,7 @@ import { automaticMemberships } from "../db/schema.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { runView } from "./run-restarts.ts";
+import { bindsOf, boundCard } from "./ask-binds.ts";
 import {
   fittingPlaces,
   knownRepo,
@@ -171,6 +172,20 @@ const AskSpec = Schema.Struct({
   /** Number of scoped command references reserved while this Ask was pending. */
   requestReferences: Schema.optionalKey(Schema.Number),
   releaseRequest: Schema.optionalKey(Schema.String),
+  /** The request of the same call that took the place of this one, after what it decides on changed. */
+  newer: Schema.optionalKey(Schema.String),
+  /** Tells the same call from another one where the binding of its approval holds more than the call. */
+  sameCall: Schema.optionalKey(Schema.String),
+  /** The limit of open requests closed this one, after what it decides on changed. */
+  changed: Schema.optionalKey(Schema.Boolean),
+  /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
+  answerable: Schema.optionalKey(Schema.Boolean),
+  /** The fields that the call changes, where the request depends on no other (`boundCard`). */
+  fields: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the lines of the inputs read from the map, so that a reader learns when they would say something else. */
+  names: Schema.optionalKey(Schema.Struct({ asked: Schema.Array(Schema.String), heard: Schema.String })),
+  /** The version of the Site that was live when the call asked, for a call that replaces or deletes it. */
+  release: Schema.optionalKey(Schema.Struct({ cardId: Schema.String, live: Schema.NullOr(Schema.String) })),
   oneUse: Schema.optionalKey(Schema.Boolean),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
   personPasskey: Schema.optionalKey(Schema.Boolean),
@@ -516,10 +531,6 @@ export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
     .flatMap((row) => store.getAsk(sql, row.id) ?? []);
 }
 
-/** The state that a reader sees: a pending Ask past its time is expired, also before a write marks it. */
-export const askState = (ask: store.Ask, now: number): store.Ask["state"] =>
-  ask.state === "pending" && ask.expiresAt <= now ? "expired" : ask.state;
-
 /**
  * Run or Refuse for an approval of an Ask: `evaluateAnswer` of each Wire that it grants, or of none for a one-shot
  * approval. `ask.answer` and `askView` both read it, so the Approval page knows what the answer will need.
@@ -550,8 +561,10 @@ export const answerNeedsPasskey = (
 export interface AskViewOptions {
   readonly viewer?: MemberId;
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
-  /** The newest request for the same app, when this one was replaced and the viewer may read that one. */
+  /** The request that took the place of this one, when the viewer may read it. */
   readonly newer?: string | null;
+  /** Why nothing leads to the call any more (`endOf`). A list of open requests leaves it out. */
+  readonly ended?: "changed" | "time" | null;
 }
 
 export interface AskPlaceChoice {
@@ -713,16 +726,22 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
-    state: askState(ask, now),
+    state: options?.ended ? ("expired" as const) : ask.state,
+    /** What it decides on changed, so nobody can approve it, or use its approval, any more. */
+    changed: options?.ended === "changed",
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
-    /** A newer request for the same app took the place of this one. `newer`: its id, for who may read it. */
+    /** A newer request for the same app took the place of this one. */
     replaced: spec.replaced === true,
+    /** The request that took the place of this one: its id, for who may read it. */
     newer: options?.newer ?? null,
     /** The app came to exist while this request was open, so nothing is left to decide. */
     exists: spec.exists === true,
     /** What happens with the workflow run that waits for this approval. The run itself learns nothing about it. */
-    run: viewer === undefined || viewer === ask.caller ? null : runView(ask, spec, now),
+    run:
+      viewer === undefined || viewer === ask.caller
+        ? null
+        : runView(ask, spec, now, options?.ended === "changed"),
   };
   const own = ownRequest(ask, spec, viewer);
   // A repository that asks learns nothing about the map from its own request.
@@ -929,17 +948,6 @@ export function askAudience(graph: Graph, ask: store.Ask, now: number): MemberId
   return [...new Set([...leaves, ask.caller as MemberId])].filter((id) => id !== EVERYONE_MEMBER_ID);
 }
 
-/** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
-export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
-  pendingAsks(sql, now).filter((ask) => ask.caller !== viewer && answersAsk(graph, ask, viewer, now));
-
-/**
- * The viewer's own pending Asks, for `/api/asks/mine` and `state.read`. Every visitor with no login shares
- * `everyone`, so none of them owns the Asks of `everyone`.
- */
-export const callerAsks = (sql: SqlStorage, viewer: MemberId, now: number): store.Ask[] =>
-  viewer === EVERYONE_MEMBER_ID ? [] : pendingAsks(sql, now).filter((ask) => ask.caller === viewer);
-
 /** Synchronous so no request interleaves the graph check and the write. Keep the keyed input binding private. */
 export const fingerprint = (binding: string, value: unknown) =>
   createHmac("sha256", binding).update(canonicalJson(value)).digest("hex");
@@ -1123,37 +1131,32 @@ export function memberReview(
   return { subjects, lines, gained };
 }
 
-/** Include the identities and conditions of access that changes, and the actual content revision of each target.
- * Never send this material to clients. A deploy answer also binds its chosen Room, recipients and machine. */
+/** What a request decides on, so that it ends when one of these is another one: who asks, whom it names, and the parts of
+ * each target that its operation reads or replaces (ask-binds.ts). Never send this material to clients. A deploy answer
+ * also binds its chosen Room, recipients and machine. */
 export function reviewKey(
   ordinary: Graph,
   ask: Pick<store.Ask, "argsHash" | "caller" | "approver">,
   spec: AskSpec,
   now: number,
   answer?: AskSpec["answer"],
+  /** false: everything but who can open the targets. */
+  withAudience = true,
 ) {
   const graph = reviewGraph(ordinary);
-  const audience =
-    spec.oneUse ||
-    moves.has(spec.op) ||
-    spec.op.startsWith("wire.") ||
-    spec.op.endsWith(".delete") ||
-    spec.deploy !== undefined ||
-    spec.op === "card.create" ||
-    spec.op === "room.create";
+  const audience = withAudience && bindsOf(spec.op).audience !== "none";
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
+    const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     const row =
-      target.targetKind === "room" ? graph.rooms.get(target.targetId) : graph.cards.get(target.targetId);
+      target.targetKind === "room"
+        ? graph.rooms.get(target.targetId)
+        : card && boundCard(graph, card, spec.op, spec.fields);
     if (!row) return null;
     const grants = audience
       ? effectiveAudience(graph, target, now).grants.filter((grant) => {
-          if (
-            spec.op !== "wire.delete" &&
-            spec.op.endsWith(".delete") &&
-            targetKey(grant.source.on) !== targetKey(target)
-          )
-            return false;
+          // A deletion says who loses their own access. What the Room gives them stays.
+          if (spec.op.endsWith(".delete") && targetKey(grant.source.on) !== targetKey(target)) return false;
           if (spec.deploy && !spec.deploy.transition && target.targetKind === "card") return false;
           return !answer?.grants?.some((g) => g.id === grant.source.wireId);
         })
@@ -1183,6 +1186,7 @@ export function reviewKey(
       : undefined;
   // A grant only describes combined requirements, so the exact ones go in beside it.
   const combined = combinedOf(graph, [
+    ...(spec.wire ? [spec.wire] : []),
     ...targets.flatMap((target) => target?.grants.map((grant) => grant.source.wireId) ?? []),
     ...(membership?.wires.map((wire) => wire.id) ?? []),
   ]);
@@ -1190,6 +1194,7 @@ export function reviewKey(
     caller: reviewMember(graph.members.get(ask.caller as MemberId)),
     approver: ask.approver,
     targets,
+    ...(spec.wire ? { wire: graph.wires.get(spec.wire as WireId) ?? null } : {}),
     members,
     ...(membership ? { membership } : {}),
     ...(combined.length ? { combined } : {}),
@@ -1381,8 +1386,8 @@ export function proposedEffects(
       `${move.from} → site on ${showValue(placeTitle(graph, move.toPlaceId))}. Keep the Room and its Wires.`,
     );
     lines.push(
-      line.final(`Retire ${showValue(move.retire)}`),
-      ...move.deletes.map((item) => line.final(`Permanently delete ${showValue(item)}`)),
+      line.final(`Retire ${move.retire}`),
+      ...move.deletes.map((item) => line.final(`Permanently delete ${item}`)),
     );
     if (move.from === "compose") add("Keep the volumes.");
   } else if (spec.deploy) {

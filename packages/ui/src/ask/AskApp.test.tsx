@@ -297,6 +297,35 @@ describe("AskApp", () => {
     expect(screen.getByText("You cannot grant control.")).toBeTruthy();
   });
 
+  it("shows that the request ended when kitshn refuses an answer because of a change", async () => {
+    const ask = makeAsk();
+    const { source } = await mount([ask]);
+    source.answer.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "refused", message: "Something that this request decides on changed." },
+    });
+    source.load.mockResolvedValueOnce([
+      { ...ask, state: { status: "outdated", by: null, newer: "ask-2" as AskId } },
+    ]);
+    await press(/^Approve/);
+    await wait(UNDO_MS);
+    expect(screen.getByText("ENDED")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open the new request" })).toBeTruthy();
+    // The stamp says it all, so no message repeats it.
+    expect(document.querySelector(".toast")).toBeNull();
+  });
+
+  it("sends nothing when the request ends inside the Undo window", async () => {
+    const ask = makeAsk();
+    const { source, push } = await mount([ask]);
+    await press(/^Approve/);
+    act(() => push({ ...ask, state: { status: "outdated", by: null, newer: null } }));
+    await wait(UNDO_MS);
+    expect(source.answer).not.toHaveBeenCalled();
+    expect(screen.getByText(/ended before your answer, so nothing was sent/)).toBeTruthy();
+  });
+
   it("waits for an explicit retry after Undo even with a fresh passkey", async () => {
     const open = openPopup();
     vi.stubGlobal(

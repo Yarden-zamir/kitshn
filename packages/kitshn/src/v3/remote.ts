@@ -5,7 +5,14 @@ import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
-import { EVERYONE_MEMBER_ID, REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import {
+  EVERYONE_MEMBER_ID,
+  PLACE_EDGE_ID,
+  REQUEST_ID,
+  SESSION_CLOSE,
+  askResubmits,
+  sessionHostname,
+} from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +23,7 @@ import type { Writable } from "node:stream";
 import { CliError, RefusedError, UsageError, errorText, fail } from "../cli-error.ts";
 import {
   HttpAnswerError,
+  askLink,
   credentials,
   hasOidc,
   opClient,
@@ -1443,14 +1451,28 @@ export async function asks(remote: Remote, json: boolean) {
 /**
  * `kitshn asks wait <askId|link> [--timeout <s>]`: waits for the answer (`pollAsk`). Exits 0 when approved (read the next
  * instruction before retrying), 1 only when kitshn says denied or expired, 2 for no such Ask, and 3 while it waits: at
- * `--timeout`, or when the CLI cannot read it any more. Then stderr says why.
+ * `--timeout`, or when the CLI cannot read it any more. Then stderr says why. It has no call to send again, so after a
+ * change it follows the request that took the place of this one.
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {
-  const askId = askIdOf(value);
-  const { state, data, problem } = await pollAsk(remote, askId, timeoutMs).catch((error: unknown) => {
-    if (error instanceof NoSuchAsk) throw new UsageError(error.message, false);
-    throw error;
-  });
+  const until = timeoutMs === null ? null : Date.now() + timeoutMs;
+  const read = (askId: string) =>
+    pollAsk(remote, askId, until === null ? null : Math.max(0, until - Date.now())).catch(
+      (error: unknown) => {
+        if (error instanceof NoSuchAsk) throw new UsageError(error.message, false);
+        throw error;
+      },
+    );
+  let askId = askIdOf(value);
+  let found = await read(askId);
+  // The caller sent its call again after a change, so the answer comes to the new request.
+  for (let next; (next = askResubmits(found.data)?.askId) && next !== askId; found = await read(askId)) {
+    askId = next;
+    remote.io.err(
+      `kitshn: That request ended because something that it decides on changed. Waiting for the new one: ${askLink(remote.client.server, askId)}`,
+    );
+  }
+  const { state, data, problem } = found;
   if (problem !== undefined)
     remote.io.err(`kitshn: ${askStaysOpen(problem)} Run the same command again to go on waiting.`);
   if (json) remote.io.out(JSON.stringify(data));
@@ -1537,32 +1559,40 @@ async function readAsk(
 /**
  * Reads `ask.read` until kitshn answers the Ask, or until `timeoutMs` (null: as long as an Ask can stay open). A read
  * that fails is no answer, so the wait goes on; it ends early only for a refusal, which another read cannot get past.
- * `pending`: no answer yet, with the `problem` when the last read failed. `aborted`: `signal` ended it.
+ * `pending`: no answer yet, with the `problem` when the last read failed. `aborted`: `signal` ended it. `waited`: some
+ * read found the Ask open.
  */
 export async function pollAsk(
   remote: Remote,
   askId: string,
   timeoutMs: number | null,
   signal?: AbortSignal,
-): Promise<{ readonly state: string; readonly data: unknown; readonly problem?: string }> {
+): Promise<{
+  readonly state: string;
+  readonly data: unknown;
+  readonly problem?: string;
+  readonly waited: boolean;
+}> {
   const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
   const sleep = remote.io.sleep ?? wait;
   let interval = POLL_MS;
   let last: Record<string, unknown> = { askId, state: "pending" };
   let failing = false;
+  let waited = false;
   for (;;) {
-    if (signal?.aborted) return { state: "aborted", data: null };
+    if (signal?.aborted) return { state: "aborted", data: null, waited };
     const limit = AbortSignal.timeout(Math.min(ASK_READ_MS, Math.max(LAST_READ_MS, until - Date.now())));
     const read = await readAsk(remote, askId, signal ? AbortSignal.any([signal, limit]) : limit);
-    if (signal?.aborted) return { state: "aborted", data: null };
+    if (signal?.aborted) return { state: "aborted", data: null, waited };
     const over = Date.now() >= until;
     if ("data" in read) {
       last = read.data;
       failing = false;
       const state = text(last["state"]);
-      if (state !== "pending" || over) return { state, data: last };
+      if (state !== "pending" || over) return { state, data: last, waited };
+      waited = true;
     } else {
-      if (over || !read.again) return { state: "pending", data: last, problem: read.problem };
+      if (over || !read.again) return { state: "pending", data: last, problem: read.problem, waited };
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }
@@ -1604,7 +1634,10 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
       .map((place) => place.placeId),
     ...state.cards
       .map((card) => card.placeId)
-      .filter((placeId): placeId is string => placeId !== null && !legacyPlaces.has(placeId)),
+      .filter(
+        (placeId): placeId is string =>
+          placeId !== null && placeId !== PLACE_EDGE_ID && !legacyPlaces.has(placeId),
+      ),
   ];
   const seen = new Set<string>();
   const hosts: string[] = [];

@@ -35,7 +35,8 @@ import {
 } from "@kitshn/core";
 import { accountsConfigOf } from "../plugins/accounts.ts";
 import * as store from "../db/store.ts";
-import { askAudience, askState, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
+import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
+import { askState } from "./ask-state.ts";
 import { Writer } from "./changes.ts";
 import { findLeaf, nameOf, reviewMember } from "./graph.ts";
 import { pluginOwnsTunnel } from "./hosts.ts";
@@ -280,7 +281,7 @@ function stateOf(
   if (c.expiresAt <= now) return "expired";
   if (c.askId) {
     const ask = store.getAsk(sql, c.askId);
-    if (!ask || askState(ask, now) === "expired") return "expired";
+    if (!ask || askState(sql, graph, ask, now) === "expired") return "expired";
     if (ask.state !== "pending") return "denied";
   }
   return c.state;
@@ -456,7 +457,7 @@ function compileClients(sql: SqlStorage, graph: Graph, placeId: CardId, at: numb
 }
 
 // The transaction writes the Member only after the final authority check. No plugin gets member.set or wire.set.
-function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now: number) {
+function proposalProblem(sql: SqlStorage, graph: Graph, c: Connection, now: number): string | null {
   const s = c.selection;
   if (
     !s ||
@@ -465,14 +466,25 @@ function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now
     !callback(sql, graph, c) ||
     !canEnter(graph, c, now)
   )
-    throw refused("This proposal is no longer valid.");
+    return "This proposal is no longer valid.";
   const available = eligible(graph, c, now);
-  if (
-    s.targets.some(
-      (t) => !owns(graph, c, t.cardId, t.placeId) || !available.some((a) => a.cardId === t.cardId),
-    )
+  return s.targets.some(
+    (t) => !owns(graph, c, t.cardId, t.placeId) || !available.some((a) => a.cardId === t.cardId),
   )
-    throw refused("A destination changed. Start a new request.");
+    ? "A destination changed. Start a new request."
+    : null;
+}
+
+/** Whether an approval of this request could still connect the client. */
+export function clientStands(sql: SqlStorage, graph: Graph, id: string, now: number): boolean {
+  const c = read(sql, id);
+  return c !== null && proposalProblem(sql, graph, c, now) === null;
+}
+
+function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now: number) {
+  const problem = proposalProblem(sql, graph, c, now);
+  if (problem !== null) throw refused(problem);
+  const s = c.selection!;
   if (
     graph.members.has(s.memberId) ||
     findLeaf(graph, "place", identity(c)) ||

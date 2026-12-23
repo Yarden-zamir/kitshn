@@ -95,13 +95,14 @@ describe("caller-scoped discovery", () => {
       resolution: "ambiguous",
       exact: null,
       cursor: null,
-      matches: [{ id: "shared", place: null, room: { label: "Office" } }],
+      // It runs on a machine that this caller may not see.
+      matches: [{ id: "shared", place: { id: ":hidden" }, room: { label: "Office" } }],
     });
     expect(findTargets(visible, { ...query, roomId: "office" }).exact?.id).toBe("shared");
     expect(findTargets(visible, { ...query, placeId: "box" }).exact?.id).toBe("list");
     expect(findTargets(visible, { ...query, placeId: "unlisted" }).exact).toMatchObject({
       id: "shared",
-      place: null,
+      place: { label: "a machine that you can't see" },
     });
     expect(findTargets({ ...visible, rooms: [] }, { ...query, roomId: "home" }).exact).toMatchObject({
       id: "list",

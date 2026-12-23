@@ -1,14 +1,84 @@
 // The decoder of `GET /api/state` and the graph of a state. A module of its own, apart from kernel.ts: the `/ask`
 // page loads it only when it shows a move, so it must not sit in the entry chunk of that page (bundle-guard.ts).
 import {
+  HIDDEN_PLACE_ID,
   ISSUE_SEVERITIES,
   PAUSE_MODES,
+  PLACE_EDGE_ID,
   RETURNED_STATES,
   SITE_RELEASE_STATES,
   type GraphInput,
   isRecord,
+  type Card,
+  type CardAlerts,
+  type CardId,
+  type CardHealth,
+  type CardIssue,
+  type Member,
+  type MemberId,
+  type PauseMode,
+  type PlaceLive,
+  type Room,
+  type SiteReleaseState,
+  type Wire,
 } from "@kitshn/core/client";
-import { type KernelState } from "./kernel.ts";
+
+export interface SiteReleaseStatus {
+  readonly revision: string;
+  readonly state: SiteReleaseState;
+  readonly active: string | null;
+  /** Files that somebody put there, not a recipe. */
+  readonly page?: boolean;
+}
+
+export interface KernelState {
+  readonly siteStorageBound?: boolean;
+  /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
+  readonly canSwitchIdentity?: boolean;
+  readonly emptySites?: readonly string[];
+  readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
+  readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
+  readonly rooms: readonly Room[];
+  readonly cards: readonly Card[];
+  readonly members: readonly Member[];
+  readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
+  readonly wires: readonly Wire[];
+  readonly uiLayout: Readonly<Record<string, unknown>>;
+  /** `lockdown` also closes public cards behind Access (K-1504). */
+  readonly pauseMode: PauseMode;
+  readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
+  readonly pageClosures?: readonly { host: string; closed: boolean }[];
+  /** kitshn came back from a copy, and the owner still has something to look at (`copies.returned`). */
+  readonly returned?: import("@kitshn/core/client").ReturnedState;
+  /** The leaf Member of the viewer. */
+  readonly viewer: MemberId;
+  /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
+  readonly admin: boolean;
+  readonly pendingAsksCount: number;
+  /** Warm cached site metadata per visible card id. */
+  readonly siteMeta: Readonly<Record<string, unknown>>;
+  /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
+  readonly recipeCards?: readonly CardId[];
+  /** Viewer-specific revision of stored envs, source grants and value edits. */
+  readonly storesRevision?: string;
+  /** The recipe `needs` between visible cards (app card → the cards that it needs). */
+  readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
+  /** The Compose cards with a health problem; a missing card is healthy. */
+  readonly connections?: Readonly<Record<string, import("@kitshn/core/client").MachineConnection>>;
+  readonly cardHealth: Readonly<Record<string, CardHealth>>;
+  /** The cards with expiring or expired keys or failing checks; a missing card has none. */
+  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
+  /**
+   * The active issues that a card's manager or external plugin reported (`card-issue`, protocol 4.6): `accounts.*`
+   * and `<plugin>.<kind>`. A missing card has none. Optional: a Worker before 4.6 does not send it.
+   */
+  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
+  /**
+   * The live states of the online machines visible on the map (`place.status` snapshot). Optional: a Worker before 4.6
+   * does not send it.
+   */
+  readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
+}
 
 const records = (value: unknown, what: string): Record<string, unknown>[] => {
   if (!Array.isArray(value) || !value.every(isRecord)) throw new Error(`${what} is not a list of objects`);
@@ -109,7 +179,31 @@ export function decodeState(body: unknown): KernelState {
     )
       throw new Error(`${where}: invalid Site release`);
   }
-  return body as unknown as KernelState;
+  return withUnseenPlaces(body as unknown as KernelState);
+}
+
+/**
+ * `map/hidden-machine`: a viewer can have an app and not the card of its machine. The app then keeps a place that says
+ * so. The edge has its own name, also without its card.
+ */
+function withUnseenPlaces(state: KernelState): KernelState {
+  const cards = new Set<string>(state.cards.map(({ id }) => id));
+  const seen = (placeId: string | null) =>
+    placeId === null || placeId === PLACE_EDGE_ID || cards.has(placeId)
+      ? (placeId as CardId | null)
+      : HIDDEN_PLACE_ID;
+  return {
+    ...state,
+    cards: state.cards.map((card) => ({ ...card, placeId: seen(card.placeId) })),
+    ...(state.placements && {
+      placements: Object.fromEntries(
+        Object.entries(state.placements).map(([id, each]) => [
+          id,
+          { ...each, lastDeploy: seen(each.lastDeploy) },
+        ]),
+      ),
+    }),
+  };
 }
 
 /**

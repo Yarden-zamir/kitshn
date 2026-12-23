@@ -73,7 +73,8 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { answerableAsks, answersAsk, grantOrigin, askView, callerAsks, pendingAsks } from "./asks.ts";
+import { answersAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
+import { answerableAsks, callerAsks } from "./ask-state.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
@@ -411,7 +412,7 @@ export function readStateSummary(
     asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
       askSummary(ask, graph, now, viewer),
     ),
-    myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+    myAsks: callerAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
   };
 }
 
@@ -572,7 +573,7 @@ function readAccess(
     if (map) return unavailable;
     const result = previewWire(graph, input.call, {
       ...context,
-      pending: callerAsks(sql, memberId, now),
+      pending: callerAsks(sql, graph, memberId, now),
       ...(input.expectedWire && { expectedWire: input.expectedWire }),
     });
     // Withdrawal is a separate, all-grants operation. Only link the original approver to a readable Ask.

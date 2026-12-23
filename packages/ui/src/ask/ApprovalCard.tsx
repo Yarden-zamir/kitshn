@@ -247,8 +247,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
       Next ({next.count})
     </Button>
   );
-  const newer = state.status === "replaced" ? state.newer : null;
-  const run = state.status === "approved" || state.status === "exists" ? state.run : undefined;
+  const newer = state.status === "replaced" || state.status === "outdated" ? state.newer : null;
+  // The new request came with a run of its own.
+  const run = "run" in state && newer === null ? state.run : undefined;
   // The other states need nothing from the owner.
   const openRun = run && ["retries", "failed", "byHand"].includes(run.state);
   const outcome = sent
@@ -294,20 +295,31 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       ? stamp("expired", "CANCELED", ["The caller canceled this request."])
                       : status === "gone"
                         ? stamp("expired", "CLOSED", [
-                            "Someone else decided it, the caller canceled it, or a newer request took its place.",
+                            "Someone else decided it, the caller canceled it, or something that it decides on changed.",
                           ])
                         : status === "replaced"
                           ? stamp("expired", "REPLACED", ["A newer request for this app took its place."])
-                          : status === "exists"
-                            ? stamp("expired", "NOT NEEDED", ["This app exists already."])
-                            : stamp("expired", "EXPIRED", [
-                                "The call waited too long. The caller can ask again.",
-                              ])}
+                          : state.status === "outdated"
+                            ? stamp("expired", "ENDED", [
+                                state.by === null
+                                  ? "Something that this request decides on changed, so nobody can approve it any more."
+                                  : `${state.by} approved it. Something that it decides on changed before the call ran.`,
+                                newer
+                                  ? "Nothing ran. A new request took its place."
+                                  : `Nothing ran.${run ? "" : " The caller can send the call again."}`,
+                              ])
+                            : status === "exists"
+                              ? stamp("expired", "NOT NEEDED", ["This app exists already."])
+                              : stamp("expired", "EXPIRED", [
+                                  "The call waited too long. The caller can ask again.",
+                                ])}
                 {run && (
                   <p className="decision-note">
                     {status === "exists"
                       ? "This request came with another build. Start its run on GitHub again to deploy that one."
-                      : runText(run)}
+                      : status === "outdated" && run.state === "byHand"
+                        ? "Start its run on GitHub again. It then makes a new request."
+                        : runText(run)}
                   </p>
                 )}
               </>
@@ -321,7 +333,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                 )}
                 {newer && (
                   <a className="btn primary" href={`/ask/${encodeURIComponent(newer)}`}>
-                    Open the newer request
+                    Open the {state.status === "outdated" ? "new" : "newer"} request
                   </a>
                 )}
                 {revocable && (

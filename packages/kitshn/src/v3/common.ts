@@ -58,8 +58,8 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
     const scope =
       name === "card.create"
         ? "This decision covers what its page lists. It never covers a later upload or public access.\n"
-        : name === "wire.set" || name === "wire.delete" || name === "member.set"
-          ? "Finish this change before requesting another for the same audience. An access change can invalidate a pending approval.\n"
+        : name === "member.set"
+          ? "Finish this change before another change of the same people. Their access is part of what this request shows.\n"
           : "";
     if (answer.identityRequest)
       throw new AskedError(
