@@ -519,7 +519,9 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   async function write<T>(send: (client: Sdk) => Promise<T>, event?: Change) {
     const who = people;
     const author = signedIn;
-    const [client] = await Promise.all([sdk(), me()]);
+    // The first load of the SDK can take long, so the check of the person comes last and nothing waits after it.
+    const client = await sdk();
+    await me();
     if (who !== people) throw new Error("Account changed. Review the action before sending.");
     // The session ended after the start of this write, so it would go out without its author.
     if (author && !signedIn) throw visitorLost();

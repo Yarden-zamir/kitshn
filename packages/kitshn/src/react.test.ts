@@ -560,6 +560,8 @@ it.each(["focus", "pageshow", "connected"])(
       const old = Promise.withResolvers<Response>();
       visitor.mockReturnValueOnce(old.promise);
       const result = site.hook("send", {}).catch((error: unknown) => error);
+      // The check of the write is on its way, after the load of the SDK.
+      await vi.waitFor(() => expect(visitor).toHaveBeenCalledTimes(2));
       switchUser();
       if (event === "connected") emit({ type: "connected" });
       else
@@ -586,6 +588,7 @@ it("keeps a pending write until the replacement check confirms the same visitor"
     const fresh = Promise.withResolvers<Response>();
     visitor.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
     const result = site.hook("send", {});
+    await vi.waitFor(() => expect(visitor).toHaveBeenCalledTimes(2));
     emit({ type: "connected" });
     old.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
     await act(async () => {});
@@ -815,10 +818,20 @@ function writes() {
       },
     });
   const { visitor } = fixture();
+  let loading: Promise<void> | undefined;
   const site = createSite({
     live: false,
-    sdk: async () => record("") as Awaited<ReturnType<typeof loadSdk>>,
+    sdk: async () => {
+      await loading;
+      return record("") as Awaited<ReturnType<typeof loadSdk>>;
+    },
   });
+  /** Holds the SDK back until the answer is called. */
+  const holdSdk = () => {
+    const held = Promise.withResolvers<void>();
+    loading = held.promise;
+    return held.resolve;
+  };
   const handle = { action: "patch", name: "notes", id: "h", expires: 1 } as never;
   const revision = { ifRevision: "r1" };
   const all: Record<string, () => Promise<unknown>> = {
@@ -838,7 +851,7 @@ function writes() {
     op: () => site.op("restart", {}),
     submitOp: () => site.submitOp("restart", {}, handle),
   };
-  return { site, visitor, sent, all };
+  return { site, visitor, sent, all, holdSdk };
 }
 
 it.each([
@@ -892,6 +905,29 @@ it("never sends a write without its author, or after somebody else was there in 
   await expect(all["collection.add"]!()).rejects.toThrow(REVIEW);
   expect(sent).toEqual([]);
   stop();
+});
+
+it.each([
+  ["another person signed in", () => visitorIs("bob"), { message: REVIEW }],
+  ["the session ended", () => Response.json({}, { status: 401 }), { status: 401 }],
+  ["the session of a public Site ended", () => visitorIs(null, "view"), { status: 401, code: "sign-in" }],
+])("sends no write when %s while the SDK still loads", async (_, then, refusal) => {
+  const { site, visitor, sent, all, holdSdk } = writes();
+  visitor.mockImplementation(async () => visitorIs("alice"));
+  await site.me();
+  for (const [name, write] of Object.entries(all)) {
+    const load = holdSdk();
+    const waits = write();
+    waits.catch(() => {});
+    // Long enough for a check of alice that does not wait for the SDK.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    visitor.mockImplementation(async () => then());
+    load();
+    await expect(waits, name).rejects.toMatchObject(refusal);
+    expect(sent, name).toEqual([]);
+    visitor.mockImplementation(async () => visitorIs("alice"));
+    await site.me();
+  }
 });
 
 it("keeps the write, its result and a read when only the level changes, and drops them for another person", async () => {
