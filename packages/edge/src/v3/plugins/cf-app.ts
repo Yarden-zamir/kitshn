@@ -11,6 +11,7 @@ import {
   BY_CALL,
   READS,
   lost,
+  type AskNames,
   type Shows,
   TARGET,
   addresses,
@@ -274,12 +275,14 @@ const cfDeployShows: Shows<typeof DeployInput.Type> = {
   hostnames: parts((hosts: readonly string[] | undefined, input: unknown, names) =>
     addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
   ),
-  crons: decides.line((crons: readonly string[] | undefined) =>
-    crons === undefined
-      ? said`It still starts by itself when it does now.`
-      : crons.length === 0
-        ? said`It does not start by itself.`
-        : crons.map((cron) => said`Starts by itself (UTC): ${cron}`),
+  crons: decides.line((crons: readonly string[] | undefined, input: unknown, names: AskNames) =>
+    names.preview(targetOf(input))
+      ? said`It is a preview, so it never starts by itself.`
+      : crons === undefined
+        ? said`The times when it starts by itself stay the same.`
+        : crons.length === 0
+          ? said`It does not start by itself.`
+          : crons.map((cron) => said`Starts by itself (UTC): ${cron}`),
   ),
   vars: decides.allNames("Variables"),
   secrets: decides.allNames("Secrets"),
@@ -594,7 +597,9 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           );
           const path = account + "/workers/scripts/" + script;
           const etag = await config.api.upload(path, form);
-          if (input.crons !== undefined && !context.caller.preview) {
+          // A preview never does the scheduled work of the app a second time, whoever deploys it.
+          const preview = context.caller.preview || previewOfCard(config.cards.get(input.cardId)) !== null;
+          if (input.crons !== undefined && !preview) {
             await config.api.call(
               "PUT",
               `${account}/workers/scripts/${script}/schedules`,

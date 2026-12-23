@@ -29,6 +29,7 @@ const names: AskNames = {
   open: () => false,
   config: () => null,
   hostnames: () => [],
+  preview: () => false,
   proxies: () => [],
   previousRelease: () => null,
   backupTime: () => null,

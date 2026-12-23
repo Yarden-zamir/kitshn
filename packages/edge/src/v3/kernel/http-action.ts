@@ -1,7 +1,7 @@
 // The `http` Actions of a card (`kind: "http"`): the Worker calls an outside HTTPS URL itself, so the Action needs no
 // machine and fits any card. Headers and body may hold `{secret:KEY}` and `{value:KEY}` of the card, which kitshn reads
 // at each run as the Member who runs it (the caller, or `grantedBy` for a scheduled or webhook run) and never logs:
-// every error text loses the values of those keys first. kitshn follows no redirect and reads at most 64 KB of the answer.
+// every error text loses the values of those keys and of the query first. kitshn follows no redirect and reads at most 64 KB of the answer.
 import {
   addressText,
   cardTarget,
@@ -68,6 +68,15 @@ export function httpActionUrlProblem(url: string, reserved: ReservedTargets): st
   return problem === null ? null : `kitshn does not call ${parsed.origin}: ${problem}`;
 }
 
+/** What can be a key in the address of a call, as written and as decoded. A request hides it too (`addressText`). */
+const valuesInQuery = (url: URL): readonly string[] => [
+  ...url.search
+    .slice(1)
+    .split("&")
+    .map((part) => part.slice(part.indexOf("=") + 1)),
+  ...url.searchParams.values(),
+];
+
 /** The first `max` bytes of a body, and whether there was more. It stops reading at the cap. */
 async function readCapped(body: ReadableStream<Uint8Array>, max: number): Promise<Uint8Array | null> {
   const reader = body.getReader();
@@ -127,7 +136,7 @@ export async function runHttpCheck(
     }
   }
   // A plain value needs `values.read` too, and `actions.schedules` shows the error at `view`, so it goes as well.
-  const secrets = [...values.values()];
+  const secrets = [...values.values(), ...valuesInQuery(parsed)];
   const fill = (template: string) =>
     fillKeyRefs(template, (ref) => values.get(`${ref.kind}:${ref.key}`) ?? "");
   const headers = new Headers();
@@ -153,7 +162,7 @@ export async function runHttpCheck(
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
       return fail(`No answer within ${timeoutMs / 1000} s.`);
-    // Every key value of the run, in each form that an error may print it (K-1834).
+    // Every key value of the run and of the address, in each form that an error may print it (K-1834).
     return fail(
       scrubSecrets(
         `The call failed: ${error instanceof Error ? error.message : String(error)}`.replaceAll(

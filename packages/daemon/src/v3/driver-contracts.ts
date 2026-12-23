@@ -13,6 +13,7 @@ import {
   MASKS,
   PLUMBING,
   TARGET,
+  addressText,
   addresses,
   command,
   decides,
@@ -222,7 +223,9 @@ const healthPlace = details(
     const check = given ?? (strategy === "blue-green" ? {} : null);
     if (check === null) return null;
     return said`${[
-      check.path === undefined ? said`when it takes a connection` : said`when ${check.path} answers`,
+      check.path === undefined
+        ? said`when it takes a connection`
+        : said`when ${addressText(check.path)} answers`,
       said`within ${spanText(check.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default)}`,
       said`asked every ${spanText(check.intervalMs ?? HEALTHCHECK_LIMITS.intervalMs.default)}`,
     ]}`;

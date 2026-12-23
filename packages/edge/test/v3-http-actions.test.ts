@@ -315,6 +315,18 @@ describe("the address of an http Action", () => {
     expect(JSON.stringify(ran)).not.toContain("second-key");
     expect(await written(object)).not.toContain("second-key");
   });
+
+  it("keeps them out of an error that repeats only a part of the address, as it stands there or decoded", async () => {
+    const object = await seed();
+    expect((await configure(object, ping("my%20third%2fkey"))).ok).toBe(true);
+    for (const text of ["GET /v1/verify?key=my%20third%2fkey&page=2", "bad value my third/key"]) {
+      upstream(() => Promise.reject(new Error(text)));
+      const ran = JSON.stringify(await op(object, "ana", "action.ping", { cardId: "vault" }));
+      expect(ran).toContain("[secret]");
+      expect(ran).not.toContain("third");
+    }
+    expect(await written(object)).not.toMatch(/my%20third|my third/);
+  });
 });
 
 describe("scheduled http Actions", () => {

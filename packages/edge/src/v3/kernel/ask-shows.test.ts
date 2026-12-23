@@ -45,6 +45,7 @@ const NAMES: AskNames = {
   open: () => true,
   config: () => null,
   hostnames: () => [],
+  preview: () => false,
   proxies: () => [],
   previousRelease: () => "20261221100000-abc1234",
   backupTime: () => Date.UTC(2026, 11, 21, 10),
@@ -53,8 +54,8 @@ const NAMES: AskNames = {
 /** Text that names the place it stands at, and tries to look like the page itself. */
 const hostile = (path: string) => `<<${path}>>\n" Access for 1 hour. {"a":true}`;
 const PLAIN: Readonly<Record<string, string>> = { "site.go_back.to": "2026-01-31T10:05:00Z" };
-/** An address has rules of its own (`addressText`), so it needs the form of one. The path of a hook is one too. */
-const ADDRESS = /\.(url|baseUrl|detailsUrl|hooks\{\}\.value\.target\.path)$/;
+/** An address has rules of its own (`addressText`), so it needs the form of one. A path that kitshn calls is one too. */
+const ADDRESS = /\.(url|baseUrl|detailsUrl|hooks\{\}\.value\.target\.path|healthcheck\.path)$/;
 const PRIVATE = "part-that-nobody-may-read";
 const TURNS = 30;
 /** A number that differs by place and by turn, and is the same each time. */
@@ -502,7 +503,7 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
       "Address: (none)",
       "Variables (values hidden): (none)",
       "Secrets (values hidden): (none)",
-      "It still starts by itself when it does now.",
+      "The times when it starts by itself stay the same.",
     ],
   ],
   ["machine.join", {}, ["Room: private"]],
@@ -576,4 +577,22 @@ it.each(ROWS)("says on the first screen what %s does (%j)", (name, input, says) 
   const first = lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
   expect(first).toEqual(expect.arrayContaining([...says]));
   expect(JSON.stringify(lines)).not.toContain("s3cret");
+});
+
+it("says what a preview does not get, whatever the call sends", () => {
+  const says = (name: string, input: object) =>
+    inputLines(
+      { shows: all[name]!.shows! },
+      { cardId: "app", ...input },
+      { ...NAMES, preview: () => true },
+      true,
+    ).map(({ text }) => text);
+  const cron = says("cf-app.deploy", { module: "export {}", crons: ["*/5 * * * *"] });
+  expect(cron).toContain("It is a preview, so it never starts by itself.");
+  expect(cron.join("\n")).not.toContain("*/5");
+  const deploy = { compose: "services: {}", env: {}, hostname: "a.example.com", port: null, dump: null };
+  const linked = says("compose.deploy", { ...deploy, proxies: ["prices-api"] });
+  expect(linked).toContain("It is a preview, so it gets none of the proxies of the app.");
+  expect(linked.join("\n")).not.toContain("prices-api");
+  expect(says("compose.deploy", deploy).join("\n")).not.toContain("prox");
 });

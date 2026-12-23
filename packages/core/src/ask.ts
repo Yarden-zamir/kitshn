@@ -168,9 +168,9 @@ const UNSEEN = new RegExp(
   "gu",
 );
 
-/** JSON text with each character that nobody can see as its `\uXXXX` escape, so the approver sees it. */
-const visible = (json: string) =>
-  json.replace(
+/** Text with each character that nobody can see as its `\uXXXX` escape, so the approver sees it. */
+export const visibleText = (text: string): string =>
+  text.replace(
     UNSEEN,
     (found, emoji?: string) =>
       emoji ??
@@ -183,10 +183,10 @@ const visible = (json: string) =>
 /** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
 export function showValue(value: unknown): string {
   if (value === null || value === undefined) return NONE;
-  if (typeof value === "string") return PLAIN_WORD.test(value) ? value : visible(JSON.stringify(value));
+  if (typeof value === "string") return PLAIN_WORD.test(value) ? value : visibleText(JSON.stringify(value));
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return value.length === 0 ? NONE : value.map(showValue).join(" ");
-  return visible(canonicalJson(value));
+  return visibleText(canonicalJson(value));
 }
 
 /**

@@ -17,11 +17,19 @@ export const pluginCard = (card: {
 };
 
 export const cardsOf = (
-  ...list: readonly { id: string; kind: string; body: unknown; placeId?: string | null }[]
+  ...list: readonly {
+    id: string;
+    kind: string;
+    body: unknown;
+    placeId?: string | null;
+    links?: PluginCard["links"];
+  }[]
 ): CardReader => ({
   get: (id) => {
     const found = list.find((card) => card.id === id);
-    return found === undefined ? null : pluginCard(found);
+    if (found === undefined) return null;
+    const card = pluginCard(found);
+    return found.links === undefined ? card : { ...card, links: found.links };
   },
 });
 

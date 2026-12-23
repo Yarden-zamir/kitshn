@@ -8,6 +8,7 @@ import {
   everyoneViews,
   inputLines,
   leavesOf,
+  previewOf,
   roomTarget,
   said,
   type AnyShows,
@@ -161,6 +162,10 @@ export function askNames(
     hostnames(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return card === undefined ? [] : keptHostnames(card);
+    },
+    preview(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card !== undefined && previewOf(card) !== null;
     },
     proxies(cardId) {
       const card = graph.cards.get(cardId as CardId);

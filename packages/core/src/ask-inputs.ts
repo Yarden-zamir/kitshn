@@ -102,6 +102,8 @@ export interface AskNames {
   config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
   /** The addresses that a deploy keeps when the call names none. */
   hostnames(cardId: string): readonly string[];
+  /** Whether the card is the preview of a pull request, which gets less than the app itself. */
+  preview(cardId: string): boolean;
   /** The proxies that the app calls outside APIs through now. */
   proxies(cardId: string): readonly string[];
   /** The release that a rollback starts when the call names none, or null when kitshn cannot tell. */

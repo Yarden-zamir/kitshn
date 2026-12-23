@@ -51,6 +51,11 @@ export const deployExtras: {
     return kept.length === 0 ? null : said`Its containers keep what they may use of the machine: ${kept}`;
   }),
   proxies: decides.line((ids: readonly string[] | undefined, input: unknown, names: AskNames) => {
+    // It runs the code of a pull request, so `syncProxyLinks` gives it none.
+    if (names.preview(targetOf(input)))
+      return ids === undefined || ids.length === 0
+        ? null
+        : said`It is a preview, so it gets none of the proxies of the app.`;
     const cards = (ids ?? names.proxies(targetOf(input))).map((id) => names.card(id));
     if (ids !== undefined) return said`Calls outside APIs through: ${cards}`;
     return cards.length === 0 ? null : said`Keeps calling outside APIs through: ${cards}`;
