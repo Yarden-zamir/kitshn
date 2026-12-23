@@ -314,7 +314,8 @@ export function watchRelease(offer, preserve) {
   };
   async function probe() {
     let res;
-    try { res = await fetch(location.href,{method:"HEAD",cache:"no-store",redirect:"error"}); }
+    // It asks for the page itself, so a page of an app without a file of its own answers 200 and leaves no error.
+    try { res = await fetch(location.href,{method:"HEAD",mode:"same-origin",headers:{accept:"text/html"},cache:"no-store",redirect:"error"}); }
     catch { return; }
     const to = res.headers.get("x-kitshn-release");
     if (stopped || !to || (!res.ok && res.status !== 404)) return;
