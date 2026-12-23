@@ -10,7 +10,15 @@ import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } fro
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
-import { endDayApprovals, loginOfMember, pageAddresses, pageAsk, pageText, reservedAddress } from "./page.ts";
+import {
+  endDayApprovals,
+  loginOfMember,
+  pageAddresses,
+  pageAsk,
+  pageFiles,
+  pageText,
+  reservedAddress,
+} from "./page.ts";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -1089,9 +1097,10 @@ async function run(
   }
   const { shows, ask }: { readonly shows?: AnyShows | undefined; readonly ask?: AskTemplate | undefined } =
     kernelOps[call.op];
-  // `bindDrop` lets a page name nothing but its Room, address and files, and its request says these in its own lines.
-  const inputs: Inputs = draft?.siteDrop
-    ? () => []
+  // `bindDrop` lets a page name nothing but its Room, address and files. Its request says the first two in its own lines.
+  const pageDraft = draft?.siteDrop;
+  const inputs: Inputs = pageDraft
+    ? () => pageFiles(pageDraft.files)
     : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input, caller.memberId);
   const gated =
     caller.plugin !== null

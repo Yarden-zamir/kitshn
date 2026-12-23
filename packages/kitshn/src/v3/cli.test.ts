@@ -1441,6 +1441,44 @@ export default defineApps({
     expect(out.join("\n")).toContain("https://menu.example.com");
   });
 
+  it("sends a file app to a machine without the other files of its folder", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ menu: file({ card: "menu", path: "out/-menu.pdf" }) }`),
+      "out/-menu.pdf": "lunch",
+      "out/private.pdf": "private",
+      "out/notes/more.txt": "private",
+    });
+    const open = vi
+      .spyOn(remote, "openSession")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
+    const sent: string[] = [];
+    const runSession = vi.spyOn(remote, "runJobSession").mockImplementation(async (_io, _session, stdin) => {
+      if (typeof stdin === "boolean") throw new Error("expected the bundle");
+      const chunks = [];
+      for await (const chunk of stdin) chunks.push(chunk);
+      const input = Buffer.concat(chunks.slice(1));
+      sent.push(...execFileSync("tar", ["-tzf", "-"], { input, encoding: "utf8" }).trim().split("\n"));
+      return 0;
+    });
+    try {
+      const release = { revision: "rev-1", placeId: "box", hostnames: ["menu.example.com"] };
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/release.deploy"
+          ? run({ ...release, state: "staging" })
+          : call.path === "/op/release.bundle"
+            ? run({ kind: "session", jobId: "j", placeId: "box", pass: "p", direct: "d", relay: "r" })
+            : call.path === "/op/release.activate"
+              ? run({ ...release, state: "confirmed" })
+              : answer(call),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(sent).toEqual(["./-menu.pdf"]);
+    } finally {
+      open.mockRestore();
+      runSession.mockRestore();
+    }
+  });
+
   it("asks for the first deploy of an app without card", async () => {
     files(repo);
     const code = await cli(["deploy"], (call) =>

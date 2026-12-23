@@ -3,6 +3,7 @@
 import {
   approvalDecision,
   SITE_DROP_LIMIT,
+  VERSION_REQUEST,
   type SiteDrop,
   ASK_RECOVERY_LIMIT,
   externalCapability,
@@ -19,16 +20,18 @@ import {
   sendPage,
   sendSite,
   sha256,
+  type SendFrom,
   type SiteOps,
 } from "./static-site.ts";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isRelativePath } from "@kitshn/core/paths";
-import { isPublished, markdownPage, RELEASE_CHANGED } from "@kitshn/core/publish";
+import { filesPage, isPublished, markdownPage, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
 import { type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
 import { callPluginOp, pluginData, PluginOpRefused } from "../../lib/plugin-op.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
+import { MAX_DROP_FILES } from "./normalize.ts";
 import { tarGzip, type TarEntry } from "./tar.ts";
 import type { DropInput, DropOps, DropResult, DroppedFile, DroppedPayload } from "./types.ts";
 
@@ -161,16 +164,21 @@ export interface SitePage {
 
 /** Runs `attempt`, and offers it again after a request or a lost answer. Every step of a release repeats safely. */
 async function resumable(
-  attempt: (askId?: string) => Promise<DropResult>,
+  attempt: (from: SendFrom) => Promise<DropResult>,
   hint = "",
-  askId?: string,
+  from: SendFrom = {},
 ): Promise<DropResult> {
   try {
-    return await attempt(askId);
+    return await attempt(from);
   } catch (error) {
     if (!(error instanceof PendingSite)) throw error;
     const { message, cards, askId: next } = error;
-    throw new DropPaused(message + hint, cards, () => resumable(attempt, hint, next), next);
+    throw new DropPaused(
+      message + hint,
+      cards,
+      () => resumable(attempt, hint, { again: true, askId: next }),
+      next,
+    );
   }
 }
 
@@ -235,7 +243,7 @@ export async function deployActiveSite(
         made,
         "site.configure",
         () => ops.plugin("site.configure", { cardId, active: { visitorChoices: true } }),
-        () => resumable((askId) => sendPage(ops, { cardId, requestId, files }, bytesOf(pages), askId)),
+        () => resumable((from) => sendPage(ops, { cardId, requestId, files }, bytesOf(pages), from)),
       ),
     ),
   );
@@ -299,17 +307,23 @@ export async function versionPages(payload: DroppedPayload, title: string): Prom
     return [filePage(first)];
   }
   const has = (path: string) => payload.isFolder && payload.files.some((file) => file.path === path);
+  // The rest would replace the whole page.
+  if (payload.truncated)
+    throw new Error(
+      `This folder has more than ${MAX_DROP_FILES.toLocaleString("en")} files, and kitshn did not read all of them. Choose the folder of the built page, for example dist.`,
+    );
   const pages = sitePages(payload.files, !has("index.html") && has("dist/index.html") ? "dist/" : "");
   checkPages(pages);
-  return pages;
+  return withStartPage(title, pages);
 }
 
 /** How many requests for the same files on the same version may have ended before. */
 const MAX_REQUESTS = 5;
 
 /**
- * A new version of the page `cardId`: exactly these files, at the addresses that it has. The request names the page,
- * the version that is live and the files, so the same choice goes on after a lost answer, also in another tab.
+ * A new version of the page `cardId`: exactly these files, at the addresses that it has. `live` is the version that the
+ * person saw when they chose the files, and kitshn refuses to replace another one. The request names the page, that
+ * version and the files, so the same choice goes on after a lost answer, also in another tab.
  */
 export async function deployVersion(
   cardId: CardId,
@@ -322,11 +336,11 @@ export async function deployVersion(
   const { files } = await prepareSite(pages, "folder", null);
   const id = (await sha256(new Blob([JSON.stringify([cardId, live, files])]))).slice(0, 40);
   let number = 1;
-  return resumable(async (askId) => {
+  return resumable(async (from) => {
     for (;;)
       try {
-        const requestId = `map-${id}-${number}`;
-        return await sendPage(ops, { cardId, requestId, files }, bytesOf(pages), askId);
+        const requestId = VERSION_REQUEST + id + "-" + number;
+        return await sendPage(ops, { cardId, requestId, files, live }, bytesOf(pages), from);
       } catch (error) {
         // An earlier request for these files ended, or the page changed since. A new one shows the current state.
         if (!(error instanceof PendingSite) || error.message !== RELEASE_CHANGED || number >= MAX_REQUESTS)
@@ -352,6 +366,24 @@ export const sitePages = (files: readonly DroppedFile[], root = ""): SitePage[] 
     .map((file) => ({ file, path: file.path.slice(root.length) }))
     .filter(({ path }) => isPublished(path))
     .map(({ file, path }) => ({ path, data: file.file, type: typeOf(file) }));
+
+/** Several files without an `index.html` get one that links to them. A page of one file shows that file. */
+export const withStartPage = (title: string, pages: readonly SitePage[]): SitePage[] =>
+  pages.length < 2 || pages.some(({ path }) => path === "index.html")
+    ? [...pages]
+    : [
+        {
+          path: "index.html",
+          data: new Blob([
+            filesPage(
+              title,
+              pages.map(({ path }) => path),
+            ),
+          ]),
+          type: "text/html; charset=utf-8",
+        },
+        ...pages,
+      ];
 
 /** A single file as a page with one file. A path takes no `?`, `#`, `%` or `\`. */
 export const filePage = (file: DroppedFile): SitePage => ({

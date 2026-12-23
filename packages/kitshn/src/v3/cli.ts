@@ -738,7 +738,7 @@ async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
 
 /**
  * Opens the Session of a `deploy.start` Pass and sends the bundle on its stdin: one JSON line with the env, then the
- * tar.gz of `folder` as tar packs it. The output of the machine prints as it comes; a failed deploy fails the command.
+ * tar.gz of `folder` as tar packs it, or only of `paths` in it. The output of the machine prints as it comes; a failed deploy fails the command.
  */
 async function openBundleSession(
   target: remote.Remote,
@@ -748,6 +748,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   kind: "compose" | "site" | "service" = "compose",
+  paths: readonly string[] = ["."],
 ) {
   const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
   const machine = grant.placeId;
@@ -771,7 +772,7 @@ async function openBundleSession(
       : spawn(
           "tar",
           kind === "site"
-            ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
+            ? ["-czf", "-", "--exclude=.?*", "-C", folder, ...paths]
             : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
           { stdio: ["ignore", "pipe", "inherit"] },
         );
@@ -1343,6 +1344,9 @@ async function deployApp(
             sessionKey,
             { values: {}, secretKeys: new Set() },
             "site",
+            // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name
+            // as an option.
+            site ? ["."] : built.paths.map((path) => "./" + path),
           );
         }
       }

@@ -29,6 +29,8 @@ export type DropPlan =
       readonly kind: "choose";
       readonly candidates: readonly DropCandidate[];
       readonly formats: readonly DropFormat[];
+      /** What the same drop offers in another Room, where the person may have to ask. */
+      readonly candidatesIn: (roomId: RoomId) => Promise<readonly DropCandidate[]>;
     }
   | { readonly kind: "run"; readonly choice: DropCandidate };
 
@@ -39,12 +41,16 @@ export async function planDrop(
   runAtOnce: boolean,
   title?: string,
 ): Promise<DropPlan> {
-  const matched = await matchDropPayload(await normalizeTaken(taken), title ? { ...ctx, title } : ctx);
-  const candidates = title ? matched.map((choice) => ({ ...choice, defaultTitle: title })) : matched;
+  const payload = await normalizeTaken(taken);
+  const candidatesIn = async (roomId: RoomId) => {
+    const matched = await matchDropPayload(payload, { ...ctx, roomId, ...(title && { title }) });
+    return title ? matched.map((choice) => ({ ...choice, defaultTitle: title })) : matched;
+  };
+  const candidates = await candidatesIn(ctx.roomId);
   if (candidates.length === 0) return { kind: "none" };
   const choice = runAtOnce ? canRunImmediately(candidates) : null;
   return choice === null
-    ? { kind: "choose", candidates, formats: otherFormats(ctx, candidates) }
+    ? { kind: "choose", candidates, formats: otherFormats(ctx, candidates), candidatesIn }
     : { kind: "run", choice };
 }
 

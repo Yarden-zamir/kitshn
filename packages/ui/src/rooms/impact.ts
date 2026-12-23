@@ -31,6 +31,7 @@ import {
   type RoomId,
   type Target,
   type Wire,
+  roomTarget,
 } from "@kitshn/core/client";
 import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace, memberName } from "./face.ts";
@@ -209,6 +210,22 @@ export function kernelGate(
   if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
   return gateOf(graph, viewer, requirements, now, options);
 }
+
+/** Whether a new page in this Room needs a request: for its card, or only for its release. */
+export const asksToPublish = (
+  graph: Graph,
+  viewer: MemberId,
+  roomId: RoomId,
+  now: number,
+  options?: GateOptions,
+) => {
+  const input = { name: "", roomId, placeId: null, capabilities: {} };
+  const release = { ...roomTarget(roomId), level: "control", op: "release.deploy" } as const;
+  return [
+    kernelGate(graph, viewer, { op: "card.create", input }, now, options),
+    gateOf(graph, viewer, [release], now, options),
+  ].some(({ kind }) => kind === "ask");
+};
 
 /** The gate of a plugin op on one card, such as `compose.logs_live` at `use`. */
 export const cardOpGate = (

@@ -5,9 +5,12 @@ import { DropPaused, type SitePage } from "../rooms/drop/deploy.ts";
 import { FileViewer } from "./FileViewer.tsx";
 
 const setup = (
-  onUpload = vi.fn(async (_pages: readonly SitePage[]) => ({ cardIds: [], notice: "Release confirmed." })),
+  onUpload = vi.fn(async (_pages: readonly SitePage[], _live: string | null) => ({
+    cardIds: [],
+    notice: "Release confirmed.",
+  })),
 ) => {
-  render(<FileViewer title="Lunch" onUpload={onUpload} />);
+  render(<FileViewer title="Lunch" live="v1" onUpload={onUpload} />);
   return {
     onUpload,
     user: userEvent.setup(),
@@ -91,4 +94,21 @@ it("reports a failure and lets the person publish again", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("Storage unavailable");
   await user.click(await publish());
   expect(onUpload).toHaveBeenCalledTimes(2);
+});
+
+it("replaces the version that was live when the person chose the files", async () => {
+  const onUpload = vi.fn().mockRejectedValueOnce(new Error("Newer")).mockResolvedValue({ cardIds: [] });
+  const view = (live: string) => <FileViewer title="Lunch" live={live} onUpload={onUpload} />;
+  const { rerender } = render(view("v1"));
+  const user = userEvent.setup();
+  const file = screen.getByLabelText<HTMLInputElement>("New version from a file");
+  await user.upload(file, html("Falafel"));
+  await publish();
+  rerender(view("v2"));
+  await user.click(await publish());
+  await screen.findByText("Newer");
+  await user.upload(file, html("Falafel"));
+  await user.click(await publish());
+  await screen.findByText("PUBLISHED");
+  expect(onUpload.mock.calls.map(([, live]) => live)).toEqual(["v1", "v2"]);
 });

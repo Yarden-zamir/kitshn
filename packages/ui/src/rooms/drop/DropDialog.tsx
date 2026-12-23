@@ -34,6 +34,8 @@ export interface DropDialogProps {
   readonly demo?: boolean;
   readonly formats?: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
+  /** What the same drop offers in another Room. Missing: the same. */
+  readonly candidatesIn?: (roomId: RoomId) => Promise<readonly DropCandidate[]>;
   /** A drop that ran without this dialog and stopped on the way. */
   readonly paused?: DropPaused;
   /** The dialog of `+` that chose the file. */
@@ -97,7 +99,8 @@ export function DropDialog({
   formats,
   graph,
   storageBound,
-  candidates: original,
+  candidates: dropped,
+  candidatesIn,
   demo,
   roomId: dropRoomId,
   heading = "Drop on the map",
@@ -111,6 +114,8 @@ export function DropDialog({
 }: DropDialogProps) {
   const [repair, setRepair] = useState<"domains" | "storage">();
   const [repaired, setRepaired] = useState(false);
+  const [inRoom, setInRoom] = useState<readonly DropCandidate[]>();
+  const original = inRoom ?? dropped;
   const zones = graph ? visibleZones(graph) : undefined;
   const candidates =
     repaired || storageBound ? original.map((choice) => choice.afterStorageRepair ?? choice) : original;
@@ -121,6 +126,9 @@ export function DropDialog({
   const [draft, setDraft] = useState<Draft>(() => draftOf(first));
   const addressField = useRef<HTMLInputElement>(null);
   const [roomId, setRoomId] = useState(dropRoomId);
+  const latestRoom = useRef(dropRoomId);
+  /** The choices of another Room are on their way. */
+  const [matching, setMatching] = useState(false);
   const [sending, setSending] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [alert, setAlert] = useState<string | UploadNotice | null>(
@@ -180,7 +188,8 @@ export function DropDialog({
       Use <span className="mono">{host}</span>
     </Button>
   ));
-  const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
+  const ready =
+    choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !matching && !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
   const nextDraft = (next: DropCandidate) => ({
@@ -194,6 +203,30 @@ export function DropDialog({
     setDraft(nextDraft(next));
     setAlert(null);
     setTried(false);
+  };
+
+  const pickRoom = async (next: RoomId) => {
+    setRoomId(next);
+    latestRoom.current = next;
+    if (!candidatesIn) return;
+    setMatching(true);
+    try {
+      const found = await candidatesIn(next);
+      if (latestRoom.current !== next) return;
+      setInRoom(found);
+      setAlert(null);
+      // Somebody who has to ask there gets one page instead of several cards, or the other way round.
+      const kept = found.find((each) => each.id === choice.id && each.unavailable === undefined);
+      const other = found.find((each) => each.unavailable === undefined) ?? found[0];
+      if (kept || !other) return;
+      setChosenId(other.id);
+      setDraft(nextDraft(other));
+      setTried(false);
+    } catch (error) {
+      if (latestRoom.current === next) setAlert(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (latestRoom.current === next) setMatching(false);
+    }
   };
 
   const deploy = async () => {
@@ -243,7 +276,7 @@ export function DropDialog({
             type="submit"
             form={FORM_ID}
             variant="primary"
-            disabled={sending || (stuck && !approval) || choice.unavailable !== undefined}
+            disabled={sending || matching || (stuck && !approval) || choice.unavailable !== undefined}
           >
             {sending
               ? "Deploying…"
@@ -433,7 +466,12 @@ export function DropDialog({
         {rooms !== undefined && rooms.length > 0 && (
           <div className="drop-section">
             <span className="label">Room</span>
-            <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={sending || stuck} />
+            <RoomSelect
+              rooms={rooms}
+              value={roomId}
+              onChange={(next) => void pickRoom(next)}
+              disabled={sending || stuck}
+            />
           </div>
         )}
         {upload && !choice.unavailable && rooms && (

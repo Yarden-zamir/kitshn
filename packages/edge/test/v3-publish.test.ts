@@ -3,7 +3,7 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
-import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
+import { ADDRESS_IN_USE, RELEASE_CHANGED, VERSION_REPLACED } from "@kitshn/core/publish";
 import { describe, expect, it, vi } from "vitest";
 import {
   deleteCard,
@@ -175,7 +175,9 @@ describe("the approval of a page", () => {
       "New page report in Team.",
       "Address: https://report.example.com",
       "Who can open it: Ana.",
-      expect.stringMatching(/^2 files: index\.html, style\.css\. Digest [0-9a-f]{16}\.$/),
+      "2 files.",
+      "Files: index.html, style.css",
+      expect.stringMatching(/^Checksum of the files: [0-9a-f]{16}$/),
     ]);
     // The caller learns what it asked for, never who holds access.
     expect((await op(object, agent, "ask.read", { askId })).data.effects).toEqual([]);
@@ -209,6 +211,26 @@ describe("the approval of a page", () => {
     expect((await op(object, agent, "release.deploy", deploy)).data.page.version).toBe(1);
     const wires = await inDb(object, (sql) => sql.exec("SELECT id FROM wires").toArray().length);
     expect(wires).toBe(3);
+  });
+
+  it("counts the files on the first screen, and names up to 100 of them in Details", async () => {
+    const object = await seed();
+    const names = Array.from({ length: 101 }, (_, i) => `f${100 + i}.txt`);
+    const { askId } = await op(
+      object,
+      agent,
+      "card.create",
+      await draft(Object.fromEntries(names.map((name) => [name, "x"]))),
+    );
+    const lines = (await op(object, ana, "ask.read", { askId })).data.decision.lines as {
+      kind: string;
+      text: string;
+    }[];
+    expect(lines).toContainEqual(expect.objectContaining({ kind: "change", text: "101 files." }));
+    const files = lines.find(({ text }) => text.startsWith("Files: "))!;
+    expect(files.kind).toBe("detail");
+    expect(files.text).toContain("f199.txt and 1 more");
+    expect(files.text).not.toContain("f200.txt");
   });
 
   it("tells a publisher that everyone can open a Room, also through a group", async () => {
@@ -502,6 +524,37 @@ describe("the versions of a page", () => {
     // Another library address is another approval.
     await inDb(object, (sql) => sql.exec("INSERT INTO library_addresses VALUES (?,'renamed',?)", kind, id));
     expect((await next(object, agent, id, { "index.html": "three" })).reply.askId).toBeDefined();
+  });
+
+  it("replaces only the version that the publisher saw", async () => {
+    const object = await seed();
+    const { cardId, live } = await first(object, "24h");
+    const manifest = async (text: string) => ({
+      key: "site",
+      move: false,
+      files: await filesOf({ "index.html": text }),
+    });
+    const deploy = async (text: string, seen: string | null) =>
+      op(object, ana, "release.deploy", {
+        cardId,
+        requestId: `map-${text}`,
+        manifest: await manifest(text),
+        live: seen,
+      });
+    const refused = { ok: false, error: { code: "refused", message: VERSION_REPLACED } };
+    expect(await deploy("blind", null)).toEqual(refused);
+    // Two people look at the same version. The second one does not replace what the first one made.
+    const staged = await deploy("two", live.revision);
+    expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
+    const done = await send(object, ana, cardId, staged.data, { "index.html": "two" }, await manifest("two"));
+    expect(done).toMatchObject({ ok: true });
+    expect(await deploy("three", live.revision)).toEqual(refused);
+    // A lost answer of the version that is live now finds that version.
+    expect(await deploy("two", live.revision)).toMatchObject({ data: { revision: staged.data.revision } });
+    expect(await deploy("three", staged.data.revision)).toMatchObject({ ok: true });
+    // Undo of an older kitshn left a page whose version the map does not know.
+    await inDb(object, (sql) => sql.exec("DELETE FROM site_releases WHERE card_id=?", cardId));
+    expect(await deploy("four", null)).toMatchObject({ ok: true });
   });
 
   // The free plan reads 5 million rows and writes 100,000 rows a day.

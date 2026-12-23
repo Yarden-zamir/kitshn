@@ -20,6 +20,7 @@ import {
   deployWorker,
   MAX_SITE_FILES,
   sitePages,
+  withStartPage,
 } from "./deploy.ts";
 import { githubRepoOf } from "../github-repo.ts";
 import { MAX_DROP_FILES } from "./normalize.ts";
@@ -213,22 +214,9 @@ const filesHandler: DropHandler = {
       return fileChoices();
     }
     const name = payload.folderName ?? `${files.length} files`;
-    if (!payload.isFolder && ctx.asks) {
-      out.push({
-        plugin: "files",
-        id: "files:site",
-        cardLook: "site",
-        label: `Page of ${files.length} files`,
-        description: "One request covers all of them. Your files share one address.",
-        priority: 60,
-        needsInput: [],
-        defaultTitle: name,
-        ...(files.length ? {} : { unavailable: HIDDEN }),
-        run: (input, ops) => deploySite(sitePages(files), input, ops, "folder"),
-      });
-      return fileChoices();
-    }
-    if (!payload.isFolder) {
+    const asks = ctx.asks?.(ctx.roomId) === true;
+    // One request for each card is too much, so they become one page.
+    if (!payload.isFolder && !asks) {
       out.push({
         plugin: "files",
         id: "files:files",
@@ -243,8 +231,10 @@ const filesHandler: DropHandler = {
       });
       return fileChoices();
     }
-    const root = index?.path === "dist/index.html" ? "dist/" : "";
-    const pages = sitePages(payload.files, root);
+    const start = payload.isFolder ? index : atRoot(payload, ["index.html"]);
+    const root = start?.path === "dist/index.html" ? "dist/" : "";
+    const pagesOf = (title: string) => withStartPage(title, sitePages(payload.files, root));
+    const pages = pagesOf(name);
     const tooBig =
       pages.length > MAX_SITE_FILES
         ? `A site drop publishes at most ${MAX_SITE_FILES} files; this one has ${pages.length}. Run kitshn deploy.`
@@ -253,18 +243,22 @@ const filesHandler: DropHandler = {
       plugin: "files",
       id: "files:site",
       cardLook: "site",
-      label: !index ? "Shared folder site" : "Static site",
-      description: !index
-        ? "Publish every file of the folder at its path, as a site to browse and download from."
-        : `Publish ${root === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
-      ...(index && { preview: { source: index } }),
-      priority: index ? 100 : 40,
+      label: !start ? "Shared folder site" : "Static site",
+      description:
+        (!start
+          ? `Publish every file${payload.isFolder ? " of the folder at its path" : ""}, with a start page that links to each of them.`
+          : `Publish ${!payload.isFolder ? "the files" : root === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`) +
+        (payload.isFolder ? "" : " One request covers all of them."),
+      ...(start && { preview: { source: start } }),
+      priority: start ? 100 : 40,
       needsInput: [],
       ...siteAddress,
       defaultTitle: name,
-      ...(tooBig === undefined ? {} : { unavailable: tooBig }),
-      run: (input, ops) => deploySite(pages, input, ops, root ? "dist" : "folder"),
+      ...(!files.length ? { unavailable: HIDDEN } : tooBig === undefined ? {} : { unavailable: tooBig }),
+      run: (input, ops) =>
+        deploySite(pagesOf(input.title.slice(0, 120)), input, ops, root ? "dist" : "folder"),
     });
+    if (!payload.isFolder) return fileChoices();
     out.push({
       plugin: "files",
       id: "files:folder",
@@ -274,7 +268,7 @@ const filesHandler: DropHandler = {
       priority: 30,
       needsInput: [],
       defaultTitle: name,
-      ...(tooMany === undefined && !ctx.asks ? {} : { unavailable: tooMany ?? ASKS }),
+      ...(tooMany === undefined && !asks ? {} : { unavailable: tooMany ?? ASKS }),
       run: (input, ops) => deployFiles(files, input, ops, input.title.slice(0, 80)),
     });
     return fileChoices();
@@ -824,6 +818,7 @@ export function canRunImmediately(candidates: readonly DropCandidate[]): DropCan
   return candidates.length === 1 &&
     only !== undefined &&
     only.needsInput.length === 0 &&
+    !only.optionalInput?.length &&
     only.unavailable === undefined
     ? only
     : null;

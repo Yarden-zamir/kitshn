@@ -9,7 +9,14 @@ import {
   type SiteRelease,
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
-import { isPublished, markdownPage, sendRelease, type MissingFiles } from "@kitshn/core/publish";
+import {
+  VERSION_REPLACED,
+  filesPage,
+  isPublished,
+  markdownPage,
+  sendRelease,
+  type MissingFiles,
+} from "@kitshn/core/publish";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import { OpTransportError, type PluginOpResult } from "../../lib/op.ts";
 import type { SitePage } from "./deploy.ts";
@@ -81,6 +88,9 @@ export async function selectedPages(draft: Draft, files: readonly File[]) {
     if (pages.has(path)) throw new Error("The selection includes a duplicate path.");
     pages.set(path, data);
   }
+  // The drop added this one itself (`withStartPage`).
+  if (source === "folder" && pages.size > 1 && !pages.has("index.html"))
+    pages.set("index.html", new Blob([filesPage(draft.name, [...pages.keys()])]));
   if (!pages.size || pages.size > SITE_DROP_LIMIT)
     throw new Error(`Choose the original Site with up to ${SITE_DROP_LIMIT} files.`);
   const updated = await prepareSite(
@@ -228,14 +238,33 @@ async function sendVersion(
     : finish(ops, cardId, result.release);
 }
 
-/** A release of a page that exists. Without `hostnames` it keeps its addresses. `askId`: the request that it waits for. */
+/** Where a try starts. `again`: an earlier one sent the request. `askId`: the approval that it waits for, if known. */
+export interface SendFrom {
+  readonly again?: boolean;
+  readonly askId?: string | undefined;
+}
+
+/**
+ * A release of a page that exists. Without `hostnames` it keeps its addresses. `live`: the version that it replaces, or
+ * null for the first one.
+ */
 export async function sendPage(
   ops: SiteOps,
-  { cardId, requestId, files }: { cardId: CardId; requestId: string; files: SiteDrop["files"] },
+  {
+    cardId,
+    requestId,
+    files,
+    live,
+  }: { cardId: CardId; requestId: string; files: SiteDrop["files"]; live?: string | null },
   pages: ReadonlyMap<string, Blob>,
-  askId?: string,
+  { again, askId }: SendFrom = {},
 ): Promise<DropResult> {
   try {
+    if (again && !askId) {
+      // The lost answer can name a request that somebody declined since. Sending it again would ask once more.
+      const [row] = await inspect(ops, { cardId, requestId });
+      if (row && !row.revision) askId = row.askId ?? undefined;
+    }
     if (askId)
       await requireApproval(ops, askId as AskId, cardId).catch((error: unknown) => {
         const lost = lostAnswer(error);
@@ -244,10 +273,12 @@ export async function sendPage(
       });
     return await sendVersion(
       ops,
-      { cardId, requestId, manifest: { key: "site", move: false, files } },
+      { cardId, requestId, live, manifest: { key: "site", move: false, files } },
       pages,
     );
   } catch (error) {
+    // Another try would replace the version that the person did not see.
+    if (error instanceof Error && error.message === VERSION_REPLACED) throw error;
     throw paused(error, cardId);
   }
 }

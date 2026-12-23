@@ -35,10 +35,14 @@ const isPaused = (error: unknown): error is DropPaused => error instanceof Error
 export interface FileViewerProps {
   /** The title of the card, for a page that kitshn makes from markdown. */
   readonly title: string;
-  readonly onUpload: (pages: readonly SitePage[]) => Promise<DropResult>;
+  /** The version that is live now, or null for none. */
+  readonly live: string | null;
+  /** `live` is the version that was there when the person chose the files. */
+  readonly onUpload: (pages: readonly SitePage[], live: string | null) => Promise<DropResult>;
 }
 
-export function FileViewer({ title, onUpload }: FileViewerProps) {
+export function FileViewer({ title, live, onUpload }: FileViewerProps) {
+  const [seen, setSeen] = useState(live);
   const [pages, setPages] = useState<readonly SitePage[]>([]);
   const [preview, setPreview] = useState<Preview>({ kind: "none" });
   const [upload, setUpload] = useState<Upload>({ status: "idle" });
@@ -65,6 +69,7 @@ export function FileViewer({ title, onUpload }: FileViewerProps) {
   const pick = async (taken: TakenDrop) => {
     if (sending) return;
     latest.current = taken;
+    setSeen(live);
     setPages([]);
     setPreview({ kind: "none" });
     setUpload({ status: "idle" });
@@ -89,7 +94,7 @@ export function FileViewer({ title, onUpload }: FileViewerProps) {
     if (sending) return;
     setUpload({ status: "sending" });
     try {
-      const { notice } = await (paused ? paused.check() : onUpload(pages));
+      const { notice } = await (paused ? paused.check() : onUpload(pages, seen));
       setUpload({ status: "done", notice });
     } catch (error) {
       failed(error);

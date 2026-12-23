@@ -117,7 +117,7 @@ import { lanCardsOf } from "../src/v3/reconcile/plan.ts";
 import { observeSiteRoutes, pendingSiteRoutes, routeEvidence } from "../src/v3/kernel/release-store.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
-import { createRegistry } from "../src/v3/plugins/registry.ts";
+import { createRegistry, retiredOp } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames, daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
@@ -2882,7 +2882,7 @@ describe("/mcp", () => {
         method: "POST",
         body: JSON.stringify({ jsonrpc: "2.0", ...message }),
       })
-    ).json()) as { result?: Record<string, unknown>; error?: { code: number } };
+    ).json()) as { result?: Record<string, unknown>; error?: { code: number; message: string } };
 
   it("lists every kernel op and plugin call op as a tool with an object input schema", async () => {
     const object = await seed();
@@ -2913,7 +2913,7 @@ describe("/mcp", () => {
     expect(ops.slice(0, tools.length)).toEqual(tools);
     const files = ops.slice(tools.length);
     expect(files.map(({ name }) => name)).toEqual(
-      expect.arrayContaining(["files.publish", "release.upload", "cf-app.assets_upload"]),
+      expect.arrayContaining(["release.upload", "cf-app.assets_upload"]),
     );
     for (const { name, description, inputSchema, _meta } of files) {
       expect(description).toContain(`kitshn op ${name} --body <file>`);
@@ -2922,9 +2922,14 @@ describe("/mcp", () => {
     const call = await rpc(object, "agent", {
       id: 2,
       method: "tools/call",
-      params: { name: "files.publish", arguments: { cardId: "app" } },
+      params: { name: "release.upload", arguments: { cardId: "app" } },
     });
     expect(call.error?.code).toBe(-32602);
+    for (const name of ["files.publish", "state.file_destination"]) {
+      const retired = await rpc(object, "agent", { id: 3, method: "tools/call", params: { name } });
+      expect(retired.error?.message).toBe(retiredOp(name));
+      expect(retired.error?.message).toContain("kitshn publish");
+    }
   });
 
   it("describes each tool and marks reads from the op definition", async () => {

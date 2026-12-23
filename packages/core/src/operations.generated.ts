@@ -1674,6 +1674,7 @@ export type AdapterOperations = {
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };
+      readonly live?: string | null;
     };
     readonly output: unknown;
   };

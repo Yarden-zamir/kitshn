@@ -73,7 +73,7 @@ const RULES = {
   _headers: said`which headers the answers have`,
   _redirects: said`where a visitor lands`,
 };
-const NAMES_SHOWN = 100;
+export const NAMES_SHOWN = 100;
 const files = (count: number) => (count === 1 ? said`1 file` : said`${count} files`);
 const without = (all: readonly string[], less: readonly string[]) =>
   all.filter((each) => !less.includes(each));

@@ -111,7 +111,7 @@ import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
+import { asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type Arranged, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
@@ -199,6 +199,7 @@ interface FilePick {
 interface DropChoice {
   readonly formats: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
+  readonly candidatesIn?: (roomId: RoomId) => Promise<readonly DropCandidate[]>;
   readonly roomId: RoomId;
   readonly ops: DropOps;
   /** The one choice ran at once and stopped on the way; the dialog goes on with it. */
@@ -911,15 +912,9 @@ export function App({
     const context = {
       ...drop.matchContextOf(graphNow, roomId, listed, window.location.hostname),
       storageMissing: listed === null && snapshot?.siteStorageBound === false,
-      asks:
+      asks: (room: RoomId) =>
         snapshot !== null &&
-        kernelGate(
-          graphNow,
-          snapshot.viewer,
-          { op: "card.create", input: { name: "", roomId, placeId: null, capabilities: {} } },
-          now,
-          { complete: snapshot.admin, pauseMode },
-        ).kind === "ask",
+        asksToPublish(graphNow, snapshot.viewer, room, now, { complete: snapshot.admin, pauseMode }),
     };
     const plan = await drop
       .planDrop(taken, context, !demo && !picker, picker?.title)
@@ -940,6 +935,7 @@ export function App({
       setDropChoice({
         candidates: plan.candidates,
         formats: plan.formats,
+        candidatesIn: plan.candidatesIn,
         roomId,
         ops,
         ...(picker && { heading: picker.heading }),
@@ -1660,6 +1656,7 @@ export function App({
               storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
+              {...(dropChoice.candidatesIn && { candidatesIn: dropChoice.candidatesIn })}
               {...(dropChoice.heading && { heading: dropChoice.heading })}
               {...(dropChoice.paused && { paused: dropChoice.paused })}
               roomId={dropChoice.roomId}
@@ -2540,7 +2537,8 @@ function CardPanel({
             <FileViewer
               key={card.id}
               title={face.title}
-              onUpload={(pages) => source.upload(card.id, release?.active ?? null, pages)}
+              live={release?.active ?? null}
+              onUpload={(pages, live) => source.upload(card.id, live, pages)}
             />
           ))}
       </div>

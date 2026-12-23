@@ -2,7 +2,7 @@
 // Every way to put files online on the map is one release: what happens when a step fails or its answer is lost, and
 // what somebody who must ask gets.
 import type { CardId, RoomId, SiteDrop } from "@kitshn/core/client";
-import { RELEASE_CHANGED } from "@kitshn/core/publish";
+import { RELEASE_CHANGED, VERSION_REPLACED } from "@kitshn/core/publish";
 import { describe, expect, it } from "vitest";
 import {
   deployActiveSite,
@@ -13,8 +13,8 @@ import {
   filePage,
   versionPages,
 } from "./deploy.ts";
-import { defaultInput, matchDropPayload } from "./matchers.ts";
-import { payloadOf } from "./normalize.ts";
+import { canRunImmediately, defaultInput, matchDropPayload } from "./matchers.ts";
+import { MAX_DROP_FILES, payloadOf } from "./normalize.ts";
 import type { DropInput, DropOps, DropResult } from "./types.ts";
 
 const room = "team" as RoomId;
@@ -50,7 +50,8 @@ function server({ lose, asks = false }: { lose?: Loss; asks?: boolean } = {}) {
     const askId = `ask-${requestId}`;
     const known = requests.get(askId);
     if (known?.state === "approved") return null;
-    if (known?.state === "denied") return refuse("Declined.");
+    // As kitshn does: a declined request is over, and the same call asks once more.
+    if (known?.state === "denied") requests.set(`${askId}-old`, known);
     requests.set(askId, { state: "pending", op, files: files.map(({ path }) => path) });
     return { ok: false, askId } as const;
   };
@@ -83,6 +84,10 @@ function server({ lose, asks = false }: { lose?: Loss; asks?: boolean } = {}) {
         const card = cards.get(body.requestId);
         const version = versions.get(body.requestId);
         const ask = requests.has(`ask-${body.requestId}`) ? `ask-${body.requestId}` : null;
+        const row = { requestId: body.requestId, cardId: body.cardId, source: "client", askId: ask };
+        if (!card && version) return done([{ ...row, revision: version.revision, state: "staging" }]);
+        if (!card && ask && requests.get(ask)!.op === "release.deploy")
+          return done([{ ...row, revision: null, state: "deploy" }]);
         if (!card) return done([]);
         return done([
           {
@@ -316,24 +321,80 @@ describe("somebody who must ask gets one request for exactly these files", () =>
     expect(kitshn.versions.size).toBe(0);
   });
 
+  it("a request that was declined while its answer was lost never asks again", async () => {
+    const kitshn = server({ asks: true, lose: { step: "release.deploy", at: "answer" } });
+    const first = await drops["new version"](kitshn.ops).catch((error: unknown) => error);
+    if (!(first instanceof DropPaused)) throw new Error("The drop cannot go on");
+    expect(first.askId).toBeUndefined();
+    [...kitshn.requests.values()][0]!.state = "denied";
+    const second = await first.check().catch((error: unknown) => error);
+    expect(second).toBeInstanceOf(DropPaused);
+    expect(String(second)).toContain("Review the request");
+    expect(kitshn.requests.size).toBe(1);
+    expect(kitshn.calls.filter((name) => name === "release.deploy")).toHaveLength(1);
+  });
+
   it("several files become one page with one request; a folder of cards would need more", async () => {
-    const ctx = { roomId: room, machines: [], zones: [], edgePlugins: null, asks: true };
+    const ctx = { roomId: room, machines: [], zones: [], edgePlugins: null, asks: () => true };
     const [choice, ...rest] = await matchDropPayload(payload([file("a.txt"), file("b.txt")]), ctx);
     expect(rest).toEqual([]);
     const kitshn = server({ asks: true });
+    // The page has an address to set, so it never runs without a look at it.
+    expect(choice).toMatchObject({ label: "Shared folder site", optionalInput: ["hostname"] });
+    expect(canRunImmediately([choice!])).toBeNull();
+    const at = { ...defaultInput(choice!, room), title: "Menus", hostname: "menus.example.com" };
     await untilDone(
-      () => choice!.run(defaultInput(choice!, room), kitshn.ops),
+      () => choice!.run(at, kitshn.ops),
       async () => [...kitshn.requests.values()].forEach((request) => (request.state = "approved")),
     );
-    expect([...kitshn.requests.values()].map(({ files }) => files)).toEqual([["a.txt", "b.txt"]]);
-    expect(online(kitshn)).toEqual([live("card1", "a.txt", "b.txt")]);
+    expect([...kitshn.requests.values()].map(({ files }) => files)).toEqual([
+      ["a.txt", "b.txt", "index.html"],
+    ]);
+    expect(online(kitshn)).toEqual([live("card1", "a.txt", "b.txt", "index.html")]);
+    expect([...kitshn.cards.values()][0]!.draft.siteDrop!.hostname).toBe("menus.example.com");
     const folder = await matchDropPayload(payload([file("a.txt"), file("b.txt")], "docs"), ctx);
     expect(folder.find(({ id }) => id === "files:folder")?.unavailable).toMatch(/own request/);
     expect(folder.find(({ id }) => id === "files:site")?.unavailable).toBeUndefined();
   });
 });
 
+it("a new version names the version that it replaces, and stops for good when another one is live", async () => {
+  const kitshn = server();
+  const seen: unknown[] = [];
+  const ops: DropOps = {
+    ...kitshn.ops,
+    plugin: async (name, body) => {
+      seen.push([name, (body as { live?: string }).live]);
+      return { ok: false, error: { code: "refused", message: VERSION_REPLACED } };
+    },
+  };
+  const stopped = await deployVersion("lunch" as CardId, "v0", [page("index.html", "new")], ops).catch(
+    (error: unknown) => error,
+  );
+  expect(stopped).not.toBeInstanceOf(DropPaused);
+  expect(String(stopped)).toContain("choose the files again");
+  expect(seen).toEqual([["release.deploy", "v0"]]);
+});
+
 describe("the files of a new version", () => {
+  it("refuses a selection that was cut, because the rest would replace the whole page", async () => {
+    const many = Array.from({ length: MAX_DROP_FILES }, (_, i) => file(`src/${i}.ts`));
+    const cut = payload([file("dist/index.html"), ...many, file("dist/late.js")], "app");
+    await expect(versionPages(cut, "App")).rejects.toThrow(
+      "more than 2,000 files, and kitshn did not read all of them. Choose the folder of the built page",
+    );
+  });
+  it("gives several files without a start page one that links to each of them", async () => {
+    const files = [file("a & b.pdf"), file("trip/50%.jpg"), file("_headers")];
+    const [start, ...rest] = await versionPages(payload(files, "docs"), "My <docs>");
+    expect(rest.map(({ path }) => path)).toEqual(["a & b.pdf", "trip/50%.jpg", "_headers"]);
+    expect(start!.path).toBe("index.html");
+    const html = await start!.data.text();
+    expect(html).toContain("<h1>My &lt;docs&gt;</h1>");
+    expect(html).toContain('<li><a href="a%20%26%20b.pdf">a &amp; b.pdf</a></li>');
+    expect(html).toContain('<li><a href="trip/50%25.jpg">trip/50%.jpg</a></li>');
+    expect(html).not.toContain("_headers");
+  });
   const paths = async (...args: Parameters<typeof versionPages>) =>
     (await versionPages(...args)).map(({ path }) => path);
   it("takes one file as it is, a folder at its paths, and a build from dist", async () => {

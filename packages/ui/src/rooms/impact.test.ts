@@ -14,6 +14,7 @@ import { cardRoom } from "./batch.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { demoGraph } from "./demo.ts";
 import {
+  asksToPublish,
   cardOpGate,
   diffNarrows,
   diffWidens,
@@ -126,6 +127,27 @@ describe("gates of the one rule for the viewer", () => {
     expect(cardOpGate(g, claude, riffle, "use", "compose.logs_live", NOW).kind).toBe("deny");
     expect(logsGate(g, you, card(g, "minecraft"), NOW).kind).toBe("allow");
     expect(logsGate(g, you, riffle, NOW).kind).toBe("allow");
+  });
+});
+
+describe("whether a new page needs a request", () => {
+  it("counts the request for the release too, and each Room by itself", () => {
+    const input = demoGraph(NOW);
+    const dana = "dana" as MemberId;
+    const sam = "sam" as MemberId;
+    const base = { targetKind: "room", who: sam, level: "control", needsPasskey: false, endsAt: null };
+    const wires = [
+      { ...base, id: "w-make", targetId: "games", ops: ["card.create"], asks: null },
+      { ...base, id: "w-release", targetId: "games", ops: ["release.deploy"], asks: dana },
+      { ...base, id: "w-both", targetId: "machines", ops: ["card.create", "release.deploy"], asks: null },
+      { ...base, id: "w-ask", targetId: "sites", ops: ["card.create", "release.deploy"], asks: dana },
+    ] as unknown as typeof input.wires;
+    const g = buildGraph({ ...input, wires });
+    expect(["games", "machines", "sites"].map((id) => asksToPublish(g, sam, room(id), NOW))).toEqual([
+      true,
+      false,
+      true,
+    ]);
   });
 });
 
