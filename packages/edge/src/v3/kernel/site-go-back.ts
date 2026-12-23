@@ -7,7 +7,7 @@
 //
 // An app opens only with data that went through its own `checking`. So an Undo that starts while the data does not open
 // and then fails goes back to `checking` of the change that it wanted to undo.
-import type { CardId, MemberId } from "@kitshn/core";
+import type { CardId, MemberId, SiteWait } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { CHANGES_TIME, type SiteLastChange, type TimeChange } from "../plugins/site-time.ts";
@@ -221,6 +221,25 @@ export class SiteGoBacks {
     const record = this.#unfinished().get(cardId);
     if (record !== undefined && CLOSED.has(record.state)) return true;
     return change !== undefined && change < (this.#changes.get(cardId) ?? 0);
+  }
+
+  /** The apps that are closed now, with the way out that Undo offers. Memory only. */
+  waiting(now: number): [cardId: string, wait: SiteWait][] {
+    return [...this.#unfinished()].flatMap(([cardId, record]): [string, SiteWait][] => {
+      if (!CLOSED.has(record.state)) return [];
+      const way = wayBack(record, now);
+      return [
+        [
+          cardId,
+          {
+            since: record.startedAt,
+            to: record.to,
+            stuck: isStuck(record),
+            undo: way && { change: record.seq, at: way.at },
+          },
+        ],
+      ];
+    });
   }
 
   nextDue(): number | null {

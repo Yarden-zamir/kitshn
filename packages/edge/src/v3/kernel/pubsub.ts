@@ -45,6 +45,7 @@ import {
   type SubscriptionSpec,
   type Target,
   isRecord,
+  type RunsWait,
 } from "@kitshn/core";
 import { deliveryCause, deliveryExecutionId, jobCause, type ExecutionCause } from "./events.ts";
 import {
@@ -70,6 +71,8 @@ const MAX_BUSY = 100;
 /** The most rows that one claim looks at. */
 const MAX_LOOKED = 1000;
 const PRUNE_BATCH = 500;
+/** The map reads at most this many waiting runs, and says "100 or more" from there. */
+export const WAITING_READ = 100;
 /**
  * The rows that the event engine may write per UTC day. Cloudflare's free plan allows 100,000 rows written per day
  * for the whole account, and the rest of kitshn needs its share, so events stop at half of it. A row written is a row
@@ -1913,6 +1916,74 @@ export class EventEngine {
         if (any || (!places.has(place) && waitsFor(place))) places.add(place);
     }
     return places;
+  }
+
+  /**
+   * The runs that wait because every machine that may take them is offline, for the map of `viewer`: those that
+   * `deliveries.list` shows them. Only about cards and machines that they see (`shows`), so a hidden machine tells
+   * nothing, not even that something waits for it. It reads one row while nothing waits, else at most `WAITING_READ`.
+   */
+  waitingRuns(
+    sql: SqlStorage,
+    graph: Graph,
+    viewer: MemberId,
+    now: number,
+    isOnline: IsOnline,
+    shows: (cardId: CardId) => boolean,
+  ): RunsWait[] {
+    const due = "state = 'pending' AND next_at <= ?";
+    if (sql.exec(`SELECT 1 FROM deliveries WHERE ${due} LIMIT 1`, now).toArray().length === 0) return [];
+    const found = new Map<string, RunsWait>();
+    let left = WAITING_READ;
+    const manages = (sub: Subscription) =>
+      sub.owner === viewer ||
+      ruleProblem(
+        graph,
+        viewer,
+        [{ ...subjectTarget(sub.spec), level: "control", op: "deliveries.list" }],
+        now,
+      ) === null;
+    for (const sub of this.allSubscriptions()) {
+      if (left === 0) break;
+      if (!runsOnMachine(sub.spec.handler) || !manages(sub)) continue;
+      const authorized = authorizedPlaces(graph, sub.owner, sub.spec, now);
+      if ("problem" in authorized) continue;
+      const away = authorized.places.filter((place) => !isOnline(place));
+      // A row with no machine waits for any of them, a row with one for that one.
+      const waits: [place: CardId | null, machines: readonly CardId[]][] = away.map((place) => [
+        place,
+        [place],
+      ]);
+      if (away.length === authorized.places.length) waits.unshift([null, away]);
+      for (const [place, machines] of waits) {
+        if (left === 0 || !machines.every(shows)) continue;
+        const rows = sql
+          .exec<{ event: string; created_at: number }>(
+            `SELECT event, created_at FROM deliveries
+             WHERE subscription_id = ? AND target = 'machine' AND place_id IS ? AND ${due} ORDER BY next_at LIMIT ?`,
+            sub.id,
+            place,
+            now,
+            left,
+          )
+          .toArray();
+        left -= rows.length;
+        for (const row of rows) {
+          const event = JSON.parse(row.event) as EventEnvelope;
+          const cardId = event.subject as CardId;
+          if (!shows(cardId) || !showsEvent(graph, viewer, event, now, false)) continue;
+          const key = JSON.stringify([cardId, machines]);
+          const before = found.get(key) ?? { cardId, machines, count: 0, since: row.created_at };
+          found.set(key, {
+            ...before,
+            count: before.count + 1,
+            since: Math.min(before.since, row.created_at),
+          });
+        }
+      }
+    }
+    // The rest was not read, so each number is a lower bound.
+    return [...found.values()].map((each) => (left === 0 ? { ...each, more: true } : each));
   }
 
   // ── Reads and owner actions ────────────────────────────────────────────────

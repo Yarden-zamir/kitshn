@@ -4508,6 +4508,7 @@ describe("demo seed and /api/state", () => {
         "canSwitchIdentity",
         "siteStorageBound",
         "uiLayout",
+        "waits",
         "wires",
         "viewer",
       ].sort(),

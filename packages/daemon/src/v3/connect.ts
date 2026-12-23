@@ -453,8 +453,8 @@ export const PROTOCOL_ERROR = 4400;
 export class Connection {
   readonly generation = crypto.randomUUID();
   #reportsTunnel = false;
-  reportTunnel(sample: import("@kitshn/core/client").TunnelReport) {
-    if (this.accepted && this.#reportsTunnel) this.#send({ type: "session-health", sample });
+  reportTunnel(health: Omit<Extract<DaemonV3Message, { type: "session-health" }>, "type">) {
+    if (this.accepted && this.#reportsTunnel) this.#send({ type: "session-health", ...health });
   }
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
   /** kitshn has no key for this machine: it sent its challenge and waits for nothing more (K-1708). */

@@ -5,8 +5,10 @@ import {
   CARD_TAGS,
   LEVELS,
   LINK_RELATIONS,
+  OPEN_WORK,
   PAUSE_MODES,
   PROBLEM_EFFECTS,
+  UPDATE_WAITS,
   VERIFIERS,
 } from "@kitshn/core/client";
 import { Schema } from "effect";
@@ -47,9 +49,26 @@ export const MachineInfo = Schema.Struct({
       agent: Schema.Literals(["connected", "legacy", "disconnected"]),
       generation: Schema.NullOr(Schema.String),
       lastSeen: Schema.NullOr(Schema.Number),
-      tunnel: Schema.NullOr(TunnelSample),
+      tunnel: Schema.NullOr(
+        Schema.Struct({ ...TunnelSample.fields, singleSince: Schema.optionalKey(Schema.Number) }),
+      ),
       tunnelAgeMs: Schema.optionalKey(Schema.Number),
       checkAllowed: Schema.optionalKey(Schema.Boolean),
+      /** Why a connected machine still runs an older version. */
+      update: Schema.optionalKey(
+        Schema.Struct({
+          why: Schema.Literals(UPDATE_WAITS),
+          since: Schema.NullOr(Schema.Number),
+          count: Schema.Int,
+          open: Schema.Array(
+            Schema.Struct({
+              jobId: Schema.String,
+              what: Schema.NullOr(Schema.Literals(OPEN_WORK)),
+              who: Schema.NullOr(Schema.String),
+            }),
+          ),
+        }),
+      ),
     }),
   ),
   placeId: Schema.String,

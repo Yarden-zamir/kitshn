@@ -5,7 +5,7 @@ import { buildGraph, type CardId, type GraphInput, type JobId, type MemberId } f
 import type { HistoryItem } from "@kitshn/core/history";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
 import type { HealthDiagnostics } from "../panels/source.ts";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
@@ -680,6 +680,25 @@ describe("HealthView", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Take over" }));
     expect(take).toHaveBeenLastCalledWith("docs.example.com", "docs-old");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("offers Update now only where the card of the machine does", async () => {
+    window.history.replaceState(null, "", "/?waits=update-long");
+    onTestFinished(() => window.history.replaceState(null, "", "/"));
+    const buttons = () =>
+      within(row(/^Its update waits for/))
+        .getAllByRole("button")
+        .map((button) => button.textContent);
+    const first = await open();
+    expect(buttons()).toContain("Update now…");
+    first.unmount();
+    // Dana controls the machine, but not with this phone, so its card has no button either.
+    const wire = demoGraph(NOW).wires.find((each) => each.targetKind === "card")!;
+    const control = { ops: null, asks: null, needsPasskey: false, endsAt: null, level: "control" } as const;
+    const id = "studio-dana" as typeof wire.id;
+    await open("dana-phone", [{ ...wire, ...control, id, who: M("dana"), targetId: C("studio") }], true);
+    expect(buttons()).toContain("Open card");
+    expect(buttons()).not.toContain("Update now…");
   });
 
   it("offers Connect again for an offline machine, in its details", async () => {

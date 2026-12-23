@@ -77,7 +77,7 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
-import { probeEdge, probeTunnel, sessionProblem, tunnelStatus } from "./session-health.ts";
+import { probeEdge, probeTunnel, sessionProblem, singleSince, tunnelStatus } from "./session-health.ts";
 import { CALM, type TunnelWatch, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
@@ -666,6 +666,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck.unref?.();
   };
   let checkAfterAccept = false;
+  let single: number | null = null;
   const checkSessions = async () => {
     if (checking || stopping.signal.aborted) return;
     checking = true;
@@ -673,8 +674,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       const connection = current;
       // A TCP probe of sshd shows in its log, so only `kitshn status` makes one (`status` below).
       const ssh = await sshProblem(data, PLATFORM, async () => true);
-      const tunnel = await probeTunnel(data);
+      const probe = await probeTunnel(data);
+      const tunnel = probe.state;
       const observedAt = Date.now();
+      single = singleSince(single, probe, observedAt);
       const edge = tunnel === "down" || tunnel === "stopped" ? await edgeProbe() : null;
       const { zone } = machine.get();
       const factsForSession = {
@@ -688,7 +691,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       };
       const session = sessionProblem(factsForSession);
       if (connection === current)
-        connection?.reportTunnel({ observedAt, state: tunnelStatus(factsForSession) });
+        connection?.reportTunnel({
+          sample: { observedAt, state: tunnelStatus(factsForSession) },
+          ...(single === null ? {} : { singleMs: Math.max(0, observedAt - single) }),
+          update: updates.waits(),
+        });
       const changed = session !== problems.session || ssh !== problems.ssh;
       problems = { session, ssh };
       if (changed) current?.refreshStatus();

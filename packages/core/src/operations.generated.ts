@@ -870,9 +870,21 @@ export type AdapterOperations = {
                 readonly state:
                   "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
                 readonly observedAt: number;
+                readonly singleSince?: number;
               } | null;
               readonly tunnelAgeMs?: number;
               readonly checkAllowed?: boolean;
+              readonly update?: {
+                readonly why: "open" | "starting" | "unsaid" | "failed";
+                readonly since: number | null;
+                readonly count: number;
+                readonly open: globalThis.ReadonlyArray<{
+                  readonly jobId: string;
+                  readonly what:
+                    "terminal" | "command" | "transfer" | "action" | "connection" | "deploy" | "logs" | null;
+                  readonly who: string | null;
+                }>;
+              };
             };
             readonly placeId: string;
             readonly name: string;
@@ -943,9 +955,28 @@ export type AdapterOperations = {
                   readonly state:
                     "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
                   readonly observedAt: number;
+                  readonly singleSince?: number;
                 } | null;
                 readonly tunnelAgeMs?: number;
                 readonly checkAllowed?: boolean;
+                readonly update?: {
+                  readonly why: "open" | "starting" | "unsaid" | "failed";
+                  readonly since: number | null;
+                  readonly count: number;
+                  readonly open: globalThis.ReadonlyArray<{
+                    readonly jobId: string;
+                    readonly what:
+                      | "terminal"
+                      | "command"
+                      | "transfer"
+                      | "action"
+                      | "connection"
+                      | "deploy"
+                      | "logs"
+                      | null;
+                    readonly who: string | null;
+                  }>;
+                };
               };
               readonly placeId: string;
               readonly name: string;
@@ -1193,9 +1224,21 @@ export type AdapterOperations = {
           readonly tunnel: {
             readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
             readonly observedAt: number;
+            readonly singleSince?: number;
           } | null;
           readonly tunnelAgeMs?: number;
           readonly checkAllowed?: boolean;
+          readonly update?: {
+            readonly why: "open" | "starting" | "unsaid" | "failed";
+            readonly since: number | null;
+            readonly count: number;
+            readonly open: globalThis.ReadonlyArray<{
+              readonly jobId: string;
+              readonly what:
+                "terminal" | "command" | "transfer" | "action" | "connection" | "deploy" | "logs" | null;
+              readonly who: string | null;
+            }>;
+          };
         };
         readonly placeId: string;
         readonly name: string;
@@ -3449,9 +3492,21 @@ export type AdapterOperations = {
           readonly tunnel: {
             readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
             readonly observedAt: number;
+            readonly singleSince?: number;
           } | null;
           readonly tunnelAgeMs?: number;
           readonly checkAllowed?: boolean;
+          readonly update?: {
+            readonly why: "open" | "starting" | "unsaid" | "failed";
+            readonly since: number | null;
+            readonly count: number;
+            readonly open: globalThis.ReadonlyArray<{
+              readonly jobId: string;
+              readonly what:
+                "terminal" | "command" | "transfer" | "action" | "connection" | "deploy" | "logs" | null;
+              readonly who: string | null;
+            }>;
+          };
         };
         readonly placeId: string;
         readonly name: string;

@@ -297,6 +297,7 @@ After a wrong delete, take the data of an app back to any time of the last 30 da
 - Undo continues the queue as it stood when the app closed, without the calls that went out since or were on their way at that moment. Calls that you made after the chosen time leave with the later data, and Undo brings them back too.
 - Uploaded files are not part of the history. If a file of that time is gone, the page names it.
 - Schedules follow the settings of now. Runs that were missed do not happen.
+- If the app does not open again, its card says since when it is closed. kitshn keeps trying, and Undo opens the app with its data from before. After five minutes Health names it too.
 - A second change replaces the Undo of the first. You can still go back to a time before it.
 - An agent with `control` can ask with `site.go_back` and `site.undo_go_back`. A person approves it with a passkey. `site.time` shows how it goes. History names who asked, and the result once the app is open again.
 - An app on a machine cannot do this, because `site.db` keeps no history. Use a [backup of the machine](places.md) there.

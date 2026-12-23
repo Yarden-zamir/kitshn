@@ -193,7 +193,11 @@ import {
   disconnected,
   visibleConnection,
   canCheckRoute,
+  type CardWaits,
+  evaluateRule,
+  type MachineConnection,
 } from "@kitshn/core";
+import { openJobs, updateWait } from "./waits.ts";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
@@ -1836,6 +1840,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
+      update: (placeId) => bridge.update(placeId, Date.now()),
+      closeForUpdate: (placeId, jobIds) => bridge.closeForUpdate(placeId, jobIds),
       inject: (caller, stores) => this.injectStores(caller, stores),
       sshCertificate:
         this.secretsKey() === null
@@ -2794,6 +2800,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry: () => this.registry(),
       off: () => this.offOnce,
       machine: (placeId) => this.bridge()?.report(placeId) ?? OFFLINE,
+      update: (graph, viewer, placeId, now) =>
+        this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
       flags: () => ({
         reconcileEnabled: this.cloudflare() !== null,
@@ -4590,14 +4598,57 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             .filter(isMachineCard)
             .map((card) => [
               card.id,
-              visibleConnection(
+              this.connectionsFor(
+                card.id,
                 bridge?.connection(card.id) ?? disconnected(),
-                canCheckRoute(graph, memberId, card.id, now),
-              ),
+                now,
+              )(graph, memberId),
             ]),
         ),
+        waits: this.waitsFor(sql, graph, memberId, now, state.cards),
       });
     });
+  }
+
+  /** The connection of a machine as each viewer may know it, with why its update waits. Its rows are read once. */
+  private connectionsFor(placeId: CardId, connection: MachineConnection, now: number) {
+    const update = this.bridge()?.update(placeId, now) ?? null;
+    const jobs = update === null ? [] : openJobs(this.ctx.storage.sql, placeId, update.open);
+    return (graph: Graph, viewer: MemberId): MachineConnection => ({
+      ...visibleConnection(connection, canCheckRoute(graph, viewer, placeId, now)),
+      ...(update === null ? {} : { update: updateWait(update, jobs, graph, viewer, now) }),
+    });
+  }
+
+  /** The runs that wait for a machine, and the apps that are closed while they go back in time. */
+  private waitsFor(
+    sql: SqlStorage,
+    graph: Graph,
+    viewer: MemberId,
+    now: number,
+    cards: readonly Card[],
+  ): CardWaits {
+    const shown = new Set<string>(cards.map((card) => card.id));
+    const mayUndo = (cardId: CardId) => {
+      const requirements = [{ ...cardTarget(cardId), level: "control", op: "site.undo_go_back" } as const];
+      return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
+    };
+    return {
+      runs: this.events().waitingRuns(
+        sql,
+        graph,
+        viewer,
+        now,
+        (id) => this.machineStatus(id).online,
+        (id) => shown.has(id),
+      ),
+      closed: Object.fromEntries(
+        this.goBacks
+          .waiting(now)
+          .filter(([id]) => shown.has(id))
+          .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
+      ),
+    };
   }
 
   // Old maps repeatedly ask for the same card. Only reuse successful, value-free checks by the
@@ -5942,43 +5993,50 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private broadcast(broadcasts: readonly Broadcast[]) {
     let graph: Graph | null = null;
+    const viewerOf = (socket: WebSocket) =>
+      this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as MemberId | undefined;
     for (const { event, to } of broadcasts) {
-      const restricted = new Set<WebSocket>();
+      const now = Date.now();
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
           : "card" in to
             ? this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
                 graph ??= unattendedGraph(this.ctx.storage.sql);
-                const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
-                  MemberId | undefined;
-                if (
-                  viewer &&
-                  (event.type === "place.connection" || event.type === "place.status") &&
-                  !canCheckRoute(graph, viewer, event.placeId as CardId, Date.now())
-                )
-                  restricted.add(socket);
+                const viewer = viewerOf(socket);
                 return (
                   viewer !== undefined &&
-                  seesCard(graph, viewer, to.card as CardId, Date.now()) &&
-                  (to.key === undefined ||
-                    seesKey(graph, viewer, to.card as CardId, to.key, Date.now(), true))
+                  seesCard(graph, viewer, to.card as CardId, now) &&
+                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, now, true))
                 );
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
+      if (sockets.length === 0) continue;
+      const connection =
+        event.type === "place.connection"
+          ? event.connection
+          : event.type === "place.status"
+            ? event.status?.connection
+            : undefined;
       const message = JSON.stringify(event satisfies LiveEvent);
-      const limited =
-        restricted.size && event.type === "place.connection"
-          ? JSON.stringify({ ...event, connection: visibleConnection(event.connection, false) })
-          : restricted.size && event.type === "place.status" && event.status?.connection
-            ? JSON.stringify({
-                ...event,
-                status: { ...event.status, connection: visibleConnection(event.status.connection, false) },
-              })
-            : message;
+      let messageFor = (_viewer: MemberId | undefined) => message;
+      if (connection !== undefined && "placeId" in event) {
+        // Each viewer gets the part of it that they may know.
+        const known = (graph ??= unattendedGraph(this.ctx.storage.sql));
+        const connectionFor = this.connectionsFor(event.placeId as CardId, connection, now);
+        messageFor = (viewer) => {
+          if (viewer === undefined) return message;
+          const visible = connectionFor(known, viewer);
+          return JSON.stringify(
+            event.type === "place.status"
+              ? { ...event, status: { ...event.status, connection: visible } }
+              : { ...event, connection: visible },
+          );
+        };
+      }
       for (const socket of sockets) {
         try {
-          socket.send(restricted.has(socket) ? limited : message);
+          socket.send(messageFor(viewerOf(socket)));
         } catch (sendError) {
           // A tab that closed meanwhile misses the event; it reads fresh state when it opens again.
           console.warn("v3 live event not sent", sendError);

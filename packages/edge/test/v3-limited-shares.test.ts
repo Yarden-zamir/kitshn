@@ -60,6 +60,7 @@ const inputs: Record<string, object> = {
   "jobs.output": { cardId: "c1", jobId: "j1" },
   "jobs.attach": { cardId: "c1", jobId: "j1", key },
   "jobs.stop": { cardId: "c1", jobId: "j1" },
+  "place.update": { cardId: "m1", jobIds: ["j1"] },
   "subscriptions.create": subscription,
   "github.resolve_repo": { repo: "acme/shop" },
   "secrets.inject": { cardId: "c1", keys: null },

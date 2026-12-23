@@ -1,7 +1,7 @@
 // The Health view: one list of what needs somebody, "Fix now" first and "Can wait" below it, then what uses the free
 // plan. It never says that all is well when it could not check: a read that failed, or that only an owner may make,
 // says so.
-import type { Card, CardId, Graph, RoomId } from "@kitshn/core/client";
+import type { Card, CardId, Graph, RoomId, UpdateWait } from "@kitshn/core/client";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
@@ -14,10 +14,12 @@ import { Tag } from "../primitives/Tag.tsx";
 import { ActionGate } from "../rooms/ActionGate.tsx";
 import type { GateCall } from "../rooms/app-ops.ts";
 import { redeployed, RedeployResult } from "../rooms/CardDeployments.tsx";
+import { updateGate, UpdateNow } from "../rooms/CardWaits.tsx";
 import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
+import { canUpdate } from "../rooms/waits.ts";
 import { accountsOf, httpAccounts, type AccountSlot } from "../viewers/AccountsPanel.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { kindLabel, rulesHiding, type Fix, type Issue, type Takeover } from "./health.ts";
@@ -33,7 +35,7 @@ const AccountsLoginModal = lazy(() => import("../viewers/AccountsLoginModal.tsx"
 interface HealthViewProps {
   readonly health: Health;
   readonly panels: PanelsSource;
-  readonly source: Pick<RoomsSource, "apps" | "accounts">;
+  readonly source: Pick<RoomsSource, "apps" | "accounts" | "jobs">;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
@@ -58,7 +60,8 @@ const LATER_ROWS = 5;
 /** The dialog that a button of the list opened. */
 type Opened =
   | { readonly kind: "take-over"; readonly takeover: Takeover }
-  | { readonly kind: "sign-in"; readonly card: Card; readonly slot: AccountSlot };
+  | { readonly kind: "sign-in"; readonly card: Card; readonly slot: AccountSlot }
+  | { readonly kind: "update"; readonly card: Card; readonly update: UpdateWait };
 
 type ListProps = HealthViewProps & {
   readonly onOpen: (opened: Opened) => void;
@@ -150,6 +153,15 @@ export function HealthView(props: HealthViewProps) {
       </div>
       {opened?.kind === "take-over" && (
         <TakeOver takeover={opened.takeover} graph={graph} panels={panels} onClose={close} />
+      )}
+      {opened?.kind === "update" && (
+        <UpdateNow
+          card={opened.card}
+          update={opened.update}
+          gate={updateGate(graph, snapshot, opened.card, props.now, props.gateOptions)}
+          jobs={source.jobs}
+          onClose={close}
+        />
       )}
       {opened?.kind === "sign-in" && (
         <Suspense fallback={null}>
@@ -268,6 +280,7 @@ const FIX_OP = {
   redeploy: ["deploy.redeploy", "Redeploy"],
   "allow-run": ["github.rerun_on_allow", "Allow"],
   "sign-in": ["accounts.login", "Sign in"],
+  update: ["place.update", "Update now…"],
 } as const;
 
 function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (status: ReactNode) => void }) {
@@ -305,6 +318,13 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
   }
   if (card === undefined) return null;
   const name = cardFace(card).title;
+  // It asks what it closes, and runs the operation there.
+  if (fix.kind === "update") {
+    const update = snapshot.connections?.[card.id]?.update;
+    return !canUpdate(update) || updateGate(graph, snapshot, card, now, gateOptions).kind === "deny"
+      ? open("Open card", () => nav.onOpenCard?.(card.id))
+      : open(FIX_OP.update[1], () => props.onOpen({ kind: "update", card, update }));
+  }
   const slot =
     fix.kind === "sign-in" ? accountsOf(card).slots.find((each) => each.id === fix.slotId) : undefined;
   if (fix.kind === "sign-in" && slot === undefined) return open("Open card", () => nav.onOpenCard?.(card.id));
