@@ -359,7 +359,9 @@ export function StoreEditor({
     });
 
   const readers =
-    usage === null ? [] : [...new Set([...usage.consumers, ...usage.wanted].map((each) => each.cardId))];
+    usage === null
+      ? []
+      : [...new Set([...usage.consumers, ...usage.all, ...usage.wanted].map((each) => each.cardId))];
   const affectedApps = (apps: readonly Consumer[]) =>
     [...new Set(apps.map((each) => each.cardId))].map((id) => cardReference(graph, id)).join(", ");
   const appChip = (cardId: string, onClick: () => void) =>
@@ -398,7 +400,7 @@ export function StoreEditor({
                 {each.constraint !== each.kind && ` (${each.constraint})`}
               </span>
             ))}{" "}
-            and this store does not have it.
+            and this card does not have it.
           </span>
           {usage.wanted.map((each) => (
             <Button
@@ -407,6 +409,7 @@ export function StoreEditor({
               variant="primary"
               onClick={() => {
                 setNewKey(each.envKey);
+                setSealNew(each.kind === "secret");
                 requestAnimationFrame(() => valueInput.current?.querySelector("input")?.focus());
               }}
             >
@@ -465,7 +468,8 @@ export function StoreEditor({
                 <span className="store-actions">
                   {usage !== null &&
                     (refs.length === 0 ? (
-                      <Tag tone="stone">unused</Tag>
+                      // An app that takes every key of this card may use this one.
+                      usage.all.length === 0 && <Tag tone="stone">unused</Tag>
                     ) : failing.length > 0 ? (
                       <Tag tone="coral">fails {affectedApps(failing)}</Tag>
                     ) : ambiguous ? (
@@ -530,7 +534,11 @@ export function StoreEditor({
                           </span>
                         )}
                         <code className="muted">
-                          {[ref.kind, ref.constraint === ref.kind ? null : ref.constraint, ref.via]
+                          {[
+                            ref.kind,
+                            ref.constraint === ref.kind ? null : ref.constraint,
+                            ref.via === "own" ? "its own card" : ref.via,
+                          ]
                             .filter((part) => part !== null)
                             .join(" · ")}
                         </code>

@@ -1,4 +1,4 @@
-import { cardLook } from "@kitshn/core/client";
+import { cardLook, previewOf } from "@kitshn/core/client";
 // The Env & Stores tab of an app card: every key of its stored recipe with the state that `stores.check` gives it in
 // production and in previews, the stores wired to it, and the fixes in place (attach, detach, pin, alias, set a
 // value). Secret values never come back from the Worker: a secret row shows pass or fail only.
@@ -115,7 +115,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
   const readStores = async (call: ReadCall) => {
     let locked: string | null = null;
     const entries = await Promise.all(
-      storeCards(graph).map(async (each) => {
+      (isVault(card) ? storeCards(graph) : [...storeCards(graph), card]).map(async (each) => {
         try {
           return [each.id as string, await stores.list(each.id, call)] as const;
         } catch (error) {
@@ -343,7 +343,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       </div>
       <div className="env-wired">
         {reaching.length === 0 && (
-          <span className="muted">No store reaches {app}. Secrets and values have nowhere to come from.</span>
+          <span className="muted">No store reaches {app}, so it takes only the keys of this card.</span>
         )}
         {reaching.map(({ id, byName }) => {
           const used = check.keys.filter((each) => each.source?.storeId === id).length;
@@ -608,6 +608,7 @@ const VIA_TEXT = {
   pin: "pinned",
   wired: "wired",
   convention: "by name",
+  own: "on this card",
 } as const;
 
 /** The value of a plain key in the list of a card, for the row and the editor; null for a secret. */
@@ -880,11 +881,17 @@ function AmbiguousPick(props: EnvRowProps) {
   );
 }
 
-/** Where a new value goes: the source of the key, its alias store, its convention store, else the first wired store. */
+/**
+ * Where a new value goes: the source of the key, its alias store, its convention store, the first wired store, else the
+ * card of the app. A key that the recipe or the map gives a source, or that has a default, never comes from that card.
+ */
 function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
   // Any card holds a key of either kind, so every reaching card fits.
   const fit = props.reaching.filter((id) => props.graph.cards.has(id as CardId));
   const aliased = props.bindings.aliases?.[props.entry.key];
+  const elsewhere =
+    spec.from !== undefined || aliased !== undefined || (spec.kind === "value" && spec.default !== undefined);
+  if (!elsewhere && !fit.includes(props.card.id)) fit.push(props.card.id);
   const first =
     props.entry.source?.storeId ??
     aliased?.storeId ??
@@ -1060,6 +1067,13 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
   })();
 
   const previewPart = (() => {
+    const ownKey = target === card.id && spec.from === undefined && !props.reaching.includes(card.id);
+    if (ownKey && previewOf(card) === null)
+      return (
+        <span className="muted">
+          Previews take no key from this card. To share it, add <code>from: "{card.id}"</code> in the recipe.
+        </span>
+      );
     if (spec.preview === "block")
       return <span className="muted">Never sent to previews (recipe: preview off).</span>;
     if (spec.kind === "value" && typeof spec.preview === "object")

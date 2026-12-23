@@ -258,7 +258,22 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   if (preflight.errors.length > 0) ok = false;
   for (const [key, app] of Object.entries(loaded.apps)) {
     const cardId = cardOf(key, app) ?? current?.cards[key] ?? null;
-    if (cardId === null || app.env === undefined) continue;
+    if (app.env === undefined) continue;
+    if (cardId === null) {
+      const needed = Object.entries(app.env).flatMap(([name, spec]) =>
+        spec.kind === "literal" ||
+        spec.optional === true ||
+        spec.from !== undefined ||
+        (spec.kind === "value" && spec.default !== undefined)
+          ? []
+          : [name],
+      );
+      if (needed.length > 0)
+        io.out(
+          `${key}: not checked yet: ${needed.join(", ")}. kitshn holds no finished deploy of this app. The first deploy makes its card, then stops with a link to add each key that no store and no KITSHN_<KEY> parameter gives.`,
+        );
+      continue;
+    }
     const checked = await client.call("stores.check", {
       cardId,
       env: app.env,
@@ -273,8 +288,13 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
     const result = Schema.decodeUnknownSync(AppEnvCheck)(checked.data);
     for (const each of result.keys) {
       const where =
-        each.source === null ? "" : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via})`;
-      const preview = each.previewStatus === each.status ? "" : `; previews: ${each.previewStatus}`;
+        each.source === null
+          ? ""
+          : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via === "own" ? "the card of the app" : each.source.via})`;
+      const preview =
+        app.previews === undefined || each.previewStatus === each.status
+          ? ""
+          : `; previews: ${each.previewStatus}${each.previewMessage === null ? "" : ` – ${each.previewMessage}`}`;
       io.out(
         `${key}.env.${each.key}: ${each.status}${where}${each.message === null ? "" : ` – ${each.message}`}${preview}`,
       );

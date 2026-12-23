@@ -56,6 +56,7 @@ import {
   usage,
   type CliIo,
 } from "./common.ts";
+import { givenByBag } from "./env-rules.ts";
 import { localEnvValue } from "./env.ts";
 import { RECIPE_FILE } from "./evaluate.ts";
 import { cloudflaredLogin, systemStore } from "./login.ts";
@@ -242,8 +243,9 @@ interface AppEnv {
 /**
  * The env of an app on its card (K-808): `stores.env` resolves the typed keys on the server through the stores that
  * the map binds to the card, and a key that no store gives falls back to its `KITSHN_<KEY>` param, checked with the
- * same rules. From lowest to highest: the `secrets` cards (vaults, then the app's own card `ownCardId`, the production
- * card also in a preview), the params, the `stores` bags, then the typed keys.
+ * same rules, then to its default. The card of the app gives what is left (`given`), and a preview reads only its own.
+ * From lowest to highest: the `secrets` cards (vaults, then the app's own card `ownCardId`, the production card also in
+ * a preview), the params, the `stores` bags, then the typed keys.
  */
 async function appEnv(
   client: OpClient,
@@ -267,23 +269,33 @@ async function appEnv(
   const env = app.env ?? {};
   if (Object.keys(env).length === 0)
     return { values: { ...own.values, ...params, ...bags.values }, secretKeys };
+  const bagged = { ...own.values, ...bags.values };
   const data = (await callData(client, "stores.env", {
     cardId,
     env,
     previewStores: app.previews?.stores ?? {},
+    given: Object.keys(env).filter((key) => Object.hasOwn(params, key) || givenByBag(env[key]!, key, bagged)),
   })) as {
     values?: Record<string, string>;
     missing?: string[];
+    reasons?: Record<string, string>;
     problems?: { key: string; message: string }[];
   };
   const values: Record<string, string> = { ...own.values, ...params, ...bags.values, ...data.values };
   const problems = (data.problems ?? []).map((each) => `${each.key} ${each.message}`);
+  const absent: string[] = [];
   for (const key of data.missing ?? []) {
     const spec = env[key];
     if (spec === undefined) continue;
     const local = localEnvValue(spec, params[key], preview);
-    if ("problem" in local) problems.push(`${key} ${local.problem}`);
-    else if (local.value !== null) values[key] = local.value;
+    if ("problem" in local) {
+      const reason = data.reasons?.[key];
+      problems.push(`${key} ${local.problem}${reason === undefined ? "" : ` (${reason})`}`);
+      const tried =
+        Object.hasOwn(params, key) && !(preview && spec.kind === "secret" && spec.preview === "override");
+      // The reason already says what is wrong with the card of a production app.
+      if (!tried && (preview || reason === undefined)) absent.push(key);
+    } else if (local.value !== null) values[key] = local.value;
   }
   if (preview) {
     // A preview never falls back to a production `KITSHN_<KEY>` param when the recipe blocks or requires an override.
@@ -297,7 +309,7 @@ async function appEnv(
   }
   if (problems.length > 0)
     return fail(
-      `the env of ${cardId} is not ready: ${problems.join("; ")}. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.`,
+      `the env of ${cardId} is not ready: ${problems.join("; ")}.${missingHelp(client, env, absent, preview ? ownCardId : null, cardId)}`,
     );
   for (const [key, spec] of Object.entries(env))
     if (spec.kind === "secret") secretKeys.add(key);
@@ -305,6 +317,27 @@ async function appEnv(
       secretKeys.delete(key);
   for (const key of secretKeys) if (!Object.hasOwn(values, key)) secretKeys.delete(key);
   return { values, secretKeys };
+}
+
+/** The shortest way to give the keys that a deploy misses. `prodCardId`: only for a preview, which has a card of its own. */
+function missingHelp(
+  client: OpClient,
+  env: NonNullable<App["env"]>,
+  keys: readonly string[],
+  prodCardId: string | null,
+  cardId: string,
+): string {
+  if (keys.length === 0) return "";
+  const names = keys.join(", ");
+  if (prodCardId !== null)
+    return `\nTo share ${names} with previews, add from: ${JSON.stringify(prodCardId)} to it in the recipe.`;
+  const link = new URL(`/#card/${encodeURIComponent(cardId)}`, client.server).href;
+  const secrets = keys.filter((key) => env[key]?.kind === "secret");
+  return [
+    "",
+    `Add ${names} under "Secrets & values" on the card of the app, then deploy again: ${link}`,
+    ...secrets.map((key) => `For ${key} you can also pipe the value into: kitshn vault set ${cardId} ${key}`),
+  ].join("\n");
 }
 
 /**
@@ -1402,7 +1435,7 @@ async function deployApp(
       return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
     case "service": {
-      const env = await appEnv(client, app, targetCardId, preview, deployParams);
+      const env = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
       const status = await deployService(
         target,
         dir,
@@ -1420,7 +1453,7 @@ async function deployApp(
     }
     case "plugin": {
       const plugin = app.plugin!;
-      const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;
+      const env = (await appEnv(client, app, targetCardId, preview, deployParams, prodCardId)).values;
       const data = await callData(client, `${plugin.kind}.deploy`, {
         cardId: targetCardId,
         config: plugin.config,

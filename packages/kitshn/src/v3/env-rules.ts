@@ -174,8 +174,15 @@ export const KEY_STATUSES = [
 ] as const;
 export type KeyStatus = (typeof KEY_STATUSES)[number];
 
-/** How a key found its store. */
-export const KEY_VIA = ["from", "alias", "pin", "wired", "convention"] as const;
+/**
+ * A bag of the recipe gives an optional key today, so the card of the app does not. A key that the app needs must have
+ * a source of its own (K-808), so a bag does not count for it.
+ */
+export const givenByBag = (spec: EnvSpec, key: string, bags: Readonly<Record<string, string>>) =>
+  spec.kind !== "literal" && spec.optional === true && Object.hasOwn(bags, key);
+
+/** How a key found its store. `own`: on the Card of the app itself, the last place. */
+export const KEY_VIA = ["from", "alias", "pin", "wired", "convention", "own"] as const;
 
 /** A key status that stops a deploy of that mode. */
 export const blocks = (status: KeyStatus) =>

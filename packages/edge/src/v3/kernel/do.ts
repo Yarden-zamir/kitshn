@@ -92,6 +92,7 @@ import {
   type Member,
   type Wire,
   signedInOpen,
+  previewOf,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
@@ -2146,10 +2147,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         env.denied ? "refused" : "invalid",
         `The env of ${cardId} is not ready: ${env.problems.join("; ")}.`,
       );
-    if (env.required.length > 0)
+    if (env.required.length > 0) {
+      const named = env.required.map((key) => (env.reasons[key] ? `${key} (${env.reasons[key]})` : key));
       return {
-        elsewhere: `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
+        elsewhere: `No store gives ${named.join(", ")} of ${cardId}. Put them on the card of the app, or run kitshn rollback from its workflow.`,
       };
+    }
     return { values: env.values, secretKeys: env.secretKeys };
   }
 
@@ -2630,6 +2633,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       },
       envOf: (cardId) => envOfCard(sql, cardId),
+      isPreview: (cardId) => {
+        const card = store.getCard(sql, cardId);
+        return card !== null && previewOf(card) !== null;
+      },
       appCards: () => recipeCards(sql).filter((cardId) => store.getCard(sql, cardId) !== null),
     };
   }

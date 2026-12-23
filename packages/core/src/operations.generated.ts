@@ -3719,7 +3719,7 @@ export type AdapterOperations = {
         readonly source: {
           readonly storeId: string;
           readonly storeKey: string;
-          readonly via: "from" | "alias" | "pin" | "wired" | "convention";
+          readonly via: "from" | "alias" | "pin" | "wired" | "convention" | "own";
         } | null;
         readonly candidates: globalThis.ReadonlyArray<string>;
       }>;
@@ -3740,7 +3740,7 @@ export type AdapterOperations = {
         readonly storeKey: string;
         readonly kind: "secret" | "value";
         readonly constraint: string;
-        readonly via: "from" | "alias" | "pin" | "wired" | "convention";
+        readonly via: "from" | "alias" | "pin" | "wired" | "convention" | "own";
         readonly status:
           | "valid"
           | "default"
@@ -3765,6 +3765,7 @@ export type AdapterOperations = {
           | "preview-off";
         readonly message: string | null;
       }>;
+      readonly all: globalThis.ReadonlyArray<{ readonly cardId: string; readonly appKey: string | null }>;
       readonly wanted: globalThis.ReadonlyArray<{
         readonly cardId: string;
         readonly appKey: string | null;
@@ -3808,11 +3809,13 @@ export type AdapterOperations = {
           | { readonly kind: "literal"; readonly value: string };
       };
       readonly previewStores?: { readonly [x: string]: string | null };
+      readonly given?: globalThis.ReadonlyArray<string>;
     };
     readonly output: {
       readonly values: { readonly [x: string]: string };
       readonly secretKeys: globalThis.ReadonlyArray<string>;
       readonly missing: globalThis.ReadonlyArray<string>;
+      readonly reasons: { readonly [x: string]: string };
       readonly problems: globalThis.ReadonlyArray<{ readonly key: string; readonly message: string }>;
     };
   };

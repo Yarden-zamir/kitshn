@@ -38,6 +38,7 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
+import { givenByBag } from "../../../../kitshn/src/v3/env-rules.ts";
 import { StoreConsumers as Consumers } from "../shared/reads.ts";
 import {
   EnvBindings,
@@ -143,6 +144,8 @@ export interface StoreApps {
     readonly appKey: string;
     readonly env: EnvSchema;
     readonly previewStores: Readonly<Record<string, string | null>>;
+    /** The recipe makes pull request previews of the app. */
+    readonly previews: boolean;
     /** The `secrets` cards of the app (vaults, then itself), below its params: every key of each goes to the app. */
     readonly secrets?: readonly string[];
     /** The `stores` bags of the app, over its params: every key of each goes to the app. */
@@ -150,6 +153,8 @@ export interface StoreApps {
     /** The names of the `KITSHN_<KEY>` params of its last deploy, which kitshn does not hold. */
     readonly params?: readonly string[];
   } | null;
+  /** Whether the card is one of a pull request preview. */
+  isPreview(cardId: CardId): boolean;
   /** Every app card with a stored recipe. */
   appCards(): readonly CardId[];
 }
@@ -334,7 +339,7 @@ function valueAccess(
    * The production values that an app card gets from its stored recipe: its `env` keys (with the defaults of value
    * keys) and every key of its `secrets` cards and `stores` bags. `required`: the keys that nothing gives, which have
    * no default and are not optional, and the keys that only a `KITSHN_<KEY>` param of the last deploy gives, so a deploy
-   * needs the workflow for them. `denied`: a problem is a key that the caller may not read. Null for a card with no
+   * needs the workflow for them. `reasons`: why the card of the app does not give one of them. `denied`: a problem is a key that the caller may not read. Null for a card with no
    * stored recipe.
    */
   async function prodEnv(
@@ -345,6 +350,7 @@ function valueAccess(
     /** The keys of `values` that come from encrypted rows: what a process masks in its output (K-1834). */
     readonly secretKeys: readonly string[];
     readonly required: readonly string[];
+    readonly reasons: Readonly<Record<string, string>>;
     readonly problems: readonly string[];
     readonly denied: boolean;
     readonly bindings: EnvBindingsType;
@@ -376,16 +382,25 @@ function valueAccess(
         else secretKeys.delete(key);
       }
     }
-    const resolved = await envValues({ cardId, env: stored.env, bindings, previewSwap: {} }, stores, false);
+    const params = stored.params ?? [];
+    // As the CLI does: a param wins over the card of the app, and a bag wins for a key that needs no typed source.
+    const given = new Set([
+      ...params,
+      ...Object.keys(stored.env).filter((key) => givenByBag(stored.env[key]!, key, values)),
+    ]);
+    const resolved = await envValues(
+      { cardId, env: stored.env, bindings, previewSwap: {}, previewCard: apps.isPreview(cardId) },
+      stores,
+      false,
+      given,
+    );
     Object.assign(values, resolved.values);
     for (const key of Object.keys(resolved.values))
       if (stored.env[key]?.kind === "secret") secretKeys.add(key);
       else secretKeys.delete(key);
     // A key that a param gave and no store bag or resolved typed key gives now has its value only in the workflow,
     // so a redeploy goes back there instead of starting the app without it or with a `secrets` card's value.
-    const fromParams = (stored.params ?? []).filter(
-      (key) => !fromBags.has(key) && !Object.hasOwn(resolved.values, key),
-    );
+    const fromParams = params.filter((key) => !fromBags.has(key) && !Object.hasOwn(resolved.values, key));
     problems.push(...resolved.problems.map((each) => `${each.key} ${each.message}`));
     denied ||= resolved.problems.some((each) => each.denied);
     const required: string[] = [];
@@ -402,7 +417,8 @@ function valueAccess(
       secretKeys.delete(key);
       required.push(key);
     }
-    return { values, secretKeys: [...secretKeys], required, problems, denied, bindings };
+    const { reasons } = resolved;
+    return { values, secretKeys: [...secretKeys], required, reasons, problems, denied, bindings };
   }
 
   const exists = (cardId: string) => cards.get(cardId as CardId) !== null;
@@ -896,6 +912,8 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           return checkAppEnv(
             {
               cardId: input.cardId,
+              previewCard: apps.isPreview(input.cardId),
+              previews: input.env !== undefined || stored?.previews !== false,
               appKey: stored?.appKey ?? null,
               env,
               bindings: input.bindings ?? bindings,
@@ -914,12 +932,16 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           cardId: CardIdSchema,
           env: EnvSchema,
           previewStores: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+          /** The keys that the deploy has already, so the card of the app does not give them. Without it, it gives none. */
+          given: Schema.optionalKey(Schema.Array(Key)),
         }),
         output: Schema.Struct({
           values: Schema.Record(Schema.String, Schema.String),
           /** The keys of `values` of `secret` kind, which only encrypted rows give: what a deploy masks (K-1834). */
           secretKeys: Schema.Array(Schema.String),
           missing: Schema.Array(Schema.String),
+          /** Why the card of the app does not give a missing key. */
+          reasons: Schema.Record(Schema.String, Schema.String),
           problems: Schema.Array(Schema.Struct({ key: Schema.String, message: Schema.String })),
         }),
         ...onCard("use"),
@@ -928,20 +950,32 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           cardId: TARGET,
           env: decides("Reads the keys", envKeys),
           previewStores: details("Previews take", swapText),
+          given: details("Has already", (keys: readonly string[] | undefined) =>
+            (keys ?? []).map((key) => said`${key}`),
+          ),
         },
         after: KEEPS,
         async run(context, input) {
           const bindings = apps.bindings(input.cardId);
           if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          const { values, missing, problems } = await envValues(
-            { cardId: input.cardId, env: input.env, bindings, previewSwap: input.previewStores ?? {} },
+          const { cardId, env } = input;
+          const { values, missing, reasons, problems } = await envValues(
+            {
+              cardId,
+              env,
+              bindings,
+              previewSwap: input.previewStores ?? {},
+              previewCard: apps.isPreview(cardId),
+            },
             viewFor(context),
             context.caller.preview,
+            input.given === undefined ? null : new Set(input.given),
           );
           return {
             values,
             secretKeys: Object.keys(values).filter((key) => input.env[key]?.kind === "secret"),
             missing,
+            reasons,
             problems: problems.map(({ key, message }) => ({ key, message })),
           };
         },
@@ -1016,6 +1050,9 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
                     env: stored.env,
                     bindings,
                     previewSwap: stored.previewStores,
+                    previewCard: false,
+                    previews: stored.previews,
+                    bags: [...(stored.secrets ?? []), ...(stored.stores ?? [])],
                   },
                 ];
           });

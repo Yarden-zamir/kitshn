@@ -63,12 +63,16 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 
 ## Use a secret
 
-Put a key for one app on the Card of that app, and name that Card in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. No place is narrower: everybody with `control` on the Card can read the key, and could also take it from the running app. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
+Put a key for one app on the Card of that app, and name the key in the recipe. The next `kitshn deploy` or `kitshn apply` gives it to the app. No place is narrower: everybody with `control` on the Card can read the key, and could also take it from the running app. So store it there without asking first, and then name these people (`kitshn access <card>`) to the person who asked you.
 
 ```sh
 pbpaste | kitshn vault set shop STRIPE_KEY
-# In the recipe: env: { STRIPE_KEY: secret.string({ from: "shop" }) }
+# In the recipe: env: { STRIPE_KEY: secret.string() }
 ```
+
+A new app has no Card yet. Deploy it first: the deploy makes the Card, names each missing key and prints the link and the command for it. Add the keys and deploy again.
+
+Name a Card with `secret.string({ from: "<card>" })` only for a key that several apps share, or that pull request previews get too. Without `from`, a preview never reads the Card of the production app.
 
 A Compose app also names the key under `environment` in its Compose file. A Site takes no keys.
 

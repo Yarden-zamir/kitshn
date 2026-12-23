@@ -953,6 +953,7 @@ describe("kitshn deploy", () => {
         LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info" },
         BUILT: { kind: "literal", value: "now" },
       },
+      given: [],
       previewStores: { flags: null },
     });
     expect(op("compose.deploy")?.input).toEqual({
@@ -1809,6 +1810,69 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     it.each(["0", "-1", "NaN", "Infinity", "86401"])("rejects %s seconds before any call", async (value) => {
       expect(await cli(["deploy", `--wait-for-approval=${value}`], answer)).toBe(EXIT.usage);
       expect(server.calls).toHaveLength(0);
+    });
+  });
+
+  it("tells a preview that misses a key to name the production card, and never sends it a production param", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web-prod", file: "compose.yml", hostname: "web", previews: true, env: { TOKEN: secret.string(), OVER: secret.string({ preview: "override" }) } }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(paramsFile, JSON.stringify({ vars: {}, secrets: { KITSHN_OVER: "prod-param" } }));
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: "web-pr-42", skipped: [] })
+          : call.path === "/op/stores.env"
+            ? run({ values: {}, missing: ["TOKEN", "OVER"], reasons: {}, problems: [] })
+            : run({}),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile, KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code).toBe(EXIT.failed);
+    // The keys of the card of the preview itself, which is gone with the pull request, are no advice.
+    expect(op("stores.env")?.input).toMatchObject({ cardId: "web-pr-42" });
+    expect(err.join("\n")).toContain(
+      'To share TOKEN, OVER with previews, add from: "web-prod" to it in the recipe.',
+    );
+    expect(err.join("\n")).not.toContain("#card/");
+    expect(op("compose.deploy")).toBeUndefined();
+  });
+
+  it("tells the server which keys the params and the bags give, so the card of the app gives only the rest", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "compose.yml", hostname: "web", stores: ["flags"], env: { PARAM: secret.string(), BAG: secret.string({ optional: true }), NEEDED: secret.string(), OWN: secret.string() } }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(paramsFile, JSON.stringify({ vars: {}, secrets: { KITSHN_PARAM: "param" } }));
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/secrets.inject"
+          ? run({ values: { BAG: "bag", NEEDED: "bag" } })
+          : call.path === "/op/stores.env"
+            ? run({
+                values: { NEEDED: "card", OWN: "card" },
+                missing: ["PARAM", "BAG"],
+                reasons: {},
+                problems: [],
+              })
+            : run({}),
+      { KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    // A key that the app needs takes a source of its own, never only a bag (K-808).
+    expect(op("stores.env")?.input).toMatchObject({ given: ["PARAM", "BAG"] });
+    expect(op("compose.deploy")?.input).toMatchObject({
+      env: { PARAM: "param", BAG: "bag", NEEDED: "card", OWN: "card" },
     });
   });
 

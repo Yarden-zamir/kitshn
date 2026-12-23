@@ -120,7 +120,12 @@ export function decodeEnvCheck(value: unknown): AppEnvCheck {
 
 /** Checks the outer shape only. The Worker owns the output schema (`StoreConsumers` of shared/reads.ts). */
 export function decodeConsumers(value: unknown): StoreConsumers {
-  if (!isRecord(value) || !Array.isArray(value.consumers) || !Array.isArray(value.wanted))
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.consumers) ||
+    !Array.isArray(value.wanted) ||
+    !Array.isArray(value.all)
+  )
     throw new Error("stores.consumers sent an answer that the map cannot read.");
   return value as unknown as StoreConsumers;
 }

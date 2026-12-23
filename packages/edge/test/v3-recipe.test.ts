@@ -436,6 +436,7 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       // The secret keys, and never the literal BUILT.
       secretKeys: ["MAIL", "AMB", "PREV"],
       missing: ["LOG", "NEW"],
+      reasons: {},
       problems: [],
     });
     const preview = await data(object, shopPreview, "stores.env", {
@@ -448,25 +449,9 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       values: { AMB: "amb-two-secret", BUILT: "2026-12-06" },
       secretKeys: ["AMB"],
       missing: ["MAIL", "LOG", "NEW"],
+      reasons: {},
       problems: [{ key: "PREV", message: "needs preview:PREV in web-secrets" }],
     });
-  });
-
-  it("gives an app the key on its own card only when the recipe names that card", async () => {
-    const object = await seed();
-    await data(object, ana, "secrets.set", {
-      cardId: "web",
-      key: "STRIPE_KEY",
-      value: "stripe-secret-value",
-      preview: false,
-    });
-    const env = (STRIPE_KEY: object) =>
-      data(object, shop, "stores.env", { cardId: "web", env: { STRIPE_KEY } });
-    expect(await env({ kind: "secret", from: "web" })).toMatchObject({
-      values: { STRIPE_KEY: "stripe-secret-value" },
-      secretKeys: ["STRIPE_KEY"],
-    });
-    expect(await env({ kind: "secret" })).toMatchObject({ values: {}, missing: ["STRIPE_KEY"] });
   });
 
   it("lists the consumers of a store and the keys that apps want, and checks a value edit against each consumer", async () => {
@@ -548,6 +533,205 @@ function requestChecks(object: string, who: Identity | null, cardIds: string[]) 
     testEnv,
   );
 }
+
+/** The key of an app may lie on the card of the app itself, and the recipe need not say so (issue 790). */
+describe("a key on the card of the app itself", () => {
+  const OWN = "own-card-secret";
+  /** `seed`, with these secrets on the app card `web` too. */
+  async function seedOwn(...keys: string[]) {
+    const object = await seed();
+    for (const key of keys)
+      await data(object, ana, "secrets.set", { cardId: "web", key, value: OWN, preview: false });
+    return object;
+  }
+  const secret = { kind: "secret" };
+  const env = (object: string, who: Identity, input: object) =>
+    data(object, who, "stores.env", { cardId: "web", given: [], ...input });
+  const repoWire = (sql: SqlStorage, ops: readonly string[]) =>
+    putWire(sql, wire("w-shop-web", { targetKind: "card", targetId: "web", who: "repo:acme/shop", ops }));
+
+  it("is the last place: every place that gives a key today still gives it", async () => {
+    const object = await seedOwn("SMTP_PASS", "MAIL", "AMB", "DB", "PARAM", "BAG", "OWN", "KIND");
+    await data(object, ana, "values.set", { cardId: "web", key: "PLAIN", value: "on-card", preview: false });
+    await data(object, ana, "values.set", { cardId: "web", key: "LEVEL", value: "on-card", preview: false });
+    await data(object, ana, "stores.set_bindings", {
+      cardId: "web",
+      bindings: { ...BINDINGS, pins: { AMB: "shared2" } },
+    });
+    const asked = {
+      SMTP_PASS: { ...secret, from: "shared" },
+      MAIL: secret,
+      AMB: secret,
+      DB: secret,
+      PARAM: secret,
+      LEVEL: { kind: "value", type: "string", default: "from-recipe" },
+      OWN: secret,
+      PLAIN: { kind: "value", type: "string" },
+      KIND: { kind: "value", type: "string" },
+      NOWHERE: secret,
+    };
+    const answer = await env(object, shop, { env: asked, given: ["PARAM"] });
+    expect(answer["values"]).toEqual({
+      SMTP_PASS: "smtp-secret-value", // from
+      MAIL: "smtp-secret-value", // alias
+      AMB: "amb-two-secret", // pin
+      DB: "short", // convention
+      OWN,
+      PLAIN: "on-card",
+    });
+    expect(answer["secretKeys"]).toEqual(["SMTP_PASS", "MAIL", "AMB", "DB", "OWN"]);
+    // The CLI has PARAM from its param and LEVEL from the recipe. A key of the other kind never stops a deploy.
+    expect(answer).toMatchObject({ missing: ["PARAM", "LEVEL", "KIND", "NOWHERE"], problems: [] });
+    expect(answer["reasons"]).toEqual({
+      LEVEL: "the default of the recipe wins over LEVEL of web: name the card with from, or drop the default",
+      KIND: "KIND of web is a secret, and this key needs a value",
+    });
+    // A CLI from before this rule sends no `given`, so the card cannot win over a param that the CLI has.
+    const before = await data(object, shop, "stores.env", { cardId: "web", env: { PARAM: secret } });
+    expect(before).toMatchObject({ values: {}, missing: ["PARAM"], reasons: {} });
+  });
+
+  it("gives a preview no key of the card of the production app, and keeps preview override and false", async () => {
+    const object = await seedOwn("TOKEN", "NAMED", "OVER", "OFF");
+    // A preview value on the production card is no way around the rule.
+    await data(object, ana, "secrets.set", { cardId: "web", key: "TOKEN", value: OWN, preview: true });
+    const keys = {
+      TOKEN: secret,
+      OVER: { ...secret, preview: "override" },
+      OFF: { ...secret, preview: "block" },
+    };
+    const answer = await env(object, shopPreview, { env: keys });
+    expect(answer["values"]).toEqual({});
+    expect(answer["missing"]).toEqual(["TOKEN", "OVER"]);
+    expect(JSON.stringify(answer)).not.toContain(OWN);
+    expect((answer["reasons"] as Record<string, string>)["TOKEN"]).toContain(
+      "a preview takes no key from web, the card of the production app",
+    );
+    // `from` is the way to share the key, with the rules that it has today.
+    const named = await env(object, shopPreview, {
+      env: { NAMED: { ...secret, from: "web" }, OVER: { ...keys.OVER, from: "web" } },
+    });
+    expect(named["values"]).toEqual({ NAMED: OWN });
+    expect(named["problems"]).toEqual([{ key: "OVER", message: "needs preview:OVER in web" }]);
+
+    // The preview has a card of its own, whose keys are for the preview.
+    await inDb(object, (sql) => {
+      const preview = legacyCard({
+        id: "web-pr-5",
+        kind: "compose-app",
+        placeId: null,
+        roomId: "team",
+        body: { name: "web #5" },
+      });
+      putCard(sql, { ...preview, links: [{ relation: "preview_of", toCardId: "web", config: {} }] });
+      putWire(sql, wire("w-shop-pr", { targetKind: "card", targetId: "web-pr-5", who: "repo:acme/shop" }));
+    });
+    for (const key of ["TOKEN", "OVER", "OFF"])
+      await data(object, ana, "secrets.set", { cardId: "web-pr-5", key, value: `pr-${key}`, preview: false });
+    const own = await env(object, shopPreview, { cardId: "web-pr-5", env: keys });
+    expect(own["values"]).toEqual({ TOKEN: "pr-TOKEN" });
+    expect(own["problems"]).toEqual([{ key: "OVER", message: "needs preview:OVER in web-pr-5" }]);
+  });
+
+  it("gives no key to a caller that may deploy the app and may not read the key, and does not tell whether it exists", async () => {
+    const object = await seedOwn("TOKEN", "SIBLING");
+    const keys = { TOKEN: secret, NOWHERE: secret };
+    // It may run `stores.env` and every deploy op of the card, and read one other key.
+    await inDb(object, (sql) => {
+      repoWire(sql, ["stores.*", "deploy.*", "compose.*", "secrets.read.SIBLING"]);
+      // The stores of the Room, without the app card that is in it too.
+      deleteWire(sql, "w-shop-stores");
+      putWire(
+        sql,
+        wire("w-shop-store", { targetKind: "card", targetId: "web-secrets", who: "repo:acme/shop" }),
+      );
+    });
+    const answer = await env(object, shop, { env: { ...keys, SIBLING: secret } });
+    expect(answer).toMatchObject({ values: { SIBLING: OWN }, missing: ["TOKEN", "NOWHERE"], problems: [] });
+    const reasons = answer["reasons"] as Record<string, string>;
+    expect(reasons["TOKEN"]).toBe(
+      "no store gives it, and to take it from web needs control for secrets.read.TOKEN there",
+    );
+    expect(reasons["NOWHERE"]).toBe(reasons["TOKEN"]!.replaceAll("TOKEN", "NOWHERE"));
+    // `use` alone reads nothing either, and a viewer cannot ask for the values at all.
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-shop-web", {
+          targetKind: "card",
+          targetId: "web",
+          who: "repo:acme/shop",
+          level: "use",
+        }),
+      ),
+    );
+    expect(await env(object, shop, { env: keys })).toMatchObject({
+      values: {},
+      missing: ["TOKEN", "NOWHERE"],
+    });
+    expect(
+      (await op(object, bob, "stores.env", { cardId: "web", env: keys, given: [] })).body.error?.code,
+    ).toBe("refused");
+    // A viewer sees both keys as hidden, and neither one as missing.
+    const bindings = { noConvention: true };
+    const viewed = await data(object, bob, "stores.check", { cardId: "web", env: keys, bindings });
+    const [token, nowhere] = viewed["keys"] as Record<string, unknown>[];
+    expect(token).toMatchObject({ status: "hidden", source: null });
+    expect(JSON.stringify(nowhere)).toBe(JSON.stringify(token).replaceAll("TOKEN", "NOWHERE"));
+    expect(viewed["blocksDeploy"]).toEqual([]);
+  });
+
+  it("is a source in stores.check and a reader in stores.consumers, never with the value", async () => {
+    const object = await seedOwn("TOKEN");
+    const save = (app: object) =>
+      data(object, shop, "deploy.recipe_save", {
+        source: { commit: "abc", sha256: "f".repeat(64) },
+        inputs: {
+          zone: "example.com",
+          zones: ["example.com"],
+          repo: { owner: "acme", name: "shop", slug: "shop" },
+        },
+        apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" }, ...app } },
+        cards: { app: "web" },
+      });
+    await save({ env: { TOKEN: secret, NEW: secret } });
+    const check = await data(object, ana, "stores.check", { cardId: "web" });
+    expect(check["keys"]).toMatchObject([
+      { key: "TOKEN", status: "valid", source: { storeId: "web", storeKey: "TOKEN", via: "own" } },
+      { key: "NEW", status: "missing", source: null },
+    ]);
+    expect(check["blocksDeploy"]).toEqual(["NEW"]);
+    // The recipe makes no previews, so no key can break one.
+    expect(check["breaksPreviews"]).toEqual([]);
+    const consumers = await data(object, ana, "stores.consumers", { cardId: "web" });
+    expect(consumers).toMatchObject({
+      consumers: [{ cardId: "web", envKey: "TOKEN", storeKey: "TOKEN", via: "own", status: "valid" }],
+      wanted: [{ cardId: "web", envKey: "NEW", kind: "secret" }],
+      all: [],
+    });
+    expect(JSON.stringify([check, consumers])).not.toContain(OWN);
+
+    // Before a save, the page checks the new key where the deploy will look for it, and a delete as a missing key.
+    const candidate = (key: string, value: string | null) =>
+      data(object, ana, "stores.check", { cardId: "web", candidate: { storeId: "web", key, value } });
+    expect(statuses(await candidate("NEW", "typed"))).toMatchObject({ NEW: "valid/missing" });
+    expect(statuses(await candidate("TOKEN", null))).toMatchObject({ TOKEN: "missing/missing" });
+
+    // With previews, the check says that they do not get the key.
+    await save({ env: { TOKEN: secret }, previews: {} });
+    expect(await data(object, ana, "stores.check", { cardId: "web" })).toMatchObject({
+      blocksDeploy: [],
+      breaksPreviews: ["TOKEN"],
+    });
+    // An app that takes every key of its card is named as such, so no key of it counts as unused.
+    await save({ secrets: true });
+    expect(await data(object, ana, "stores.consumers", { cardId: "web" })).toEqual({
+      consumers: [],
+      wanted: [],
+      all: [{ cardId: "web", appKey: "app" }],
+    });
+  });
+});
 
 describe("stored compiled recipes (K-803)", () => {
   const snapshot = (commit: string) => ({

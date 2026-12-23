@@ -250,10 +250,15 @@ export function demoEnvOps({
     value: async (storeId, key, preview) =>
       (preview ? rows(storeId)?.overrides.get(key) : rows(storeId)?.rows.get(key)) ?? null,
   };
-  const previewSwap = (appKey: string) => {
+  /** What the recipe says of the previews of an app, for its production card. */
+  const previewsOf = (appKey: string) => {
     const app = recipeApps(DEMO_RECIPE.current).find((each) => each.key === appKey);
-    const previews = isRecord(app?.fields.previews) ? app.fields.previews : {};
-    return (isRecord(previews.stores) ? previews.stores : {}) as Record<string, string | null>;
+    const previews = isRecord(app?.fields.previews) ? app.fields.previews : null;
+    return {
+      previewCard: false,
+      previews: previews !== null,
+      previewSwap: (isRecord(previews?.stores) ? previews.stores : {}) as Record<string, string | null>,
+    };
   };
   const appCard = (cardId: string) => {
     const found = cardOf(cardId);
@@ -272,7 +277,7 @@ export function demoEnvOps({
         appKey: app?.key ?? null,
         env,
         bindings: input.bindings ?? bindingsOf(found),
-        previewSwap: app === null ? {} : previewSwap(app.key),
+        ...previewsOf(app?.key ?? ""),
         candidate: input.candidate ?? null,
       },
       view,
@@ -313,7 +318,8 @@ export function demoEnvOps({
                 appKey: app.key,
                 env: app.env,
                 bindings: bindingsOf(found),
-                previewSwap: previewSwap(app.key),
+                ...previewsOf(app.key),
+                bags: [],
               },
             ];
       });
