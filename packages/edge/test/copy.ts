@@ -17,8 +17,13 @@ export const joined = (chunks: readonly Uint8Array[]) =>
   new Uint8Array(chunks.flatMap((chunk) => [...chunk]));
 
 /** The finished document. It reads the database before it waits for anything. */
-export async function copyOf(sql: SqlStorage, at = COPIED_AT, origin = ORIGIN): Promise<Uint8Array> {
-  return joined(await sealCopy(captureCopy(sql, origin), RECOVERY_KEY, at));
+export async function copyOf(
+  sql: SqlStorage,
+  at = COPIED_AT,
+  origin = ORIGIN,
+  key = RECOVERY_KEY,
+): Promise<Uint8Array> {
+  return joined(await sealCopy(captureCopy(sql, origin), key, at));
 }
 
 export async function returnInto(
