@@ -95,8 +95,12 @@ async function site(name: string, everyone = true) {
   };
   const load = async (path: string, headers: Record<string, string> = {}) => {
     reads.length = 0;
-    const response = await worker.fetch(new Request(`https://${host}${path}`, { headers }), settings);
-    return { status: response.status, text: await response.text(), headers: response.headers };
+    const later: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (work: Promise<unknown>) => void later.push(work) } as ExecutionContext;
+    const response = await worker.fetch(new Request(`https://${host}${path}`, { headers }), settings, ctx);
+    const text = await response.text();
+    await Promise.all(later);
+    return { status: response.status, text, headers: response.headers };
   };
   const got = async (path: string, headers?: Record<string, string>) => {
     const { status, text } = await load(path, headers);
@@ -225,7 +229,7 @@ it("serves old files from the public copy of an address too, which stays as it i
   await release(v1);
   await release(v2);
   const copy = async () => (await v3Env.BUCKET!.get(pageKey(host)))!.json<Publication>();
-  const { answer, id } = await copy();
+  const { answer } = await copy();
   expect(answer).toMatchObject({ kind: "public-site", before: { until: expect.any(Number) } });
   stopKernel();
   now += HOST_TTL_MS;
@@ -233,5 +237,7 @@ it("serves old files from the public copy of an address too, which stays as it i
   now += OLD_ASSET_MS;
   expect(await got("/")).toBe("page 2");
   expect(await got("/assets/part-DiwrgTda.js")).toBe(404);
-  expect((await copy()).id).toBe(id);
+  await sql((db) => putMeta(db, "pages_dirty", "1"));
+  await runAlarm(kernel());
+  expect((await copy()).answer).toEqual(answer);
 });
