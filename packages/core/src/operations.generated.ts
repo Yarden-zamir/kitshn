@@ -2210,6 +2210,32 @@ export type AdapterOperations = {
     readonly input: { readonly cardId: string; readonly change: number };
     readonly output: { readonly change: number };
   };
+  readonly "site.upload_add": {
+    readonly input: {
+      readonly cardId: string;
+      readonly id?: string;
+      readonly filename: string;
+      readonly contentType: string;
+      readonly sizeBytes: number;
+      readonly sha256: string;
+      readonly createdBy?: string | null;
+      readonly createdAt?: number;
+    };
+    readonly output: {
+      readonly id: string;
+      readonly filename: string;
+      readonly contentType: string;
+      readonly sizeBytes: number;
+      readonly createdBy: string | null;
+      readonly createdAt: number;
+      readonly url: string;
+    };
+    readonly body: "bytes";
+  };
+  readonly "site.upload_read": {
+    readonly input: { readonly cardId: string; readonly id: string; readonly offset?: number };
+    readonly output: { readonly base64: string; readonly next: number | null };
+  };
   readonly "site.uploads_stats": {
     readonly input: { readonly cardId: string };
     readonly output: { readonly count: number; readonly totalBytes: number };

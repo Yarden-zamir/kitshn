@@ -505,6 +505,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           : sitePlugin({
               cards,
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
+              bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
               principalOf: (memberId: MemberId) =>
                 memberId === EVERYONE_MEMBER_ID ? null : principalOf(loadGraph(sql), memberId).id,
               levelOf: (cardId, memberId, passkey) =>

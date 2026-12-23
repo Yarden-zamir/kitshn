@@ -172,6 +172,8 @@ const MAX_PENDING_UPLOADS = 32;
  * to fill the staging slots.
  */
 const MAX_STAGED_UPLOADS = 24;
+/** So many of them for the files of operations, so that visitors always have places left. */
+export const MAX_STAGED_FILES = 12;
 const MAX_STAGED_PER_VISITOR = 4;
 /** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
@@ -1028,6 +1030,46 @@ export class SiteData {
   }
 
   /**
+   * Reserves the object of a file that an operation stores (`site.upload_add`), or answers the upload that holds its
+   * ID. Its bytes count for this attempt alone until it commits, so two calls with one file never refuse each other.
+   */
+  stageFile(upload: SiteUpload, maxBytes: number): SiteUpload | "ready" | "busy" | "count" | "quota" {
+    const stored = this.getUpload(upload.id);
+    if (stored !== null) return stored;
+    const problem = this.#overLimit(upload, maxBytes, upload.r2Key);
+    if (problem !== null) return problem;
+    const [staged] = this.sql.all<{ n: number; files: number }>(
+      "SELECT COUNT(*) n, COUNT(CASE WHEN actor=object THEN 1 END) files FROM site_receipts_uploads",
+    );
+    if (staged!.n >= MAX_STAGED_UPLOADS || staged!.files >= MAX_STAGED_FILES) return "busy";
+    this.sql.all(
+      "INSERT INTO site_receipts_uploads (object,bytes,started,actor) VALUES (?1,?2,?3,?1)",
+      upload.r2Key,
+      upload.sizeBytes,
+      Date.now(),
+    );
+    return "ready";
+  }
+
+  /** Records a staged file and starts no work. The upload that took its ID first wins. */
+  finishFile(upload: SiteUpload, maxBytes: number): SiteUpload | "ended" | "count" | "quota" {
+    let result: SiteUpload | "ended" | "count" | "quota" = "ended";
+    this.sql.transaction(() => {
+      const stored = this.getUpload(upload.id);
+      if (stored !== null) {
+        result = stored;
+        return;
+      }
+      const attempt = "FROM site_receipts_uploads WHERE object=? AND started>0";
+      if (this.sql.all(`SELECT 1 ${attempt}`, upload.r2Key).length === 0) return;
+      const recorded = this.#record(upload, maxBytes, upload.r2Key);
+      if (recorded === "ok") this.sql.all(`DELETE ${attempt}`, upload.r2Key);
+      result = recorded === "ok" ? upload : recorded;
+    });
+    return result;
+  }
+
+  /**
    * A status poll scans every row once, then reuses the answer until this connection writes anything. The one
    * connection of a Site is its only writer. Deletion and the trigger always scan again inside their transaction.
    */
@@ -1061,7 +1103,7 @@ export class SiteData {
     return this.#record(upload, maxTotalBytes, quota === undefined ? null : actorKey(this.sql, quota));
   }
 
-  #record(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "ok" | "count" | "quota" {
+  #overLimit(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "count" | "quota" | null {
     const { count, totalBytes } = this.uploadStats();
     if (count >= MAX_UPLOADS) return "count";
     // Charge every outstanding bucket delete, and the caller's own other unfinished transfers. Another visitor's
@@ -1071,7 +1113,12 @@ export class SiteData {
       upload.r2Key,
       actor,
     );
-    if (totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes) return "quota";
+    return totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes ? "quota" : null;
+  }
+
+  #record(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "ok" | "count" | "quota" {
+    const problem = this.#overLimit(upload, maxTotalBytes, actor);
+    if (problem !== null) return problem;
     this.sql.all(
       `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
