@@ -261,7 +261,8 @@ async function firstScreen(page: Page) {
   const more = page.getByRole("button", { name: "Read on" });
   for (let step = 0; (await look()).approve === "off"; step += 1) {
     if (step > 60) throw new Error("Approve stays off after all lines were read");
-    if (await more.isVisible()) await more.click();
+    // It goes away once all is read, which can be right before the click. The loop looks again.
+    if (await more.isVisible()) await more.click({ timeout: 1000 }).catch(() => {});
     await page.waitForTimeout(100);
   }
   if ((await look()).hiddenButtons.length > 0) throw new Error("the buttons moved while reading");

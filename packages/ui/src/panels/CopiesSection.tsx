@@ -1,6 +1,7 @@
 // "Copies" in Settings, for an owner in person: whether there is a copy of kitshn, how to take one home, and the
 // recovery key. The key stands only in the state of this section, and goes as soon as the owner leaves the page.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { downloadFile, savesByShare, shareFile } from "../lib/download.ts";
 import { plural } from "../lib/format.ts";
 import { useHold } from "../lib/reload.ts";
@@ -78,11 +79,12 @@ function Copies({
   const [sawKey, setSawKey] = useState(false);
   const keySeen = copies.keySeen || sawKey;
   useHold(busy !== null || waits !== null || key !== null);
-  // The switcher of a phone keeps a picture of the page, and a tab that nobody looks at shows no key.
+  // The switcher of a phone keeps a picture of the page, and Back can bring the page itself. Both come right after this
+  // event, so the key goes before it ends.
   useEffect(
     () =>
       onVisibility(() => {
-        if (tabHidden()) setKey(null);
+        if (tabHidden()) flushSync(() => setKey(null));
       }),
     [],
   );
@@ -119,6 +121,8 @@ function Copies({
     });
   const make = () =>
     run("make", "Making a copy…", async () => {
+      // "Last copy" is another file after this.
+      setWaits(null);
       // A copy that fails changes the state too.
       const made = await source.make().finally(onReload);
       setOlder((list) => list && [made, ...list]);
@@ -191,7 +195,7 @@ function Copies({
             name={
               problem.beforeUpdate ? "The copy before an update is missing" : "The last copy did not work"
             }
-            text={`${problem.message} ${last === null ? "There is no copy yet." : `No new one since ${copyTime(last.at, now, true)}.`}`}
+            text={`${problem.message} ${last === null ? "There is no copy yet." : `No new one works since ${copyTime(problem.since, now, true)}.`}`}
             action={makeNow}
             status={answer("make")}
           />
@@ -278,7 +282,14 @@ function Copies({
           {older === null ? (
             button("list", "Older copies", () => void list())
           ) : (
-            <Button size="sm" pressed onClick={() => setOlder(null)}>
+            <Button
+              size="sm"
+              pressed
+              onClick={() => {
+                setOlder(null);
+                if (waits?.id !== "newest") setWaits(null);
+              }}
+            >
               Older copies
             </Button>
           )}

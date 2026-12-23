@@ -1544,6 +1544,7 @@ export function App({
             {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
             {panel === "settings" && (
               <SettingsPanel
+                key={snapshot.viewer}
                 demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}

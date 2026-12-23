@@ -80,7 +80,7 @@ const isCopy = (value: unknown): value is StoredCopy =>
 
 /** The login can end between two calls. The Worker then names a route, which tells an owner nothing. */
 const inWords = (error: unknown): never => {
-  throw error instanceof Error && error.message.includes("/op/passkey/")
+  throw error instanceof Error && error.message.includes("retry on /op/passkey/")
     ? new Error("Your passkey login ended. Try again.")
     : error;
 };

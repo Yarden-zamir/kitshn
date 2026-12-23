@@ -82,11 +82,11 @@ describe("Copies", () => {
   });
 
   it.each([
-    ["failed", "The last copy did not work", /^The storage refused the copy\. No new one since .+\.$/],
+    ["failed", "The last copy did not work", /^The storage refused the copy\. No new one works since .+\.$/],
     [
       "update-failed",
       "The copy before an update is missing",
-      /^It did not reach the storage\. No new one since/,
+      /^It did not reach the storage\. No new one works since/,
     ],
     ["no-storage", "No new copies: kitshn has no storage", /^Connect the storage under Infrastructure\.$/],
     ["no-key", "No new copies: kitshn has no recovery key", /^Run the installer again\. It makes one\.$/],
@@ -95,6 +95,15 @@ describe("Copies", () => {
   ] as const)("says what is wrong and what to do: %s", async (state, name, text) => {
     await show(state);
     expect(row(name).getByText(text)).toBeTruthy();
+  });
+
+  it("says since when copies fail, not when a quiet kitshn made its last one", async () => {
+    const { source, status } = demoCopies(async () => {}, "failed");
+    const { last, problem } = status();
+    const old = { ...last!, at: Date.now() - 90 * DAY };
+    const now = { ...problem!, since: new Date().setHours(0, 0, 0, 0) };
+    render(<Section source={source} status={() => ({ ...status(), last: old, problem: now })} />);
+    expect((await screen.findByText(/No new one works since/)).textContent).toMatch(/ since today /);
   });
 
   it("offers nothing that cannot work without storage", async () => {
@@ -144,6 +153,52 @@ describe("Copies", () => {
   });
 });
 
+describe("a file that waits for a tap, as on a phone", () => {
+  const shared: string[] = [];
+  beforeEach(() => {
+    shared.length = 0;
+    // The first tap is too old once the file is here.
+    let allowed = false;
+    Object.assign(navigator, {
+      standalone: true,
+      canShare: () => true,
+      share: async ({ files }: { readonly files: readonly File[] }) => {
+        if (!allowed) {
+          allowed = true;
+          throw new DOMException("no tap", "NotAllowedError");
+        }
+        shared.push(files[0]!.name);
+      },
+    });
+  });
+  afterEach(() => {
+    for (const name of ["standalone", "canShare", "share"]) Reflect.deleteProperty(navigator, name);
+  });
+
+  it("goes when a newer copy takes the place of its row", async () => {
+    await show("normal");
+    await userEvent.click(button("Download"));
+    expect(await screen.findByRole("button", { name: "Save the file" })).toBeTruthy();
+    await userEvent.click(button("Make a copy now"));
+    expect(await screen.findByText("Made a copy.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save the file" })).toBeNull();
+    await userEvent.click(button("Download"));
+    await waitFor(() => expect(shared).toEqual([expect.stringMatching(/-asked\.json$/)]));
+  });
+
+  it("goes with the list that it stands in", async () => {
+    await show("normal");
+    await userEvent.click(button("Older copies"));
+    const list = within(await screen.findByRole("list", { name: "Older copies" }));
+    await userEvent.click(list.getAllByRole("button", { name: "Download" })[0]!);
+    expect(await list.findByRole("button", { name: "Save the file" })).toBeTruthy();
+    await userEvent.click(button("Older copies"));
+    await userEvent.click(button("Older copies"));
+    await screen.findByRole("list", { name: "Older copies" });
+    expect(screen.queryByRole("button", { name: "Save the file" })).toBeNull();
+  });
+});
+
 describe("the recovery key", () => {
   it("leaves the page on Hide, when the tab goes away, and with the section", async () => {
     const view = await show("key-unseen", { recoveryKey: async () => KEY });
@@ -161,8 +216,11 @@ describe("the recovery key", () => {
 
     await open();
     visible.mockReturnValue("hidden");
-    act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    expect(document.documentElement.outerHTML).not.toContain(KEY);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      // A picture of the page, or the page that Back brings, can come right after the event.
+      expect(document.documentElement.outerHTML).not.toContain(KEY);
+    });
 
     visible.mockReturnValue("visible");
     await open();
