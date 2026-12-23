@@ -119,9 +119,9 @@ function Copies({
     });
   const make = () =>
     run("make", "Making a copy…", async () => {
-      const made = await source.make();
+      // A copy that fails changes the state too.
+      const made = await source.make().finally(onReload);
       setOlder((list) => list && [made, ...list]);
-      onReload();
       return "Made a copy.";
     });
   const list = () =>

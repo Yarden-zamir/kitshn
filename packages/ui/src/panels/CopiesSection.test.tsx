@@ -69,6 +69,18 @@ describe("Copies", () => {
     expect(screen.queryByText("No copy yet")).toBeNull();
   });
 
+  it("shows the new state also when a copy made by hand fails", async () => {
+    const { source, status } = demoCopies(async () => {}, "normal");
+    let problem: Status["problem"] = null;
+    const make = async () => {
+      problem = { at: 1, since: 1, beforeUpdate: false, message: "The storage refused the copy." };
+      throw new Error("The storage refused the copy.");
+    };
+    render(<Section source={{ ...source, make }} status={() => ({ ...status(), problem })} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Make a copy now" }));
+    expect(await screen.findByText("The last copy did not work")).toBeTruthy();
+  });
+
   it.each([
     ["failed", "The last copy did not work", /^The storage refused the copy\. No new one since .+\.$/],
     [
