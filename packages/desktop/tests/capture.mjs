@@ -63,6 +63,8 @@ try {
             throw new Error(action);
           }
           if (cmd === "act") {
+            (window.acts ??= []).push(args.action.type);
+            if (window.slow) await new Promise((resolve) => (window.waiting ??= []).push(resolve));
             const account = people.find((a) => a.id === args.id);
             if (args.action.type === "signOut") {
               window.mode = "logout";
@@ -70,6 +72,11 @@ try {
             }
             if (window.mode === "logout" && account.id === "studio") return null;
             if (window.mode === "offline" && account.id === "studio") throw "Cannot reach Kitshn.";
+            if (args.action.type === "disown") {
+              if (window.refuse) throw "This request comes from the login that you use now.";
+              window.mode = "resolved";
+              window.notice = "Chrome on a Mac is signed out, and the request is closed.";
+            }
             if (args.action.type === "respond") {
               window.response = args.action;
               window.mode = "resolved";
@@ -78,6 +85,7 @@ try {
             const long = window.mode === "long";
             return {
               account,
+              ...(window.notice && { notice: window.notice }),
               bound: verify ? "device" : null,
               requests:
                 account.id === "studio" && (window.mode === "pending" || verify || long)
@@ -85,7 +93,10 @@ try {
                       {
                         installation: "studio",
                         caller: verify ? "Lee" : "Alex",
-                        originDevice: "Laptop",
+                        originDevice: verify ? "Chrome on a Mac" : null,
+                        ...(verify && {
+                          login: { since: deadline - 5400000, current: false, shared: false },
+                        }),
                         id: "abc",
                         text: "Publish the garden notes",
                         state: "pending",
@@ -170,6 +181,38 @@ try {
     await first.getByRole("button", { name: "Review", exact: true }).click();
     await shown(first.getByRole("button", { name: "Verify", exact: true }));
     await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: false });
+    await first.getByRole("button", { name: "This wasn’t me" }).click();
+    await shown(first.getByRole("button", { name: "Sign it out" }));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
+    await page.screenshot({ path: out + "/disown-" + colorScheme + ".png", fullPage: false });
+    // A tap during a refresh waits for its turn, and the review stays until kitshn answers.
+    await page.evaluate(() => {
+      window.slow = true;
+      window.acts = [];
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByRole("button", { name: "Sign it out" }).click();
+    assert.equal(await page.evaluate(() => window.acts.includes("disown")), false);
+    assert.ok(await first.getByRole("group", { name: "This wasn’t me" }).isVisible());
+    await page.evaluate(() => {
+      window.slow = false;
+      for (const release of window.waiting) release();
+    });
+    await first.getByText("Chrome on a Mac is signed out, and the request is closed.").waitFor();
+    assert.ok(await page.evaluate(() => window.acts.includes("disown")));
+    // The next refresh keeps what happened on the screen, also with a linked device.
+    await page.evaluate(() => {
+      window.notice = undefined;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.waitForTimeout(200);
+    assert.ok(await first.getByText("Chrome on a Mac is signed out, and the request is closed.").isVisible());
+    await page.evaluate(() => {
+      window.notice = undefined;
+      window.mode = "verify";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByRole("button", { name: "Review", exact: true }).click();
     await first.getByRole("button", { name: "Verify", exact: true }).click();
     await first.getByText("All caught up.").waitFor();
     assert.equal(await page.evaluate(() => window.response.response.action), "verify");

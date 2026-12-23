@@ -1,5 +1,6 @@
 import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
 import { REQUEST_ID } from "@kitshn/core/client";
+import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
 import { RefusedError, fail } from "../cli-error.ts";
@@ -56,6 +57,14 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
   ...(login ? { "Kitshn-Login": login.handle } : {}),
 });
 
+/** kitshn said no and why, and changed nothing. */
+class IdentityRefusal extends RefusedError {}
+function refusalIn(data: unknown) {
+  const error = isRecord(data) ? data["error"] : null;
+  if (!isRecord(error) || typeof error["message"] !== "string") return null;
+  return safeText(error["message"] + (typeof error["next"] === "string" ? " " + error["next"] : ""));
+}
+
 async function post(
   fetcher: Fetch,
   origin: string,
@@ -74,6 +83,11 @@ async function post(
   }).catch(() => fail("No identity reply. Check the request before acting again."));
   checkPlan(response);
   if ((response.status === 404 || response.status === 405) && route === "capabilities") return null;
+  if (response.status === 403 || response.status === 409) {
+    const data: unknown = await response.json().catch(() => null);
+    const refused = refusalIn(data);
+    if (refused !== null) throw new IdentityRefusal(refused);
+  }
   if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
     return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
   const data: unknown = await response.json().catch(() => null);
@@ -88,7 +102,10 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
   const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
   const data = rotate
     ? await post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
-    : await post(fetcher, origin, loginHeaders(token), "capabilities", { version: 1 });
+    : await post(fetcher, origin, loginHeaders(token), "capabilities", {
+        version: 1,
+        device: ("kitshn on " + hostname()).slice(0, 80),
+      });
   if (data === null && !previous) return undefined;
   const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
@@ -197,8 +214,11 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     async function commit() {
       try {
         const data = await sharing("commit", review);
+        const refused = refusalIn(data);
+        if (refused !== null) throw new IdentityRefusal(refused);
         return receipt(data);
       } catch (error) {
+        if (error instanceof IdentityRefusal) throw error;
         // A missing or malformed reply permits only a receipt read, never another write.
         let limit = error instanceof DailyLimitError ? error.message + " " : "";
         const result = await status(requestId).catch((cause: unknown) => {
@@ -272,6 +292,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     await current();
     const result = await post(fetcher, origin, session.headers, "respond", { response }).catch(
       (error: unknown) => {
+        if (error instanceof IdentityRefusal) throw error;
         const limit = error instanceof DailyLimitError ? error.message + " " : "";
         return fail(limit + `Answer unconfirmed. Run kitshn requests read ${id} before acting again.`);
       },

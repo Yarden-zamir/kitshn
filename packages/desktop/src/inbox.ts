@@ -17,10 +17,13 @@ export interface Snapshot {
   sessions: Entry[];
   devices: Entry[];
   bound: string | null;
+  /** What the last action did, in the words of kitshn. */
+  notice?: string;
 }
 export type Action =
   | { type: "refresh" | "reconnect" | "signOut" | "prepare" | "cancelKey" }
   | { type: "bind" | "enroll"; fingerprint: string }
+  | { type: "disown"; request: string }
   | { type: "revoke"; kind: "sessions" | "devices"; target: string }
   | { type: "respond"; reviewed: RequestView; response: RequestResponse };
 

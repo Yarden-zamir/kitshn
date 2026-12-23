@@ -53,6 +53,18 @@ To check it, share a Room with control and two approvals. Ask the recipient to r
 
 Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Shares that only combined approvals can enforce give no access until you turn it on again. The section shows how many there are. Other shares keep working.
 
+## Verify a request that you started
+
+You can start something on one device and verify it on any other device where you are signed in. The request names the login that it comes from, such as "Chrome on a Mac", and when that login began. The login names itself, so take it as a hint.
+
+If you did not start the request, select **This wasn't me** and confirm. kitshn closes the request and signs that login out. History records under Access that you closed a request, without the name of the login. This works on every open request that another login of yours started, whoever still has to answer it. If both logins use the same Cloudflare sign-in, you are signed out here too, and kitshn says so before you confirm. The button does not show in the login that sent the request.
+
+If you do not know that login, somebody else may be able to sign in as you. Change the password of the account that you sign in with too.
+
+## If kitshn refuses
+
+kitshn says what stopped the change and what to do next, in the map, the Inbox, the command line and Kitshn Desktop. If the reason depends on access that you cannot see, it says only that.
+
 ## If passkey confirmation stops working
 
 After the first start, kitshn checks each passkey login more strictly, even while the feature is off. The login must be from the last ten minutes, and the passkey app in Cloudflare Access must have the settings that kitshn gave it.

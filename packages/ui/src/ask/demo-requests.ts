@@ -10,7 +10,7 @@ const seeded = (now: number): RequestView[] => [
     id: "request-share",
     installation: "home",
     caller: "dana@example.com",
-    originDevice: "Dana's Pixel",
+    originDevice: null,
     op: "wire.set",
     target: "Journal",
     text: "give family use on the card journal: ops (none), asks (none), passkey false, until (none)",
@@ -51,7 +51,8 @@ const seeded = (now: number): RequestView[] => [
     id: "request-verify",
     installation: "home",
     caller: "you@example.com",
-    originDevice: "MacBook",
+    originDevice: "Chrome on a Mac",
+    login: { since: now - 90 * MINUTE, current: false, shared: false },
     op: "release.deploy",
     target: "Trek planning",
     text: 'release a new version of "Trek planning" (trek-planning) at https://trek.example.com',
@@ -88,6 +89,10 @@ export function demoRequests(): RequestSource {
     subscribe: () => () => {},
     respond: answer,
     verify: answer,
+    disown: async (id) => {
+      requests = requests.filter((request) => request.id !== id);
+      return "Chrome on a Mac is signed out, and the request is closed.";
+    },
     reconnect: async () => {},
   };
 }

@@ -5,7 +5,12 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
-import { digest, IdentityUnavailable, requireValid, type Session, type Sessions } from "./session.ts";
+import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
+import { distinctName, refusalNames, refusalText, type MemberId, type Refusal } from "@kitshn/core";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { addChange } from "../db/store.ts";
+import { encodePatch } from "../kernel/changes.ts";
+import { policyMap } from "../sharing/map.ts";
 import { decodeResponse, decodeViews, identityTag, type Transport } from "./transport.ts";
 
 const cookie = "__Host-kitshn-login";
@@ -13,19 +18,19 @@ const accepted = { accepted: true };
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "cache-control": "no-store" } });
 const string = (value: unknown) => {
-  requireValid(typeof value === "string" && value.length > 0);
+  wellFormed(typeof value === "string" && value.length > 0);
   return value;
 };
 type Body = Record<string, unknown>;
 async function payload(request: Request): Promise<Body> {
-  requireValid(
+  wellFormed(
     request.method === "POST" &&
       request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "application/json",
   );
   const bytes = await readLimited(request.body, 65536);
-  requireValid(bytes);
-  const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
-  requireValid(body && typeof body === "object" && !Array.isArray(body));
+  wellFormed(bytes);
+  const body: unknown = decoded(() => JSON.parse(new TextDecoder().decode(bytes)));
+  wellFormed(body && typeof body === "object" && !Array.isArray(body));
   return body as Body;
 }
 function loginCookies(h: Headers) {
@@ -42,18 +47,45 @@ function credentials(request: Request, s: Sessions) {
   const origin = h.get("origin");
   const native = origin === null;
   const cookies = loginCookies(h);
-  requireValid(new URL(request.url).origin === s.auth.origin && !h.has("authorization"));
-  if (native) requireValid(!h.has("cookie") && !h.has("sec-fetch-site"));
+  wellFormed(new URL(request.url).origin === s.auth.origin && !h.has("authorization"));
+  if (native) wellFormed(!h.has("cookie") && !h.has("sec-fetch-site"));
   else
-    requireValid(
+    wellFormed(
       origin === s.auth.origin &&
         (!h.has("sec-fetch-site") || h.get("sec-fetch-site") === "same-origin") &&
         !h.has("Kitshn-Login") &&
         cookies.length <= 1,
     );
   const handle = native ? (h.get("Kitshn-Login") ?? undefined) : cookies[0]?.slice(cookie.length + 1);
-  requireValid(handle === undefined || /^[\w-]{43}$/.test(handle));
+  wellFormed(handle === undefined || /^[\w-]{43}$/.test(handle));
   return { native, handle, token: string(h.get(ACCESS_JWT_HEADER)) };
+}
+const BROWSERS = [
+  ["Edg", "Edge"],
+  ["Firefox", "Firefox"],
+  ["Chrome", "Chrome"],
+  ["Safari", "Safari"],
+] as const;
+const SYSTEMS = [
+  ["iPhone", "an iPhone"],
+  ["iPad", "an iPad"],
+  ["Android", "Android"],
+  ["Mac", "a Mac"],
+  ["Windows", "Windows"],
+  ["Linux", "Linux"],
+] as const;
+/** How a login names itself: a client in `device`, a browser in its usual header. The person reads it as a hint. */
+function loginName(request: Request, native: boolean, device: unknown) {
+  if (native) {
+    if (device === undefined) return "An app or terminal";
+    wellFormed(typeof device === "string" && /^[^\p{Cc}\p{Bidi_Control}]{1,80}$/u.test(device));
+    return device;
+  }
+  const agent = request.headers.get("user-agent") ?? "";
+  const find = (names: readonly (readonly [string, string])[]) =>
+    names.find(([key]) => agent.includes(key))?.[1];
+  const system = find(SYSTEMS);
+  return (find(BROWSERS) ?? "A browser") + (system ? " on " + system : "");
 }
 function person(s: Sessions, actor: Session) {
   return {
@@ -75,27 +107,27 @@ function byHandle(s: Sessions, handle: string) {
   const row = s.sql
     .exec<{ id: string }>("SELECT id FROM auth_sessions WHERE handle_hash=? AND active=1", digest(handle))
     .toArray()[0];
-  requireValid(row);
+  allow(row, { reason: "signed-out" });
   return s.current(row.id);
 }
 export async function operationSession(request: Request, runtime: Transport, member: string) {
   const { token, handle } = credentials(request, runtime.sessions);
-  requireValid(handle);
+  allow(handle, { reason: "signed-out" });
   const { session } = await runtime.sessions.authenticate(token, handle, (old, next) =>
     runtime.requests?.rotate?.(old, next),
   );
-  requireValid(session.member === member);
+  allow(session.member === member, { reason: "another-account" });
   return session;
 }
 
 function inbox(runtime: Transport, actor: Session, body: Body) {
   const { sessions: s, requests } = runtime;
-  requireValid(requests);
+  wellFormed(requests);
   const viewer = person(s, actor);
   const views = decodeViews(
     requests.list(actor, body.opened === undefined ? undefined : string(body.opened)),
   );
-  requireValid(views.every((v) => v.installation === viewer.installation));
+  wellFormed(views.every((v) => v.installation === viewer.installation));
   const login = s.live(actor.id);
   const devices = s.sql
     .exec<{ id: string; method: string }>(
@@ -139,12 +171,12 @@ function revoke(runtime: Transport, actor: Session, body: Body) {
   const target = string(body.target);
   s.store.transactionSync(() => {
     if (body.kind === "devices") {
-      requireValid(bindings.authorizeKey?.(actor, "revoke", target) === true);
+      allow(bindings.authorizeKey?.(actor, "revoke", target) === true, { reason: "device-removed" });
       s.revokeKey(actor.id, target);
     } else {
-      requireValid(body.kind === "sessions");
+      wellFormed(body.kind === "sessions");
       const found = otherSessions(s, actor).find((x) => x.reference === target);
-      requireValid(found);
+      allow(found, { reason: "session-gone" });
       s.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", found.id);
     }
   });
@@ -159,42 +191,43 @@ async function answer(
   token: string,
 ) {
   const { requests, sessions: s } = runtime;
-  requireValid(requests);
-  const response = decodeResponse(body.response);
+  wellFormed(requests);
+  const response = decoded(() => decodeResponse(body.response));
   const actions = requests.actions(actor);
   const challenge = path === "challenge";
   if (path === "requirements") {
-    requireValid(!passkey && (response.action === "approve" || response.action === "deny"));
+    wellFormed(!passkey && (response.action === "approve" || response.action === "deny"));
     const requirements = actions.answerRequirements(response);
-    requireValid(requirements);
+    wellFormed(requirements);
     return json({ requirements });
   }
   if (response.action === "attest") {
-    requireValid(!passkey);
+    wellFormed(!passkey);
     const provider = string(body.providerId);
     if (challenge) {
       const check = actions.signedChallenge(response, provider);
-      requireValid(check);
+      wellFormed(check);
       return json(check);
     }
-    requireValid(await actions.attest(response, provider, string(body.attestation)));
+    allow(await actions.attest(response, provider, string(body.attestation)), { reason: "check-failed" });
     return json(accepted);
   }
   const requirement = body.requirement === undefined ? undefined : string(body.requirement);
   if (response.action !== "verify" && !requirement) {
-    requireValid(!challenge && !passkey && actions.answer(response) === true);
+    wellFormed(!challenge && !passkey);
+    allow(actions.answer(response) === true, { reason: "request-changed" });
     return json(accepted);
   }
-  requireValid(response.action !== "verify" || !requirement);
+  wellFormed(response.action !== "verify" || !requirement);
   const purpose = string(body.purpose);
   const keyId = purpose === "access" ? null : purpose.slice(4);
-  requireValid(keyId === null || /^key:[\w-]{43}$/.test(purpose));
+  wellFormed(keyId === null || /^key:[\w-]{43}$/.test(purpose));
   const method = keyId === null ? "access" : s.key(s.live(actor.id), keyId).method;
-  requireValid(method === "access" || method === "browser" || method === "native");
-  requireValid(passkey === (!challenge && method === "access"));
+  wellFormed(method === "access" || method === "browser" || method === "native");
+  wellFormed(passkey === (!challenge && method === "access"));
   if (method === "native") {
-    requireValid(actor.device === keyId);
-    if (challenge) requireValid(fingerprint(body.key as NativeKey) === keyId);
+    allow(actor.device === keyId, { reason: "device-not-linked" });
+    if (challenge) allow(fingerprint(body.key as NativeKey) === keyId, { reason: "wrong-key" });
   }
   if (challenge) {
     const { nonce, expires } = actions.issueProof(
@@ -217,6 +250,15 @@ async function answer(
   return json(accepted);
 }
 
+/** The refusal in words, with only the names that this reader can see. */
+function explain(s: Sessions, reader: Session | undefined, refusal: Refusal) {
+  // Most reasons name nobody, and then nobody pays for the map.
+  if (reader === undefined || refusalNames(refusal).length === 0) return refusalText(refusal, () => null);
+  const { visible } = policyMap(identitySnapshot(s.sql), reader.member as MemberId, s.now());
+  const seen = { members: new Map(visible.members.map((member) => [member.id, member])) };
+  return refusalText(refusal, (id) => (seen.members.has(id) ? distinctName(seen, id) : null));
+}
+
 export async function identityHttp(
   ctx: DurableObjectState,
   runtime: Transport,
@@ -228,12 +270,13 @@ export async function identityHttp(
   const url = new URL(request.url);
   const path = url.pathname.slice((passkey ? PROOF_PREFIX : IDENTITY_PREFIX).length);
   let status = 403;
+  let reader: Session | undefined;
   try {
     const token = string(request.headers.get(ACCESS_JWT_HEADER));
-    requireValid(url.origin === s.auth.origin);
+    wellFormed(url.origin === s.auth.origin);
     if (passkey && path === "desktop" && request.method === "GET")
       return await desktop(runtime, token, string(url.searchParams.get("review")), false);
-    requireValid(!url.search);
+    wellFormed(!url.search);
     if (passkey && path === "ready" && request.method === "GET")
       return new Response("Return to Kitshn to continue verification.", {
         headers: { "cache-control": "no-store" },
@@ -246,27 +289,28 @@ export async function identityHttp(
       request.headers.get("upgrade")?.toLowerCase() === "websocket";
     const body = events ? {} : await payload(request);
     if (passkey && path === "desktop") {
-      requireValid(!client.native);
+      wellFormed(!client.native);
       const reply = await desktop(runtime, token, string(body.review), true);
       changed();
       return reply;
     }
     if (!passkey && path === "capabilities") {
-      requireValid(body.version === 1);
+      wellFormed(body.version === 1);
       if (client.handle !== undefined) {
         // A browser cannot discard an expired HttpOnly cookie. Never silently replace a live login.
-        requireValid(!client.native);
+        wellFormed(!client.native);
         let active = true;
         try {
           byHandle(s, client.handle);
         } catch (error) {
-          if (!(error instanceof IdentityUnavailable)) throw error;
+          if (!(error instanceof Refused)) throw error;
           active = false;
         }
-        requireValid(!active);
+        allow(!active, { reason: "another-account" });
       }
-      const { session, handle } = await s.authenticate(token);
-      requireValid(handle);
+      const name = loginName(request, client.native, body.device);
+      const { session, handle } = await s.authenticate(token, undefined, undefined, name);
+      wellFormed(handle);
       const info = { person: person(s, session), expiresAt: session.expires };
       return client.native ? json({ ...info, handle }) : setCookie(json(info), handle);
     }
@@ -276,7 +320,8 @@ export async function identityHttp(
       changed();
       return client.native || passkey ? json(accepted) : setCookie(json(accepted), "");
     }
-    requireValid(client.handle && (!passkey || !client.native));
+    allow(client.handle, { reason: "signed-out" });
+    wellFormed(!passkey || !client.native);
     let actor: Session;
     if (passkey) {
       actor = byHandle(s, client.handle);
@@ -291,6 +336,7 @@ export async function identityHttp(
     }
     actor = s.current(actor.id);
     status = 409;
+    reader = actor;
     if (events) {
       const { 0: clientSocket, 1: server } = new WebSocketPair();
       ctx.acceptWebSocket(server, [identityTag]);
@@ -301,24 +347,46 @@ export async function identityHttp(
     await requests?.prepare?.();
     actor = s.current(actor.id);
     if (!passkey && path === "temporary") {
-      requireValid(requests);
+      allow(requests, { reason: "switched-off" });
       const result = await temporary(s, actor, requests, body);
       if (body.action === "commit") changed();
       return json(result);
     }
     if (!passkey && path.startsWith("sharing/")) {
-      requireValid(typeof requests?.sharing === "function");
-      const result = await requests.sharing(actor, path, body);
+      allow(typeof requests?.sharing === "function", { reason: "switched-off" });
+      const result = (await requests.sharing(actor, path, body)) as { refusal?: Refusal };
       if (path === "sharing/commit") changed();
-      return json(result);
+      const { refusal, ...rest } = result;
+      return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
     }
     if (!passkey && path === "inbox") return inbox(runtime, actor, body);
     if (!passkey && path === "challenge" && body.response === null) {
       const purpose = string(body.purpose);
-      requireValid(client.native === (purpose !== "register-browser"));
+      wellFormed(client.native === (purpose !== "register-browser"));
       return json(
         s.store.transactionSync(() => ({ purpose, ...registrationChallenge(s, actor, purpose, body.key) })),
       );
+    }
+    if (!passkey && path === "disown") {
+      allow(requests, { reason: "switched-off" });
+      const actions = requests.actions(actor);
+      const id = string(body.requestId);
+      const message = s.store.transactionSync(() => {
+        const { name, ended, here } = actions.disown(id);
+        // Every owner reads History, and only this person may read the name of their login.
+        addChange(s.sql, {
+          at: s.now(),
+          member: actor.member as MemberId,
+          summary: "request.disown",
+          patch: encodePatch([]),
+          undoes: null,
+          undoBlocked: "The request is closed. Send it again instead.",
+        });
+        if (!ended) return `The request is closed. ${name} was signed out already.`;
+        return `${name} is signed out, and the request is closed.${here ? " You are signed out here too." : ""}`;
+      });
+      changed();
+      return json({ message });
     }
     let reply: Response;
     if (path === "respond" || (!passkey && (path === "challenge" || path === "requirements")))
@@ -328,7 +396,7 @@ export async function identityHttp(
         keyId: await browserRegistration(runtime, actor, token, string(body.nonce), body.credential),
       });
     else if (!passkey && (path === "enroll" || path === "bind")) {
-      requireValid(client.native && body.response === null);
+      wellFormed(client.native && body.response === null);
       reply = json(
         await nativeResponse(
           s,
@@ -345,6 +413,10 @@ export async function identityHttp(
     return reply;
   } catch (error) {
     if (dailyLimit(error)) throw error;
-    return json({ error: status === 403 ? "reconnect" : "unavailable" }, status);
+    if (error instanceof Refused)
+      return json({ error: { code: "refused", ...explain(s, reader, error.refusal) } }, status);
+    // Nobody knows how far it came, so this is no refusal and clients keep the change for a later check.
+    console.error("v3 identity request failed", path, error);
+    return json({ error: "unavailable" }, 500);
   }
 }

@@ -9,7 +9,7 @@ import {
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
-import { randomId, requireValid, type Sessions } from "../identity/session.ts";
+import { randomId, type Sessions, allow, Refused, steady } from "../identity/session.ts";
 import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
 import type {
@@ -71,7 +71,7 @@ function recipients(plan: Plan, review: Review, row: Row, action?: RequestAction
 const answerProofsForEligibility = () => true;
 function challenge(review: Review, row: Row, plan: Plan) {
   const rule = plan.rows.get(row.id);
-  requireValid(rule?.kind === "signed-check");
+  steady(rule?.kind === "signed-check");
   return {
     audience: review.origin.installation,
     nonce: row.nonce,
@@ -157,7 +157,7 @@ class Authority implements RequestAuthority {
     return true;
   }
   plan(review: Review) {
-    if (!this.plans.has(review.origin)) requireValid(this.current(review));
+    if (!this.plans.has(review.origin)) steady(this.current(review));
     return this.plans.get(review.origin)!;
   }
   session(review: Review, ref: string) {
@@ -208,12 +208,11 @@ class Authority implements RequestAuthority {
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;
     if (actor.leaf === review.origin.caller && actor.principal === review.origin.principal) return true;
+    // Whoever answered may read the end of it, also after its effects changed what it was about.
+    if (review.rows.some((row) => row.answer?.leaf === actor.leaf)) return true;
     if (!this.plans.has(review.origin) && !this.current(review)) return false;
     const plan = this.plan(review);
-    return review.rows.some(
-      (row) =>
-        row.answer?.leaf === actor.leaf || recipients(plan, review, row).some((leaf) => leaf === actor.leaf),
-    );
+    return review.rows.some((row) => recipients(plan, review, row).some((leaf) => leaf === actor.leaf));
   }
   eligible(review: Review, row: Row, actor: Actor, action: RequestAction) {
     return recipients(this.plan(review), review, row, action).some((leaf) => leaf === actor.leaf);
@@ -232,13 +231,11 @@ class Authority implements RequestAuthority {
     }
   }
   commit(review: Review) {
-    requireValid(review.rows.every((row) => row.answer && this.valid(review, row, row.answer)));
+    steady(review.rows.every((row) => row.answer && this.valid(review, row, row.answer)));
     const ref = review.origin.reference;
     // Another path must never dispatch a command already reserved by this parent.
     if (ref.kind === "command")
-      requireValid(
-        !this.s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length,
-      );
+      steady(!this.s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length);
     consume(this.s, this.plan(review), review);
     const { id, op, completion, target, scopeDigest } = review;
     return this.kernel.commit({ id, op, completion, target, scopeDigest });
@@ -255,7 +252,7 @@ class Authority implements RequestAuthority {
       return { rowId, nonce: row.nonce, leaves: recipients(this.plan(review), review, row) };
     });
     if (closed) this.clear(review.id + ":answer:");
-    requireValid(this.kernel.stage({ ...change, prompts }) === undefined);
+    steady(this.kernel.stage({ ...change, prompts }) === undefined);
     return undefined;
   }
 }
@@ -272,27 +269,33 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   const requests = new Requests(s.store, authority);
   const { identity, login } = auth;
   function context() {
-    requireValid(kernel.enabled() === true);
+    allow(kernel.enabled() === true, { reason: "switched-off" });
     const source = authority.source();
     const actor = source.actor(identity.memberId);
-    requireValid(actor && (!login || live(s, login.sessionRef, actor.leaf)));
+    allow(actor && (!login || live(s, login.sessionRef, actor.leaf)), { reason: "signed-out" });
     return { source, actor };
   }
+  /** Throws why this person cannot give this answer now. */
   function inspect<T>(
     response: RequestResponse,
     visit: (review: Review, row: Row, plan: Plan, actor: Actor) => T,
-  ) {
+  ): T {
     const { actor } = context();
-    return requests.inspect(response, actor, s.now(), (review, row) =>
+    const result = requests.inspect(response, actor, s.now(), (review, row) =>
       visit(review, row, authority.plan(review), actor),
     );
+    if ("refusal" in result) throw new Refused(result.refusal);
+    return result.value;
   }
+  /** Whether the login in use started this request. */
+  const current = (review: Review) =>
+    login !== null && review.startedBy?.login === s.starter(login.sessionRef).login;
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
-      requireValid(!continuation);
+      steady(!continuation);
       return call;
     }
-    requireValid(continuation && !call.command);
+    steady(continuation && !call.command);
     return { ...call, argsHash: fingerprint(call.argsHash, continuation) };
   }
   function start(call: Call, id?: string) {
@@ -309,22 +312,20 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           .exec<{ id: string }>("SELECT id FROM command_receipts WHERE scope=?", "ask:" + ref.scope)
           .toArray()[0];
         if (link) {
-          requireValid(!id || id === link.id);
+          steady(!id || id === link.id);
           id = link.id;
         } else
-          requireValid(
-            !s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length,
-          );
+          steady(!s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length);
       }
       id ??= requests.pending(call.op, origin) ?? undefined;
       if (id === undefined) {
-        requireValid(call.continuation === undefined);
+        steady(call.continuation === undefined);
         id = crypto.randomUUID();
         const locator = { id, op: call.op, origin };
         const operation = kernel.operation({ ...locator, scope: source.scope });
-        requireValid(operation);
+        steady(operation);
         const plan = source.plan(locator, operation, now);
-        requireValid(plan);
+        steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
         if (ref.kind === "command")
@@ -336,27 +337,33 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             ref.binding,
             now,
           );
-        requireValid(kernel.reserve(locator) === undefined);
-        requests.create({ ...plan.ask, expiresAt: now + ASK_TTL_MS }, plan.requirements, login, now);
+        steady(kernel.reserve(locator) === undefined);
+        const startedBy = login ? { startedBy: s.starter(login.sessionRef) } : {};
+        requests.create(
+          { ...plan.ask, ...startedBy, expiresAt: now + ASK_TTL_MS },
+          plan.requirements,
+          login,
+          now,
+        );
       }
       let answered = false;
       let result = requests.retry(id, origin, login, now, (review, rows) => {
         const plan = authority.plan(review);
         for (const row of rows) {
           const rule = plan.rows.get(row.id);
-          requireValid(rule?.kind === "verification" && review.attempt);
+          steady(rule?.kind === "verification" && review.attempt);
           const proof = reusableProof(
             s,
             verification(plan, review, row, rule, actor.leaf, review.attempt.sessionRef),
           );
           if (!proof) continue;
-          requireValid(
+          steady(
             requests.answer(
               { requestId: review.id, rowId: row.id, nonce: row.nonce, action: "verify" },
               actor,
               { evidenceRef: proof.id, validUntil: proof.expires },
               now,
-            ),
+            ) === true,
           );
           answered = true;
         }
@@ -370,9 +377,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     });
   }
   function approval(action: RequestAction, review: Review, row: Row, plan: Plan, actor: Actor) {
-    requireValid(row.kind === "approval");
+    steady(row.kind === "approval");
     const rule = plan.rows.get(row.id);
-    requireValid(rule?.kind === "approval");
+    steady(rule?.kind === "approval");
     const proofs = answerProofs(s, plan, review, {
       row,
       leaf: actor.leaf,
@@ -387,28 +394,29 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   }
   function binding(response: RequestResponse, requirement?: string) {
     return inspect(response, (review, row, plan, actor) => {
-      requireValid(login);
+      allow(login, { reason: "signed-out" });
       if (row.kind === "verification") {
         const rule = plan.rows.get(row.id);
-        requireValid(rule?.kind === "verification" && review.attempt);
+        steady(rule?.kind === "verification" && review.attempt);
         return verification(plan, review, row, rule, actor.leaf, review.attempt.sessionRef);
       }
       const { proofs, ready } = approval(response.action, review, row, plan, actor);
       const rule = requirement && proofs.missing.get(requirement);
-      requireValid(!ready && rule);
+      allow(!ready && rule, { reason: "request-changed" });
       return verification(plan, review, row, rule, actor.leaf, login.sessionRef);
     });
   }
   function issueProof(response: RequestResponse, method: Method, requirement?: string) {
     return s.store.transactionSync(() => {
       const a = binding(response, requirement);
-      requireValid(a);
       if (method === "access") {
-        requireValid(a.methods.includes("access"));
+        allow(a.methods.includes("access"), { reason: "method-not-allowed" });
         return issue(s, a, "access");
       }
       const key = s.key(s.live(a.session), method.keyId);
-      requireValid((key.method === "native" || key.method === "browser") && a.methods.includes(key.method));
+      allow((key.method === "native" || key.method === "browser") && a.methods.includes(key.method), {
+        reason: "method-not-allowed",
+      });
       return issue(s, a, `key:${method.keyId}`);
     });
   }
@@ -419,8 +427,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     requirement?: string,
   ) {
     const a = binding(response, requirement);
-    requireValid(a && login);
-    if (evidence.method === "browser") requireValid(kernel.browser);
+    allow(login, { reason: "signed-out" });
+    if (evidence.method === "browser") allow(kernel.browser, { reason: "method-not-allowed" });
     const checked: Evidence =
       evidence.method === "access"
         ? evidence
@@ -429,47 +437,45 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           : { ...evidence, verifierSession: login.sessionRef };
     await prove(s, a, nonce, checked, (id) => {
       if (response.action !== "verify")
-        return (
-          inspect(response, (review, row, plan, actor) => {
-            const { proofs } = approval(response.action, review, row, plan, actor);
-            return proofs.proofs.has(id);
-          }) === true
-        );
+        return inspect(response, (review, row, plan, actor) => {
+          const { proofs } = approval(response.action, review, row, plan, actor);
+          return proofs.proofs.has(id);
+        });
       const current = binding(response, requirement);
-      if (!current || canonicalJson(current) !== canonicalJson(a)) return false;
-      return requests.answer(
+      if (canonicalJson(current) !== canonicalJson(a)) return false;
+      const answered = requests.answer(
         response,
         context().actor,
         { evidenceRef: id, validUntil: checkProof(s, a, id).expires },
         s.now(),
       );
+      if (answered !== true) throw new Refused(answered);
+      return true;
     });
   }
   function signed(response: RequestResponse, providerId: string) {
     return inspect(response, (review, row, plan, actor) => {
       const c = challenge(review, row, plan);
       const provider = plan.providers(c.row).find((p) => p.id === providerId && p.leaf === actor.leaf);
-      requireValid(provider);
+      allow(provider, { reason: "not-an-approver" });
       return { provider, c };
     });
   }
   async function attest(response: RequestResponse, providerId: string, jwt: string) {
     const initial = signed(response, providerId);
-    requireValid(initial);
     const result = await verifySignedCheck(jwt, initial.provider, initial.c, s.now());
-    requireValid(result);
+    allow(result, { reason: "check-failed" });
     return s.store.transactionSync(() => {
       const current = signed(response, providerId);
-      requireValid(current);
       const id = reserveSignedCheck(s.sql, result, current.provider, current.c, s.now());
-      requireValid(
+      steady(
         id &&
           requests.answer(
             response,
             context().actor,
             { evidenceRef: id, validUntil: result.validUntil },
             s.now(),
-          ),
+          ) === true,
       );
       return true;
     });
@@ -479,13 +485,37 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     issueProof,
     submitProof,
     attest,
-    signedChallenge: (response: RequestResponse, providerId: string) => signed(response, providerId)?.c,
+    signedChallenge: (response: RequestResponse, providerId: string) => signed(response, providerId).c,
     promptView(id: string) {
-      requireValid(kernel.enabled() === true);
+      steady(kernel.enabled() === true);
       const actor = authority.source().actor(identity.memberId);
       return actor ? requests.read(id, actor, s.now()) : null;
     },
-    read: (id: string) => requests.read(id, context().actor, s.now()),
+    read: (id: string) =>
+      requests.read(id, context().actor, s.now(), (review) => {
+        if (!login || !review.startedBy) return {};
+        const mine = current(review);
+        const other = mine ? null : s.liveLogin(review.startedBy.login);
+        return {
+          login: {
+            since: review.startedBy.since,
+            current: mine,
+            shared: other !== null && other.digest === s.live(login.sessionRef).digest,
+          },
+        };
+      }),
+    /** The person did not start this request: close it, and end the login that did if it still lives. */
+    disown: (id: string) =>
+      s.store.transactionSync(() => {
+        const result = requests.disown(id, context().actor, s.now(), (review) =>
+          current(review) ? { reason: "this-login" } : null,
+        );
+        if ("refusal" in result) throw new Refused(result.refusal);
+        const other = result.value && s.liveLogin(result.value.login);
+        const here = other !== null && login !== null && other.digest === s.live(login.sessionRef).digest;
+        if (other) s.end(other);
+        return { name: result.value?.name ?? "The other login", ended: other !== null, here };
+      }),
     cancel: (call: Call, id: string) =>
       requests.cancel(
         id,
@@ -505,15 +535,18 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       }),
     answer(response: RequestResponse) {
       const { actor } = context();
-      return requests.answer(
+      const answered = requests.answer(
         response,
         actor,
         (review, row) => {
           const { proofs, ready } = approval(response.action, review, row, authority.plan(review), actor);
-          return ready ? proofs.evidence() : null;
+          allow(ready, { reason: "verify-first" });
+          return proofs.evidence();
         },
         s.now(),
       );
+      if (answered !== true) throw new Refused(answered);
+      return true;
     },
   };
 }
@@ -527,7 +560,7 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
       if (kernel.enabled() === true) requests.sweep(s.now());
     },
     confirm: (id: string) => {
-      requireValid(kernel.enabled() === true);
+      steady(kernel.enabled() === true);
       return requests.confirm(id);
     },
   };

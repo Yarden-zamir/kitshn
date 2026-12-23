@@ -32,6 +32,7 @@ import {
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
 } from "./identity-migration.ts";
+import { LOGIN_NAME } from "./identity-schema.ts";
 import { storageKey } from "./cost.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 import { migrateExecutions } from "../kernel/execution-schema.ts";
@@ -1234,6 +1235,7 @@ export const ADDITIONS: readonly Addition[] = [
       WHEN ${action === "DELETE" ? "OLD" : "NEW"}.key IN ('${V3_VERSION_KEY}','v3_additions')
       BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
   ),
+  LOGIN_NAME,
 ];
 
 /** The stamp of a list of additions. It follows from the list, so no two lists share one and nobody has to raise it. */

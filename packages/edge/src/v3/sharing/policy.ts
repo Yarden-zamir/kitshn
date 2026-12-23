@@ -1,4 +1,5 @@
 import {
+  ACCESS_WINDOW_MS,
   asTarget,
   type Graph,
   buildWirePolicy,
@@ -30,7 +31,7 @@ import {
   type AskLine,
 } from "@kitshn/core";
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
-import { requireValid, type Sessions } from "../identity/session.ts";
+import { allow, wellFormed, type Sessions } from "../identity/session.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
 import { answerable } from "../kernel/changes.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
@@ -98,52 +99,65 @@ type State = ReturnType<typeof current>;
 
 export function viewer(state: State, member: MemberId, now: number) {
   const person = state.source.input.members.find((m) => m.id === member);
-  requireValid(person?.kind === "leaf" && person.verifier === "person");
+  wellFormed(person?.kind === "leaf" && person.verifier === "person");
   const owners = state.checkK105(now);
   return owners.ok && owners.owners.includes(member);
 }
 
 function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
-  const eligible = (id: MemberId) => {
+  const eligible = (id: MemberId, reason: "cannot-hold" | "cannot-approve") => {
     const member = graph.members.get(id);
-    requireValid(
+    allow(
       member &&
         !isSelfReportedSet(member) &&
         !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
+      { reason, who: id },
     );
     return [...graph.leavesOf.get(id)!];
   };
   const { requirements: _, ...scope } = w;
   const conditions = normalizeWireRequirements(w);
-  requireValid(
-    signedInWireProblem(graph, { ...scope, asks: null, needsPasskey: conditions.length > 0 }) === null,
-  );
-  const leaves = eligible(w.who);
+  const problem = signedInWireProblem(graph, { ...scope, asks: null, needsPasskey: conditions.length > 0 });
+  allow(problem === null, { reason: "not-for-sign-in", problem: problem! });
+  const leaves = eligible(w.who, "cannot-hold");
   const approvals: MemberId[] = [];
   const { settings } = next.source;
   for (const row of conditions) {
     switch (row.kind) {
       case "verification":
-        requireValid(
-          leaves.length &&
-            leaves.every((id) => {
-              const leaf = graph.members.get(id);
-              return (
-                leaf?.kind === "leaf" &&
-                leaf.verifier === "person" &&
-                settings.methods(id).some((m) => supportsVerification(row, m, settings.defaultAgeMs))
-              );
-            }),
-        );
+        allow(leaves.length, { reason: "not-a-person", who: w.who });
+        for (const who of leaves) {
+          const leaf = graph.members.get(who);
+          allow(leaf?.kind === "leaf" && leaf.verifier === "person", { reason: "not-a-person", who });
+          allow(
+            settings.methods(who).some((m) => supportsVerification(row, m, settings.defaultAgeMs)),
+            {
+              reason: "cannot-verify",
+              who,
+              devices: [
+                ...(row.methods.includes(methods.native) ? (["trusted device"] as const) : []),
+                ...(row.methods.includes(methods.browser) && h.browser ? (["browser passkey"] as const) : []),
+              ],
+              passkey: settings.methods(who).some((m) => m.id === methods.access)
+                ? {
+                    allow: !row.methods.includes(methods.access),
+                    longer: (row.maxAgeMs ?? settings.defaultAgeMs) < ACCESS_WINDOW_MS,
+                  }
+                : null,
+            },
+          );
+        }
         break;
       case "approval":
-        eligible(row.memberId);
-        requireValid(row.memberId !== KERNEL_SETS.signedIn.id);
-        requireValid(!isGuest(graph.members.get(row.memberId)));
+        eligible(row.memberId, "cannot-approve");
+        allow(row.memberId !== KERNEL_SETS.signedIn.id && !isGuest(graph.members.get(row.memberId)), {
+          reason: "cannot-approve",
+          who: row.memberId,
+        });
         approvals.push(row.memberId);
         break;
       case "signed-check":
-        requireValid(
+        allow(
           row.issuers.every((id) =>
             next.snapshot.trust.providers.some(
               (p) =>
@@ -153,10 +167,11 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
                 h.allowed(p, { row, wire: w }) === true,
             ),
           ),
+          { reason: "no-issuer", predicate: row.predicate },
         );
     }
   }
-  requireValid(answerable(graph, leaves, approvals));
+  allow(answerable(graph, leaves, approvals), { reason: "nobody-can-approve", approvers: approvals });
   return leaves;
 }
 const list = (items: string[]) => items.sort().join(", ") || "none";
@@ -234,7 +249,7 @@ export function prepare(
     snapshot,
     source: { input },
   } = before;
-  requireValid(p.revision === snapshot.revision);
+  allow(p.revision === snapshot.revision, { reason: "changed" });
   const owner = viewer(before, p.viewer, now);
   const map = policyMap(snapshot, p.viewer, now, input);
   const change = p.wires?.[0];
@@ -254,17 +269,20 @@ export function prepare(
   const seen = { members: new Map(map.visible.members.map((m) => [m.id, m])) };
   const name = (id: MemberId) => distinctName(seen, id);
   if (p.trust) {
-    requireValid(owner);
+    allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
     // A redacted Settings form edits only the default. Neither echo nor replace
     // hidden pins. The write must consume this prepared trust, never the form.
-    if (map.admin) requireValid(p.trust.providers.every((pin) => h.allowed(pin) === true));
-    else requireValid(p.trust.providers.length === 0);
+    if (map.admin)
+      for (const pin of p.trust.providers)
+        allow(h.allowed(pin) === true, { reason: "no-issuer", predicate: pin.predicate });
+    else allow(p.trust.providers.length === 0, { reason: "hidden" });
     const providers = map.admin ? p.trust.providers : prior.providers;
     trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
-    requireValid(
+    allow(
       prior.defaultAgeMs !== trust.defaultAgeMs ||
         canonicalJson(prior.providers) !== canonicalJson(providers),
+      { reason: "nothing-changed" },
     );
     say(
       "Verification default " + prior.defaultAgeMs + " → " + p.trust.defaultAgeMs + " ms",
@@ -291,35 +309,54 @@ export function prepare(
       )
         add(w);
   } else {
-    requireValid(change && (old || (wire && uuid(wire.id))));
+    allow(change && (old || (wire && uuid(wire.id))), { reason: "share-gone" });
     if (old) {
-      requireValid(map.sources.some((source) => source.id === old.id));
+      // The same answer as for a share that does not exist, so it confirms nothing.
+      allow(
+        map.sources.some((source) => source.id === old.id),
+        { reason: "share-gone" },
+      );
       add(old);
       const holder = input.members.find((m) => m.id === old.who);
       if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
-        requireValid(!wire);
+        allow(!wire, { reason: "removal-only", who: old.who });
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
       say("Remove " + describe(old, trust.defaultAgeMs, name));
     }
     if (wire) {
-      requireValid(wire.endsAt === null || wire.endsAt > now);
+      allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
       if (!map.admin) {
         // A gated owner may address a known leaf by exact ID without a passive directory.
         const visibleLeaf = (id: MemberId) =>
           map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
           (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
-        requireValid(visibleLeaf(wire.who));
+        allow(visibleLeaf(wire.who), { reason: "recipient-not-visible" });
         for (const row of normalizeWireRequirements(wire)) {
-          if (row.kind === "approval") requireValid(visibleLeaf(row.memberId));
-          if (row.kind === "signed-check") requireValid(owner);
+          if (row.kind === "approval") allow(visibleLeaf(row.memberId), { reason: "approver-not-visible" });
+          if (row.kind === "signed-check") allow(owner, { reason: "owners-only" });
         }
       }
-      const { id: _, ...scope } = wire;
-      requireValid(
-        !input.wires.some(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other)),
+      const known = new Set(input.members.map((member) => member.id));
+      const approvers = normalizeWireRequirements(wire).flatMap((row) =>
+        row.kind === "approval" ? [row.memberId] : [],
       );
+      allow(
+        [wire.who, ...approvers].every((id) => known.has(id)),
+        { reason: "member-gone" },
+      );
+      // The same answer for a hidden target, so it confirms nothing. An owner may name any target.
+      const entities = owner ? input : map.visible;
+      const targets = wire.targetKind === "card" ? entities.cards : entities.rooms;
+      allow(
+        targets.some(({ id }) => id === wire.targetId),
+        { reason: "target-gone" },
+      );
+      const { id: _, ...scope } = wire;
+      const same = input.wires.find(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other));
+      // A share that the person cannot see stays unnamed.
+      allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
       add(wire);
       say("Grant " + describe(wire, trust.defaultAgeMs, name));
       const limit = wireLimit(wire, trust.defaultAgeMs);
@@ -335,9 +372,9 @@ export function prepare(
   const proposed = reviewGraphs(after.source.input, trust.defaultAgeMs);
   const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
   const owners = after.checkK105(now);
-  requireValid(owners.ok);
+  allow(owners.ok, { reason: "last-owner" });
   // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
-  requireValid(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok);
+  allow(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok, { reason: "last-plain-owner" });
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = effects(map, proposed, [...targets.values()], affected, now);

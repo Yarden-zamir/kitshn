@@ -22,9 +22,11 @@ use tokio::sync::Mutex;
 use transport::*;
 use uuid::Uuid;
 
-type Result<T> = std::result::Result<T, &'static str>;
+/// The text that the person reads: one of ours, or the reason that kitshn sent.
+type Result<T> = std::result::Result<T, std::borrow::Cow<'static, str>>;
 const INVALID: &str = "Kitshn could not confirm this request. Refresh and review it again.";
 const RECONNECT: &str = "Session ended. Reconnect to the same account.";
+const LINK: &str = "Link your trusted device to this session in Manage access.";
 const VERIFY: &str = "Device verification did not finish. Try again or verify in the browser.";
 fn now() -> u64 {
     SystemTime::now()
@@ -50,7 +52,9 @@ impl Identity {
             || self.installation.is_empty()
             || expected.is_some_and(|old| old != self)
         {
-            return Err("Different account or installation. Your saved connection is unchanged.");
+            return Err(
+                "Different account or installation. Your saved connection is unchanged.".into(),
+            );
         }
         Ok(())
     }
@@ -136,7 +140,7 @@ fn review(inbox: &Inbox, reviewed: &Request, response: &Answer) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(INVALID)
+        Err(INVALID.into())
     }
 }
 #[derive(Deserialize)]
@@ -157,6 +161,9 @@ enum Action {
         kind: String,
         target: String,
     },
+    Disown {
+        request: String,
+    },
     Respond {
         reviewed: Box<Request>,
         response: Answer,
@@ -169,24 +176,37 @@ struct Challenge {
     expires: u64,
 }
 impl Login {
-    async fn sign(&self, purpose: String, response: Option<&Answer>) -> Result<Value> {
+    async fn sign(
+        &self,
+        purpose: String,
+        response: Option<&Answer>,
+        requirement: Option<&str>,
+    ) -> Result<Value> {
         let key = self.key.clone().ok_or(VERIFY)?;
-        let body = json!({
+        let mut body = json!({
             "purpose": purpose, "response": response,
             "key": {"algorithm": key.algorithm, "spki": key.spki}
         });
+        if let Some(id) = requirement {
+            body["requirement"] = json!(id);
+        }
         let c: Challenge = self.call("challenge", body).await?;
         if c.purpose != purpose || c.expires <= now() || c.expires > self.expires_at {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let nonce = c.nonce.clone();
         let signature = tauri::async_runtime::spawn_blocking(move || key.sign(&nonce))
             .await
             .map_err(|_| VERIFY)??;
         if c.expires <= now() {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
-        Ok(json!({"nonce":c.nonce,"purpose":purpose,"signature":signature,"response":response}))
+        let mut proof =
+            json!({"nonce":c.nonce,"purpose":purpose,"signature":signature,"response":response});
+        if let Some(id) = requirement {
+            proof["requirement"] = json!(id);
+        }
+        Ok(proof)
     }
 }
 #[tauri::command]
@@ -197,7 +217,7 @@ fn enabled() -> Result<()> {
     if cfg!(feature = "identity") {
         Ok(())
     } else {
-        Err("Desktop connections are disabled in this build. Open Kitshn in your browser.")
+        Err("Desktop connections are disabled in this build. Open Kitshn in your browser.".into())
     }
 }
 #[tauri::command]
@@ -215,10 +235,10 @@ async fn accounts(state: tauri::State<'_, Desktop>) -> Result<(Vec<Account>, usi
 }
 async fn authenticate(state: &Desktop, site: &str, old: Option<&Login>) -> Result<Login> {
     let token = login(&state.homes, site).await?;
-    let c: Capabilities = post(site, &token, None, "capabilities", json!({"version":1})).await?;
+    let c: Capabilities = post(site, &token, None, "capabilities", json!({"version":1,"device":if cfg!(windows) {"Kitshn Desktop on Windows"} else {"Kitshn Desktop on a Mac"}})).await?;
     c.person.validate(site, old.map(|o| &o.person))?;
     if c.expires_at <= now() || c.handle.is_empty() {
-        return Err(RECONNECT);
+        return Err(RECONNECT.into());
     }
     Ok(Login {
         signing_out: false,
@@ -253,11 +273,11 @@ async fn temporary(
     let _guard = lock.lock().await;
     let l = store::load(&state.dir, id)?;
     if l.version != version || l.signing_out || l.expires_at <= now() {
-        return Err(RECONNECT);
+        return Err(RECONNECT.into());
     }
     let inbox = l.snapshot().await?;
     if inbox.bound.is_some() && inbox.bound != l.key.as_ref().map(Device::fingerprint) {
-        return Err(RECONNECT);
+        return Err(RECONNECT.into());
     }
     l.call("temporary", body).await
 }
@@ -274,7 +294,7 @@ async fn act(
     let _guard = lock.lock().await;
     let mut l = store::load(&state.dir, id)?;
     if l.version != version {
-        return Err(RECONNECT);
+        return Err(RECONNECT.into());
     }
     if l.signing_out || matches!(action, Action::SignOut) {
         // A lost reply or restart may only resume logout for this login handle.
@@ -302,8 +322,9 @@ async fn act(
     }
     let inbox = l.snapshot().await?;
     let fingerprint = l.key.as_ref().map(Device::fingerprint);
+    let mut notice = None;
     if inbox.bound.is_some() && inbox.bound != fingerprint {
-        return Err(RECONNECT);
+        return Err(RECONNECT.into());
     }
     match action {
         Action::Refresh | Action::Reconnect => {
@@ -314,6 +335,7 @@ async fn act(
             return Ok(Some(Snapshot {
                 account: l.account(id),
                 inbox,
+                notice: None,
             }));
         }
         Action::Prepare if l.key.is_none() => {
@@ -339,7 +361,7 @@ async fn act(
         Action::Enroll { fingerprint: fp }
             if Some(&fp) == fingerprint.as_ref() && inbox.bound.is_none() =>
         {
-            let proof = l.sign(format!("register-native:{fp}"), None).await?;
+            let proof = l.sign(format!("register-native:{fp}"), None, None).await?;
             #[derive(Deserialize)]
             struct Review {
                 review: String,
@@ -355,25 +377,33 @@ async fn act(
                 && inbox.bound.is_none()
                 && inbox.devices.iter().any(|d| d.id == fp) =>
         {
-            l.commit("bind", l.sign(format!("bind:{fp}"), None).await?)
+            l.commit("bind", l.sign(format!("bind:{fp}"), None, None).await?)
                 .await?;
         }
         Action::Revoke { kind, target } => {
             let options = match kind.as_str() {
                 "devices" => inbox.devices,
                 "sessions" => inbox.sessions,
-                _ => return Err(INVALID),
+                _ => return Err(INVALID.into()),
             };
             if !options.iter().any(|g| g.id == target) {
-                return Err(INVALID);
+                return Err(INVALID.into());
             }
             l.commit("revoke", json!({"kind":kind,"target":target}))
                 .await?;
         }
-        Action::Respond {
-            reviewed,
-            response,
-        } => {
+        Action::Disown { request } => {
+            if !inbox.requests.iter().any(|r| r.id == request) {
+                return Err(INVALID.into());
+            }
+            #[derive(Deserialize)]
+            struct Done {
+                message: String,
+            }
+            let done: Done = l.call("disown", json!({"requestId":request})).await?;
+            notice = Some(done.message);
+        }
+        Action::Respond { reviewed, response } => {
             review(&inbox, &reviewed, &response)?;
             if response.action == "verify"
                 && inbox.bound.is_none()
@@ -382,26 +412,54 @@ async fn act(
                     .iter()
                     .any(|d| Some(&d.id) == fingerprint.as_ref())
             {
-                return Err("Link your trusted device to this session in Manage access.");
+                return Err(LINK.into());
             }
             let body = match response.action.as_str() {
-                "approve" | "deny" => json!({"response":response}),
+                "approve" | "deny" => {
+                    // The own share of the person can ask for a verification before they answer.
+                    #[derive(Deserialize)]
+                    struct Needed {
+                        requirements: Vec<Need>,
+                    }
+                    #[derive(Deserialize)]
+                    struct Need {
+                        id: String,
+                    }
+                    let needed: Needed =
+                        l.call("requirements", json!({"response":response})).await?;
+                    if !needed.requirements.is_empty() && inbox.bound.is_none() {
+                        return Err(LINK.into());
+                    }
+                    for need in needed.requirements {
+                        let purpose = format!("key:{}", inbox.bound.as_ref().ok_or(VERIFY)?);
+                        let proof = l.sign(purpose, Some(&response), Some(&need.id)).await?;
+                        l.commit("respond", proof).await?;
+                    }
+                    json!({"response":response})
+                }
                 "verify" => {
                     l.sign(
                         format!("key:{}", inbox.bound.ok_or(VERIFY)?),
                         Some(&response),
+                        None,
                     )
                     .await?
                 }
-                _ => return Err(INVALID),
+                _ => return Err(INVALID.into()),
             };
             l.commit("respond", body).await?;
         }
-        _ => return Err(INVALID),
+        _ => return Err(INVALID.into()),
     }
     Ok(Some(Snapshot {
         account: l.account(id),
-        inbox: l.snapshot().await?,
+        inbox: match (l.snapshot().await, notice.clone()) {
+            (Ok(inbox), _) => inbox,
+            // It worked and ended this login too, so its own words say more than "signed out".
+            (Err(_), Some(done)) => return Err(done.into()),
+            (Err(error), None) => return Err(error),
+        },
+        notice,
     }))
 }
 
@@ -413,7 +471,7 @@ fn notify(app: AppHandle) -> Result<()> {
         .title("Kitshn")
         .body("Open your inbox to review a request.")
         .show()
-        .map_err(|_| "System notifications are unavailable.")
+        .map_err(|_| "System notifications are unavailable.".into())
 }
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {

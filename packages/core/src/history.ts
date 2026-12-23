@@ -60,6 +60,9 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "ask.revoke",
   "proxy.issue_token",
   "proxy.revoke_token",
+  "sharing.update",
+  "identity.trust",
+  "request.disown",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
@@ -116,6 +119,9 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "subscriptions.create": "Subscribed to",
   "subscriptions.update": "Changed the subscription",
   "subscriptions.delete": "Deleted the subscription",
+  "sharing.update": "Updated sharing",
+  "identity.trust": "Updated verification settings",
+  "request.disown": "Closed a request that they did not start",
   "ask.answer": "Approved a request",
   "ask.revoke": "Withdrew approval grants",
   "change.undo": "Undid a change",

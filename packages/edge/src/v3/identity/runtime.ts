@@ -15,7 +15,7 @@ import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
-import { requireValid, type Session, type Sessions } from "./session.ts";
+import { type Session, type Sessions, allow, steady } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
@@ -38,10 +38,10 @@ export function requiresPolicyReader(sql: SqlStorage) {
 
 function authenticated(s: Sessions, actor: Session): Authenticated {
   const current = s.current(actor.id);
-  requireValid(current.member === actor.member);
+  steady(current.member === actor.member);
   return {
     identity: { memberId: current.member as MemberId, plugin: null, preview: false },
-    login: { sessionRef: current.id, device: current.device ? "Enrolled device" : "Access" },
+    login: { sessionRef: current.id, device: s.live(current.id).name },
   };
 }
 
@@ -92,7 +92,7 @@ export function runtimeRequests(
   let methods: SharingHooks["methods"] | undefined;
   const sharing: SharingHooks = {
     get askKey() {
-      requireValid(askKey);
+      steady(askKey);
       return askKey;
     },
     enabled: hooks.enabled,
@@ -105,15 +105,16 @@ export function runtimeRequests(
     extendedWrites: () => policy.sharing?.extendedWrites() === true,
     changed: (before, after, member) => {
       // A possible method alone cannot establish owner viability on an edit.
-      if (s.auth.passkeyPolicyPossible) requireValid(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey());
-      requireValid(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
+      if (s.auth.passkeyPolicyPossible)
+        allow(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey(), { reason: "passkey-unconfirmed" });
+      steady(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
       // Keep public keys, request details and evidence out of ordinary history. The patch names the rows, so Undo of
       // an older change never brings back what this one took away.
       const trust = before.trust.revision !== after.trust.revision;
       const id = addChange(s.sql, {
         at: s.now(),
         member,
-        summary: trust ? "Updated verification settings" : "Updated sharing",
+        summary: trust ? "identity.trust" : "sharing.update",
         patch: encodePatch(sharingPatch(before, after)),
         undoes: null,
         undoBlocked: "Review the current access before changing it again.",
@@ -127,7 +128,7 @@ export function runtimeRequests(
   // The response path never reserves or commits an originating operation.
   const owner = (op: string) => {
     if (supportsOperation(op)) return local;
-    requireValid(op === "wire.set" || op === "wire.delete" || op === "identity.trust");
+    steady(op === "wire.set" || op === "wire.delete" || op === "identity.trust");
     return edits;
   };
   const kernel: Kernel = {

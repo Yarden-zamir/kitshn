@@ -6,7 +6,7 @@ import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
-import { requireValid, Sessions, type Session, type Authority } from "./session.ts";
+import { Sessions, type Session, type Authority, steady } from "./session.ts";
 
 type Submission =
   | Extract<Evidence, { method: "access" }>
@@ -16,6 +16,7 @@ type Submission =
 // Construct per authenticated action. Only the request owner resolves the frozen attempt,
 // matches codes and records evidence atomically. No session or proof reference crosses HTTP.
 export interface RequestActions {
+  disown(requestId: string): { name: string; ended: boolean; here: boolean };
   answer(response: RequestResponse): boolean;
   answerRequirements(
     response: RequestResponse,
@@ -77,7 +78,7 @@ export function transport(storage: DurableObjectStorage, bindings: IdentityBindi
     },
     trustVersion() {
       const revision = trustSettings(sql).revision;
-      requireValid(revision !== "legacy");
+      steady(revision !== "legacy");
       return revision;
     },
   });
@@ -92,7 +93,7 @@ export function invalidate(ctx: DurableObjectState, runtime: Transport | null, n
   for (const socket of ctx.getWebSockets(identityTag)) {
     try {
       const id: unknown = socket.deserializeAttachment();
-      requireValid(runtime && typeof id === "string");
+      steady(runtime && typeof id === "string");
       runtime.sessions.current(id);
       if (notify) socket.send('{"type":"changed"}');
     } catch {

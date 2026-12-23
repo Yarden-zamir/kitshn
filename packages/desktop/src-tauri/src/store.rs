@@ -9,7 +9,7 @@ use std::{fs, io::Write, path::Path};
 use uuid::Uuid;
 const STORE: &str = "Cannot access protected storage. Unlock your account and retry.";
 fn entry(id: Uuid) -> Result<keyring::Entry> {
-    keyring::Entry::new("com.kitshn.desktop", &id.to_string()).map_err(|_| STORE)
+    keyring::Entry::new("com.kitshn.desktop", &id.to_string()).map_err(|_| STORE.into())
 }
 fn key(raw: &[u8]) -> Result<LessSafeKey> {
     Ok(LessSafeKey::new(
@@ -54,7 +54,7 @@ pub fn ids(dir: &Path) -> Result<Vec<Uuid>> {
 pub fn load(dir: &Path, id: Uuid) -> Result<Login> {
     let raw = entry(id)?.get_secret().map_err(|_| STORE)?;
     let bytes = fs::read(dir.join(id.to_string())).map_err(|_| STORE)?;
-    serde_json::from_slice(&open(id, &raw, bytes)?).map_err(|_| STORE)
+    serde_json::from_slice(&open(id, &raw, bytes)?).map_err(|_| STORE.into())
 }
 pub fn save(dir: &Path, id: Uuid, login: &Login) -> Result<()> {
     let path = dir.join(id.to_string());
@@ -76,7 +76,7 @@ pub fn save(dir: &Path, id: Uuid, login: &Login) -> Result<()> {
 }
 pub fn remove(dir: &Path, id: Uuid) -> Result<()> {
     fs::remove_file(dir.join(id.to_string())).map_err(|_| STORE)?;
-    entry(id)?.delete_credential().map_err(|_| STORE)
+    entry(id)?.delete_credential().map_err(|_| STORE.into())
 }
 #[cfg(test)]
 mod tests {

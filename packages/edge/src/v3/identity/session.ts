@@ -1,13 +1,50 @@
 import { createHash, randomBytes } from "node:crypto";
-import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
+import type { Refusal } from "@kitshn/core";
+import { base64url, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 export const randomId = () => randomBytes(32).toString("base64url");
 export const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
-export class IdentityUnavailable extends Error {}
-export function requireValid(condition: unknown): asserts condition {
-  if (!condition) throw new IdentityUnavailable("Identity verification unavailable or expired");
+/** The only way to refuse: with a reason of `refusal.ts` in core. */
+export class Refused extends Error {
+  constructor(readonly refusal: Refusal) {
+    super(refusal.reason);
+  }
+}
+/** Goes on only if `condition` holds. Otherwise the person reads `refusal`. */
+export function allow(condition: unknown, refusal: Refusal): asserts condition {
+  if (!condition) throw new Refused(refusal);
+}
+/** For a message that no current client of kitshn sends. */
+export function wellFormed(condition: unknown): asserts condition {
+  allow(condition, { reason: "malformed" });
+}
+/** Runs a decoder of a body. Whatever it throws means a malformed body, and nothing else does. */
+export function decoded<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Refused) throw error;
+    throw new Refused({ reason: "malformed" });
+  }
+}
+/** For what cannot fail unless something changed between two steps of kitshn itself. */
+export function steady(condition: unknown): asserts condition {
+  allow(condition, { reason: "interrupted" });
 }
 export const accessWindow = 600_000;
+
+/** What `jose` finds wrong with a token itself. Any other error says nothing about it, such as keys that did not load. */
+const TOKEN_ERRORS: ReadonlySet<string> = new Set(
+  [
+    errors.JWTExpired,
+    errors.JWTClaimValidationFailed,
+    errors.JWTInvalid,
+    errors.JWSInvalid,
+    errors.JWSSignatureVerificationFailed,
+    errors.JOSEAlgNotAllowed,
+    errors.JWKSNoMatchingKey,
+  ].map((each) => each.code),
+);
 
 export interface Authority {
   readonly installation: string;
@@ -38,6 +75,8 @@ type Login = {
   expires: number;
   device: string | null;
   active: number;
+  /** What the login calls itself, such as "Chrome on a Mac". A hint, never a proof. */
+  name: string;
 };
 export type Session = Pick<Login, "id" | "member" | "expires" | "device">;
 const publicSession = ({ id, member, expires, device }: Login): Session => ({ id, member, expires, device });
@@ -49,12 +88,13 @@ export class Sessions {
     readonly now: () => number = Date.now,
   ) {
     const url = new URL(auth.origin);
-    requireValid(
+    allow(
       url.protocol === "https:" &&
         url.origin === auth.origin &&
         auth.installation &&
         auth.adminAudience &&
         auth.adminAudience !== auth.passkeyAudience,
+      { reason: "setup" },
     );
   }
   get sql() {
@@ -63,7 +103,7 @@ export class Sessions {
   private subject(email: string, issued: number) {
     const a = this.auth;
     const person = a.person(email, issued);
-    requireValid(person?.member && person.generation && a.trustVersion());
+    allow(person?.member && person.generation && a.trustVersion(), { reason: "signed-out" });
     return {
       member: person.member,
       authority: digest(
@@ -93,7 +133,7 @@ export class Sessions {
       const subject = this.subject(row.external_id, this.now());
       return subject.member === member ? subject.authority : null;
     } catch (error) {
-      if (error instanceof IdentityUnavailable) return null;
+      if (error instanceof Refused) return null;
       throw error;
     }
   }
@@ -103,20 +143,24 @@ export class Sessions {
   private async verify(token: string, passkey: boolean) {
     const a = this.auth;
     const audience = passkey ? a.passkeyAudience : a.adminAudience;
-    requireValid(audience);
+    allow(audience, { reason: "setup" });
+    const ended = { reason: passkey ? "passkey-too-old" : "signed-out" } as const;
     const { payload } = await jwtVerify(token, a.keys, {
       issuer: a.issuer,
       audience,
       algorithms: ["RS256"],
       currentDate: new Date(this.now()),
       requiredClaims: ["iat", "exp", "email"],
+    }).catch((error: unknown) => {
+      if (error instanceof errors.JOSEError && TOKEN_ERRORS.has(error.code)) throw new Refused(ended);
+      throw error;
     });
     const signature = token.split(".")[2];
-    requireValid(signature && base64url.encode(base64url.decode(signature)) === signature);
+    allow(signature && base64url.encode(base64url.decode(signature)) === signature, ended);
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     const issued = Number(payload.iat) * 1000,
       expires = Number(payload.exp) * 1000;
-    requireValid(
+    allow(
       aud.length === 1 &&
         typeof payload.email === "string" &&
         payload.email.trim() &&
@@ -126,6 +170,7 @@ export class Sessions {
         issued <= this.now() &&
         expires > this.now() &&
         (!passkey || expires - issued <= accessWindow),
+      ended,
     );
     const email = payload.email.toLowerCase();
     return { email, issued, expires, digest: digest(token), ...this.subject(email, issued) };
@@ -134,7 +179,7 @@ export class Sessions {
     try {
       await this.auth.preparePolicy?.();
     } catch (error) {
-      if (!(error instanceof IdentityUnavailable) || !this.auth.passkeyPolicyPossible) throw error;
+      if (!(error instanceof Refused) || !this.auth.passkeyPolicyPossible) throw error;
     }
   }
   canPlanPasskey() {
@@ -148,13 +193,15 @@ export class Sessions {
   }
   checkPasskey(evidence: Awaited<ReturnType<Sessions["passkey"]>>, session: string) {
     const login = this.live(session);
-    requireValid(
-      evidence.member === login.member &&
-        evidence.authority === login.authority &&
-        evidence.expires > this.now() &&
-        this.auth.passkeyPolicyConfirmed() &&
+    allow(evidence.member === login.member && evidence.authority === login.authority, {
+      reason: "another-account",
+    });
+    allow(this.auth.passkeyPolicyConfirmed(), { reason: "passkey-unconfirmed" });
+    allow(
+      evidence.expires > this.now() &&
         !this.signedOut(evidence.digest) &&
         this.subject(evidence.email, evidence.issued).authority === login.authority,
+      { reason: "passkey-too-old" },
     );
   }
   current(id: string): Session {
@@ -163,9 +210,11 @@ export class Sessions {
   // Private authority state for challenge and proof validation. Never serialize this row.
   live(id: string): Login {
     const row = this.sql.exec<Login>("SELECT * FROM auth_sessions WHERE id=? AND active=1", id).toArray()[0];
-    requireValid(row && row.issued <= this.now() && row.expires > this.now() && !this.signedOut(row.digest));
+    allow(row && row.issued <= this.now() && row.expires > this.now() && !this.signedOut(row.digest), {
+      reason: "signed-out",
+    });
     const current = this.subject(row.email, row.issued);
-    requireValid(row.member === current.member && row.authority === current.authority);
+    allow(row.member === current.member && row.authority === current.authority, { reason: "signed-out" });
     if (row.device) this.key(row, row.device);
     return row;
   }
@@ -178,42 +227,49 @@ export class Sessions {
         login.authority,
       )
       .toArray()[0];
-    requireValid(key);
+    allow(key, { reason: "device-removed" });
     return key;
   }
   // Call lazily with the verified transport's Access assertion. Only a new login returns a handle.
   // A supplied handle must already exist. Never adopt a client-chosen value.
-  async authenticate(token: string, handle?: string, onRotate?: (oldId: string, next: Session) => undefined) {
+  async authenticate(
+    token: string,
+    handle?: string,
+    onRotate?: (oldId: string, next: Session) => undefined,
+    name = "Unknown device",
+  ) {
     const verified = await this.verify(token, false);
     const secret = handle ?? randomId();
     const hash = digest(secret);
     return this.store.transactionSync(() => {
-      requireValid(!this.signedOut(verified.digest) && verified.expires > this.now());
+      allow(!this.signedOut(verified.digest) && verified.expires > this.now(), { reason: "signed-out" });
       const old = this.sql
         .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", hash)
         .toArray()[0];
       if (handle !== undefined) {
-        requireValid(
+        allow(
           old &&
             !this.signedOut(old.digest) &&
             old.member === verified.member &&
             old.authority === verified.authority,
+          { reason: "signed-out" },
         );
         if (old.digest === verified.digest)
           return { session: publicSession(this.live(old.id)), handle: null };
-        requireValid(
+        allow(
           verified.issued >= old.issued &&
             !this.sql
               .exec("SELECT 1 FROM auth_sessions WHERE handle_hash=? AND digest=?", hash, verified.digest)
               .toArray().length,
+          { reason: "signed-out" },
         );
         if (old.device) this.key(old, old.device);
         this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", old.id);
-      } else requireValid(!old);
+      } else steady(!old);
       const id = randomId();
       this.sql.exec(
-        `INSERT INTO auth_sessions(id,handle_hash,digest,member,email,authority,issued,expires,device,active)
-        VALUES(?,?,?,?,?,?,?,?,?,1)`,
+        `INSERT INTO auth_sessions(id,handle_hash,digest,member,email,authority,issued,expires,device,active,name)
+        VALUES(?,?,?,?,?,?,?,?,?,1,?)`,
         id,
         hash,
         verified.digest,
@@ -223,9 +279,10 @@ export class Sessions {
         verified.issued,
         verified.expires,
         old?.device ?? null,
+        old?.name ?? name,
       );
       const session = publicSession(this.live(id));
-      if (old) requireValid(onRotate?.(old.id, session) === undefined);
+      if (old) steady(onRotate?.(old.id, session) === undefined);
       return { session, handle: handle === undefined ? secret : null };
     });
   }
@@ -246,6 +303,23 @@ export class Sessions {
           login.authority,
         );
     });
+  }
+  /** The login behind `id`, for a request that keeps it. A renewed assertion stays the same login. */
+  starter(id: string) {
+    const { handle_hash, name, issued } = this.live(id);
+    return { login: handle_hash, name, since: issued };
+  }
+  /** The live session of a login that `starter` named, or null when it ended. */
+  liveLogin(login: string) {
+    const row = this.sql
+      .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", login)
+      .toArray()[0];
+    return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
+  }
+  /** Ends a login, and keeps its Access assertion from starting a new one. */
+  end({ id, digest, expires }: Login) {
+    this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
+    this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", id);
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

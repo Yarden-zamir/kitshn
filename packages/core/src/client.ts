@@ -12,6 +12,7 @@ export * from "./audience.ts";
 export * from "./rule.ts";
 export * from "./wire-requirements.ts";
 export * from "./wire-limit.ts";
+export * from "./refusal.ts";
 export * from "./wire-text.ts";
 export * from "./wire-policy.ts";
 export * from "./organize.ts";

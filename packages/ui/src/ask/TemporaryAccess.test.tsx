@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { Refusal } from "./identity.ts";
 import { TemporaryAccess } from "./TemporaryAccess.tsx";
 
 const account = { origin: "https://home.example", installation: "home", member: "alex" };
@@ -98,4 +99,24 @@ it("recovers after restart, rejects changed effects and needs explicit retry", a
   const calls = send.mock.calls.filter(([v]) => "action" in v && v.action === "commit");
   expect(calls).toHaveLength(2);
   expect(calls[0]).toEqual(calls[1]);
+});
+it.each([
+  ["web", new Refusal("Somebody changed access while you edited this. Review it again.")],
+  ["Desktop", "Somebody changed access while you edited this. Review it again."],
+])("shows why kitshn refused a change, after the receipt is checked (%s)", async (_, refused) => {
+  const send = vi.fn(async (input: object) => {
+    const { action } = input as { action: string };
+    if (action === "list") return list;
+    if (action === "review") return { binding: "one", effects: ["Server review"] };
+    if (action === "commit") throw refused;
+    return { state: "stale" };
+  });
+  render(<TemporaryAccess account={account} send={send} changed={() => {}} />);
+  await click("Temporary access");
+  await click("Review revocation");
+  await click("Revoke Wire");
+  await screen.findByText(/Somebody changed access/);
+  await screen.findByRole("button", { name: "Review revocation" });
+  expect(screen.getByText(/Somebody changed access/)).toBeTruthy();
+  expect(localStorage.length).toBe(0);
 });

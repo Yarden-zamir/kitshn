@@ -51,6 +51,11 @@ function request(value: unknown, installation: string): value is RequestView {
     value.installation === installation &&
     typeof value.caller === "string" &&
     (value.originDevice === null || typeof value.originDevice === "string") &&
+    (value.login === undefined ||
+      (isRecord(value.login) &&
+        time(value.login.since) &&
+        typeof value.login.current === "boolean" &&
+        typeof value.login.shared === "boolean")) &&
     string(value.op) &&
     typeof value.target === "string" &&
     typeof value.text === "string" &&
@@ -95,7 +100,23 @@ function devices(value: unknown): value is Device[] {
 
 const api = "/api/identity/";
 const protectedApi = "/op/passkey/identity/";
-class Refused extends Error {}
+/** kitshn said no and why, and changed nothing. Views show the message as it is. */
+export class Refusal extends Error {}
+/** The login itself no longer counts, so whether an earlier send arrived stays open. */
+export class SignedOut extends Refusal {}
+/** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
+export function reasonFor(error: unknown, unknown: string) {
+  // The native side of Kitshn Desktop throws its text for a person as it is.
+  const text = error instanceof Refusal ? error.message : typeof error === "string" ? error : "";
+  return text === "" ? unknown : text;
+}
+
+/** The reason that kitshn sent, in one text, or null. */
+export function reasonIn(data: unknown) {
+  if (!isRecord(data) || !isRecord(data.error)) return null;
+  const { message, next } = data.error;
+  return string(message) ? message + (string(next) ? " " + next : "") : null;
+}
 
 // Mutations never go through a redirect or automatic retry, even after Access renewal.
 async function post(path: string, body: unknown, signal: AbortSignal) {
@@ -113,7 +134,11 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   });
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"));
-  if (result.status === 401 || result.status === 403) throw new Refused();
+  if ([401, 403, 409].includes(result.status)) {
+    const reason = reasonIn(await result.json().catch(() => null));
+    if (result.status !== 409) throw new SignedOut(reason ?? "");
+    if (reason !== null) throw new Refusal(reason);
+  }
   check(result.ok && !result.redirected);
   const data: unknown = await result.json();
   signal.throwIfAborted();
@@ -155,7 +180,7 @@ export class Identity {
     try {
       login = await post(api + "refresh", {}, signal);
     } catch (error) {
-      if (!(error instanceof Refused)) throw error;
+      if (!(error instanceof SignedOut)) throw error;
       login = await post(api + "capabilities", { version: 1 }, signal);
     }
     const account = person(login.person);
@@ -224,7 +249,7 @@ export class Identity {
     try {
       return await holdWhile(post((protectedRoute ? protectedApi : api) + route, body, active));
     } catch (error) {
-      if (error instanceof Refused && !protectedRoute && (route === "refresh" || route === "inbox"))
+      if (error instanceof SignedOut && !protectedRoute && (route === "refresh" || route === "inbox"))
         this.expire();
       throw error;
     }
