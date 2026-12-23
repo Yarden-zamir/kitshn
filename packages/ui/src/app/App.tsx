@@ -22,6 +22,7 @@ import {
   hostsOf,
   importDoDraft,
   PLACE_EDGE_ID,
+  unseenPlace,
   daemonGrants,
   hasCapability,
   isMachineCard,
@@ -94,7 +95,7 @@ import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace, lookName, lookOf } from "../rooms/face.ts";
+import { cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
 import { NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
@@ -319,11 +320,7 @@ function actionEntries(
   for (const card of graph.cards.values()) {
     const actions = manualActions(actionsOf(card), graph, snapshot.viewer, card, now, options);
     if (!actions.length) continue;
-    const detail = [
-      card.name || card.id,
-      graph.rooms.get(card.roomId)?.name,
-      card.placeId && graph.cards.get(card.placeId)?.name,
-    ]
+    const detail = [card.name || card.id, graph.rooms.get(card.roomId)?.name, placeLabel(graph, card.placeId)]
       .filter(Boolean)
       .join(" · ");
     for (const { action } of actions)
@@ -1179,11 +1176,7 @@ export function App({
         label: face.title,
         icon: <CardMark card={each} fallback={face.icon} localOnly />,
         hint: lookName(lookOf(each)),
-        detail: [
-          each.id,
-          graph.rooms.get(each.roomId)?.name,
-          each.placeId && graph.cards.get(each.placeId)?.name,
-        ]
+        detail: [each.id, graph.rooms.get(each.roomId)?.name, placeLabel(graph, each.placeId)]
           .filter(Boolean)
           .join(" · "),
         keywords: [lookOf(each), ...hostsOf(each)].join(" "),
@@ -2247,6 +2240,7 @@ function CardPanel({
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
+  const unseen = host === undefined ? unseenPlace(card.placeId) : null;
   const [tab, setTab] = useState<AppTab>("overview");
   const app = appKindOf(card) !== null;
   const machine = isMachineCard(card);
@@ -2383,10 +2377,19 @@ function CardPanel({
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
-          {host && (
+          {(host || unseen) && (
             <>
               <span className="muted">Configured place</span>
-              <CardChip card={host} nav={nav} />
+              {host ? (
+                <CardChip card={host} nav={nav} />
+              ) : (
+                <span className="entity-chip">
+                  <span className="entity-chip-icon" aria-hidden="true">
+                    <Icon name={card.placeId === PLACE_EDGE_ID ? "cloud" : "machine"} />
+                  </span>
+                  {unseen}
+                </span>
+              )}
             </>
           )}
           <span className="grow" />

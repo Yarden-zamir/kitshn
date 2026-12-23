@@ -9,6 +9,7 @@ import {
   childrenOf,
   isRestrictedVerifier,
   targetKey,
+  unseenPlace,
   type Graph,
   type GraphInput,
   type GraphIssue,
@@ -73,6 +74,7 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     if (!rooms.has(card.roomId)) missing("card", card.id, "roomId", card.roomId);
     if (card.placeId === null) continue;
     const place = cards.get(card.placeId);
+    if (!place && unseenPlace(card.placeId) !== null) continue;
     if (!place) missing("card", card.id, "placeId", card.placeId);
     else if (!isPlaceCard(place))
       issues.push({ issue: "place-not-a-place", cardId: card.id, placeId: place.id });

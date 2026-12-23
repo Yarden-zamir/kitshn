@@ -21,7 +21,7 @@ import {
   type HistoryItem,
   type HistoryJobItem,
 } from "@kitshn/core/history";
-import type { KernelState, SiteReleaseStatus } from "../lib/kernel.ts";
+import type { KernelState, SiteReleaseStatus } from "../lib/state.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { configDriftOf, deployStateOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
