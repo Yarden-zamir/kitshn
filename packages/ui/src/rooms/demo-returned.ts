@@ -164,6 +164,7 @@ export function demoReturn(
           { cardId: id("studio"), name: "studio", action: "sync", title: "Sync the photos" },
         ]
       : [],
+    keySeen: state === "nothing",
     combinedApprovals: full ? "on" : "off",
     secrets: full ? [{ cardId: id("secrets"), name: "secrets", keys: ["MAIL_PASSWORD", "BACKUP_KEY"] }] : [],
     sites:

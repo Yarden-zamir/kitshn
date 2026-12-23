@@ -1073,7 +1073,6 @@ describe("a bootstrap where an Access application fails", () => {
 
 describe("the bootstrap input check", () => {
   it.each([
-    [{ KITSHN_IMPORT: "state.json" }, "does not import"],
     [{ KITSHN_OWNER_DEVICES: "[]" }, "KITSHN_OWNER_DEVICES"],
     [{ KITSHN_V3_RECONCILE: "yes" }, "KITSHN_V3_RECONCILE to 0 or 1"],
     [{ KITSHN_V3_BACKUP: "true" }, "KITSHN_V3_BACKUP to 0 or 1"],

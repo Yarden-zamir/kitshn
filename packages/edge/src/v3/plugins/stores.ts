@@ -67,7 +67,7 @@ import {
 } from "./contract.ts";
 
 /** The row key of a preview override. Keys cannot hold `:`, so an override never clashes with a key. */
-const PREVIEW_PREFIX = "preview:";
+export const PREVIEW_PREFIX = "preview:";
 const overrideKey = (key: string) => `${PREVIEW_PREFIX}${key}`;
 
 /** An environment variable name, because `inject` hands keys to workloads as variables. */
@@ -277,6 +277,9 @@ const runsFor =
       now,
     ).verdict === "run";
 
+/** A copy without its recovery key keeps the name of a secret and an empty text in place of its value (kernel/return.ts). */
+const lostValue = (row: StoreValue | null) => row !== null && row.encrypted && row.value === "";
+
 /** The values of the cards in plain text, and the view of them that the env resolver reads (`StoreView`). */
 function valueAccess(
   config: Pick<StoresConfig, "masterKey" | "cards" | "apps"> & { rows: Pick<ValueRows, "get" | "keys"> },
@@ -298,10 +301,19 @@ function valueAccess(
   /** Whether a key is a secret; null when the card has no such key. */
   const secretOf = (cardId: string, key: string): boolean | null => rows.get(cardId, key)?.encrypted ?? null;
 
+  /** The same, and also null for a secret that lost its value: an app misses it as any other key. */
+  const heldOf = (cardId: string, key: string): boolean | null =>
+    lostValue(rows.get(cardId, key)) ? null : secretOf(cardId, key);
+
   /** One row in plain text, or null. */
   async function plain(cardId: string, rowKey: string): Promise<string | null> {
     const row = rows.get(cardId, rowKey);
     if (row === null) return null;
+    if (lostValue(row))
+      throw new PluginError(
+        "not-found",
+        `${rowKey} of ${cardId} lost its value when kitshn came back without its recovery key. Set it again.`,
+      );
     return row.encrypted ? open(await keyOnce(), cardId, rowKey, row.value) : row.value;
   }
 
@@ -335,10 +347,10 @@ function valueAccess(
       missing: (storeId) => !exists(storeId),
       exists: seen,
       keyKind: (storeId, key) => {
-        const secret = knows(storeId, key) ? secretOf(storeId, key) : null;
+        const secret = knows(storeId, key) ? heldOf(storeId, key) : null;
         return secret === null ? null : secret ? "secret" : "value";
       },
-      has: (storeId, key) => knows(storeId, key) && secretOf(storeId, key) !== null,
+      has: (storeId, key) => knows(storeId, key) && heldOf(storeId, key) !== null,
       allowsPreview: (storeId, key) => knows(storeId, key) && allowsPreview(metaOf(storeId as CardId), key),
       hasPreviewValue: (storeId, key) => knows(storeId, key) && rows.get(storeId, overrideKey(key)) !== null,
       readable,
@@ -388,6 +400,10 @@ function valueAccess(
       }
       const isBag = !secretsCards.includes(bag);
       for (const key of keysOf(bag)) {
+        if (heldOf(bag, key) === null) {
+          problems.push(`${key} of ${bag} has no value`);
+          continue;
+        }
         values[key] = (await plain(bag, key)) ?? "";
         if (isBag) fromBags.add(key);
         if (secretOf(bag, key) === true) secretKeys.add(key);

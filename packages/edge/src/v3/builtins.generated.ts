@@ -53,6 +53,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "copies.make",
   "copies.read",
   "copies.recovery_key",
+  "copies.returned",
   "deliveries.cancel",
   "deliveries.claim",
   "deliveries.complete",

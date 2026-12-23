@@ -39,6 +39,7 @@ const isReturned = (value: unknown): value is ReturnedCopy =>
   typeof value.madeAt === "number" &&
   typeof value.returnedAt === "number" &&
   typeof value.checked === "boolean" &&
+  typeof value.keySeen === "boolean" &&
   isRecord(value.from) &&
   LISTS.every((key) => Array.isArray(value[key])) &&
   isRecord(value.addresses) &&
@@ -67,6 +68,7 @@ export const leftToDo = (copy: ReturnedCopy): number =>
   copy.webhooks.length +
   copy.secrets.reduce((sum, { keys }) => sum + keys.length, 0) +
   copy.sites.length +
+  (copy.keySeen ? 0 : 1) +
   (copy.combinedApprovals === "on" ? 1 : 0);
 
 /** The three changes that take somebody out before Resume. */

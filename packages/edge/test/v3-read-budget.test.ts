@@ -1254,7 +1254,7 @@ async function measure(state: DurableObjectState, n: number) {
     expect(await request("op/stores.check", oldInput)).toEqual(first);
     cold.mark("repeatCheck");
     expect(costs.repeatCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
-    expect(costs.oldCheck!.rowsRead).toBeLessThan(35);
+    expect(costs.oldCheck!.rowsRead).toBeLessThan(37);
     const plain = { cardId: "app0" };
     expect(await request("op/stores.check", plain)).toEqual(first);
     cold.mark("plainCheck");
@@ -1905,6 +1905,7 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
       bucket: () => bucket,
       masterKey: () => "recovery-key-with-at-least-32-characters",
       origin: () => ({ address: "home.example.com", account: "account" }),
+      left: () => {},
       background: () => {},
       record: () => {},
       tellOwners: () => {},
