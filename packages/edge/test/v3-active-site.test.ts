@@ -339,7 +339,7 @@ describe("an Active Site", () => {
     }
   });
 
-  it("rejects delayed saves across account and leaf changes", async () => {
+  it("takes delayed saves of the same person only, also from another login of theirs (#803)", async () => {
     const { host, emails } = await board("save-bound", { state: true, kv: true });
     const scope = (await json(await visit(host, "/_kitshn/me", emails.ana))).body.saveScope as string;
     expect(scope).toBeTruthy();
@@ -347,9 +347,14 @@ describe("an Active Site", () => {
     for (const path of ["state", "kv/shared", "kv/me/draft"]) {
       const target = "/_kitshn/autosave/" + path;
       expect((await write(host, target, emails.ana, "PUT", 1, header)).status).toBe(200);
-      for (const who of [emails.bob, emails.anaPhone, null])
-        expect((await write(host, target, who, "PUT", 2, header)).status).toBe(409);
+      const refused = async (who: Who) =>
+        (await json(await write(host, target, who, "PUT", 2, header))).body.error;
+      expect(await refused(emails.bob)).toMatchObject({ code: "identity-changed" });
+      // The session ended: the person learns to sign in, not that the account changed.
+      expect(await refused(null)).toMatchObject({ code: "sign-in" });
       expect((await json(await visit(host, "/_kitshn/" + path, emails.ana))).body.value).toBe(1);
+      expect((await write(host, target, emails.anaPhone, "PUT", 3, header)).status).toBe(200);
+      expect((await json(await visit(host, "/_kitshn/" + path, emails.ana))).body.value).toBe(3);
     }
   });
   it("checks revisions, permissions and Pause on guarded reads and writes", async () => {
