@@ -85,18 +85,14 @@ function expectEqual(actual: unknown, expected: unknown, what: string) {
 
 // ── The Worker ──────────────────────────────────────────────────────────────
 
-/** Bundles the production Worker. The entry re-exports only its handlers: workerd refuses other named exports. */
+/** Bundles the production Worker. */
 function bundleWorker(): string {
   const out = join(tmp, "worker");
-  writeFileSync(
-    join(tmp, "entry.ts"),
-    `export { default, Kitshn } from ${JSON.stringify(join(edge, "src/v3/worker.ts"))};\n`,
-  );
   writeFileSync(
     join(tmp, "wrangler.json"),
     JSON.stringify({
       name: "kitshn",
-      main: join(tmp, "entry.ts"),
+      main: join(edge, "src/v3/worker.ts"),
       compatibility_date: "2026-10-20",
       compatibility_flags: ["nodejs_compat"],
       durable_objects: { bindings: [{ name: "KITSHN", class_name: "Kitshn" }] },
@@ -162,7 +158,7 @@ async function startWorker(dir: string) {
           name: "kitshn",
           modules: true,
           modulesRoot: dir,
-          scriptPath: join(dir, "entry.js"),
+          scriptPath: join(dir, "worker.js"),
           compatibilityDate: "2026-10-20",
           compatibilityFlags: ["nodejs_compat"],
           durableObjects: { KITSHN: { className: "Kitshn", useSQLite: true } },

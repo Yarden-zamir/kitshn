@@ -1360,13 +1360,13 @@ async function serveOrigin(request: Request, hostname: string, env: V3Env) {
 }
 
 /** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */
-export const ASK_PAGE = "/ask.html";
+const ASK_PAGE = "/ask.html";
 const ASK_ROUTE = "/ask/";
 /**
  * K-1601: the page of a device invite link, the own build of `@kitshn/ui` in `dist/join/`. It and its files live
  * below the public Access path `/join`, because the person who opens it has no login.
  */
-export const JOIN_DEVICE_PAGE = "/join/join.html";
+const JOIN_DEVICE_PAGE = "/join/join.html";
 
 const isHtml = (response: Response) => /^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "");
 
@@ -1612,9 +1612,9 @@ export async function relaySession(
 }
 
 /** Below the public Access path `/deploy`, so the bootstrap needs no new application. */
-export const CHECK_PATH = "/deploy/check";
+const CHECK_PATH = "/deploy/check";
 /** The word `key` in the name keeps the value out of Workers Logs. */
-export const CHECK_HEADER = "x-kitshn-check-key";
+const CHECK_HEADER = "x-kitshn-check-key";
 
 function holdsCheckKey(request: Request, key: string | undefined): boolean {
   const given = Buffer.from(request.headers.get(CHECK_HEADER) ?? "");
@@ -1670,7 +1670,7 @@ async function updateCheck(env: V3Env, stub: DurableObjectStub<ProductionKitshnV
 }
 
 /** `POST /join/hooks/actions/<cardId>/<action>` with `Authorization: Bearer <token>` (`actions.webhook_token`). */
-export const ACTION_WEBHOOK_PREFIX = "/join/hooks/actions/";
+const ACTION_WEBHOOK_PREFIX = "/join/hooks/actions/";
 
 async function actionWebhook(
   request: Request,
@@ -1762,6 +1762,7 @@ export async function githubWebhook(
   return answer(202, { ok: true, data: published });
 }
 
+// The runtime takes only handlers, functions and classes from this file. One exported text stops the local server.
 export default {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     try {

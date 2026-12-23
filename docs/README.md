@@ -31,6 +31,24 @@ Start with the [repository instructions](../AGENTS.md) and [pillars](v3/pillars.
 - **Decisions** explain why a constraint crosses components. Keep the reason and its test together in the relevant domain below.
 - **Task guides** explain how to use kitshn and recover from errors. Edit the guides first. Run `node scripts/generate-app-skill.ts` to regenerate the short entry and task guides.
 
+### Run kitshn on your computer
+
+This starts the Worker, its database and the map with example data. It needs no Cloudflare account. Run it in the root of the repository:
+
+```sh
+pnpm install
+printf 'DEV_IDENTITY=owner@example.com\nDEV_DEMO=1\n' > packages/edge/.dev.vars
+pnpm --filter @kitshn/edge dev:v3
+```
+
+Then open <http://localhost:8787>. You are an owner there without a login, because kitshn takes `DEV_IDENTITY` as the person who asks. It does so only on localhost and only without Cloudflare Access. Git ignores the file.
+
+- A change of the Worker loads by itself. While you work on the map, also run `pnpm --filter @kitshn/ui dev` and open <http://localhost:5173>, which shows each change at once. The first page there can take half a minute.
+- No machine is connected, so machines show as offline.
+- The data stays in `packages/edge/.wrangler`. Stop the server and delete that folder to start again.
+
+CI starts the server with the same command: `pnpm --filter @kitshn/edge dev-start`.
+
 ### Decisions
 
 When a change needs a new cross-component constraint, add a bullet under its domain in `internals/`. Start the line with a unique `- **domain/decision**`. On the same line, explain the failure it prevents and link the protecting test with a relative Markdown link.
