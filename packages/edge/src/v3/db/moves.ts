@@ -1,0 +1,202 @@
+// What becomes of each table, and of each kind of entry in `meta` and `plugin_kv`, when kitshn comes back from a copy of
+// itself (kernel/copy.ts). A table or a kind without an answer here does not compile.
+//
+// The rule: what a person decided moves, and so does the evidence that nothing else can give again. Nothing moves that
+// ends by itself, that kitshn finds out again, or that lets somebody in.
+import type { IDENTITY_TABLES, PRIVATE_IDENTITY_TABLES } from "./identity-migration.ts";
+import type { TableName } from "./schema.ts";
+
+/**
+ * `moves`: into the copy, and back from it into every installation.
+ * `account`: the same, but it names things of one Cloudflare account, so it comes back only there.
+ * `again`: not in a copy, because kitshn makes it or finds it out again.
+ * `never`: not in a copy, because it ends by itself, belongs to this one database, or opens something.
+ */
+export type Fate = "moves" | "account" | "again" | "never";
+
+/** The entries of these two tables have a fate each. */
+type ByKind = "by kind";
+
+export const TABLE_FATES = {
+  meta: "by kind",
+  plugin_kv: "by kind",
+  rooms: "moves",
+  cards: "moves",
+  card_icons: "moves",
+  card_capabilities: "moves",
+  card_links: "moves",
+  card_tags: "moves",
+  // Without the Members of an app connection or a proxy token, and without their Wires (kernel/copy.ts).
+  members: "moves",
+  member_edges: "moves",
+  wires: "moves",
+  wire_requirements: "moves",
+  trust_settings: "moves",
+  gateway_routes: "moves",
+  event_subscriptions: "moves",
+  ui_layout: "moves",
+  // Encrypted as they are stored, with a key from KITSHN_STORES_KEY.
+  values: "moves",
+  site_heads: "moves",
+  site_releases: "moves",
+  site_file_publications: "moves",
+  cf_objects: "account",
+  capability_sync: "again",
+  action_schedules: "again",
+  value_expiry_state: "again",
+  public_pages: "again",
+  member_generations: "again",
+  // Only favicons that kitshn fetched. A custom icon is in `card_icons`.
+  blobs: "again",
+  changes: "never",
+  jobs: "never",
+  job_causes: "never",
+  asks: "never",
+  passes: "never",
+  secrets: "never",
+  offline_drops: "never",
+  site_drops: "never",
+  deliveries: "never",
+  command_receipts: "never",
+  client_connections: "never",
+  oauth_clients: "never",
+  oauth_connections: "never",
+  oauth_auth_requests: "never",
+  oauth_tokens: "never",
+  request_prompts: "never",
+  sharing_receipts: "never",
+  request_operation_refs: "never",
+  request_answers: "never",
+  request_receipts: "never",
+  request_rows: "never",
+  request_parents: "never",
+  auth_sessions: "never",
+  auth_signouts: "never",
+  verification_keys: "never",
+  verification_challenges: "never",
+  verification_proofs: "never",
+  signed_check_receipts: "never",
+} as const satisfies Record<
+  | TableName
+  | (typeof IDENTITY_TABLES)[number]
+  | (typeof PRIVATE_IDENTITY_TABLES)[number]
+  | "member_generations",
+  Fate | ByKind
+>;
+
+/** The tables of kitshn 2 that kitshn still reads where it was updated in place. A new installation has none of them. */
+export const OLD_TABLE_FATES = {
+  library: "moves",
+  library_addresses: "moves",
+  tunnel_objects: "account",
+  worker_storage: "account",
+} as const satisfies Record<string, Fate>;
+
+/** The keys of `meta`. `*` stands for the id at the end of a key. */
+export const META_FATES = {
+  pause_mode: "moves",
+  "notify_mutes:*": "moves",
+  /** "Sign out everybody" also holds after a return: an older login must not work again. */
+  signed_out_at: "moves",
+  recovery_key_seen: "moves",
+  /** Which computer a machine is. Without it, each machine would count as replaced and its apps as missing. */
+  "daemon-installation:*": "moves",
+  /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
+  "machine-policy:*": "moves",
+  /** With the zone ids of the account. The names stay as Zone Cards. */
+  publishing_zones: "account",
+
+  v3_schema_version: "again",
+  v3_additions: "again",
+  graph_revision: "again",
+  graph_snapshot: "again",
+  policy_epoch: "again",
+  stores_revision: "again",
+  alarm_settings: "again",
+  history_retention_due: "again",
+  operation_usage: "again",
+  usage_state: "again",
+  access_seats: "again",
+  token_waits: "again",
+  bucket_measured_at: "again",
+  backup_bucket_bytes: "again",
+  backup_bucket_parts: "again",
+  storage_check: "again",
+  machine_last_reports: "again",
+  machine_offline_since: "again",
+  "machine-path-audiences": "again",
+  "machine-access-observation": "again",
+  "daemon-boot:*": "again",
+  "daemon-update:*": "again",
+  pages_dirty: "again",
+  pages_known: "again",
+  page_owners: "again",
+  page_rebuild: "again",
+  v3_cf_access_apps: "again",
+  v3_cf_fresh_passkey: "again",
+  v3_cf_admin: "again",
+
+  /** The keys that kitshn made for itself. */
+  ask_binding_seed: "never",
+  push_vapid_jwk: "never",
+  site_visitor_key: "never",
+  "site-hook-client:*": "never",
+  /** Turning identity on checks the live passkey login, so an owner does it again. */
+  "identity-switch": "never",
+  "identity-projection-drain": "never",
+  "identity-sharing-sync": "never",
+  "gateway-review:*": "never",
+  infrastructure_change: "never",
+  storage_probe: "never",
+  "event_rows:*": "never",
+  installation_copy: "never",
+} as const satisfies Record<string, Fate>;
+
+/** The kinds of `plugin_kv`. */
+export const KV_FATES = {
+  "deploy-recipe": "moves",
+  "deploy-recipe-card": "moves",
+  "plugin-state": "moves",
+  "plugin-state-shared": "moves",
+  /** What runs where: no machine tells it again before it connects. */
+  "deploy-place": "moves",
+  "service-place": "moves",
+  "service-unconfirmed": "moves",
+  "missing-app": "moves",
+  "deploy-env-fp": "moves",
+  "daemon-exposures": "moves",
+  "deleted-sites": "moves",
+  "machine-site-ids": "moves",
+  "cf-kv": "account",
+  "carried-ingress": "account",
+  /** Credentials of lost computers that Cloudflare must still end. */
+  "join-orphan": "account",
+  "join-retired": "account",
+  "card-health": "again",
+  "card-issue": "again",
+  site_meta: "again",
+  "site-prune": "again",
+  join: "never",
+  "device-invites": "never",
+  push: "never",
+  "issue-push-cooldown": "never",
+  "job-output": "never",
+  "address-takeover": "never",
+  /** It names a moment of the one database of an app. */
+  "site-go-back": "never",
+  /** The workflow runs that somebody allowed. Each ends by itself. */
+  github: "never",
+} as const satisfies Record<string, Fate>;
+
+type Keys<K> = K extends `${infer Prefix}*` ? `${Prefix}${string}` : K;
+export type MetaKey = Keys<keyof typeof META_FATES>;
+export type KvKind = keyof typeof KV_FATES;
+
+const own = (fates: Readonly<Record<string, Fate>>, key: string) =>
+  Object.hasOwn(fates, key) ? fates[key]! : null;
+/** null: an entry that this kitshn does not know. */
+export const fateOfMeta = (key: string): Fate | null =>
+  own(META_FATES, key) ?? own(META_FATES, key.slice(0, key.indexOf(":") + 1) + "*");
+export const fateOfKind = (kind: string): Fate | null => own(KV_FATES, kind);
+
+export const isCopied = (fate: Fate | null) => fate === "moves" || fate === "account";

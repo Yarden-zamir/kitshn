@@ -1,3 +1,4 @@
+import { copiedRows } from "./copy.ts";
 import { publishedPage } from "../src/v3/public-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
 import { publishSeed } from "./kernel.ts";
@@ -58,7 +59,6 @@ import {
   putPluginKv,
   putRoom,
   putWire,
-  stateRows,
   TOKEN_WAITS_KEY,
   type Job,
   type Json,
@@ -3472,7 +3472,7 @@ describe("ordinary file first publication", () => {
     await inDb(object, (sql) =>
       sql.exec("UPDATE site_file_publications SET staging='site-files/app/unverified' WHERE card_id='app'"),
     );
-    const exported = await inDb(object, (sql) => store.stateRows(sql));
+    const exported = await inDb(object, (sql) => copiedRows(sql));
     expect(exported.site_file_publications).toEqual([
       { card_id: "app", revision: 1, staging: null, active, logical_key: "files/app/app.txt" },
     ]);
@@ -3804,7 +3804,7 @@ describe("alarm", () => {
         });
       await run({ x: { target: { kind: "card", cardId: "app", path: "/in" }, grantedBy: "ana" } });
       expect(await waits()).toContain("site-hook-token:app");
-      const exported = await inDb(object, (sql) => JSON.stringify(stateRows(sql).meta));
+      const exported = await inDb(object, (sql) => JSON.stringify(copiedRows(sql).meta));
       expect(exported).not.toMatch(/session-relay-token|site-hook-token/);
       await run({});
       expect(await waits()).toContain("session-relay-token");
@@ -7518,6 +7518,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "accounts",
       "clipboard",
       "actions",
+      "copies",
       "backup",
     ]);
     expect(byName.get("identity")?.ops).toEqual([

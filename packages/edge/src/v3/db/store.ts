@@ -20,13 +20,7 @@ import {
   type LinkRelation,
   type ManagedBy,
 } from "@kitshn/core/client";
-import {
-  PRIVATE_IDENTITY_TABLES,
-  IDENTITY_TABLES,
-  IDENTITY_SWITCH_KEY,
-  PROJECTION_DRAIN_KEY,
-  SHARING_SYNC_KEY,
-} from "./identity-migration.ts";
+import type { KvKind, MetaKey } from "./moves.ts";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -39,12 +33,10 @@ import {
   type JobState,
   LEVELS,
   type Level,
-  TABLES,
   IDENTITY_SCHEMA_VERSION,
   V3_VERSION_KEY,
   wakeGraphSchema,
   TARGET_KINDS,
-  type TableName,
   type TargetKind,
   sqlList,
 } from "./schema.ts";
@@ -80,13 +72,13 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 // ── meta ──────────────────────────────────────────────────────────────────────
 
-/** Stays with the local values table across state restores. */
+/** Changes with each write of a value. */
 export const STORES_REVISION_KEY = "stores_revision";
 /** Last UTC day each source called a built-in operation on this installation. */
 export const OPERATION_USAGE_KEY = "operation_usage";
 /**
- * The free-plan usage row (kernel/usage.ts). It stays with the installation across state restores: another account's
- * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
+ * The free-plan usage row (kernel/usage.ts). It stays out of every copy: the counters, tiers and cooldowns of another
+ * account would be stale, so kitshn starts counting afresh.
  */
 export const USAGE_META_KEY = "usage_state";
 /** The last count of the sign-in seats of the Cloudflare account (kernel/seats.ts). Another account has its own. */
@@ -106,7 +98,7 @@ export const BUCKET_MEASURED_KEY = "bucket_measured_at";
 export function hasTable(sql: SqlStorage, name: string): boolean {
   if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`Not a table name: ${name}`);
   try {
-    sql.exec(`SELECT 1 FROM ${name} LIMIT 0`);
+    sql.exec(`SELECT 1 FROM "${name}" LIMIT 0`);
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes("no such table")) return false;
@@ -121,7 +113,8 @@ export const totalChanges = (sql: SqlStorage) =>
 export const getMeta = (sql: SqlStorage, key: string): string | null =>
   first(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray())?.value ?? null;
 
-export const putMeta = (sql: SqlStorage, key: string, value: string): void => {
+/** Each key says in `META_FATES` what becomes of it in a copy of the installation. */
+export const putMeta = (sql: SqlStorage, key: MetaKey, value: string): void => {
   sql.exec(
     "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
     key,
@@ -134,7 +127,7 @@ export const deleteMeta = (sql: SqlStorage, key: string): void => {
 };
 
 /** Writes `value` only when `key` has no value yet, and returns the value that the row holds after the write. */
-export const putMetaIfAbsent = (sql: SqlStorage, key: string, value: string): string => {
+export const putMetaIfAbsent = (sql: SqlStorage, key: MetaKey, value: string): string => {
   sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", key, value);
   const stored = getMeta(sql, key);
   if (stored === null) throw new Error(`The meta row ${key} is missing after its write.`);
@@ -1431,7 +1424,7 @@ export const deleteCfObject = (sql: SqlStorage, kind: string, key: string): void
   sql.exec("DELETE FROM cf_objects WHERE kind = ? AND key = ?", kind, key);
 };
 
-// ── values (secret and plain stores; never in the state export) ───────────────
+// ── values (secret and plain stores) ─────────────────────────────────────────
 
 export interface StoreValue {
   readonly cardId: string;
@@ -1503,9 +1496,10 @@ export const getPluginKv = (sql: SqlStorage, pluginKind: string, scopeKey: strin
       .toArray(),
   )?.blob ?? null;
 
+/** Each kind says in `KV_FATES` what becomes of it in a copy of the installation. */
 export const putPluginKv = (
   sql: SqlStorage,
-  pluginKind: string,
+  pluginKind: KvKind,
   scopeKey: string,
   blob: ArrayBuffer,
 ): void => {
@@ -1552,7 +1546,7 @@ export const deleteBlob = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM blobs WHERE id = ?", id);
 };
 
-// ── passes (one Session each; never in the state export) ─────────────────────
+// ── passes (one Session each) ────────────────────────────────────────────────
 
 export interface StoredPass {
   readonly hash: string;
@@ -1641,7 +1635,7 @@ export const prunePasses = (sql: SqlStorage, now: number): string[] =>
 export const nextPassExpiry = (sql: SqlStorage): number | null =>
   first(sql.exec<{ at: number | null }>("SELECT min(expires_at) AS at FROM passes").toArray())?.at ?? null;
 
-// ── secrets (of the kernel itself; never in the state export) ────────────────
+// ── secrets (of the kernel itself; never in a copy) ──────────────────────────
 
 export const getSecret = (sql: SqlStorage, name: string): string | null =>
   first(sql.exec<{ value: string }>("SELECT value FROM secrets WHERE name = ?", name).toArray())?.value ??
@@ -1654,118 +1648,6 @@ export const putSecretIfAbsent = (sql: SqlStorage, name: string, value: string):
   if (stored === null) throw new Error(`the secret ${name} went away`);
   return stored;
 };
-
-// ── state export ──────────────────────────────────────────────────────────────
-
-/** Tables that never leave the Durable Object in the R2 state export. */
-export const EXPORT_EXCLUDED = [
-  ...PRIVATE_IDENTITY_TABLES,
-  "client_connections",
-  "oauth_clients",
-  "oauth_auth_requests",
-  "oauth_connections",
-  "oauth_tokens",
-  "values",
-  "passes",
-  "secrets",
-  "offline_drops",
-  "action_schedules",
-  "capability_sync",
-  "deliveries",
-  "job_causes",
-  "value_expiry_state",
-  "command_receipts",
-  "gateway_routes",
-  "site_drops",
-  "site_releases",
-  "site_heads",
-  "public_pages",
-] as const satisfies ReadonlyArray<TableName | (typeof PRIVATE_IDENTITY_TABLES)[number]>;
-export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
-type ExportRows = ReadonlyArray<Record<string, SqlStorageValue>>;
-export type StateRows = Readonly<
-  Record<ExportedTable, ExportRows> & Partial<Record<(typeof IDENTITY_TABLES)[number], ExportRows>>
->;
-
-const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
-
-/** The `meta` keys that belong to this object alone. A restore must not carry them to another one. */
-const LOCAL_META_KEYS = [
-  IDENTITY_SWITCH_KEY,
-  PROJECTION_DRAIN_KEY,
-  SHARING_SYNC_KEY,
-  STORES_REVISION_KEY,
-  TOKEN_WAITS_KEY,
-  LAST_REPORTS_KEY,
-  BUCKET_MEASURED_KEY,
-  OPERATION_USAGE_KEY,
-  USAGE_META_KEY,
-  SEATS_META_KEY,
-  ALARM_SETTINGS_KEY,
-  "pages_dirty",
-  "page_owners",
-  "page_rebuild",
-  "pages_known",
-  GRAPH_SNAPSHOT_KEY,
-  "graph_revision",
-];
-
-// An ordinary restore must not recreate a delegated identity (OAuth or proxy token) or its grants, even after
-// its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
-const exportFilter: Partial<Record<ExportedTable, string>> = {
-  meta: `WHERE key NOT IN (${LOCAL_META_KEYS.map((key) => `'${key}'`).join(",")})`,
-  members: "WHERE verifier IS NULL OR verifier NOT IN ('oauth', 'proxy_token')",
-  wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
-    AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,
-  asks: "WHERE id NOT IN (SELECT ask_id FROM oauth_auth_requests WHERE ask_id IS NOT NULL)",
-  // The way back of an app names a moment of its one database, which stays here (kernel/site-go-back.ts).
-  plugin_kv: "WHERE plugin_kind <> 'site-go-back'",
-};
-
-// A restore serves a verified first upload from its pointer, and keeps the revision so an earlier approval cannot
-// match again. A staged key names unverified bytes, so it never leaves.
-const exportColumns: Partial<Record<ExportedTable, string>> = {
-  site_file_publications: "card_id, revision, NULL AS staging, active, logical_key",
-};
-
-export function stateRows(sql: SqlStorage): StateRows {
-  const names = (Object.keys(TABLES) as Array<TableName>).filter(
-    (name): name is ExportedTable => !excluded.has(name),
-  );
-  const rows = Object.fromEntries(
-    names.map((name) => [
-      name,
-      sql.exec(`SELECT ${exportColumns[name] ?? "*"} FROM "${name}" ${exportFilter[name] ?? ""}`).toArray(),
-    ]),
-  ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
-  if (!identityEnabled(sql)) return rows;
-  const requirements = sql
-    .exec<Record<string, SqlStorageValue> & { conditions: string }>("SELECT * FROM wire_requirements")
-    .toArray();
-  const delegated = new Set(
-    sql
-      .exec("SELECT id FROM members WHERE verifier IN ('oauth','proxy_token')")
-      .toArray()
-      .map((r) => r.id),
-  );
-  const omitted = new Set(
-    requirements
-      .filter((r) =>
-        parseWireRequirements(JSON.parse(r.conditions)).some(
-          (row) => row.kind === "approval" && delegated.has(row.memberId),
-        ),
-      )
-      .map((r) => r.wire_id),
-  );
-  const wires = rows.wires.filter((w) => !omitted.has(w.id));
-  const included = new Set(wires.map((w) => w.requirements_id));
-  return {
-    ...rows,
-    wires,
-    wire_requirements: requirements.filter((r) => included.has(r.wire_id)),
-    trust_settings: sql.exec("SELECT * FROM trust_settings").toArray(),
-  };
-}
 
 /**
  * Rewrites the config of one capability in place, at the same version and outside History: for the state that a

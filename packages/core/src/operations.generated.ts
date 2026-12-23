@@ -350,6 +350,31 @@ export type AdapterOperations = {
     readonly input: { readonly cardId: string; readonly volumes: boolean };
     readonly output: null;
   };
+  readonly "copies.list": {
+    readonly input: {};
+    readonly output: {
+      readonly copies: globalThis.ReadonlyArray<{
+        readonly name: string;
+        readonly at: number;
+        readonly bytes: number;
+        readonly reason: "daily" | "update" | "asked";
+      }>;
+    };
+  };
+  readonly "copies.make": {
+    readonly input: {};
+    readonly output: {
+      readonly name: string;
+      readonly at: number;
+      readonly bytes: number;
+      readonly reason: "daily" | "update" | "asked";
+    };
+  };
+  readonly "copies.read": {
+    readonly input: { readonly name: string };
+    readonly output: { readonly name: string };
+  };
+  readonly "copies.recovery_key": { readonly input: {}; readonly output: { readonly key: string } };
   readonly "deploy.context": {
     readonly input: {};
     readonly output: {

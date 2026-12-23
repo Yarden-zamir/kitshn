@@ -659,6 +659,7 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "machine.",
   "backup.",
   "device.",
+  "copies.",
   // The env of an app names the cards that hold its secrets.
   "stores.",
   // A page must never read or overwrite a visitor's clipboard.

@@ -254,7 +254,11 @@ export async function cleanJoins(sql: SqlStorage, account: AccountApi | null, no
   sweepJoins(sql, now);
   if (account === null) return;
   const due = [
-    ...sql.exec<{ plugin_kind: string; scope_key: string; blob: ArrayBuffer }>(
+    ...sql.exec<{
+      plugin_kind: typeof JOIN_ORPHAN_KIND | typeof RETIRED_KIND;
+      scope_key: string;
+      blob: ArrayBuffer;
+    }>(
       "SELECT plugin_kind, scope_key, blob FROM plugin_kv WHERE plugin_kind IN (?, ?)",
       JOIN_ORPHAN_KIND,
       RETIRED_KIND,

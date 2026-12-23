@@ -1,3 +1,4 @@
+import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
 import {
@@ -79,7 +80,6 @@ import {
   putValue,
   putWire,
   recentChanges,
-  stateRows,
   graphRows,
   rawGraphRows,
 } from "../src/v3/db/store.ts";
@@ -99,6 +99,12 @@ const withDb = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) 
     migrateV3(state.storage);
     return body(state.storage.sql, state.storage);
   });
+
+/** Runs `body` on a database without any table. */
+const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) =>
+    body(state.storage.sql, state.storage),
+  );
 
 /** Runs `body` on a fresh database at the schema `version`, the shape that an older Worker left. */
 const withDbAt = <R>(version: number, body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
@@ -314,7 +320,7 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
     deleteRoom(sql, "team");
     expect(loadGraph(sql).wires.size).toBe(before.wires.size);
     const committed = loadGraph(sql);
-    store.putMeta(sql, "unrelated", "1");
+    store.putMeta(sql, "storage_check", "1");
     expect(loadGraph(sql)).toBe(committed);
   }));
 
@@ -614,38 +620,24 @@ describe("private OAuth storage", () => {
         );
       sql.exec("UPDATE oauth_auth_requests SET ask_id='private-ask'");
       expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
-      const rows = stateRows(sql);
+      const rows = copiedRows(sql);
       expect(JSON.stringify(rows)).not.toMatch(
         /private-state|delegated|private-ask|oauth_|graph_snapshot|graph_revision/,
       );
       expect(rows.members.map((row) => row["id"])).toEqual(expect.arrayContaining(["ana", "group"]));
       expect(rows.wires.map((row) => row["id"])).toEqual(["ordinary"]);
-      expect(rows.asks.map((row) => row["id"])).toEqual(["ordinary-ask"]);
+      expect(rows).not.toHaveProperty("asks");
       expect(getWire(sql, "delegated-read")).not.toBeNull();
     }));
 
-  it("cannot resurrect a delegated grant when restoring metadata last, fresh or in place", async () => {
-    function restore(sql: SqlStorage, storage: DurableObjectStorage, rows: store.StateRows) {
-      for (const table of [
-        "rooms",
-        "members",
-        "cards",
-        "card_capabilities",
-        "card_links",
-        "card_tags",
-        "member_edges",
-        "wires",
-      ] as const) {
-        for (const row of rows[table]) {
-          const columns = Object.keys(row);
-          sql.exec(
-            `INSERT OR IGNORE INTO "${table}" (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
-            ...Object.values(row),
-          );
-        }
-      }
-      for (const row of rows.meta)
-        sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", row.key!, row.value!);
+  it("brings back no delegated grant, also while the connection still holds", async () => {
+    const copy = await withDb((sql) => {
+      seed(sql);
+      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
+      return copyOf(sql);
+    });
+    await withEmpty(async (sql, storage) => {
+      await returnInto(storage, copy);
       expect(sql.exec("SELECT id FROM members WHERE verifier='oauth'").toArray()).toHaveLength(0);
       expect(getWire(sql, "delegated-read")).toBeNull();
       for (const graph of [loadGraph(sql), wokenGraph(sql, storage).graph]) {
@@ -655,18 +647,7 @@ describe("private OAuth storage", () => {
         expect([...graph.wires.keys()]).toContain("ordinary");
         expect([...graph.wires.keys()]).not.toContain("delegated-read");
       }
-    }
-    const exported = await withDb((sql, storage) => {
-      seed(sql);
-      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
-      const rows = stateRows(sql);
-      sql.exec("DELETE FROM oauth_connections");
-      deleteMember(sql, "delegated");
-      expect(getMeta(sql, "graph_snapshot")).toContain("delegated-read");
-      restore(sql, storage, rows);
-      return rows;
     });
-    await withDb((sql, storage) => restore(sql, storage, exported));
   });
 
   it("preserves the audit row on Member removal and cascades grantor deletion to credentials", () =>
@@ -910,9 +891,9 @@ describe("migrateV3", () => {
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
       expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(putMetaIfAbsent(sql, "once", "first")).toBe("first");
-      expect(putMetaIfAbsent(sql, "once", "second")).toBe("first");
-      expect(getMeta(sql, "once")).toBe("first");
+      expect(putMetaIfAbsent(sql, "ask_binding_seed", "first")).toBe("first");
+      expect(putMetaIfAbsent(sql, "ask_binding_seed", "second")).toBe("first");
+      expect(getMeta(sql, "ask_binding_seed")).toBe("first");
       const tables = sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%'",
@@ -2183,51 +2164,26 @@ describe("state export", () => {
         web: { revision: "second", state: "staging", active: "first" },
       });
     }));
-  it("excludes private values and operational state, including pending releases", () =>
+  it("copies no operational state, including pending releases", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
-      putValue(sql, { cardId: "store", key: "KEY", value: "secret", encrypted: false });
+      putValue(sql, { cardId: "store", key: "KEY", value: "plain", encrypted: false });
       store.putMeta(sql, "stores_revision", "local");
       // The free-plan usage of this installation: a restore elsewhere starts counting afresh.
       store.putMeta(sql, store.USAGE_META_KEY, '{"v":1,"day":"2026-12-21"}');
       store.putMeta(sql, store.OPERATION_USAGE_KEY, '{"since":"2026-12-21"}');
-      store.putMeta(sql, "kept_setting", "1");
-      const rows = stateRows(sql);
+      store.putMeta(sql, "pause_mode", "off");
+      const rows = copiedRows(sql);
       expect(rows.meta.some((row) => row.key === "stores_revision")).toBe(false);
       expect(rows.meta.some((row) => row.key === "usage_state")).toBe(false);
       expect(rows.meta.some((row) => row.key === store.OPERATION_USAGE_KEY)).toBe(false);
-      expect(rows.meta.some((row) => row.key === "kept_setting")).toBe(true);
-      expect(Object.keys(rows).toSorted()).toEqual(
-        Object.keys(TABLES)
-          .filter(
-            (name) =>
-              ![
-                "values",
-                "passes",
-                "secrets",
-                "offline_drops",
-                "action_schedules",
-                "capability_sync",
-                "deliveries",
-                "job_causes",
-                "value_expiry_state",
-                "gateway_routes",
-                "command_receipts",
-                "client_connections",
-                "oauth_clients",
-                "oauth_auth_requests",
-                "oauth_connections",
-                "oauth_tokens",
-                "site_drops",
-                "site_releases",
-                "site_heads",
-                "public_pages",
-              ].includes(name),
-          )
-          .toSorted(),
-      );
-      expect(JSON.stringify(rows)).not.toContain("secret");
+      expect(rows.meta.some((row) => row.key === "pause_mode")).toBe(true);
+      for (const table of ["jobs", "asks", "changes", "secrets", "deliveries", "command_receipts"])
+        expect(rows).not.toHaveProperty(table);
+      expect(rows.site_releases).toEqual([]);
+      // Still encrypted, or no secret at all.
+      expect(rows.values).toEqual([{ card_id: "store", key: "KEY", value: "plain", encrypted: 0 }]);
       expect(getCard(sql, "store")).toEqual(card("store", "team"));
     }));
 });
@@ -2733,7 +2689,7 @@ describe("pending connected app decisions", () => {
         cards: [{ cardId: "calendar", roomName: "team", durations: ["1h", "1d", "7d"] }],
       });
       expect(JSON.stringify(view)).not.toMatch(/private|sample-client|aaaaaaa/);
-      const before = stateRows(sql);
+      const before = copiedRows(sql);
       expect(JSON.stringify(before)).not.toMatch(/private-state|sample-client|aaaaaaa/);
       expect(decideConsent(storage, context, requestId, approve)).toBe("approved_awaiting_return");
       expect(decideConsent(storage, context, requestId, { type: "deny" })).toBeNull();
@@ -2746,7 +2702,7 @@ describe("pending connected app decisions", () => {
         approver_id: "ana",
         code_hash: null,
       });
-      expect(stateRows(sql)).toEqual(before);
+      expect(copiedRows(sql)).toEqual(before);
       expect(sql.exec("SELECT * FROM oauth_tokens").toArray()).toEqual([]);
       expect(sql.exec("SELECT * FROM oauth_connections").toArray()).toEqual([]);
     }));
@@ -2823,7 +2779,7 @@ describe("Identity reader and activation", () => {
   it("keeps the old format until explicit activation and rolls back interrupted DDL", () =>
     withDb((sql, storage) => {
       seed(sql);
-      const before = stateRows(sql);
+      const before = copiedRows(sql);
       const revision = identitySnapshot(sql).revision;
       expect(() => changeIdentity(storage, { revision, wires: [owner] }, policy)).toThrow("disabled");
       expect(() => migrateV3(storage, IDENTITY_SCHEMA_VERSION)).toThrow();
@@ -2832,7 +2788,7 @@ describe("Identity reader and activation", () => {
       expect(sql.exec("SELECT name FROM sqlite_master WHERE name='auth_sessions'").toArray()).toEqual([]);
       sql.exec("DROP TABLE trust_settings");
       expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(stateRows(sql)).toEqual(before);
+      expect(copiedRows(sql)).toEqual(before);
       expect(migrateV3(storage, "activate-identity")).toBe(IDENTITY_SCHEMA_VERSION);
       expect(getWire(sql, "ordinary")).toEqual(
         wire("ordinary", { targetId: KITSHN_ROOM_ID, asks: "bob", needsPasskey: true }),
@@ -2901,7 +2857,7 @@ describe("Identity reader and activation", () => {
       expect(updated.revision).not.toBe(after.revision);
       deleteMember(sql, "bob");
       expect(identitySnapshot(sql).wires).toEqual([]);
-      expect(stateRows(sql).wire_requirements).toEqual([]);
+      expect(copiedRows(sql).wire_requirements).toEqual([]);
     }));
 
   it("reopens an extended owner after eviction without granting through any legacy reader or edit", async () => {
@@ -2956,7 +2912,7 @@ describe("Identity reader and activation", () => {
         policy,
       );
       expect(removed.wires).not.toContainEqual(next);
-      expect(stateRows(sql).wire_requirements).toEqual([]);
+      expect(copiedRows(sql).wire_requirements).toEqual([]);
       sql.exec("DROP TRIGGER extended_wire_update");
       expect(() => migrateV3(storage)).toThrow("incomplete");
     }));
@@ -3039,7 +2995,7 @@ describe("Identity reader and activation", () => {
       const restored = memberGeneration(sql, "ana");
       expect(restored).toHaveLength(32);
       expect([before, remapped]).not.toContain(restored);
-      expect(JSON.stringify(stateRows(sql))).not.toContain(restored);
+      expect(JSON.stringify(copiedRows(sql))).not.toContain(restored);
       prepareIdentityRestore(storage, { confirmTrust: () => true, ownerViable: () => true });
       expect(memberGeneration(sql, "ana")).not.toBe(restored);
     }));
@@ -3097,7 +3053,7 @@ describe("Identity reader and activation", () => {
         policy,
       );
       privateRows(sql);
-      const rows = stateRows(sql);
+      const rows = copiedRows(sql);
       for (const table of PRIVATE_IDENTITY_TABLES) expect(rows).not.toHaveProperty(table);
       expect(JSON.stringify(rows)).not.toMatch(/private-|delegated|dependent/);
       expect(rows.wires.find((w) => w.id === "owner")?.ops).toBe("[]");

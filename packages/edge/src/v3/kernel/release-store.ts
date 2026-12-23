@@ -7,6 +7,7 @@ import {
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
+import type { KvKind } from "../db/moves.ts";
 import { currentProjection, type Projection } from "./external-projection.ts";
 import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
@@ -42,7 +43,7 @@ export type ReleaseRow = {
 
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
-export const PRUNE_KIND = "site-prune";
+export const PRUNE_KIND = "site-prune" satisfies KvKind;
 /** A Worker remembers the version of an address for five seconds. Its files stay well past that. */
 export const VIEW_MS = 60 * 1000;
 /** Asks for a pass over the older versions of a Site (site-prune.ts), unless an earlier one is due. */

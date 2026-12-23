@@ -514,7 +514,7 @@ interface Attachment {
  * Known limit: a lost `jobResult` after a real install failure waits for the next release, and the row stays when its
  * place goes. Revisit if a manual daemon-update op or per-place meta cleanup is added.
  */
-const installedKey = (placeId: CardId) => `daemon-update:${placeId}`;
+const installedKey = (placeId: CardId) => `daemon-update:${placeId}` as const;
 /** Another computer took the place of this machine, so an update that the old one got says nothing about it. */
 export const forgetUpdate = (sql: SqlStorage, placeId: CardId) =>
   store.deleteMeta(sql, installedKey(placeId));
@@ -641,9 +641,9 @@ export const LOCKDOWN_REASON = "lockdown";
  */
 const IN_DAEMON_JOB_KINDS: readonly JobKind[] = ["exec.ssh", "exec.forward", "ports.connect", "session"];
 /** The `meta` key of the `bootId` that the daemon of a place sent last. */
-const bootKey = (placeId: CardId) => `daemon-boot:${placeId}`;
+const bootKey = (placeId: CardId) => `daemon-boot:${placeId}` as const;
 /** The `meta` key of the `installation` that the daemon of a place sent last. */
-const installationKey = (placeId: CardId) => `daemon-installation:${placeId}`;
+const installationKey = (placeId: CardId) => `daemon-installation:${placeId}` as const;
 
 /** A single statement fences graph writes and all other policy inputs, even after hibernation. */
 function policyEpoch(sql: SqlStorage) {
@@ -1854,7 +1854,7 @@ export class ConnectBridge {
     const block = 1_000_000;
     let revision = (attachment.revision ?? 0) + 1;
     if (attachment.revision === undefined || revision % block === 0) {
-      const key = "machine-policy:" + placeId;
+      const key = `machine-policy:${placeId}` as const;
       revision = Number(store.getMeta(sql, key) ?? 0) + block;
       if (!Number.isSafeInteger(revision)) throw new Error("Invalid machine policy revision");
       store.putMeta(sql, key, String(revision));
@@ -2174,8 +2174,8 @@ export class ConnectBridge {
     const scope = message.scope ?? "machine";
     const [kind, key, tag] =
       scope === "shared"
-        ? [PLUGIN_SHARED_STATE_KIND, message.plugin, DAEMON_TAG]
-        : [PLUGIN_STATE_KIND, `${placeId}/${message.plugin}`, placeTag(placeId)];
+        ? ([PLUGIN_SHARED_STATE_KIND, message.plugin, DAEMON_TAG] as const)
+        : ([PLUGIN_STATE_KIND, `${placeId}/${message.plugin}`, placeTag(placeId)] as const);
     const sql = this.ctx.storage.sql;
     const stored = store.getPluginKv(sql, kind, key);
     const rev = stored === null ? null : decodeState(stored).rev;

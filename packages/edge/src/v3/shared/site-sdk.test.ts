@@ -198,6 +198,8 @@ describe("the Active Site client module", () => {
       );
       await settle();
       expect(probes()).toBe(1);
+      // A page without a file of its own answers 200 only to a call that asks for HTML.
+      expect(calls.at(-1)!.init).toMatchObject({ mode: "same-origin", headers: { accept: "text/html" } });
       send("focus", { tagName: "INPUT" });
       send("error", { tagName: "IMG" });
       send("error");

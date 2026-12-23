@@ -44,6 +44,18 @@ it("requires document navigation and keeps reserved and asset paths out of the f
     expect(visit("user", { accept, "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" })).toBe(false);
   }
   expect(siteNavigation({ url: "https://site.test/user", method: "GET", headers: new Headers() })).toBe(true);
+  // What browsers send when the service worker of the app passes a page on, measured by `site-worker.ts` in packages/ui.
+  const html = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+  const passedOn = (mode: string, accept: string, path = "user", dest = "empty") =>
+    visit(path, { "sec-fetch-mode": mode, "sec-fetch-dest": dest, accept });
+  expect(passedOn("navigate", html)).toBe(true);
+  expect(passedOn("same-origin", html)).toBe(true);
+  expect(passedOn("cors", html)).toBe(false);
+  expect(passedOn("same-origin", "*/*")).toBe(false);
+  expect(passedOn("same-origin", "text/html;q=0, */*")).toBe(false);
+  expect(passedOn("navigate", html, "user", "script")).toBe(false);
+  for (const path of ["api/items", "assets/chunk", "a.png", "_kitshn/unknown"])
+    expect(passedOn("navigate", html, path), path).toBe(false);
   expect(visit("user", {}, "POST")).toBe(false);
   expect(validFallback("app/__spa-fallback.html")).toBe(true);
   for (const bad of [

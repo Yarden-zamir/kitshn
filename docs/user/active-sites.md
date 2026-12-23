@@ -20,7 +20,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
 
 ## The recipe
 
-For a client router, set `spa: true` to serve `index.html` on document navigations after a file and directory miss. If the build prerenders the home page, use `spa: { fallback: "__spa-fallback.html" }` with the generated shell. A prerendered home page can hydrate with the wrong content on a deep link. Keep asset URLs rooted at `/`. Everybody who opens or shares a deep link gets the page, also a chat that makes a preview, a monitor and `curl`. Requests for missing scripts and API paths still fail. Replace catch-all `200` rewrites in `_redirects` with the recipe setting.
+For a client router, set `spa: true` to serve `index.html` on document navigations after a file and directory miss. If the build prerenders the home page, use `spa: { fallback: "__spa-fallback.html" }` with the generated shell. A prerendered home page can hydrate with the wrong content on a deep link. Keep asset URLs rooted at `/`. Everybody who opens or shares a deep link gets the page, also a chat that makes a preview, a monitor and `curl`. The same holds when a service worker of the app passes the request on with `fetch(event.request)`. Requests for missing scripts and API paths still fail, and so does `fetch(event.request.url)`, because it looks like a call of a script. Replace catch-all `200` rewrites in `_redirects` with the recipe setting.
 
 Edge Sites now honor explicit SPA settings on new releases. Machine Sites that previously returned HTML for missing scripts now return 404. Public revisioned edge files and private edge assets support conditional GET and HEAD with `If-None-Match`. Browsers can store private assets (`private, no-cache`). The host checks access before each reuse. Shared caches cannot store them. Read `X-Kitshn-Release` on a same-origin document request to identify the serving revision.
 
@@ -470,7 +470,7 @@ Use the original row revision on every retry. A fresh revision could apply the i
 Known limits of button recovery:
 
 - If the kernel stops or fails after it claims a press and before it records an Ask or a start, the handle reads `unknown` at once. A claim older than one minute also reads `unknown`. The press never runs again. Check the target before you press again with a new handle.
-- The R2 state export leaves out button receipts (`command_receipts`). After a restore from that export, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
+- A copy of kitshn leaves out button receipts (`command_receipts`). After it comes back, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
 - When `site.configure` itself waits for an Ask and the approver grants a longer approval, which installs a Wire, the configuration fails at its final recheck with “Site authority changed during validation”. Run `site.configure` again. The new Wire now authorizes it without an Ask.
 
 #### Page through open tasks
@@ -563,7 +563,7 @@ export default defineApp(
 - This example keeps one restart per signed-in account. The browser lock serializes presses across tabs. After confirming the result, clear the slot with `localStorage.removeItem(slot)` before offering a new restart. Keep the handle while the outcome is uncertain.
 - For the ordinary `kitshn.op` helper, an Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
-- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export`, `site.upload_add`, `site.upload_read` and `site.sql`. The caller must be signed in.
+- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `copies.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export`, `site.upload_add`, `site.upload_read` and `site.sql`. The caller must be signed in.
 
 ### 4. Media gallery or drop box
 

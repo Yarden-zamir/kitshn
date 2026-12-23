@@ -122,6 +122,7 @@ jobs:
       - &chromium
         run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - run: pnpm --filter @kitshn/ui overflow
+      - run: pnpm --filter @kitshn/ui site-worker
 
   plan:
     outputs:

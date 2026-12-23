@@ -216,6 +216,8 @@ interface OpBase<I extends Schema.Top> {
    * what it needs depends on the graph. The kernel then checks neither, like for a `caller` read.
    */
   readonly gate?: "handler";
+  /** Only a person who just used a passkey calls it, so it is no tool of an agent. Its handler checks that. */
+  readonly inPerson?: true;
   /**
    * This call reaches only the caller's own data, such as the clipboard of its principal, so `requires` names nothing
    * for it. The kernel still checks Pause and refuses site buttons; the handler refuses `everyone` and previews.
@@ -244,7 +246,7 @@ interface OpBase<I extends Schema.Top> {
   readonly shows?: Shows<I["Type"]>;
   /** The same for an op that passes on more than its `input` reads, as a machine op does: with what the call sent. */
   readonly passesOn?: { readonly shows: AnyShows; readonly input: unknown };
-  /** Why a `gate: "handler"` op needs no `shows`: which screen its handler makes. */
+  /** Why a `gate: "handler"` op needs no `shows`: its handler makes a screen of its own, or never a request. */
   readonly ownScreen?: string;
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
   headline?(input: I["Type"]): string;

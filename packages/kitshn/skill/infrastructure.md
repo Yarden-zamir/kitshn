@@ -22,8 +22,31 @@ The installer owns installed zones. For a domain added here, move listed address
 
 If the result is unclear, choose **Check again** before repeating a change. If the map stops working, open **Workers & Pages → kitshn → Deployments** in Cloudflare. From the saved version’s menu choose **Rollback**. Keep the bucket and its data. [Cloudflare’s rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#limits) apply.
 
+## Keep a copy of kitshn
+
+kitshn keeps copies of itself in the bucket for 30 days: one a day if something changed, and one before an update changes its data. A copy holds people, Rooms, access, cards, settings and encrypted secrets. It holds no files of pages, no data of apps, no logins and no open requests. Text that you wrote yourself stands in it as you wrote it: notes, addresses, commands and plain values. So keep each key in a secret.
+
+Keep one outside of Cloudflare too. As an owner, sign in with `kitshn login`, then run:
+
+```sh
+kitshn export > kitshn.json
+```
+
+Each export asks for your passkey in the browser. Approve it only if you started it yourself. Every owner gets a message about it.
+
+The secrets in the file open only with the recovery key, `KITSHN_STORES_KEY`. Keep that key in your password manager, never next to the copy. An owner can read it from the running kitshn:
+
+```sh
+kitshn login --passkey
+kitshn op copies.recovery_key '{}' --passkey
+```
+
+This works while [combined approvals](combined-approvals.md) are off.
+
+The installer cannot bring a copy back yet. [#759](https://github.com/Yarden-zamir/kitshn/issues/759) tracks that step.
+
 ## Recover a single-file Site
 
-After the first verified upload to a new file Card, the active file needs both its R2 object and the matching publication record in the Durable Object. The ordinary state export includes that record, so restoring it serves the file at its original address while the bucket still holds the object. The export leaves out an upload that was still being verified. Upload that file again after the restore.
+After the first verified upload to a new file Card, the active file needs both its R2 object and the matching publication record in the Durable Object. A copy of kitshn includes that record, but not the file itself. It leaves out an upload that was still being verified.
 
 Avoid rolling back past this feature. An older Worker cannot see these files. Deleting or replacing one through that Worker can leave the previous version visible when you upgrade again. If a rollback already happened, pause file changes, reconcile the intended version and its access on a compatible Worker, then check each affected address and compare its bytes with the original.

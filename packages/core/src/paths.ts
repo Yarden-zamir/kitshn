@@ -50,8 +50,8 @@ function takesHtml(accept: string | null): boolean {
 }
 
 /**
- * Whether a request asks for a page. Browser fetch metadata takes precedence over Accept, including for fetch() with an
- * HTML Accept header. Without it, a chat that makes a preview, a monitor and curl get the page too: they send any type.
+ * Whether a request asks for a page. Browser fetch metadata takes precedence over Accept, also for a plain fetch() with
+ * an HTML Accept header. Without it, a chat that makes a preview, a monitor and curl get the page too: they send any type.
  */
 export function siteNavigation(request: Pick<Request, "url" | "method" | "headers">) {
   if (request.method !== "GET" && request.method !== "HEAD") return false;
@@ -76,11 +76,18 @@ export function siteNavigation(request: Pick<Request, "url" | "method" | "header
     return false;
   const mode = request.headers.get("sec-fetch-mode");
   const dest = request.headers.get("sec-fetch-dest");
-  if (mode !== null || dest !== null)
+  const accept = request.headers.get("accept");
+  if (mode === null && dest === null) return takesHtml(accept);
+  // A service worker of the app passes a page on without a destination. Firefox then also sends `same-origin`, as each
+  // browser does once the worker changed the request. A script cannot send `navigate`, and its fetch() names no HTML.
+  if (dest === "empty")
     return (
-      (mode === null || mode === "navigate") && (dest === null || dest === "document" || dest === "iframe")
+      mode === "navigate" ||
+      (mode === "same-origin" && accept !== null && /text\/html/i.test(accept) && takesHtml(accept))
     );
-  return takesHtml(request.headers.get("accept"));
+  return (
+    (mode === null || mode === "navigate") && (dest === null || dest === "document" || dest === "iframe")
+  );
 }
 
 export function hasSiteRewrite(text: string) {
