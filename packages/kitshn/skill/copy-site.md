@@ -4,7 +4,7 @@ A script or an agent can put files into an [Active Site](active-sites.md) and re
 
 ## Put a file in, read a file back
 
-Both calls need `control` and work for Sites on Cloudflare.
+Both calls need `control` and work for Sites on Cloudflare. The second line reads a file of at most 4 MiB.
 
 ```sh
 kitshn op site.upload_add --body cat.png "$(jq -n --argjson size "$(wc -c < cat.png)" \
@@ -16,11 +16,11 @@ kitshn op site.upload_read '{"cardId":"club","id":"cat-1"}' | jq -r .base64 | ba
 - `site.upload_add` stores one file. The file is the raw body. The input names the Card, `filename`, `contentType`, `sizeBytes` and `sha256`. It can also name the `id`, the author (`createdBy`) and the time (`createdAt`). Without them, the file gets a new ID, belongs to the caller and dates from now. An approval covers exactly this file.
 - The same `id` again changes nothing and returns the stored upload. If the name, type, size or author differs, the call is refused.
 - The size of a file, the size of all files and the number of files keep their limits. No event and no handler starts.
-- `site.upload_read` returns a file as `base64`, in parts of at most 4 MiB. Pass `next` as the `offset` of the next call until it is null.
+- `site.upload_read` returns a file as `base64`, in parts of at most 4 MiB. If `next` is not null, there is more: pass it as the `offset` of the next call.
 
 ## Copy the whole Site
 
-Deploy the new Site with the same Active Site settings and let nobody change the old one during the copy. Then ask for access to both Cards for an hour. Each Card has its own approval link. Skip this step if you already hold `control` on both.
+Deploy the new Site with the same Active Site settings. During the copy, nobody may change the old Site or use the new one. Then ask for access to both Cards for an hour. Each Card has its own approval link. If a command prints a review first, add its `--confirm` argument and replace `1h` with the exact end in the review. Skip this step if you already hold `control` on both.
 
 ```sh
 caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
@@ -81,4 +81,4 @@ if (!sameData(source, result) || !source.uploads.every((upload) => holds(result,
   throw new Error("The copy differs from the source.");
 ```
 
-It can stop at any point. Run it again, and it continues with what is missing. IDs, authors and times stay, so the rows still point to their files. If the new Site already holds other keys or rows, the script stops before it changes anything.
+It can stop at any point. Run it again, and it continues with what is missing. IDs, authors and times stay, so the rows still point to their files. If the new Site already holds other keys or rows, the script stops before it changes anything. For a file that is there already it compares the name, size, author and time, not the bytes.

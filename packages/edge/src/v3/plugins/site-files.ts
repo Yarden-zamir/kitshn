@@ -82,6 +82,14 @@ export function siteFileOps(config: SiteFilesConfig) {
         throw invalid(`An upload of ${cardId} holds at most ${limits.file} bytes.`);
       return { backend: config.backendOf(cardId), total: limits.total };
     };
+    /** The body can take minutes, so each write after it asks for everything again. */
+    const stillOpen = () => {
+      if (authorized()) return open();
+      throw new PluginError(
+        "refused",
+        `kitshn paused, or the access to ${cardId} ended, while the file arrived.`,
+      );
+    };
     const end = (absent = false) => releaseAttempt(config.backend(cardId), bucket, file.r2Key, absent);
     /** The upload that holds the ID now, or why there is none. */
     const answer = (stored: SiteUpload | "busy" | "count" | "quota" | "ended") => {
@@ -107,7 +115,11 @@ export function siteFileOps(config: SiteFilesConfig) {
 
     const { backend, total } = open();
     await sweepUploads(backend, bucket);
-    const staged = await backend.stageFile(file, total);
+    const staged = await backend.stageFile(file, total).catch(async (error: unknown) => {
+      // The answer got lost, and nothing is in the bucket. So its place is free again.
+      await end(true);
+      throw error;
+    });
     if (staged !== "ready") return answer(staged);
     const hash = createHash("sha256");
     const { state, stream } = exactBody(body, file.sizeBytes, hash);
@@ -129,8 +141,7 @@ export function siteFileOps(config: SiteFilesConfig) {
     }
     let now: ReturnType<typeof open>;
     try {
-      if (!authorized()) throw new PluginError("refused", `The access to ${cardId} ended meanwhile.`);
-      now = open();
+      now = stillOpen();
     } catch (error) {
       await end();
       throw error;
@@ -142,7 +153,8 @@ export function siteFileOps(config: SiteFilesConfig) {
       }
       // The answer got lost, so the upload can be there. The same call again tells. If this one fails too, nobody knows,
       // so the object stays. Without an upload it has the record of its attempt, which a later upload cleans up.
-      return config.backend(cardId).finishFile(file, now.total);
+      const again = stillOpen();
+      return again.backend.finishFile(file, again.total);
     });
     // Another call with this ID was first, or a limit filled up meanwhile.
     if (typeof stored === "string" || stored.r2Key !== file.r2Key) await end();
@@ -209,6 +221,8 @@ export function siteFileOps(config: SiteFilesConfig) {
           const object = await bucketOf().get(r2Key, { offset, length: next - offset });
           if (object === null) throw new PluginError("not-found", `The file of the upload ${id} is gone.`);
           const bytes = await new Response(object.body).arrayBuffer();
+          if (bytes.byteLength !== next - offset)
+            throw new PluginError("internal", `The storage did not give all of the upload ${id}. Try again.`);
           return {
             base64: Buffer.from(bytes).toString("base64"),
             next: next < sizeBytes ? next : null,

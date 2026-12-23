@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, putCard } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
 import { SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
-import { MAX_UPLOADS } from "../src/v3/shared/site-data.ts";
+import { MAX_STAGED_FILES, MAX_UPLOADS } from "../src/v3/shared/site-data.ts";
 import { SITE_CLOSED } from "../src/v3/shared/site-closed.ts";
 import { SiteDO } from "../src/v3/site/do.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -16,6 +16,7 @@ import {
   bytesOf,
   file,
   nothingIn,
+  object,
   objects,
   problem,
   r2,
@@ -87,6 +88,50 @@ describe("site.upload_add", () => {
     expect(await uploads(cardId)).toMatchObject([{ id: "two" }]);
     expect(await objects(cardId)).toHaveLength(1);
     expect(await attempts(cardId)).toEqual([]);
+  });
+
+  it("asks again for the limits before it repeats a lost call", async () => {
+    const { cardId } = await site("add-repeats");
+    const lost = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    vi.spyOn(SiteDO.prototype, "finishFile").mockImplementationOnce(async () => {
+      reached.resolve();
+      await lost.promise;
+      throw new Error("Network connection lost.");
+    });
+    const call = add(file(cardId, "late"), "late");
+    await reached.promise;
+    const smaller = { uploads: { enabled: true, maxBytes: 1 } };
+    expect((await op("site.configure", { cardId, active: smaller })).ok).toBe(true);
+    lost.resolve();
+    expect(problem(await call)).toContain("at most 1 bytes");
+    expect(await uploads(cardId)).toEqual([]);
+    // Nobody knows whether the first call arrived, so the object keeps its record until the clean-up.
+    expect(await attempts(cardId)).toMatchObject([{ object: (await objects(cardId))[0] }]);
+  });
+
+  it("leaves places for visitors, and frees the place of a call whose answer got lost", async () => {
+    const { cardId } = await site("add-places");
+    const stage = SiteDO.prototype.stageFile;
+    const lost = vi.spyOn(SiteDO.prototype, "stageFile").mockImplementation(async function (
+      this: SiteDO,
+      ...args
+    ) {
+      await stage.apply(this, args);
+      throw new Error("Network connection lost.");
+    });
+    expect(problem(await add(file(cardId, "x"), "x"))).toMatch(/^internal/);
+    lost.mockRestore();
+    await nothingIn(cardId);
+
+    const { url: _, ...stored } = (await add(file(cardId, "x"), "x")).data!;
+    const another = (n: number) => ({ ...stored, id: `n${n}`, r2Key: `n${n}` }) as never;
+    const answers = [];
+    for (let n = 0; n <= MAX_STAGED_FILES; n++)
+      answers.push(await object(cardId).stageFile(another(n), 1000));
+    expect(answers).toEqual([...Array(MAX_STAGED_FILES).fill("ready"), "busy"]);
+    const visitor = { scope: "s", id: "v", quota: { principalId: "ana" } } as never;
+    expect(await object(cardId).stageUpload(visitor, another(99), 1000)).not.toMatch(/^(busy|full)$/);
   });
 
   it("stores nothing when the size or the SHA-256 differs from what the call named", async () => {
@@ -196,6 +241,22 @@ describe("site.upload_add", () => {
     await writer.close();
     expect(problem(await call)).toMatch(/^refused/);
     await nothingIn(cardId);
+  });
+
+  it("stores nothing when kitshn is paused while the file arrives", async () => {
+    const { cardId } = await site("add-mid-pause");
+    const { readable, writer } = slow(4);
+    const call = add(file(cardId, "late"), readable);
+    await vi.waitFor(async () => expect(await attempts(cardId)).toHaveLength(1), { timeout: 5000 });
+    await setPause("pause");
+    try {
+      await writer.write(bytesOf("late"));
+      await writer.close();
+      expect(problem(await call)).toMatch(/^refused: kitshn paused/);
+      await nothingIn(cardId);
+    } finally {
+      await setPause("off");
+    }
   });
 
   it("stores nothing in a Site that goes back in time, before or while the file arrives", async () => {

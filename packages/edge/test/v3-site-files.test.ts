@@ -285,6 +285,13 @@ describe("site.upload_read", () => {
         `invalid: The upload exact has ${UPLOAD_PART_BYTES} bytes, so no part begins at ${offset}.`,
       );
     expect(problem(await read(cardId, "never"))).toBe(`not-found: No upload never in ${cardId}.`);
+    const get = r2().get;
+    vi.spyOn(r2(), "get").mockImplementationOnce(async function (this: R2Bucket, key: string) {
+      return (await Reflect.apply(get, this, [key, { range: { offset: 0, length: 5 } }])) as R2ObjectBody;
+    } as never);
+    expect(problem(await read(cardId, "exact"))).toBe(
+      "internal: The storage did not give all of the upload exact. Try again.",
+    );
     await v3Env.BUCKET!.delete(exact);
     expect(problem(await read(cardId, "exact"))).toBe("not-found: The file of the upload exact is gone.");
   });

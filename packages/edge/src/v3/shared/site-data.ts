@@ -172,6 +172,8 @@ const MAX_PENDING_UPLOADS = 32;
  * to fill the staging slots.
  */
 const MAX_STAGED_UPLOADS = 24;
+/** So many of them for the files of operations, so that visitors always have places left. */
+export const MAX_STAGED_FILES = 12;
 const MAX_STAGED_PER_VISITOR = 4;
 /** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
@@ -1036,8 +1038,10 @@ export class SiteData {
     if (stored !== null) return stored;
     const problem = this.#overLimit(upload, maxBytes, upload.r2Key);
     if (problem !== null) return problem;
-    const [staged] = this.sql.all<{ n: number }>("SELECT COUNT(*) n FROM site_receipts_uploads");
-    if (staged!.n >= MAX_STAGED_UPLOADS) return "busy";
+    const [staged] = this.sql.all<{ n: number; files: number }>(
+      "SELECT COUNT(*) n, COUNT(CASE WHEN actor=object THEN 1 END) files FROM site_receipts_uploads",
+    );
+    if (staged!.n >= MAX_STAGED_UPLOADS || staged!.files >= MAX_STAGED_FILES) return "busy";
     this.sql.all(
       "INSERT INTO site_receipts_uploads (object,bytes,started,actor) VALUES (?1,?2,?3,?1)",
       upload.r2Key,
