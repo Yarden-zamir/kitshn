@@ -17,6 +17,7 @@ import { demoGraph } from "../rooms/demo.ts";
 import { accessText, changesOf, merged, mustsOf, revisionOf, sentenceOf, undoable } from "./consequences.ts";
 import { demoCallAsks } from "./demo-calls.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
+import { demoReleaseAsks } from "./demo-releases.ts";
 import { makeAsk, NOW } from "./fixture.ts";
 import { initialChoice, type AskView } from "./model.ts";
 import { toAskView } from "./source.ts";
@@ -102,8 +103,8 @@ describe("what cannot be undone", () => {
     const move = demoDeployAsks(NOW)[2]!;
     const { retire, deletes } = move.deploy!.transition!;
     expect(blocks(move)[0]!.lines).toEqual([
-      `Retire ${retire}`,
-      ...deletes.map((item) => `Permanently delete ${item}`),
+      `Retire "${retire}"`,
+      ...deletes.map((item) => `Permanently delete "${item}"`),
     ]);
   });
 
@@ -228,8 +229,13 @@ it("counts a machine that lost its guard as another request", () => {
 });
 
 it("says the name of the app alone in the title of each demo request", () => {
-  for (const ask of demoCallAsks(NOW))
+  for (const ask of [...demoCallAsks(NOW), ...demoReleaseAsks(NOW)])
     expect(sentenceOf(ask).text, ask.id).not.toContain(`(${ask.card!.id})`);
+  // The title of a release is its whole text, so it names no ID and no checksum.
+  expect(sentenceOf(demoReleaseAsks(NOW)[0]!)).toEqual({
+    text: "Release a new version of Report at https://report.example.com",
+    whole: true,
+  });
 });
 
 it("puts a name in place of an id only where kitshn put the target", () => {

@@ -88,7 +88,7 @@ function sample(ast: SchemaAST.AST, path: string, turn: number, other: string, p
   paths.add(path);
   if (SchemaAST.isBoolean(ast)) return (pick(path, turn) + next) % 2 === 0;
   if (SchemaAST.isNumber(ast)) return 7 + next;
-  return /\.path$/.test(path) ? `/${path}/${next}` : `${path} ${next}`;
+  return path.endsWith(".path") ? `/${path}/${next}` : `${path} ${next}`;
 }
 
 /** What the page never says, and why. */
@@ -157,7 +157,7 @@ describe("the page of a release", () => {
         "New files: e",
         "Changed files: a, b",
         "Files that go: c",
-        "Stays as it is: the address report.example.com; the other 1 file; where it runs, on the machine box",
+        "Stays as it is: the address report.example.com; 1 other file; where it runs, on the machine box",
         "Name in its recipe: site",
         "Checksum of the files: f00d",
       ].map((text) => ({ kind: "detail", text })),

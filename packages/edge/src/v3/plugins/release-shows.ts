@@ -192,13 +192,33 @@ function fileChanges({ before, manifest }: ReleaseView): FilesPart {
   return {
     lines: counts.length === 0 ? [] : [deciding(said`Files: ${counts}`)],
     counts: counts.length === 0 ? null : said`${counts}`,
-    same: kept === 0 ? [] : [counts.length === 0 ? said`all files` : said`the other ${files(kept)}`],
+    same:
+      kept === 0
+        ? []
+        : [
+            counts.length === 0
+              ? said`all files`
+              : said`${kept} other ${kept === 1 ? said`file` : said`files`}`,
+          ],
     names: [
       ...list(said`New files`, more),
       ...list(said`Changed files`, changed),
       ...list(said`Files that go`, less),
     ],
   };
+}
+
+/** The text of a release, which is also its title. `shown` names the app. */
+export function releaseTitle(
+  { moves, before, hostnames }: Pick<ReleaseView, "moves" | "before" | "hostnames">,
+  shown: string,
+): string {
+  const [host, ...others] = hostnames;
+  const what = moves
+    ? `move ${shown} to a Site`
+    : `${before === null ? "publish" : "release a new version of"} ${shown}`;
+  if (host === undefined) return what;
+  return `${what} at https://${host}${others.length === 0 ? "" : ` and ${others.length} more`}`;
 }
 
 /** What the page of a release says. The title names the app and its address, or its move. */

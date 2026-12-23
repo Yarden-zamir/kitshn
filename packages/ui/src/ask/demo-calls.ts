@@ -11,7 +11,7 @@ import {
 } from "@kitshn/core/client";
 import type { AskView } from "./model.ts";
 
-type Call = readonly [
+export type Call = readonly [
   id: string,
   op: string,
   level: AskView["level"],
@@ -279,8 +279,9 @@ const spotOf = (command: string, label: string) => {
   const at = command.indexOf(label);
   return at < 0 ? {} : { spots: [{ at, length: label.length, is: "card" as const }] };
 };
-export const demoCallAsks = (now: number): AskView[] =>
-  CALLS.map(([id, op, level, [cardId, name], intent, command, decision]) => ({
+export const demoCallAsks = (now: number): AskView[] => asksOf(CALLS, now);
+export const asksOf = (calls: readonly Call[], now: number): AskView[] =>
+  calls.map(([id, op, level, [cardId, name], intent, command, decision]) => ({
     id: id as AskId,
     caller: { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
     approver: "you",

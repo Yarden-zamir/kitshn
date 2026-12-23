@@ -107,6 +107,9 @@ const CALLS = [
   "ask-site-rollback",
   "ask-dispatch",
   "ask-files",
+  "ask-release-files",
+  "ask-release-shares",
+  "ask-release-one",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];

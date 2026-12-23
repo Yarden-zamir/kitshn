@@ -67,6 +67,7 @@ import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import {
   SERVES_NOTHING,
   releaseLines,
+  releaseTitle,
   servesAfter,
   type ReleaseView,
   type Serves,
@@ -816,15 +817,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       files: manifest.files,
       live: liveApproval(cardId),
     };
-    const render = (shown: string) => {
-      const what = retire
-        ? `move ${shown} to a Site`
-        : `${now === null ? "publish" : "release a new version of"} ${shown}`;
-      const more = hostnames.length > 1 ? ` and ${hostnames.length - 1} more` : "";
-      return hostnames[0] === undefined ? what : `${what} at https://${hostnames[0]}${more}`;
-    };
-    const shown = cardLabel(graph, cardId);
-    const { text, spots } = askText(render(shown), [{ shown, is: "card", render }]);
     const view: ReleaseView = {
       cardId,
       machine: placeId === PLACE_EDGE_ID ? null : placeId,
@@ -836,6 +828,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       manifest,
       artifactDigest,
     };
+    const shown = cardLabel(graph, cardId);
+    const render = (name: string) => releaseTitle(view, name);
+    const { text, spots } = askText(render(shown), [{ shown, is: "card", render }]);
     const consentId =
       page && id && !caller.noAsk
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)

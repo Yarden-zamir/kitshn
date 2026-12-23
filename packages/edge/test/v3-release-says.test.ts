@@ -147,7 +147,7 @@ describe("the page of a release", () => {
         "New files: new.html",
         "Changed files: index.html",
         "Files that go: old.html",
-        `Stays as it is: the collections entries; the uploads; the address ${HOST}; the other 1 file; where it runs, on kitshn itself`,
+        `Stays as it is: the collections entries; the uploads; the address ${HOST}; 1 other file; where it runs, on kitshn itself`,
         expect.stringMatching(/^Checksum of the files: [0-9a-f]{64}$/),
       ]),
     );
