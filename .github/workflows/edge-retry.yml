@@ -36,7 +36,7 @@ jobs:
           NETWORK: >-
             ^(Set up job$|Run [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@|Run pnpm install
             |Run pnpm .* playwright install
-            |Build the (daemon of this platform|arm64 Mac daemon)|Reuse the original daemon|Publish edge-|Deploy v3 Worker|Move edge)
+            |Build the (daemon of this platform|daemons for Macs)|Reuse the original daemon|Publish edge-|Deploy v3 Worker|Move edge)
         run: |
           say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/1/jobs?per_page=100" --jq '.jobs[]')
