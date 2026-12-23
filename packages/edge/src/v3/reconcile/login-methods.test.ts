@@ -106,3 +106,23 @@ it("keeps inherited selections and discards stale admin fields during policy att
   await cloudflareClient(api, "acct").put({ kind: "access_app", key: "admin", body: stale }, "owned");
   expect(writes).toEqual([{ ...body, policies: [], allowed_idps: [] }]);
 });
+
+it("names the Google providers on creation when the account has no other login method", async () => {
+  const writes: unknown[] = [];
+  const api: Api = async <T>(method: string, path: string, data?: unknown) => {
+    if (method !== "GET") writes.push(data);
+    return (
+      path.includes("identity_providers")
+        ? {
+            result: [{ id: "google", type: "google" }],
+            result_info: { page: 1, count: 1, per_page: 50, total_count: 1 },
+          }
+        : { id: "new", aud: "aud" }
+    ) as T;
+  };
+  await cloudflareClient(api, "acct").put(
+    { kind: "access_app", key: "example", body: { ...body, policies: [] } },
+    null,
+  );
+  expect(writes).toMatchObject([{ allowed_idps: ["google"] }]);
+});
