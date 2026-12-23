@@ -2,12 +2,14 @@
 // While the view is closed, the owner reads run once and then every hour. The open view follows the live events.
 import type { Graph, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
+import { ownsKitshn } from "../panels/copies.ts";
 import { useLoad, type Load } from "../panels/load.tsx";
 import type { PanelsSource } from "../panels/source.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { activeRules, healthIssues, issueMutesFor, splitIssues, type MuteUntil } from "./health.ts";
 
 const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
 
 export interface HealthReadProps {
   readonly panels: PanelsSource;
@@ -50,6 +52,12 @@ export function useHealth(props: HealthReadProps) {
   const { tick } = seen;
   const diagnostics = useLoad(when(admin, panels.diagnostics), key, tick);
   const usage = useLoad(when(admin, panels.usage), key, tick);
+  // One failed night is no news, so this follows no event.
+  const owner = admin && graph !== null && viewer !== null && ownsKitshn(graph, viewer, now);
+  const copies = useLoad(
+    when(owner, async () => (await panels.installation()).copies),
+    `${viewer} ${owner} ${seen.opened} ${Math.floor((now - start) / DAY)}`,
+  );
   const mutes = useLoad(when(snapshot !== null, mutesSource.read), key, tick);
   // These never need somebody now, so only the view reads them.
   const shown = open && snapshot !== null;
@@ -64,6 +72,7 @@ export function useHealth(props: HealthReadProps) {
   const checks = [
     ["Machines and Cloudflare", diagnostics],
     ["Free plan", usage],
+    ["Copies", copies],
     ["Failed jobs", failures],
     ["Waiting runs", runs],
     ["Ignored issues", mutes],
@@ -78,6 +87,7 @@ export function useHealth(props: HealthReadProps) {
           now,
           diagnostics: admin ? dataOf(diagnostics.state) : null,
           usage: admin ? dataOf(usage.state) : null,
+          copies: owner ? dataOf(copies.state) : null,
           failures: dataOf(failures.state) ?? [],
           waitingRuns: (dataOf(runs.state) ?? []).filter((run) => !allowed.has(run.runId)),
         });

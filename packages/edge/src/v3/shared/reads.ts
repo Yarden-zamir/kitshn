@@ -99,6 +99,8 @@ export interface InstallationRead {
     /** Why a later one did not. `beforeUpdate`: the data has a new form since, and no copy holds the old one. */
     readonly problem: {
       readonly at: number;
+      /** The first failure since the last copy that worked. `last` can be older: a day without a change makes none. */
+      readonly since: number;
       readonly beforeUpdate: boolean;
       readonly message: string;
     } | null;

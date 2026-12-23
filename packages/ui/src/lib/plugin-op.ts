@@ -1,16 +1,20 @@
 // The plugin ops of the map: raw bodies, remote execution and the text of a refusal. Kept out of `op.ts` so the
 // `/ask` bundle does not take code it never calls.
-import { ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, REQUEST_HEADER } from "@kitshn/core/client";
 import type { ExecOpName, ExecOpOutput, ExecOpRequest } from "@kitshn/core/client";
 import {
+  fetchWithAuthRedirect,
+  isOpResult,
   isPasskeyRefusal,
   jsonBody,
+  opPath,
   OpTransportError,
   postOp,
   type CallOpOptions,
   type PluginOpName,
   type PluginOpResult,
 } from "./op.ts";
+import { holdWhile } from "./reload.ts";
 
 /** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
 const INPUT_HEADER = "x-kitshn-input";
@@ -79,6 +83,50 @@ export async function callPluginOp(
     const message = prompts ? error.message : "Confirm it to continue.";
     return { ok: false, error: { code: "passkey", message } };
   }
+}
+
+/**
+ * An op that answers with a file, such as `copies.read`. A person starts it, always with the passkey. `bytes`: the size
+ * that it must have, so a download that stops in the middle never counts as the file.
+ */
+export function callPluginFile(
+  name: PluginOpName,
+  input: unknown,
+  bytes: number,
+  onBytes: (received: number) => void,
+): Promise<Blob> {
+  const { headers, body } = jsonBody(input);
+  const stopped = () => new Error("The download stopped before the end, so nothing is saved. Try again.");
+  const load = async () => {
+    const response = await fetchWithAuthRedirect(
+      opPath(name, true),
+      { method: "POST", headers: { ...headers, [REQUEST_HEADER]: crypto.randomUUID() }, body },
+      true,
+      true,
+    ).catch((error: unknown) => {
+      throw error instanceof OpTransportError ? error : stopped();
+    });
+    if (!response.headers.get("content-disposition")?.startsWith("attachment")) {
+      const answer: unknown = await response.json().catch(() => null);
+      if (isOpResult(answer)) pluginData(answer);
+      throw new Error(`${name}: the answer is no file (HTTP ${response.status}).`);
+    }
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    let received = 0;
+    try {
+      const reader = response.body!.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        parts.push(next.value);
+        received += next.value.length;
+        onBytes(received);
+      }
+    } catch {
+      throw stopped();
+    }
+    if (received !== bytes) throw stopped();
+    return new Blob(parts, { type: "application/json" });
+  };
+  return holdWhile(load());
 }
 
 /** The answer of a plugin op that did not run: its refusal, or the Ask that it waits on. */

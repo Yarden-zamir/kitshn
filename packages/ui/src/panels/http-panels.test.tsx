@@ -13,7 +13,7 @@ import { MachinesPanel } from "./MachinesPanel.tsx";
 import { PluginsPanel } from "./PluginsPanel.tsx";
 import { PortsReposPanel } from "./PortsReposPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
-import { httpPanelsSource as source } from "./source.ts";
+import { REFUSED_INSTALLATION, httpPanelsSource as source } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -525,6 +525,7 @@ describe("over the Worker", () => {
       <SettingsPanel
         source={source}
         admin
+        owner={false}
         canSwitchIdentity
         now={NOW}
         subscribeBrowser={subscribeBrowser}
@@ -573,6 +574,15 @@ describe("over the Worker", () => {
     ]);
   });
 
+  it("tells an owner why their own access gets no copy, and only then", async () => {
+    const answer = (status: number) =>
+      vi.stubGlobal("fetch", async () => Response.json({ ok: false, error: { message: "no" } }, { status }));
+    answer(403);
+    await expect(source.installation()).rejects.toThrow(REFUSED_INSTALLATION);
+    answer(500);
+    await expect(source.installation()).rejects.not.toThrow(REFUSED_INSTALLATION);
+  });
+
   it("Plugins reads /api/plugins and shows edge plugins and the plugins of each machine", async () => {
     const http = worker({ "GET /api/plugins": pluginsBody });
     render(<PluginsPanel source={source} onClose={noop} />);
@@ -619,7 +629,16 @@ describe("over the Worker", () => {
       },
       "POST /op/passkey/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: [] } },
     });
-    render(<SettingsPanel {...settingsProps} admin canSwitchIdentity={false} now={NOW} source={source} />);
+    render(
+      <SettingsPanel
+        {...settingsProps}
+        admin
+        owner={false}
+        canSwitchIdentity={false}
+        now={NOW}
+        source={source}
+      />,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Sign out everywhere…" }));
     await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await screen.findByText(/^Signed out of 1 sites/)).toBeTruthy();

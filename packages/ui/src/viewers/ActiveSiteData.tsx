@@ -3,6 +3,7 @@
 // queued hook calls, with Replay.
 import type { Card } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
+import { downloadFile } from "../lib/download.ts";
 import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -564,15 +565,8 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
   );
 }
 
-/** Starts the download of a JSON file. */
-function download(filename: string, value: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+const jsonFile = (name: string, value: unknown) =>
+  new File([JSON.stringify(value, null, 2)], name, { type: "application/json" });
 
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 
@@ -600,7 +594,7 @@ function Transfer({
       .exportData(card.id)
       .then(
         (snapshot) => {
-          download(`${title}-${new Date().toISOString().slice(0, 10)}.json`, snapshot);
+          downloadFile(jsonFile(`${title}-${new Date().toISOString().slice(0, 10)}.json`, snapshot));
           onNotice(`Exported ${snapshot.kv.length} keys and ${snapshot.rows.length} rows of ${title}.`);
         },
         (error: unknown) => onNotice(message(error)),

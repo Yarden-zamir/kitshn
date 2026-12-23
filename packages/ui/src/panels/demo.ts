@@ -27,6 +27,7 @@ import {
 import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
+import { demoCopies } from "./demo-copies.ts";
 import { demoStats } from "./demo-stats.ts";
 import { demoUsage } from "./demo-usage.ts";
 import type {
@@ -290,6 +291,7 @@ export function demoPanelsSource({
     },
   ];
   let tookOver = false;
+  const copies = demoCopies(wait);
   const cards = () => graph().cards;
 
   const placeOf = (cardId: string | null) =>
@@ -587,9 +589,10 @@ export function demoPanelsSource({
           cardId,
           at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
         })),
-        copies: { missing: null, last: null, problem: null, keySeen: false },
+        copies: copies.status(),
       };
     },
+    copies: copies.source,
     async library() {
       await wait();
       return cards()

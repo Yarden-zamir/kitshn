@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
+import type { CopyState } from "../src/panels/demo-copies.ts";
 import { build, preview } from "vite";
 
 type Theme = "light" | "dark";
@@ -69,6 +70,23 @@ const CARDS = [
   "trip.mp4",
   "example.com",
 ];
+/** Every state of the copies that the demo has. */
+const COPIES: Readonly<Record<CopyState, true>> = {
+  normal: true,
+  fresh: true,
+  "key-unseen": true,
+  failed: true,
+  "update-failed": true,
+  "no-storage": true,
+  "no-key": true,
+  "unknown-entry": true,
+  "passkey-declined": true,
+  "passkey-timeout": true,
+  "download-stops": true,
+  many: true,
+  slow: true,
+  "not-now": true,
+};
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
 const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
@@ -243,7 +261,8 @@ async function firstScreen(page: Page) {
   const more = page.getByRole("button", { name: "Read on" });
   for (let step = 0; (await look()).approve === "off"; step += 1) {
     if (step > 60) throw new Error("Approve stays off after all lines were read");
-    if (await more.isVisible()) await more.click();
+    // It goes away once all is read, which can be right before the click. The loop looks again.
+    if (await more.isVisible()) await more.click({ timeout: 1000 }).catch(() => {});
     await page.waitForTimeout(100);
   }
   if ((await look()).hiddenButtons.length > 0) throw new Error("the buttons moved while reading");
@@ -704,6 +723,21 @@ const CHECKS: readonly Check[] = [
     await panel.getByRole("group", { name: "Move to" }).waitFor();
   }),
   ...PANELS.map((name) => map(`panel-${name}`, (page) => openPanel(page, name))),
+  ...Object.keys(COPIES).map((state): Check => ({
+    name: `copies-${state}`,
+    path: `?demo=1&copies=${state}`,
+    async open(page) {
+      const copies = (await openPanel(page, "Settings")).getByRole("region", { name: "Copies" });
+      await copies.locator(".rows, p").first().waitFor();
+      await copies.evaluate((section) => section.scrollIntoView({ block: "start" }));
+      if (state === "many") await copies.getByRole("button", { name: "Older copies" }).click();
+      if (state === "key-unseen") await copies.getByRole("button", { name: "Show", exact: true }).click();
+      if (state === "download-stops" || state.startsWith("passkey-")) {
+        await copies.getByRole("button", { name: "Download" }).click();
+        await copies.getByRole("status").waitFor();
+      }
+    },
+  })),
   map("history-diff", async (page) => {
     const panel = await openPanel(page, "History");
     await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();

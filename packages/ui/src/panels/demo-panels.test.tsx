@@ -1,5 +1,5 @@
 // The operational panels in `?demo=1`, opened from the topbar Panels menu of the whole app.
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
@@ -502,6 +502,33 @@ describe("Settings", () => {
     const settings = await openPanel("Settings");
     await userEvent.click(within(settings).getByRole("button", { name: "Pause or lock down…" }));
     expect(await screen.findByRole("dialog", { name: "Pause kitshn" })).toBeTruthy();
+  });
+});
+
+describe("Copies", () => {
+  const owners = async (admin: boolean, viewer?: string) => {
+    renderApp((source) => ({
+      ...source,
+      load: async () => {
+        const snapshot = await source.load();
+        return { ...snapshot, admin, viewer: (viewer ?? snapshot.viewer) as typeof snapshot.viewer };
+      },
+    }));
+    const panel = await openPanel("Settings");
+    await within(panel).findByRole("list", { name: "Feed" });
+    return within(panel).queryByRole("region", { name: "Copies" });
+  };
+
+  it("shows for an owner in person, also when their Wire asks for a passkey", async () => {
+    expect(await owners(true)).toBeTruthy();
+    cleanup();
+    expect(await owners(false)).toBeTruthy();
+  });
+
+  it("shows for nobody else, not even for an admin who does not own kitshn", async () => {
+    expect(await owners(false, "sam")).toBeNull();
+    cleanup();
+    expect(await owners(true, "sam")).toBeNull();
   });
 });
 

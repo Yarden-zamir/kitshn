@@ -54,7 +54,13 @@ const State = Schema.Struct({
     }),
   ),
   problem: Schema.NullOr(
-    Schema.Struct({ at: Schema.Number, beforeUpdate: Schema.Boolean, message: Schema.String }),
+    Schema.Struct({
+      at: Schema.Number,
+      /** The first failure since the last copy that worked. A note from before this field has none. */
+      since: Schema.optionalKey(Schema.Number),
+      beforeUpdate: Schema.Boolean,
+      message: Schema.String,
+    }),
   ),
 });
 type State = typeof State.Type;
@@ -129,7 +135,9 @@ export class Copies {
     at: number,
     beforeUpdate = this.state().problem?.beforeUpdate ?? false,
   ): void {
-    this.write({ last: this.state().last, problem: { at, beforeUpdate, message } });
+    const { last, problem } = this.state();
+    const since = problem?.since ?? problem?.at ?? at;
+    this.write({ last, problem: { at, since, beforeUpdate, message } });
   }
 
   /** Seals and stores a captured copy. A write that ends after the wait still counts. */
@@ -153,7 +161,7 @@ export class Copies {
             digest: captured.digest,
             unknown: captured.unknown.slice(0, UNKNOWN_SHOWN).map((name) => name.slice(0, 80)),
           },
-          problem: problem !== null && problem.at > at ? problem : null,
+          problem: problem !== null && problem.at > at ? { ...problem, since: problem.at } : null,
         });
       });
     await within(stored);
@@ -247,7 +255,7 @@ export class Copies {
       missing:
         this.source.bucket() === null ? "storage" : this.source.masterKey() === null ? "recovery-key" : null,
       last: last && { at: last.at, bytes: last.bytes, unknown: last.unknown },
-      problem,
+      problem: problem && { ...problem, since: problem.since ?? problem.at },
       keySeen: store.getMeta(this.source.sql(), SEEN_KEY) !== null,
     };
   }

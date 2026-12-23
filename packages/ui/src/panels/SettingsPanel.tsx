@@ -2,6 +2,7 @@ import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
 import { useSharingSurface } from "../rooms/MapSharing.tsx";
 import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
+import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
@@ -80,6 +81,10 @@ export interface SettingsPanelProps {
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the state of the installation. */
   readonly admin: boolean;
+  /** The viewer owns kitshn in person and for good (`ownsKitshn`), so they may have its copies. */
+  readonly owner: boolean;
+  /** Health led to this section. */
+  readonly section?: "copies" | null;
   /** The viewer may turn combined approvals on or off. An owner whose share needs a passkey is not an `admin` here. */
   readonly canSwitchIdentity: boolean;
   readonly now: number;
@@ -107,7 +112,7 @@ function MapIdentitySettings() {
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
-  const { source, admin, now, theme, onTheme, pauseMode, onPause, onInspectPlugins, onClose } = props;
+  const { source, admin, now, theme, onTheme, pauseMode, onPause, onClose } = props;
   const [infra, setInfra] = useState(false);
   if (infra)
     return (
@@ -128,15 +133,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         )}
         <MapIdentitySettings />
         <DisplaySection theme={theme} onTheme={onTheme} />
-        {admin && (
-          <InstallationSection
-            source={source}
-            now={now}
-            cardName={props.cardName}
-            onBackups={props.onBackups}
-            onInspectPlugins={onInspectPlugins}
-          />
-        )}
+        {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
         {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
@@ -163,6 +160,36 @@ export function SettingsPanel(props: SettingsPanelProps) {
         </section>
       </div>
     </OverlayPanel>
+  );
+}
+
+/** The two sections that read the state of the installation, from one read. */
+function Installation(props: SettingsPanelProps & { readonly onInfrastructure: () => void }) {
+  const { source, admin, owner, now, section, onInfrastructure } = props;
+  const { state, reload } = useLoad(source.installation);
+  return (
+    <>
+      {owner && (
+        <CopiesSection
+          source={source.copies}
+          read={state}
+          onReload={reload}
+          now={now}
+          focused={section === "copies"}
+          onInfrastructure={onInfrastructure}
+        />
+      )}
+      {admin && (
+        <InstallationSection
+          source={source}
+          read={state}
+          now={now}
+          cardName={props.cardName}
+          onBackups={props.onBackups}
+          onInspectPlugins={props.onInspectPlugins}
+        />
+      )}
+    </>
   );
 }
 
