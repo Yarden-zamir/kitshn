@@ -529,8 +529,8 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
   ],
   [
     "site.upload_add",
-    { filename: "a b.txt", contentType: "text/plain", sizeBytes: 7, sha256: "0" },
-    ['Name of the file: "a b.txt", which the app stores as a_b.txt', "Size: 7 B", "Author: bob"],
+    { filename: "old/a b.txt", contentType: "text/plain", sizeBytes: 7, sha256: "0" },
+    ['Name of the file: "old/a b.txt", which the app stores as "a b.txt"', "Size: 7 B", "Author: bob"],
   ],
   [
     "site.upload_add",

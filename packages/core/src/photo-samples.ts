@@ -56,20 +56,18 @@ export function exif(order: "II" | "MM", gone: boolean, more = 0): Uint8Array<Ar
     }
     return join(num(values.length, 2), ...entries, num(next), ...rest);
   };
-  const place = (value: string | readonly number[]) =>
-    !gone ? value : typeof value === "string" ? "\0".repeat(value.length) : value.map(() => 0);
   const inner = (at: number) => directory(at, [[0x9003, 2, "2026:12:23 10:00:00"]], 0);
-  const gps = (at: number) =>
+  const place = (at: number) =>
     directory(
       at,
       [
-        [0, 1, place([2, 3, 0, 0])],
-        [1, 2, place("N")],
-        [2, 5, place([52, 1, 22, 1, 2316, 100])],
-        [3, 2, place("E")],
-        [4, 5, place([4, 1, 53, 1, 3192, 100])],
-        [6, 5, place([1234, 100])],
-        [29, 2, place("2026:12:20")],
+        [0, 1, [2, 3, 0, 0]],
+        [1, 2, "N"],
+        [2, 5, [52, 1, 22, 1, 2316, 100]],
+        [3, 2, "E"],
+        [4, 5, [4, 1, 53, 1, 3192, 100]],
+        [6, 5, [1234, 100]],
+        [29, 2, "2026:12:20"],
       ],
       0,
     );
@@ -92,7 +90,7 @@ export function exif(order: "II" | "MM", gone: boolean, more = 0): Uint8Array<Ar
     num(8),
     outer(innerAt, gpsAt),
     inner(innerAt),
-    gps(gpsAt),
+    gone ? new Uint8Array(place(gpsAt).length) : place(gpsAt),
     new Uint8Array(more),
   );
 }
@@ -241,12 +239,14 @@ const ISO_PLACE = "+52.3731+004.8922+012.340/";
 const dataBox = (value: string) => box("data", big(1), big(0), value);
 const key = (name: string) => join(big(name.length + 8), "mdta", name);
 const blank = (gone: boolean, value: string) => (gone ? "\0".repeat(value.length) : value);
+const placeBox = (gone: boolean, type: string, value: string) =>
+  box(gone ? "free" : type, blank(gone, value));
 
 function movie(gone: boolean, quicktime: boolean): Uint8Array<ArrayBuffer> {
   const place = blank(gone, ISO_PLACE);
   const user = box(
     "udta",
-    box("\xa9xyz", big(ISO_PLACE.length, 2), big(0x15c7, 2), place),
+    placeBox(gone, "\xa9xyz", `\0${String.fromCharCode(ISO_PLACE.length)}\x15\xc7${ISO_PLACE}`),
     box("\xa9too", "\0\x04\0\0Lavf"),
   );
   const names = ["com.apple.quicktime.make", "com.apple.quicktime.location.ISO6709"];
@@ -257,16 +257,9 @@ function movie(gone: boolean, quicktime: boolean): Uint8Array<ArrayBuffer> {
     box("keys", NO_FLAGS, big(2), ...names.map(key)),
     box("ilst", box("\0\0\0\x01", dataBox("Camera 52")), box("\0\0\0\x02", dataBox(place))),
   );
-  const loci = blank(gone, "\x15\xc7Oude Kerk\0\0\0\x04\xe4\x67\0\x34\x5f\x83\0\x0c\0\0earth\0\0");
-  const track = box("trak", box("mdia", picture(20)), box("udta", box("loci", NO_FLAGS, loci)));
-  return box(
-    "moov",
-    box("mvhd", new Uint8Array(100)),
-    track,
-    user,
-    meta,
-    box("gps ", blank(gone, ISO_PLACE)),
-  );
+  const loci = "\0\0\0\0\x15\xc7Oude Kerk\0\0\0\x04\xe4\x67\0\x34\x5f\x83\0\x0c\0\0earth\0\0";
+  const track = box("trak", box("mdia", picture(20)), box("udta", placeBox(gone, "loci", loci)));
+  return box("moov", box("mvhd", new Uint8Array(100)), track, user, meta, placeBox(gone, "gps ", ISO_PLACE));
 }
 const XMP_ID = "\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac";
 

@@ -242,6 +242,7 @@ describe("EXIF", () => {
     for (const data of [pointed(0x8825, 8), pointed(0x8769, 8), pointed(0x8825, 0), pointed(0x8825, 250)]) {
       const out = latin1(through(image(data)));
       const entry = latin1(Uint8Array.of(0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0));
+      expect(out).toContain(`II*\0\x08\0\0\0\x04\0`);
       expect(out).toContain(entry);
       expect(out).toContain("Camera");
     }

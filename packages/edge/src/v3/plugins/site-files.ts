@@ -193,7 +193,7 @@ export function siteFileOps(config: SiteFilesConfig) {
       shows: {
         cardId: TARGET,
         filename: decides("Name of the file", (name: string) => {
-          const stored = safeFilename(name);
+          const stored = shownFilename(name);
           return stored === name ? said`${name}` : said`${name}, which the app stores as ${stored}`;
         }),
         sizeBytes: decides("Size", sizeText),

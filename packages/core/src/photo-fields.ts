@@ -43,7 +43,10 @@ export function exifIn(b: Uint8Array): number {
   return at;
 }
 
-/** The values of the GPS directory in the EXIF that `b` holds, with whatever a format puts before it. */
+/**
+ * The GPS directory in the EXIF that `b` holds and its values, with whatever a format puts before it. With zeros in all
+ * of them the directory is empty. An entry that stayed would read as a place at 0° north and 0° east.
+ */
 export function exifPlaces(b: Uint8Array, step: () => void): Range[] {
   let start = 0;
   while (!has(b, start, "II*\0") && !has(b, start, "MM\0*")) if (++start > 64) return [];
@@ -75,9 +78,13 @@ export function exifPlaces(b: Uint8Array, step: () => void): Range[] {
   const kept: Range[] = [[0, 8]];
   for (const at of [...directories, ...places]) kept.push([at, at + 2 + entries(at) * 12]);
   const found: Range[] = [];
-  for (const at of new Set(places.slice(0, DIRECTORIES)))
-    for (let entry = at + 2; entry < at + 2 + Math.min(entries(at), GPS_ENTRIES) * 12; entry += 12) {
+  for (const at of new Set(places.slice(0, DIRECTORIES))) {
+    const end = at + 2 + Math.min(entries(at), GPS_ENTRIES) * 12;
+    // A pointer that leads to any other directory finds other tags there.
+    let own = entries(at) > 0;
+    for (let entry = at + 2; entry < end; entry += 12) {
       step();
+      own &&= short(entry) <= LAST_GPS_TAG;
       const length = (TYPE_BYTES[short(entry + 2)] ?? 0) * long(entry + 4);
       if (short(entry) > LAST_GPS_TAG || length === 0) continue;
       const from = length <= 4 ? entry + 8 : long(entry + 8);
@@ -86,6 +93,8 @@ export function exifPlaces(b: Uint8Array, step: () => void): Range[] {
       if (length > 4 && (to > t.length || kept.some(([a, z]) => from < z && to > a))) continue;
       found.push([start + from, start + to]);
     }
+    if (own) found.push([start + at, start + end]);
+  }
   return found;
 }
 

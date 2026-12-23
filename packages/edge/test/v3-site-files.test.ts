@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { createHash } from "node:crypto";
-import { safeFilename, uploadsPrefix } from "@kitshn/core/active-site";
+import { shownFilename, uploadsPrefix } from "@kitshn/core/active-site";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASK_DURATION_HEADER } from "../src/v3/kernel/do.ts";
 import { UPLOAD_PART_BYTES } from "../src/v3/plugins/site-files.ts";
@@ -117,7 +117,7 @@ describe("site.upload_add", () => {
       return view.decision.lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
     };
     const what = [
-      `Name of the file: ${JSON.stringify(name)}, which the app stores as ${safeFilename(name)}`,
+      `Name of the file: ${JSON.stringify(name)}, which the app stores as ${JSON.stringify(shownFilename(name))}`,
       "Size: 4 B",
     ];
     expect(await shown(asked)).toEqual([...what, "Author: ana"]);

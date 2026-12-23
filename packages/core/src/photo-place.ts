@@ -1,6 +1,7 @@
 // Takes the place out of a photo or video while it streams through. Only bytes of the place change, so the file keeps
-// its length and nothing is decoded: EXIF and boxes of a video become zeros, and XMP becomes spaces, so its XML stays
-// valid. Whatever this file cannot read for sure passes as it came. It never throws and never asks for more bytes.
+// its length and nothing is decoded: the GPS directory of EXIF becomes empty, a box of a video becomes free space, and
+// XMP becomes spaces, so its XML stays valid. Whatever this file cannot read for sure passes as it came. It never throws
+// and never asks for more bytes.
 //
 // `walk` reads the file with two moves: `look` waits for the next bytes, and `pass` lets them go. The rest of the file,
 // such as the picture itself, passes without a look at it.
@@ -79,6 +80,8 @@ const FIRST_BOXES = codes("ftyp", "moov", "mdat", "wide", "free", "skip", "pnot"
 /** The first brand in the `ftyp` of a HEIC or AVIF file. */
 const PICTURES = codes("heic", "heix", "heif", "hevc", "mif1", "msf1", "avif", "avis");
 const PLACE_BOXES = codes("\xa9xyz", "loci", "gps ", "gps0");
+/** A box that every reader skips. */
+const FREE = "free";
 const FILE = 0;
 /** The boxes with boxes of interest in them, by the box around them. */
 const INNER: ReadonlyMap<number, ReadonlySet<number>> = new Map([
@@ -264,7 +267,7 @@ class Walker extends Reader {
       }
       const next = this.at + size;
       if (size < begin || next > end) break;
-      if (PLACE_BOXES.has(type)) yield* this.place(size, begin);
+      if (PLACE_BOXES.has(type)) yield* this.free(size, begin);
       else if (parent === FILE && type === MDAT && this.#unindexed) yield* this.search(next);
       else if (parent === META && type === KEYS) yield* this.keys(size, begin, keys);
       else if (parent === META && type === ILST) yield* this.values(next, begin, keys);
@@ -294,13 +297,20 @@ class Walker extends Reader {
     if (index.length === size) this.#parts = picturePlaces(index, this.at, this.step);
   }
 
-  /** A box of a place, without what says how to read it: the length and language of a text, or the type of a value. */
-  *place(size: number, begin: number): Walk {
+  /** A box of a place becomes free space. With zeros in it, some of them would read as 0° north and 0° east. */
+  *free(size: number, begin: number): Walk {
+    if (size > HOLD || (yield* this.read(size)).length < size) return;
+    this.wipe([[begin, size]], ZERO);
+    for (let at = 0; at < FREE.length; at++) this.wipe([[4 + at, 5 + at]], FREE.charCodeAt(at));
+  }
+
+  /** A value of `ilst`, without what says how to read it: its type and its language. */
+  *place(size: number): Walk {
     if (size > HOLD) return;
     const box = yield* this.read(size);
     if (box.length < size) return;
-    const kept = size >= begin + 16 && u32(box, begin + 4) === DATA ? 16 : has(box, 4, "gps") ? 0 : 4;
-    this.wipe([[begin + kept, size]], ZERO);
+    const kept = size >= 24 && u32(box, 12) === DATA ? 24 : 8;
+    this.wipe([[kept, size]], ZERO);
   }
 
   *keys(size: number, begin: number, keys: Set<number>): Walk {
@@ -324,7 +334,7 @@ class Walker extends Reader {
       if (head.length < 8) return;
       const size = u32(head, 0);
       if (size < 8 || this.at + size > end) return;
-      if (keys.has(u32(head, 4)) || PLACE_BOXES.has(u32(head, 4))) yield* this.place(size, 8);
+      if (keys.has(u32(head, 4)) || PLACE_BOXES.has(u32(head, 4))) yield* this.place(size);
       yield* this.pass(size);
     }
   }
