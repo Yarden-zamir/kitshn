@@ -220,6 +220,11 @@ export class FakeCloudflare implements CfApiClient {
   }
   async put(request: CfRequest, id: string | null) {
     this.record({ op: "put", kind: request.kind, key: request.key, id, body: request.body as Json });
+    if (request.kind === "tunnel_ingress")
+      this.liveTunnels.set(request.body.tunnelId, {
+        source: "cloudflare",
+        config: { ingress: [...request.body.ingress, { service: "http_status:404" }] },
+      });
     this.next += 1;
     return {
       id: id ?? `${request.kind}-${this.next}`,
@@ -238,6 +243,18 @@ export class FakeCloudflare implements CfApiClient {
   async listAccessApps() {
     this.lists += 1;
     return this.accessApps;
+  }
+  /**
+   * #348: what `readTunnel` answers for a tunnel, and the tunnels that it read. A tunnel with no answer of its own
+   * serves the ingress of its last write, as in Cloudflare.
+   */
+  readonly liveTunnels = new Map<string, unknown>();
+  readonly tunnelReads: string[] = [];
+  readStatus: number | null = null;
+  async readTunnel(tunnelId: string) {
+    this.tunnelReads.push(tunnelId);
+    if (this.readStatus !== null) throw new CfApiError(this.readStatus, `fake ${this.readStatus}`);
+    return this.liveTunnels.get(tunnelId) ?? { source: "cloudflare", config: null };
   }
   /** K-1723: what `listAccessPolicies` answers, and how often it ran. */
   accessPolicies: AccessPolicyListing[] = [];

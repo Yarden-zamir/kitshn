@@ -24,6 +24,7 @@ import {
   type Graph,
   type PauseMode,
 } from "@kitshn/core/client";
+import type { Json } from "../db/store.ts";
 import type { Projection } from "../kernel/external-projection.ts";
 import { LOGIN_PASSKEY_PATH, LOGIN_PATH, hookTokenCards, siteLogins } from "@kitshn/core/active-site";
 
@@ -164,16 +165,13 @@ function sessionsObjects(sessions: SessionsAccess): DesiredCfObject[] {
 /**
  * #348: the cards that the place of one tunnel holds, of any kind. A tunnel has an entry only while its place holds a
  * card besides its place card. `placed` maps each lowercase hostname in the body of a placed card to that card.
- * `applied` holds the rules of the tunnel now, or null when kitshn does not know them.
+ * `applied` holds the rules of the tunnel as kitshn knows them, or null when it knows none.
  */
 export interface PlacedTunnel {
   readonly placed: ReadonlyMap<string, CardId>;
   readonly applied: readonly CloudflaredRule[] | null;
-  /**
-   * The tunnel replaced another one and has no ingress of its own yet, so `applied` is what the other one served. It
-   * has nothing to protect, so an address with no known rule does not hold it: that would keep every address down.
-   */
-  readonly fresh?: boolean;
+  /** kitshn read `applied` from the tunnel for this run, so an address with no rule has nothing to lose. */
+  readonly live?: boolean;
 }
 
 /** K-1623: one Access application as Cloudflare lists it, with the fields that the path rules read. */
@@ -213,6 +211,8 @@ export type IngressRule = {
   /** K-1105 */
   readonly httpHostHeader?: "localhost";
   readonly check: IngressCheck | null;
+  /** The settings of a kept rule. They stay as they are, except for an Access check that `check` replaces. */
+  readonly origin?: NonNullable<CloudflaredRule["originRequest"]>;
 };
 
 /** A rule as cloudflared takes it, and as `cf_objects` keeps the applied ingress. */
@@ -220,10 +220,11 @@ export type CloudflaredRule = {
   readonly hostname: string;
   readonly path?: string;
   readonly service: string;
+  /** A live rule can hold any other setting of cloudflared too, such as `noTLSVerify`. */
   readonly originRequest?: {
-    readonly httpHostHeader?: "localhost";
+    readonly [setting: string]: Json;
     readonly access?: {
-      readonly required: true;
+      readonly required?: boolean;
       readonly teamName: string;
       readonly audTag: readonly string[];
     };
@@ -388,14 +389,26 @@ export function ingressPath(path: string): string {
   return path.endsWith("*") ? `^${pattern}` : `^${pattern}(/|$)`;
 }
 
-/** #348: an applied rule, kept as it is. Its check names the AUD that Cloudflare holds. */
-const keptRule = (rule: CloudflaredRule): IngressRule => {
-  const aud = rule.originRequest?.access?.audTag[0];
+/**
+ * #348: an applied rule, kept as it is. Its check names the AUD that Cloudflare holds. `origin` goes along for a live
+ * rule and for settings that kitshn never writes, so a rule of kitshn plans the same body before and after a report.
+ */
+const keptRule = (rule: CloudflaredRule, live: boolean): IngressRule => {
+  const { access, httpHostHeader, ...more } = rule.originRequest ?? {};
+  const aud = access?.audTag[0];
+  const plain =
+    Object.keys(more).length === 0 &&
+    (httpHostHeader === undefined || httpHostHeader === "localhost") &&
+    (access === undefined || (access.required === true && access.audTag.length === 1));
   return {
     hostname: rule.hostname,
     ...(rule.path === undefined ? {} : { path: rule.path }),
     service: rule.service,
-    ...(rule.originRequest?.httpHostHeader === undefined ? {} : { httpHostHeader: "localhost" as const }),
+    ...(rule.originRequest !== undefined && (live || !plain)
+      ? { origin: rule.originRequest }
+      : httpHostHeader === undefined
+        ? {}
+        : { httpHostHeader: "localhost" as const }),
     check: aud === undefined ? null : { aud },
   };
 };
@@ -607,6 +620,45 @@ export const cloudflareRouting: RoutingAdapter<"cloudflare", Omit<PlanInput, "ex
   plan: planCloudflare,
 };
 
+/** The hostnames, in lowercase, of the exposures that get Cloudflare objects. */
+const exposedHosts = (
+  exposures: readonly Exposure[],
+  lanCards: ReadonlySet<CardId>,
+  sessions: SessionsAccess | null | undefined,
+) => {
+  const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()));
+  return new Set(
+    exposures.flatMap(({ cardId, hostname }) => {
+      const host = hostname.toLowerCase();
+      return host.includes("/") || (lanCards.has(cardId) && !sessionHosts.has(host)) ? [] : [host];
+    }),
+  );
+};
+
+/**
+ * #348: per tunnel, the hostnames of placed cards that no exposure reports and for which kitshn knows no rule. The run
+ * reads the live rules of these tunnels before it plans. The plan holds those that are still in here.
+ */
+export function unknownHostnames({
+  graph,
+  exposures,
+  sessions,
+  tunnels,
+}: Pick<PlanInput, "graph" | "exposures" | "sessions" | "tunnels">): Map<string, string[]> {
+  const lanCards = lanCardsOf(graph);
+  const exposed = exposedHosts(exposures, lanCards, sessions);
+  const unknown = new Map<string, string[]>();
+  for (const [tunnelId, { placed, applied, live }] of tunnels) {
+    if (live) continue;
+    const known = new Set(applied?.map((rule) => rule.hostname.toLowerCase()));
+    const hosts = [...placed].flatMap(([hostname, cardId]) =>
+      exposed.has(hostname) || lanCards.has(cardId) || known.has(hostname) ? [] : [hostname],
+    );
+    if (hosts.length > 0) unknown.set(tunnelId, hosts.sort(byText));
+  }
+  return unknown;
+}
+
 export function planDesired({ exposures, ...config }: PlanInput): Plan {
   return cloudflareRouting.plan(config, exposures);
 }
@@ -816,7 +868,8 @@ function planCloudflare(
   const placedClaims = new Set<string>();
   // Any exposure counts, also one on another tunnel or a Worker: the plan wants its DNS record, so the engine must
   // not keep it.
-  const exposed = new Set([...hostnames].map((hostname) => hostname.toLowerCase()));
+  const exposed = exposedHosts(exposures, lanCards, sessions);
+  const unknownOf = unknownHostnames({ graph, exposures, sessions, tunnels });
   for (const tunnelId of unique([...ingress.keys(), ...tunnels.keys()])) {
     const hostRules = ingress.get(tunnelId) ?? [];
     const placedTunnel = tunnels.get(tunnelId);
@@ -858,40 +911,27 @@ function planCloudflare(
       hold("kitshn could not read the Access applications (K-1623)");
       continue;
     }
-    // #348: a placed card that no exposure reports never loses the rule that serves it now. A hostname with no known
-    // rule holds the tunnel too: `applied` can be older than the tunnel (a person fixed it by hand), so a write could
-    // drop a live rule. Known limit: the tunnel waits until a daemon reports each such hostname. Revisit when the
-    // engine reads the live configuration of a tunnel before it writes.
-    const unknown = missing.filter(
-      ([hostname]) => !(applied ?? []).some((rule) => rule.hostname.toLowerCase() === hostname),
-    );
-    const carriesAll = unknown.length > 0 && placedTunnel?.fresh === true;
-    if (unknown.length > 0 && !carriesAll) {
+    // #348: a placed card that no exposure reports never loses the rule that serves it now. What kitshn knows can be
+    // older than the tunnel, so an address with no known rule needs the live rules. Without them, a write could drop one.
+    const unknown = unknownOf.get(tunnelId);
+    if (unknown !== undefined) {
       hold(
-        `no exposure reports ${unknown.map(([hostname]) => hostname).join(", ")}, and the known ingress of the tunnel has no rule for it`,
+        `no exposure reports ${unknown.join(", ")}, and kitshn could not read whether the tunnel has a rule for it`,
       );
       continue;
     }
     // A kept host rule takes its check from the card, as a reported one does; a path rule keeps the AUD of its own
     // application (K-1623).
+    const keep = (rule: CloudflaredRule) => keptRule(rule, placedTunnel?.live === true);
     const kept = missing.flatMap(([hostname, cardId]) =>
       (applied ?? [])
         .filter((rule) => rule.hostname.toLowerCase() === hostname)
         .map((rule): IngressRule => {
           const access = keptAccess.get(hostname);
-          if (rule.path !== undefined || access === undefined) return keptRule(rule);
-          return { ...keptRule(rule), check: access.bypass ? null : { app: appKey(cardId, hostname) } };
+          if (rule.path !== undefined || access === undefined) return keep(rule);
+          return { ...keep(rule), check: access.bypass ? null : { app: appKey(cardId, hostname) } };
         }),
     );
-    // The old tunnel was held, so it also served addresses that no card names. They go along as they were.
-    const placedHosts = new Set(missing.map(([hostname]) => hostname));
-    const carried = !carriesAll
-      ? []
-      : (applied ?? []).filter((rule) => {
-          const hostname = rule.hostname.toLowerCase();
-          return !exposed.has(hostname) && !lanHosts.has(hostname) && !placedHosts.has(hostname);
-        });
-    for (const rule of carried) keptHostnames.add(rule.hostname.toLowerCase());
     // K-1623: cloudflared takes the first rule that matches, so the paths of other applications come first, each with
     // its own check; the host keeps kitshn's. The sort is stable, so each host keeps its paths in front.
     const rules = [
@@ -904,17 +944,16 @@ function planCloudflare(
         rule,
       ]),
       ...kept,
-      ...carried.map(keptRule),
     ].sort((a, b) => byText(a.hostname, b.hostname));
-    // #348: the circuit breaker. A place that still holds cards never loses every route of its tunnel, even when no
-    // card body names the hostnames (a plugin that has not reconnected yet), and even when `applied` says the tunnel
-    // has none. Known limit: when a person removes the last hostname but keeps the cards, the stale rules stay until
-    // the last card leaves. Revisit if a machine needs a tunnel with no route while it holds cards.
-    if (rules.length === 0 && placedTunnel !== undefined) {
+    // #348: the circuit breaker. Without a read, a place that still holds cards never loses every route of its tunnel,
+    // even when no card body names the hostnames (a plugin that has not reconnected yet), and even when `applied` says
+    // the tunnel has none. Known limit: when a person removes the last hostname but keeps the cards, the stale rules
+    // stay until the last card leaves. Revisit if a machine needs a tunnel with no route while it holds cards.
+    if (rules.length === 0 && placedTunnel !== undefined && !placedTunnel.live) {
       hold("the plan has no route for the tunnel while its place still holds cards");
       continue;
     }
-    if (rules.length > 0)
+    if (rules.length > 0 || placedTunnel?.live)
       objects.push({ kind: "tunnel_ingress", key: tunnelId, body: { tunnelId, teamName, ingress: rules } });
   }
 

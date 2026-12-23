@@ -577,24 +577,38 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
   });
 
-  it("never holds a tunnel that replaced another one, and takes every rule of that one along", () => {
+  it("holds no tunnel that it read: each unreported address keeps its live rule, and no other rule stays", () => {
+    const originRequest = { noTLSVerify: true };
     const applied = [
-      { hostname: "groceries.example.com", service: "unix:/g.sock" },
+      { hostname: "groceries.example.com", path: "^/api", service: "https://api" },
+      { hostname: "groceries.example.com", service: "https://g", originRequest },
       { hostname: "gone.example.com", service: "http://localhost:1" },
     ];
-    const hosts = { "groceries.example.com": "money", "never.example.com": "money" };
-    const [held] = placed(applied, hosts).values();
-    const result = plan(graph, exposures, T0, "off", {
-      tunnels: new Map([["tun-1", { ...held!, fresh: true }]]),
-    });
+    const read = (rules: typeof applied, hosts: Record<string, string>, reported: Exposure[]) =>
+      plan(graph, reported, T0, "off", {
+        tunnels: new Map([["tun-1", { ...placed(rules, hosts).get("tun-1")!, live: true }]]),
+      });
+    const hosts = { "groceries.example.com": "site", "never.example.com": "t3" };
+    const result = read(applied, hosts, [exposures[2]!]);
     expect(result.heldTunnels).toEqual([]);
-    const [rules] = ingressOf(result.objects);
-    const served = rules!.body.ingress.map((rule) => rule.hostname);
-    expect(served).toEqual(expect.arrayContaining(["gone.example.com", "groceries.example.com"]));
-    for (const { hostname } of exposures) expect(served).toContain(hostname);
-    expect(served).not.toContain("never.example.com");
-    // The records of all of them stay, and `reconcileCloudflare` points them at this tunnel.
-    expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
+    expect(
+      ingressOf(result.objects)[0]?.body.ingress.map((rule) => [
+        rule.hostname,
+        rule.path,
+        rule.service,
+        rule.origin,
+      ]),
+    ).toEqual([
+      ["groceries.example.com", "^/api", "https://api", undefined],
+      ["groceries.example.com", undefined, "https://g", originRequest],
+      ["money.example.com", undefined, "unix:/s/money/app.sock", undefined],
+    ]);
+    expect([...result.heldCards.keys()].sort()).toEqual(["site", "t3"]);
+    expect(result.keptHostnames).toEqual(["groceries.example.com", "never.example.com"]);
+    // With no rule left, the tunnel gets the empty list.
+    const empty = read([applied[2]!], { "never.example.com": "t3" }, []);
+    expect(empty.heldTunnels).toEqual([]);
+    expect(ingressOf(empty.objects).map((object) => object.body.ingress)).toEqual([[]]);
   });
 
   it("gives a kept host rule the check of its card: none while public, its app while private", () => {

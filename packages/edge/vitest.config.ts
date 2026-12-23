@@ -21,6 +21,7 @@ const kernelTests = [
   "test/v3-publish.test.ts",
   "test/v3-usage.test.ts",
   "test/v3-connect-again.test.ts",
+  "test/v3-held-tunnel.test.ts",
   "test/v3-copies.test.ts",
 ];
 

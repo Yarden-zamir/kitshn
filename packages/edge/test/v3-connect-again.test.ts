@@ -695,7 +695,7 @@ describe("Connect again", () => {
     expect(await inDb(object, (sql) => getMeta(sql, "daemon-update:mac"))).toBeNull();
   });
 
-  it("moves the addresses to the new tunnel, also of an app that the new computer does not report", async () => {
+  it("moves the addresses to the new tunnel, also of an app that the new computer does not report, and then new ports", async () => {
     const object = await seed({ reconciler: true });
     // Only a host of the zone counts as an address that a placed card names.
     await runInDurableObject(stub(object), (instance) => {
@@ -711,23 +711,25 @@ describe("Connect again", () => {
           new TextEncoder().encode(JSON.stringify(rows)).buffer as ArrayBuffer,
         ),
       );
-    const row = (cardId: string) => ({
+    const row = (cardId: string, port = 8080) => ({
       cardId,
       hostname: `${cardId}.example.com`,
-      service: { kind: "port", port: 8080 },
+      service: { kind: "port", port },
     });
-    await inDb(object, (sql) =>
-      putCard(
-        sql,
-        legacyCard({
-          id: "late",
-          kind: "compose-app",
-          placeId: "mac",
-          roomId: "team",
-          body: { hostname: "late.example.com" },
-        }),
-      ),
-    );
+    // Nothing ever reports `never`.
+    await inDb(object, (sql) => {
+      for (const id of ["late", "never"])
+        putCard(
+          sql,
+          legacyCard({
+            id,
+            kind: "compose-app",
+            placeId: "mac",
+            roomId: "team",
+            body: { hostname: `${id}.example.com` },
+          }),
+        );
+    });
     await report([row("app"), row("late")]);
     const reconciled = async (tunnel: string) => {
       await op(object, "ana", "card.set_data", { cardId: "app", notes: crypto.randomUUID() });
@@ -741,11 +743,15 @@ describe("Connect again", () => {
     await trade(object, await again(object));
     const { tunnelId } = await machineOf(object);
     await reconciled(String(tunnelId));
-    const ingress = await inDb(object, (sql) =>
-      JSON.stringify(getCfObject(sql, "tunnel_ingress", String(tunnelId))?.applied),
-    );
-    expect(ingress).toContain("app.example.com");
-    expect(ingress).toContain("late.example.com");
+    const served = () =>
+      inDb(object, (sql) => {
+        const applied = getCfObject(sql, "tunnel_ingress", String(tunnelId))?.applied as {
+          body: { ingress: { hostname: string; service: string }[] };
+        };
+        return applied.body.ingress.map((rule) => [rule.hostname, rule.service]);
+      });
+    const late = ["late.example.com", "http://localhost:8080"];
+    expect(await served()).toEqual([["app.example.com", "http://localhost:8080"], late]);
     const recordOf = (host: string) =>
       inDb(object, (sql) => JSON.stringify(getCfObject(sql, "dns", `${host}.example.com`)?.applied ?? null));
     for (const host of ["app", "late"])
@@ -756,5 +762,10 @@ describe("Connect again", () => {
     await expect
       .poll(() => inDb(object, (sql) => getPluginKv(sql, "carried-ingress", String(tunnelId))))
       .toBeNull();
+
+    // The daemon of the new computer gives the app another port (#783).
+    await report([row("app", 9090)]);
+    await reconciled(String(tunnelId));
+    await expect.poll(served).toEqual([["app.example.com", "http://localhost:9090"], late]);
   });
 });
