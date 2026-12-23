@@ -11,6 +11,8 @@ import {
   type MemberId,
   BY_CALL,
   READS,
+  TARGET,
+  decides,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { ACTION_TRIGGERS, RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
@@ -24,6 +26,7 @@ import {
   type ScheduleView,
 } from "../kernel/schedules.ts";
 import type { ReservedTargets } from "../kernel/http-action.ts";
+import { addedAction, allActions } from "./action-shows.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "./contract.ts";
 
 export interface ActionsPluginConfig {
@@ -80,6 +83,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
         ask: { text: "set the Actions of {card}" },
+        shows: { cardId: TARGET, actions: allActions, append: addedAction },
         after: BY_CALL,
         async run(context, input) {
           const { memberId, preview } = context.caller;
@@ -129,6 +133,13 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         }),
         output: Schema.Struct({ token: Schema.String, path: Schema.String }),
         ...onCard("control"),
+        shows: {
+          cardId: TARGET,
+          action: decides("Hands out the token that starts the Action"),
+          rotate: decides.when(
+            "Makes a new token. Whoever holds the old one can no longer start the Action.",
+          ),
+        },
         after: ({ rotate }) => ({
           undo: rotate === true ? { lost: "The old token stops for good." } : "call",
           access: "forever",
@@ -173,6 +184,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         output: Schema.Struct({ schedules: Schema.Array(ScheduleViewSchema) }),
         ...onCard("view"),
         read: "rule",
+        shows: { cardId: TARGET },
         after: READS,
         async run(context, input) {
           // As `stores.check`: the runs, Jobs and errors of a card are not for the public, even of a public card.

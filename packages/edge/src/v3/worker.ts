@@ -34,7 +34,7 @@ import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema } from "./plugins/contract.ts";
 import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
-import { loadGraph } from "./kernel/graph.ts";
+import { authorOf, loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { stopRoute, stoppedPage } from "./stop.ts";
@@ -83,7 +83,7 @@ import {
   type ShapeChange,
   type SiteIndex,
 } from "@kitshn/core/active-site";
-import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, type CardId, type MemberId } from "@kitshn/core";
 import {
   deployRepositories,
   githubAppClient,
@@ -506,8 +506,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               cards,
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
               bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
-              principalOf: (memberId: MemberId) =>
-                memberId === EVERYONE_MEMBER_ID ? null : principalOf(loadGraph(sql), memberId).id,
+              principalOf: (memberId: MemberId) => authorOf(loadGraph(sql), memberId),
               levelOf: (cardId, memberId, passkey) =>
                 siteLevel(
                   loadGraph(sql),

@@ -1,8 +1,12 @@
 // The bridge from the v3 store (plain string ids) to a validated `@kitshn/core` Graph (branded ids).
 import {
+  EVERYONE_MEMBER_ID,
+  principalOf,
   VERIFIERS,
   buildGraph,
   getLeaf,
+  hasCapability,
+  linksOf,
   type Card,
   type CardId,
   type Graph,
@@ -46,6 +50,14 @@ export const toWire = (row: store.Wire): Wire => {
     ? { ...fields, targetKind: "room", targetId: row.targetId as RoomId }
     : { ...fields, targetKind: "card", targetId: row.targetId as CardId };
 };
+
+export const isProxy = (graph: Graph, cardId: string) => {
+  const card = graph.cards.get(cardId as CardId);
+  return card !== undefined && hasCapability(card, "proxy");
+};
+/** The links of an app to the proxies that it calls outside APIs through. On a proxy, a link names its vault instead. */
+export const proxyLinks = (graph: Graph, card: Card) =>
+  hasCapability(card, "proxy") ? [] : linksOf(card, "uses").filter((link) => isProxy(graph, link.toCardId));
 
 const isVerifier = (value: string): value is Verifier => (VERIFIERS as readonly string[]).includes(value);
 
@@ -292,3 +304,7 @@ export function daemonCaller(graph: Graph, memberId: MemberId) {
     throw new PluginError("refused", "An app connection or proxy token cannot act as a machine caller.");
   return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }
+
+/** Whom a write of a Member records as its author. A person keeps one id on every device. */
+export const authorOf = (graph: Graph, memberId: MemberId): MemberId | null =>
+  memberId === EVERYONE_MEMBER_ID ? null : principalOf(graph, memberId).id;

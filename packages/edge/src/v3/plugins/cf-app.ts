@@ -11,6 +11,20 @@ import {
   BY_CALL,
   READS,
   lost,
+  type AskNames,
+  type Shows,
+  TARGET,
+  addresses,
+  decides,
+  detail,
+  details,
+  targetOf,
+  inside,
+  leftOut,
+  parts,
+  said,
+  secret,
+  timeText,
 } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
 import { MAX_MODULE_CHARS } from "@kitshn/core/client";
@@ -40,6 +54,15 @@ import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
  */
 const isLegacyStatic = (card: PluginCard) =>
   capabilityConfig(card, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
+
+/** The addresses of a Worker that its deploy keeps when the call names none. The page of a request names the same. */
+export function keptHostnames(card: PluginCard): readonly string[] {
+  const listed = isLegacyStatic(card) ? null : capabilityConfig(card, "workload")?.["hostnames"];
+  const explicit = Array.isArray(listed)
+    ? listed.filter((each): each is string => typeof each === "string")
+    : [];
+  return explicit.length > 0 ? explicit : cardHostnames(card);
+}
 
 /** A script name that Cloudflare accepts. */
 /** Cloudflare lists the active deployment first. Its script hash verifies code only. */
@@ -230,6 +253,59 @@ const DeployInput = Schema.Struct({
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
 });
 
+const assetShows: Shows<typeof AssetsInput.Type> = {
+  jwt: secret("Token of the uploaded files"),
+  runWorkerFirst: details(
+    "The code answers before the files",
+    (first: (typeof AssetsInput.Type)["runWorkerFirst"]) =>
+      first === undefined
+        ? null
+        : typeof first === "boolean"
+          ? first
+            ? said`on every path`
+            : said`on no path`
+          : said`on ${first}`,
+  ),
+  headers: details.content("File of headers"),
+  redirects: details.content("File of redirects"),
+};
+const cfDeployShows: Shows<typeof DeployInput.Type> = {
+  cardId: TARGET,
+  module: decides.content("Code"),
+  hostnames: parts((hosts: readonly string[] | undefined, input: unknown, names) =>
+    addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
+  ),
+  crons: decides.line((crons: readonly string[] | undefined, input: unknown, names: AskNames) =>
+    names.preview(targetOf(input))
+      ? said`It is a preview, so it never starts by itself.`
+      : crons === undefined
+        ? said`The times when it starts by itself stay the same.`
+        : crons.length === 0
+          ? said`It does not start by itself.`
+          : crons.map((cron) => said`Starts by itself (UTC): ${cron}`),
+  ),
+  vars: decides.allNames("Variables"),
+  secrets: decides.allNames("Secrets"),
+  assets: parts((assets: typeof AssetsInput.Type | undefined, _input: unknown, names) =>
+    assets === undefined
+      ? [detail(said`It has no files of its own.`)]
+      : inside(said`Files`, assetShows, assets, names),
+  ),
+  kv: details("KV stores", (names: readonly string[] | undefined) => said`${names ?? []}`),
+  durableObjects: details(
+    "Durable Objects",
+    (objects: Readonly<Record<string, string>> | undefined) =>
+      said`${Object.keys(objects ?? {})
+        .sort()
+        .map((name) => said`${name} of the class ${objects![name]!}`)}`,
+  ),
+  compatibilityDate: details(
+    "Compatibility date",
+    (date: string | undefined) => said`${date ?? DEFAULT_COMPATIBILITY_DATE}`,
+  ),
+  compatibilityFlags: details("Compatibility flags"),
+};
+
 /** Default Cloudflare Worker script name for a card id (63 chars max). */
 export function defaultScriptName(cardId: CardId): string {
   const name = `kitshn-${cardId.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`.slice(0, 63).replace(/-+$/, "");
@@ -275,24 +351,16 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
   } {
     const card = config.cards.get(cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames: cardHostnames(card) };
+    const hostnames = keptHostnames(card);
+    if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames };
     const workload = capabilityConfig(card, "workload");
     if (workloadDriver(card) !== "cf-worker" || workload === null)
       throw new PluginError("invalid", `Card ${cardId} is no cf-worker workload.`);
-    if (typeof workload["script"] === "string" && Schema.is(Script)(workload["script"])) {
-      const listed = workload["hostnames"];
-      const explicit = Array.isArray(listed)
-        ? listed.filter((each): each is string => typeof each === "string")
-        : [];
-      return { script: workload["script"], hostnames: explicit.length > 0 ? explicit : cardHostnames(card) };
-    }
+    if (typeof workload["script"] === "string" && Schema.is(Script)(workload["script"]))
+      return { script: workload["script"], hostnames };
     // Let readWorkload surface the exact schema error for a malformed cf-worker workload.
     const { data } = readWorkload(config.cards, cardId, ["cf-worker"], CfAppBody);
-    const hostnames = data.hostnames ?? [];
-    return {
-      script: data.script ?? defaultScriptName(cardId),
-      hostnames: hostnames.length > 0 ? hostnames : cardHostnames(card),
-    };
+    return { script: data.script ?? defaultScriptName(cardId), hostnames };
   }
 
   return {
@@ -336,6 +404,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         output: Schema.Struct({ created: Schema.Array(Schema.String) }),
         ...onCard("control"),
+        shows: { cardId: TARGET, kv: decides("Makes the KV stores") },
         after: BY_CALL,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
@@ -367,6 +436,14 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           uploadUrl: Schema.String,
         }),
         ...onCard("control"),
+        shows: {
+          cardId: TARGET,
+          manifest: decides(
+            "Files to upload",
+            (manifest: unknown) =>
+              said`${typeof manifest === "object" && manifest !== null ? Object.keys(manifest).length : 0}`,
+          ),
+        },
         after: BY_CALL,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
@@ -402,6 +479,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ jwt: Schema.NullOr(Schema.String) }),
         ...onCard("control"),
         body: "bytes",
+        shows: {
+          cardId: TARGET,
+          jwt: secret("Token of the upload"),
+          contentType: leftOut("It only says how the files are packed."),
+        },
         after: BY_CALL,
         async run(context, input) {
           scriptOf(input.cardId);
@@ -432,6 +514,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ script: Script, observedVersion: Schema.optionalKey(Schema.String) }),
         ...onCard("control"),
         job: "deploy",
+        shows: cfDeployShows,
         after: BY_CALL,
         async run(context, input) {
           const current = scriptOf(input.cardId);
@@ -514,7 +597,9 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           );
           const path = account + "/workers/scripts/" + script;
           const etag = await config.api.upload(path, form);
-          if (input.crons !== undefined && !context.caller.preview) {
+          // A preview never does the scheduled work of the app a second time, whoever deploys it.
+          const preview = context.caller.preview || previewOfCard(config.cards.get(input.cardId)) !== null;
+          if (input.crons !== undefined && !preview) {
             await config.api.call(
               "PUT",
               `${account}/workers/scripts/${script}/schedules`,
@@ -543,6 +628,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("control"),
         job: "teardown",
         lowersAccess: true,
+        shows: { cardId: TARGET },
         after: lost("The Worker script and its KV namespaces go for good."),
         async run(_context, input) {
           await retireWorker(
@@ -566,6 +652,12 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         output: LogAnswerSchema,
         ...onCard("use"),
+        shows: {
+          cardId: TARGET,
+          text: details("Only lines with"),
+          from: details("From", (at: number) => timeText(at)),
+          to: details("To", (at: number) => timeText(at)),
+        },
         after: READS,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
@@ -583,6 +675,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("use"),
         // The CLI sends a Session key to every live-logs op (`compose.logs_live` answers a Pass); this one ignores it.
         unbound: ["key"],
+        shows: { cardId: TARGET },
         after: READS,
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);

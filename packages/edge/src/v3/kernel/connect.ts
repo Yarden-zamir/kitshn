@@ -133,7 +133,7 @@ import {
   withHostAccess,
 } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
+import { ComposeDeployFields, passesOn } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import {
   STATS_TIMEOUT_MS,
@@ -2270,6 +2270,7 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
+      passesOn: passesOn(name, plugin.external === true, spec.mode === "session", rawInput),
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
       after: () =>
         !plugin.external && Object.hasOwn(machineOps, name)
@@ -2318,6 +2319,8 @@ export class ConnectBridge {
                   "invalid",
                   `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
+              // The approval said which release starts, so the machine does not choose another one.
+              const chosen = plugin.external ? {} : (context.chosenRelease ?? {});
               // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
               if (
                 !plugin.external &&
@@ -2331,7 +2334,7 @@ export class ConnectBridge {
                 });
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
-                  input: { ...rawInput, env: env.values, secretKeys: env.secretKeys },
+                  input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },
                 });
               }
               return !plugin.external && name === COMPOSE_DEPLOY_OP
@@ -2346,7 +2349,10 @@ export class ConnectBridge {
                     },
                     (input) => this.call(placeId, { ...message(context.caller.memberId), input }),
                   )
-                : this.call(placeId, message(context.caller.memberId));
+                : this.call(placeId, {
+                    ...message(context.caller.memberId),
+                    ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
+                  });
             },
           })
         : callOp({

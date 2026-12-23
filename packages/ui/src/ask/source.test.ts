@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { requestUrl, EXPIRES_AT, askBody, routeFetch } from "../lib/kernel-fixture.ts";
 import { decodeAsk } from "../lib/kernel.ts";
 import { reloadView } from "../lib/reload.ts";
+import { sentenceOf } from "./consequences.ts";
 import { httpSource, pendingAskViews, toAskView } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -41,6 +42,24 @@ describe("toAskView", () => {
       chosenPlaceId: null,
       deploy: null,
     });
+  });
+
+  it("lets no name hide a character or turn the words around it, also in the title", () => {
+    const name = "Shop\u202eelif eht";
+    const said = "Shop\\u202eelif eht";
+    const label = `"${said}" (riffle)`;
+    const ask = view(
+      askBody({
+        cardName: name,
+        roomName: name,
+        callerName: name,
+        approverName: name,
+        text: `set the Actions of ${label}`,
+        spots: [{ at: 19, length: label.length, is: "card" }],
+      }),
+    );
+    expect([ask.card?.name, ask.room?.name, ask.caller.name, ask.approver]).toEqual([said, said, said, said]);
+    expect(sentenceOf(ask).text).toBe(`Set the Actions of ${label}`);
   });
 
   it("takes the live machine choices of a deploy Ask, and the picked one of an approved Ask", () => {

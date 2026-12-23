@@ -11,7 +11,22 @@ import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
-import { PLACE_EDGE_ID, capabilityConfig, siteFile, workloadDriver, BY_CALL, lost } from "@kitshn/core";
+import {
+  PLACE_EDGE_ID,
+  capabilityConfig,
+  siteFile,
+  workloadDriver,
+  BY_CALL,
+  lost,
+  TARGET,
+  decides,
+  deciding,
+  detail,
+  details,
+  parts,
+  said,
+  sizeText,
+} from "@kitshn/core";
 import {
   CardIdSchema,
   PluginError,
@@ -274,6 +289,31 @@ export function filesPlugin(config: FilesConfig): Plugin {
         }),
         ...publishGate,
         body: "bytes",
+        shows: {
+          cardId: TARGET,
+          path: decides("File", (path: string | null | undefined) =>
+            path === undefined ? null : path === null ? said`the file that the page shows` : said`${path}`,
+          ),
+          replacement: parts(
+            (
+              file:
+                | { readonly expectedRevision: number; readonly size: number; readonly sha256: string }
+                | undefined,
+            ) =>
+              file === undefined
+                ? []
+                : [
+                    deciding(
+                      file.expectedRevision === 0
+                        ? said`Adds the first version of the file.`
+                        : said`Replaces the file.`,
+                    ),
+                    deciding(said`Size: ${sizeText(file.size)}`),
+                    detail(said`SHA-256: ${file.sha256}`),
+                  ],
+          ),
+          contentType: details("Type"),
+        },
         after: (input) =>
           "replacement" in input && input.replacement.expectedRevision === 0
             ? BY_CALL
@@ -367,6 +407,14 @@ export function filesPlugin(config: FilesConfig): Plugin {
         output: Schema.Struct({}),
         ...onCard("control"),
         lowersAccess: true,
+        shows: {
+          cardId: TARGET,
+          path: decides.line((path: string | null) =>
+            path === null
+              ? said`Deletes every file of the app. The files that its visitors uploaded stay.`
+              : said`Deletes the file: ${path}`,
+          ),
+        },
         after: lost("Undo in History does not bring a file back."),
         async run(_context, input) {
           if (input.path === null) {

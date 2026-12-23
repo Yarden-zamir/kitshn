@@ -28,6 +28,13 @@ import {
   BY_CALL,
   READS,
   lost,
+  type AskNames,
+  type Said,
+  TARGET,
+  decides,
+  details,
+  said,
+  sizeText,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
@@ -175,6 +182,53 @@ export interface StoresConfig {
 }
 
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
+
+type Named = (value: never, input: unknown, names: AskNames) => Said | readonly Said[] | null;
+const envKeys = ((env: EnvSchema | undefined, _input, names) =>
+  env === undefined
+    ? null
+    : said`${Object.keys(env)
+        .sort()
+        .map((name) => {
+          const spec = env[name]!;
+          if (spec.kind === "literal") return said`${name}`;
+          const { from, key = name } = spec;
+          const there = key === name ? said`` : said` from the key ${key}`;
+          return said`${name}${there}${from === undefined ? said`` : said` of ${names.card(from)}`}`;
+        })}`) satisfies Named;
+const bindingText = ((bindings: EnvBindingsType | undefined, _input, names) => {
+  if (bindings === undefined) return null;
+  const { stores = [], pins = {}, aliases = {}, noConvention } = bindings;
+  return [
+    said`${stores.map((id) => names.card(id))}`,
+    ...Object.keys(pins)
+      .sort()
+      .map((key) => said`${names.card(pins[key]!)} for the key ${key}`),
+    ...Object.keys(aliases)
+      .sort()
+      .map((key) => {
+        const { storeId, key: other } = aliases[key]!;
+        return said`${names.card(storeId)} for the key ${key}, there named ${other}`;
+      }),
+    ...(noConvention === true ? [said`no card by its name alone`] : []),
+  ];
+}) satisfies Named;
+const candidateText = ((
+  candidate: { readonly storeId?: string; readonly key: string; readonly value: string | null } | undefined,
+  _input,
+  names,
+) =>
+  candidate === undefined
+    ? null
+    : said`${candidate.key}${candidate.storeId === undefined ? said`` : said` of ${names.card(candidate.storeId)}`}${candidate.value === null ? said`, deleted` : said`, with another value (hidden)`}`) satisfies Named;
+const swapText = ((swap: Readonly<Record<string, string | null>> | undefined, _input, names) =>
+  Object.keys(swap ?? {})
+    .sort()
+    .map((id) =>
+      swap![id] === null
+        ? said`nothing from ${names.card(id)}`
+        : said`${names.card(swap![id]!)} instead of ${names.card(id)}`,
+    )) satisfies Named;
 
 const KEEPS = lost("The caller keeps the secrets that it reads.");
 
@@ -429,6 +483,14 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         text: `set the ${secret ? "secret" : "value"} {key} of {card} (preview value: {preview})`,
         secret: ["value"],
       },
+      shows: {
+        cardId: TARGET,
+        key: decides(secret ? "Secret" : "Value"),
+        value: decides("New value (kitshn does not show it)", (value: string) =>
+          sizeText(new TextEncoder().encode(value).length),
+        ),
+        preview: decides.when("Only for previews.", "For the app itself."),
+      },
       after: lost("A value that this replaces goes for good."),
       async run(context, input) {
         refusePreviewWrite(context);
@@ -467,6 +529,11 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       ask: {
         text: `delete the ${secret ? "secret" : "value"} {key} of {card} (only its preview value: {preview})`,
       },
+      shows: {
+        cardId: TARGET,
+        key: decides(secret ? "Deletes the secret" : "Deletes the value"),
+        preview: decides.when("Only the value for previews.", "Also the value for previews."),
+      },
       after: lost("The value goes for good."),
       async run(context, input) {
         refusePreviewWrite(context);
@@ -503,6 +570,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       requires: (input: { readonly cardId: CardId; readonly key: string }): readonly Need[] => [
         { ...cardTarget(input.cardId), level: "control", op: readOp(secret, input.key) },
       ],
+      shows: { cardId: TARGET, key: decides(secret ? "Reads the secret" : "Reads the value") },
       after: secret ? KEEPS : READS,
       async run(context, input) {
         return { value: await valueFor(context, input.cardId, input.key, secret) };
@@ -623,6 +691,15 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         requirementOps: ["secrets.read", "values.read"],
         requires: (input: { readonly cardId: CardId; readonly keys: readonly string[] | null }) =>
           input.keys === null ? [readAllNeed(input.cardId)] : readNeeds(input.cardId, input.keys),
+        shows: {
+          cardId: TARGET,
+          keys: decides.line((keys: readonly string[] | null) =>
+            keys === null
+              ? said`Reads every secret and every value of the app.`
+              : said`Reads the secrets and values: ${keys}`,
+          ),
+          skipBlocked: details.when("Leaves out what a preview may not read."),
+        },
         after: KEEPS,
         async run(context, input) {
           const values: Record<string, string> = {};
@@ -800,6 +877,13 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         output: AppEnvCheck,
         ...onCard("view"),
         read: "rule",
+        shows: {
+          cardId: TARGET,
+          env: details("Checks the keys", envKeys),
+          bindings: details("As if the app took its keys so", bindingText),
+          candidate: details("As if this key changed", candidateText),
+          previewStores: details("Previews take", swapText),
+        },
         after: READS,
         async run(context, input) {
           refuseEveryone(context);
@@ -840,6 +924,11 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         }),
         ...onCard("use"),
         read: "rule",
+        shows: {
+          cardId: TARGET,
+          env: decides("Reads the keys", envKeys),
+          previewStores: details("Previews take", swapText),
+        },
         after: KEEPS,
         async run(context, input) {
           const bindings = apps.bindings(input.cardId);
@@ -864,6 +953,10 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         input: Schema.Struct({ cardId: CardIdSchema, bindings: EnvBindings }),
         output: Schema.Struct({}),
         ...onCard("control"),
+        shows: {
+          cardId: TARGET,
+          bindings: decides("Takes its keys from", bindingText),
+        },
         after: BY_CALL,
         async run(context, input) {
           if (context.caller.preview)
@@ -897,6 +990,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         output: Consumers,
         ...onCard("view"),
         read: "rule",
+        shows: { cardId: TARGET, candidate: details("As if this key changed", candidateText) },
         after: READS,
         async run(context, input) {
           refuseEveryone(context);

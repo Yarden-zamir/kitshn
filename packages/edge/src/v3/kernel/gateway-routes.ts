@@ -5,7 +5,6 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   gatewayRouteKeys,
-  showValue,
   isFullGrant,
   isJsonObject,
   isMachineCard,
@@ -20,6 +19,8 @@ import {
   type OpInput,
   type PauseMode,
   line,
+  routeWords,
+  said,
 } from "@kitshn/core";
 import { getCard, getMeta, putMetaIfAbsent, deleteMeta } from "../db/store.ts";
 import { findLeaf } from "./graph.ts";
@@ -99,7 +100,8 @@ export function routeReview(sql: SqlStorage, graph: Graph, input: Configuration)
   }
   const previous = bindings.find((b) => b.cardId === input.cardId);
   const lines = [line.change(`Workload machine ${source}`)];
-  if (previous) lines.push(line.change(`Replace existing routes ${showValue(previous.routes)}.`));
+  if (previous)
+    lines.push(line.change(said`Replaces the routes of the app: ${previous.routes.map(routeWords)}`.text));
   if (input.routes.length)
     lines.push(
       line.open("Anyone can connect while the app is public."),

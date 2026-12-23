@@ -1,7 +1,7 @@
 // What the first screen of a request says, from the fields that the Worker sends (`AskDecision` of
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
-import type { Access, AskDecision, RequestView } from "@kitshn/core/client";
+import { labelOf, type Access, type AskDecision, type RequestView } from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
@@ -65,22 +65,50 @@ export function merged(musts: readonly Must[]): Must[] {
   return [...byTitle.values()];
 }
 
+/** The inputs of the call that the decision depends on. They show whatever the title says. */
+export const inputsOf = (decision: AskDecision): Must => ({
+  title: "What it asks for",
+  icon: "sliders",
+  tone: "plain",
+  lines: linesOf(decision, "decides"),
+});
+
+/** The text of an operation without a sentence of its own: only the access that it needs (`requirementsText`). */
+const isBare = (op: string, text: string) =>
+  text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1));
+/** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
+export const exactly = (op: string, text: string, decision: AskDecision): Must => {
+  const command = op.startsWith("exec.");
+  return {
+    title: command ? "The command" : "Exactly this",
+    icon: "command",
+    tone: command ? "warning" : "plain",
+    lines: isBare(op, text) && inputsOf(decision).lines.length > 0 ? [] : [text],
+    mono: true,
+  };
+};
+
 /** The other effects, less the one that the sentence says. */
 export const changesOf = (decision: AskDecision): readonly string[] =>
   linesOf(decision, "change").filter((text) => text !== decision.headline);
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The text of the call with the names of its card and Room in place of their ids. Details keep the exact text. */
-function named(ask: AskView): string {
-  let text = ask.command;
-  for (const each of [ask.card, ask.room])
-    if (each && each.name !== each.id)
-      text = text.replace(
-        new RegExp(`(?<![\\w-])${each.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g"),
-        () => each.name,
-      );
-  return text;
+/**
+ * The text of the call with names in place of ids, only where the Worker says that kitshn put the target (`askText`).
+ * Anywhere else the same word is text of the caller, such as a part of a command. Details keep the exact text.
+ */
+function named({ command, spots = [], card, room }: AskView): string {
+  let text = "";
+  let from = 0;
+  for (const { at, length, is } of spots) {
+    const target = is === "card" ? card : room;
+    const shown = command.slice(at, at + length);
+    if (!target || (shown !== target.id && shown !== labelOf(target.name, target.id))) continue;
+    text += command.slice(from, at) + target.name;
+    from = at + length;
+  }
+  return text + command.slice(from);
 }
 
 /** One sentence that says what happens. `whole`: it is the full text of the call, so nothing else must show it. */
@@ -98,17 +126,12 @@ export function sentenceOf(ask: AskView): { readonly text: string; readonly whol
 
 /** The blocks that the approver must have on screen before Approve works. */
 export function mustsOf(ask: AskView): Must[] {
-  const command = ask.op.startsWith("exec.");
+  const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
   return [
     ...warningsOf(ask.decision),
     isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
-    {
-      title: command ? "The command" : "Exactly this",
-      icon: "command",
-      tone: command ? "warning" : "plain",
-      lines: ask.deploy || sentenceOf(ask).whole ? [] : [ask.command],
-      mono: true,
-    },
+    { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },
+    inputsOf(ask.decision),
   ];
 }
 
@@ -134,12 +157,16 @@ const day = (at: number) =>
     minute: "2-digit",
   });
 
-/** How long the access lasts that this approval gives, or null when it gives none. Never how long the approval counts. */
-export function accessText(access: Access | null): string | null {
+/**
+ * How long the access lasts that this approval gives, or null when it gives none. Never how long the approval counts.
+ * The invite of a device gives a login. What the device may do comes from its group and can end before that.
+ */
+export function accessText(access: Access | null, op?: string): string | null {
+  const what = op === "device.invite" ? "Login" : "Access";
   if (access === null) return "Access time not stated";
   if (access === "none") return null;
-  if (access === "forever") return "Access forever";
-  return "until" in access ? `Access until ${day(access.until)}` : `Access for ${span(access.ms)}`;
+  if (access === "forever") return `${what} forever`;
+  return "until" in access ? `${what} until ${day(access.until)}` : `${what} for ${span(access.ms)}`;
 }
 
 /**

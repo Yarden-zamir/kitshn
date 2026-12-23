@@ -304,7 +304,7 @@ async function repoIdToken(app: GitHubApp, repoId: string, permissions: Readonly
 }
 
 /** K-1761: the permissions of a repo token; read is Contents and Metadata, write adds Pull requests. */
-const TOKEN_PERMISSIONS = {
+export const TOKEN_PERMISSIONS = {
   read: { contents: "read", metadata: "read" },
   write: { contents: "write", pull_requests: "write", metadata: "read" },
 } as const;

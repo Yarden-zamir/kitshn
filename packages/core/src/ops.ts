@@ -4,9 +4,24 @@ import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
-import { BY_CALL, BY_HISTORY, showValue, type After, type AskTemplate } from "./ask.ts";
+import { BY_CALL, BY_HISTORY, showValue, type After, type AskLine, type AskTemplate } from "./ask.ts";
+import {
+  PLUMBING,
+  TARGET,
+  decides,
+  deciding,
+  detail,
+  details,
+  leftOut,
+  namesOf,
+  parts,
+  said,
+  sizeText,
+  type Said,
+  type Shows,
+} from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { ASK_STATES, LEVELS, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
+import { ASK_STATES, LEVELS, PRIVATE_ROOM_ID, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
   CARD_ICON_COLORS,
@@ -231,16 +246,48 @@ interface OpBase<I extends Schema.Top, O extends Schema.Top> {
 /** What the approver reads when the call makes an Ask (`renderAsk`), and what an approval leaves behind. */
 interface Askable<I extends Schema.Top> {
   readonly ask: AskTemplate;
+  /** Where each input stands on the page of the request (`ask-inputs.ts`). */
+  readonly shows: Shows<I["Type"]>;
   readonly after: After<I["Type"]>;
 }
-/** An op that never makes an Ask has neither. */
+/** An op that never makes an Ask has none of them. */
 interface NeverAsks {
   readonly ask?: undefined;
+  readonly shows?: undefined;
   readonly after?: undefined;
 }
 export type OpDef<I extends Schema.Top, O extends Schema.Top> = OpBase<I, O> & (Askable<I> | NeverAsks);
 
 export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<I, O>): OpDef<I, O> => def;
+
+/** Why an input has no line of its own: the lines that the Worker computes from it say more. */
+const IN_EFFECTS =
+  "kitshn says what it does in its own lines, with names (`proposedEffects`, `memberReview`).";
+const IN_PLAN = "The text of the request says the whole plan (`organizeText`).";
+type Settings = Readonly<Record<string, unknown>>;
+/** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
+function capabilityLines(key: string, config: Settings): readonly AskLine[] {
+  const { hostname, hostnames, lanPort, ...rest } = config;
+  const words = (value: unknown) =>
+    (Array.isArray(value) ? value : [value]).filter(
+      (each): each is string | number => typeof each === "string" || typeof each === "number",
+    );
+  const addresses = [...new Set([...words(hostname), ...words(hostnames)])];
+  return [
+    ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
+    ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
+    ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
+    ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
+  ];
+}
+/** One gateway route in words. */
+export function routeWords(route: typeof GatewayRouteInput.Type): Said {
+  if (route.kind === "tcp") return said`TCP port ${route.port}`;
+  const base = said`${route.protocols.map((each) => said`${each.toUpperCase()}`)} for ${route.hostname}`;
+  const path = route.pathPrefix === undefined ? base : said`${base} under ${route.pathPrefix}`;
+  const stripped = route.stripPrefix === true ? said`${path} without that path` : path;
+  return route.streaming === true ? said`${stripped} as a stream` : stripped;
+}
 
 const ApprovalGrants = Schema.Struct({
   wireIds: Schema.Array(WireId),
@@ -395,6 +442,13 @@ export const kernelOps = {
     description:
       "Confirm the exact selection from client.preview. A routed Ask commits the grant on approval.",
     ask: { text: "grant {op} on {cardIds} for {duration}" },
+    shows: {
+      connectionId: PLUMBING,
+      cardIds: leftOut(IN_EFFECTS),
+      op: leftOut(IN_EFFECTS),
+      duration: leftOut(IN_EFFECTS),
+      review: PLUMBING,
+    },
     after: ({ duration }) => ({
       undo: "call",
       access: duration === "forever" ? "forever" : { ms: parseInt(duration) * 86_400_000 },
@@ -420,6 +474,14 @@ export const kernelOps = {
     ask: {
       text: "create {name} in {parentRoomId} and move {cards} with Wires {wires} and promote {promoteWireIds}",
     },
+    shows: {
+      requestId: PLUMBING,
+      name: leftOut(IN_PLAN),
+      parentRoomId: leftOut(IN_PLAN),
+      cards: leftOut(IN_PLAN),
+      wires: leftOut(IN_PLAN),
+      promoteWireIds: leftOut(IN_PLAN),
+    },
     after: { undo: "history", access: "graph" },
   }),
   "card.move": defineOp({
@@ -427,6 +489,7 @@ export const kernelOps = {
     output: Changed,
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
+    shows: { cardId: TARGET, toRoomId: leftOut(IN_EFFECTS) },
     after: { undo: "history", access: "graph" },
   }),
   "routes.configure": defineOp({
@@ -442,6 +505,15 @@ export const kernelOps = {
     ask: {
       text: "replace all routes for {cardId} on gateway {gatewayId} with {routes}. Anyone can connect while the app is public.[ If disconnected, keep serving until public access expires, possibly indefinitely. Revocation must wait for reconnection.{serveOffline}]",
     },
+    shows: {
+      cardId: TARGET,
+      gatewayId: decides("Gateway", (id: string, _input, names) => names.card(id)),
+      routes: decides(
+        "Routes",
+        (routes: readonly (typeof GatewayRouteInput.Type)[]) => said`${routes.map(routeWords)}`,
+      ),
+      serveOffline: decides.when("The gateway goes on while it is offline."),
+    },
     after: ({ routes }) => (routes.length > 0 ? { undo: "call", access: "forever" } : BY_CALL),
   }),
   "card.set_place": defineOp({
@@ -450,6 +522,7 @@ export const kernelOps = {
     description:
       "Set the configured place before deployment or restore a recorded deployment place. Requires control on the Card and the place. This does not transfer a release or its data.",
     ask: { text: "set the configured place of {cardId} to {placeId}" },
+    shows: { cardId: TARGET, placeId: leftOut(IN_EFFECTS) },
     after: BY_HISTORY,
   }),
   "card.create": defineOp({
@@ -468,6 +541,20 @@ export const kernelOps = {
       secret: ["capabilities"],
       text: "create the card {name} with {capabilities} in the Room {roomId}[ on the machine {placeId}]",
     },
+    shows: {
+      name: decides("Name"),
+      roomId: decides("Room", (id: string, _input, names) => names.room(id)),
+      placeId: decides("Machine", (id: string | null, _input, names) =>
+        id === null ? null : names.card(id),
+      ),
+      capabilities: parts((capabilities: Readonly<Record<string, Settings>>) =>
+        Object.keys(capabilities)
+          .sort()
+          .flatMap((key) => capabilityLines(key, capabilities[key]!)),
+      ),
+      notes: details("Notes"),
+      siteDrop: leftOut("The request of a page has lines of its own, for all that its call names."),
+    },
     after: { undo: "history", access: "graph" },
   }),
   "card.delete": defineOp({
@@ -475,6 +562,7 @@ export const kernelOps = {
     output: Changed,
     description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
     ask: { text: "delete the card {cardId}" },
+    shows: { cardId: TARGET },
     after: BY_HISTORY,
   }),
   "card.stage_icon": defineOp({
@@ -487,6 +575,13 @@ export const kernelOps = {
     description:
       "Stage a PNG, JPEG or WebP image up to 100 KB for one card. Pass the returned icon to card.set_data to display it.",
     ask: { secret: ["base64"], text: "stage a {contentType} icon for the card {cardId}" },
+    shows: {
+      cardId: TARGET,
+      contentType: details("Type"),
+      base64: details("Image (kitshn does not show it)", (text: string) =>
+        sizeText(Math.floor((text.length * 3) / 4)),
+      ),
+    },
     after: BY_CALL,
   }),
   "card.set_data": defineOp({
@@ -506,6 +601,12 @@ export const kernelOps = {
     output: Changed,
     description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, cap:<capability> to follow a supplied icon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
+    shows: {
+      cardId: TARGET,
+      name: decides("Name"),
+      icon: decides("Icon"),
+      notes: decides("Notes"),
+    },
     after: BY_HISTORY,
   }),
   "card.set_capability": defineOp({
@@ -514,6 +615,13 @@ export const kernelOps = {
     description:
       "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
+    shows: {
+      cardId: TARGET,
+      capability: decides("Capability"),
+      config: parts((config: Settings, { capability }: { readonly capability: string }) =>
+        capabilityLines(capability, config),
+      ),
+    },
     after: ({ capability }) =>
       isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
   }),
@@ -522,6 +630,7 @@ export const kernelOps = {
     output: Changed,
     description: "Remove a capability from a card. Another capability that needs it blocks the removal.",
     ask: { text: "remove the {capability} capability of the card {cardId}" },
+    shows: { cardId: TARGET, capability: decides("Capability") },
     after: ({ capability }) =>
       isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
   }),
@@ -533,6 +642,7 @@ export const kernelOps = {
     output: Changed,
     description: "Set the tags of a card (disabled, archived). Tags never change who reaches the card.",
     ask: { text: "set the tags of the card {cardId} to {tags}" },
+    shows: { cardId: TARGET, tags: decides("Tags") },
     after: BY_HISTORY,
   }),
   "room.rename": defineOp({
@@ -540,6 +650,7 @@ export const kernelOps = {
     output: Changed,
     description: "Rename a Room or Folder.",
     ask: { text: "rename the Room {roomId} to {name}" },
+    shows: { roomId: TARGET, name: decides("Name") },
     after: BY_HISTORY,
   }),
   "room.delete": defineOp({
@@ -547,6 +658,7 @@ export const kernelOps = {
     output: Changed,
     description: "Delete an empty Room or Folder and its Wires. Move its cards and Folders out first.",
     ask: { text: "delete the Room {roomId}" },
+    shows: { roomId: TARGET },
     after: BY_HISTORY,
   }),
   "room.create": defineOp({
@@ -554,6 +666,12 @@ export const kernelOps = {
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
     ask: { text: "create the Room {name}[ in {parentRoomId}]" },
+    shows: {
+      name: decides("Name"),
+      parentRoomId: decides("Inside the Room", (id: string | null, _input, names) =>
+        id === null ? null : names.room(id),
+      ),
+    },
     after: { undo: "history", access: "graph" },
   }),
   "room.move": defineOp({
@@ -561,6 +679,7 @@ export const kernelOps = {
     output: Changed,
     description: "Move a Folder into another top-level Room.",
     ask: { text: "move the Folder {roomId} into the Room {toParentRoomId}" },
+    shows: { roomId: TARGET, toParentRoomId: leftOut(IN_EFFECTS) },
     after: { undo: "history", access: "graph" },
   }),
   "room.turn_into_room": defineOp({
@@ -568,6 +687,7 @@ export const kernelOps = {
     output: Changed,
     description: "Turn a Folder into a top-level Room.",
     ask: { text: "turn the Folder {roomId} into a top-level Room" },
+    shows: { roomId: TARGET },
     after: { undo: "history", access: "graph" },
   }),
   "wire.set": defineOp({
@@ -580,6 +700,18 @@ export const kernelOps = {
       "Give a Member a level (view, use or control) on a Room or card, optionally limited to some ops (an op name, card.* for a namespace, or * for every op), behind an approver (asks), or until endsAt. wireId null creates a Wire; an id replaces it.",
     ask: {
       text: "give {who} {level} on the {targetKind} {targetId}: ops {ops}, asks {asks}, passkey {needsPasskey}, until {endsAt} (Wire {wireId})",
+    },
+    shows: {
+      targetKind: TARGET,
+      targetId: TARGET,
+      wireId: leftOut(IN_EFFECTS),
+      who: leftOut(IN_EFFECTS),
+      level: leftOut(IN_EFFECTS),
+      ops: leftOut(IN_EFFECTS),
+      needsPasskey: leftOut(IN_EFFECTS),
+      asks: leftOut(IN_EFFECTS),
+      endsAt: leftOut("The page shows it as the time of the access."),
+      requirements: leftOut("The call refuses it."),
     },
     after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
@@ -613,6 +745,18 @@ export const kernelOps = {
     ask: {
       text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
     },
+    shows: {
+      targetKind: TARGET,
+      targetId: TARGET,
+      who: leftOut(IN_EFFECTS),
+      level: leftOut(IN_EFFECTS),
+      ops: leftOut(IN_EFFECTS),
+      needsPasskey: leftOut(IN_EFFECTS),
+      asks: leftOut(IN_EFFECTS),
+      endsAt: leftOut("The page shows it as the time of the access."),
+      timeZone: leftOut("The page shows the end in it."),
+      requirements: leftOut("The call refuses it."),
+    },
     after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
   "wire.delete": defineOp({
@@ -620,6 +764,7 @@ export const kernelOps = {
     output: Changed,
     description: "Delete a Wire, which removes the access that it gives.",
     ask: { text: "delete the Wire {wireId}" },
+    shows: { wireId: leftOut(IN_EFFECTS) },
     after: BY_HISTORY,
   }),
   "member.set": defineOp({
@@ -652,6 +797,17 @@ export const kernelOps = {
     description:
       "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
     ask: { text: "{change}[ {memberId}] named {name}" },
+    shows: {
+      memberId: leftOut(IN_EFFECTS),
+      name: decides("Name"),
+      kind: leftOut(IN_EFFECTS),
+      verifier: leftOut(IN_EFFECTS),
+      externalId: leftOut(IN_EFFECTS),
+      leafIds: leftOut(IN_EFFECTS),
+      memberIds: leftOut(IN_EFFECTS),
+      guest: leftOut(IN_EFFECTS),
+      serviceTokenId: details("Access service token"),
+    },
     after: { undo: "history", access: "graph" },
   }),
   "member.delete": defineOp({
@@ -660,6 +816,7 @@ export const kernelOps = {
     description:
       "Delete a person, repo, identity or set Member, its Wires and its place in identities and Member sets. Revoke a token with device.revoke. The everyone Member, an automated set, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
     ask: { text: "delete the Member {memberId}" },
+    shows: { memberId: leftOut(IN_EFFECTS) },
     after: BY_HISTORY,
   }),
   "place.set_ingress": defineOp({
@@ -668,6 +825,7 @@ export const kernelOps = {
     description:
       "Set how traffic reaches the cards of a machine: tunnel (Cloudflare DNS, Tunnel and Access) or lan (no Cloudflare object; a card stays on loopback and the mesh until a view Wire of everyone opens its lanPort on the LAN).",
     ask: { text: "set the ingress of the machine {placeId} to {ingress}" },
+    shows: { placeId: TARGET, ingress: decides("Traffic comes in over") },
     after: BY_CALL,
   }),
   "place.set_mesh": defineOp({
@@ -676,6 +834,7 @@ export const kernelOps = {
     description:
       "Set whether the machine's loopback mesh listener is on (loopback) or off. Local KITSHN_MESH_PORT=off always overrides to off.",
     ask: { text: "set the loopback mesh of the machine {placeId} to {mesh}" },
+    shows: { placeId: TARGET, mesh: decides("Loopback mesh") },
     after: BY_CALL,
   }),
   "machine.join": defineOp({
@@ -694,6 +853,14 @@ export const kernelOps = {
     description:
       "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff makes kitshn refuse the present computer at once, also during a Pause. Its public addresses close as soon as Cloudflare confirms.",
     ask: { text: "{join}[ named {name}][ to the Room {roomId}]" },
+    shows: {
+      name: decides("Name"),
+      roomId: decides("Room", (id: string | undefined, { placeId }, names) =>
+        id === undefined && placeId !== undefined ? null : names.room(id ?? PRIVATE_ROOM_ID),
+      ),
+      placeId: TARGET,
+      cutOff: leftOut(IN_EFFECTS),
+    },
     after: ({ placeId }) => ({
       undo:
         placeId === undefined
@@ -761,6 +928,7 @@ export const kernelOps = {
     output: Changed,
     description: "Undo one change of the History, if nothing later touched the same rows.",
     ask: { text: "undo the change {changeId}" },
+    shows: { changeId: leftOut(IN_EFFECTS) },
     after: { undo: "history", access: "graph" },
   }),
   "pause.set": defineOp({
@@ -773,6 +941,17 @@ export const kernelOps = {
     description:
       "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504). With Pause off, send paused: false and restartPages with the stop ID from the map to restart public pages.",
     ask: { text: "set the pause to {paused}" },
+    shows: {
+      paused: decides.when("Pauses kitshn.", "Ends the Pause."),
+      lockdown: decides.line((on: boolean | undefined, { paused }) =>
+        on === true
+          ? said`Puts every app that Everyone may view behind a login too.`
+          : paused
+            ? said`Every app that Everyone may view stays open without a login.`
+            : null,
+      ),
+      restartPages: leftOut("The request names it: Restart public pages."),
+    },
     after: BY_CALL,
   }),
 };
@@ -857,6 +1036,8 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
       end: endText(share.endsAt, share.timeZone),
     };
   }
+  if (name === "routes.configure")
+    return { routes: said`${(input as OpInput<"routes.configure">).routes.map(routeWords)}`.text };
   if (name === "machine.join") {
     const { placeId, cutOff } = input as OpInput<"machine.join">;
     if (placeId === undefined) return { join: "add a new machine" };

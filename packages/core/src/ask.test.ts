@@ -3,9 +3,11 @@ import {
   HIDDEN,
   UnknownPlaceholder,
   askBinding,
+  askTextOf,
   fillPlaceholders,
   placeholdersOf,
   renderAsk,
+  labelOf,
   showValue,
 } from "./ask.ts";
 
@@ -77,5 +79,58 @@ describe("askBinding", () => {
 
   it("refuses a short key", async () => {
     await expect(askBinding(new Uint8Array(16), "x", {})).rejects.toThrow();
+  });
+});
+
+describe("a character that nobody can see", () => {
+  it("shows as its escape", () => {
+    for (const code of [
+      0x00ad, 0x034f, 0x061c, 0x0085, 0x180e, 0x200b, 0x200c, 0x200d, 0x2060, 0x3164, 0xfeff, 0xfe0f,
+    ])
+      expect(showValue(`a${String.fromCodePoint(code)}b`)).toBe(
+        `"a\\u${code.toString(16).padStart(4, "0")}b"`,
+      );
+    // A tag character takes two units.
+    expect(showValue(`a${String.fromCodePoint(0xe0041)}`)).toBe('"a\\udb40\\udc41"');
+  });
+
+  it("stays when it joins an emoji", () => {
+    for (const emoji of ["👩‍💻", "👨🏽‍🚀", "🏳️‍🌈", "❤️", "1️⃣", "👨‍👩‍👧"])
+      expect(showValue(`a ${emoji}`)).toBe(`"a ${emoji}"`);
+    expect(showValue("👩‍")).toBe('"👩\\u200d"');
+  });
+});
+
+it("quotes the title of a card in its label, so the title cannot fake a line", () => {
+  expect(labelOf("Shop", "shop")).toBe("Shop (shop)");
+  expect(labelOf("shop", "shop")).toBe("shop");
+  expect(labelOf('Shop"\nApproved: yes', "shop")).toBe('"Shop\\"\\nApproved: yes" (shop)');
+});
+
+describe("the spots of an Ask text", () => {
+  const spotsOf = (text: string, input: object) => {
+    const render = (values: object) => renderAsk({ text }, values as Record<string, unknown>);
+    const { text: shown, spots } = askTextOf(render, input);
+    return spots.map(({ at, length, is }) => [is, at, shown.slice(at, at + length)]);
+  };
+  it("are where the template put the target, and not where a caller wrote the same word", () => {
+    expect(spotsOf("change the card {cardId}:[ name {name}]", { cardId: "box", name: "box" })).toEqual([
+      ["card", 16, "box"],
+    ]);
+    expect(spotsOf("run {argv} on {cardId}", { argv: ["echo", "box"], cardId: "box" })).toEqual([
+      ["card", 16, "box"],
+    ]);
+    expect(spotsOf("move {cardId} to {roomId}", { cardId: "box", roomId: "home" })).toEqual([
+      ["card", 5, "box"],
+      ["room", 12, "home"],
+    ]);
+    expect(spotsOf("share the {targetKind} {targetId}", { targetKind: "room", targetId: "home" })).toEqual([
+      ["room", 15, "home"],
+    ]);
+    // Text of the caller that looks like the mark moves nothing.
+    expect(spotsOf("name {name} of {cardId}", { cardId: "box", name: "spot" })).toEqual([
+      ["card", 13, "box"],
+    ]);
+    expect(spotsOf("run {argv}", { argv: ["box"], cardId: "box" })).toEqual([]);
   });
 });

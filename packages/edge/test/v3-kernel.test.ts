@@ -943,6 +943,7 @@ describe("Asks", () => {
             ),
           ],
           after: { undo: "history", access: "graph" },
+          inputs: () => [],
         } as const;
         const now = Date.now();
         const gated = gate(storage, graph, caller, call, false, now);
@@ -4148,6 +4149,32 @@ describe("live WebSocket", () => {
     ]);
     ana.socket.close();
     bob.socket.close();
+  });
+
+  it("names the addresses that a Worker keeps when its deploy names none, and keeps those", async () => {
+    const object = await seed();
+    const hosts = ["shop.example.com", "b.example.com"];
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "worker")!;
+      const config = { ...card.capabilities.workload!.config, hostnames: hosts };
+      putCard(sql, withCapability(card, "workload", config));
+      putWire(sql, wire("open", { who: "everyone", level: "view", targetKind: "card", targetId: "worker" }));
+      putWire(
+        sql,
+        wire("agent-worker", { who: "agent", asks: "ana", targetKind: "card", targetId: "worker" }),
+      );
+    });
+    const deploy = { cardId: "worker", module: "export default {}" };
+    const { askId } = (await op(object, "agent", "cf-app.deploy", deploy)).body;
+    const lines = await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).effects);
+    expect(lines).toContain(`Address: ${hosts.join(", ")}`);
+    expect(lines).toContain("Anyone on the internet can open this app. Everyone may view it.");
+    expect((await op(object, "ana", "cf-app.deploy", deploy)).body.ok).toBe(true);
+    const kept = await inDb(
+      object,
+      (sql) => getCard(sql, "worker")!.capabilities.workload!.config["hostnames"],
+    );
+    expect(kept).toEqual(hosts);
   });
 
   it("pushes each state of a job with its card and kind, only to the tabs that see the card (M3)", async () => {

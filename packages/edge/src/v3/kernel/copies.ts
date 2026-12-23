@@ -1,11 +1,10 @@
 // The copies of the installation (copy.ts) that kitshn keeps in its own bucket: one a day if something changed, and one
 // before a new version changes the form of the stored data. Copies older than 30 days go, but never the newest.
 // Nothing here may stop a start or the alarm: a bucket that fails or hangs only leaves a note for Settings.
-import { ACCESS_WINDOW_MS, checkK105, type MemberId } from "@kitshn/core";
+import { ACCESS_WINDOW_MS, checkK105, utcTime, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
-import { utcTime } from "../plugins/site-time.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { captureCopy, CopyError, sealCopy, type Captured, type CopyOrigin } from "./copy.ts";
 import { loadGraph } from "./graph.ts";
@@ -302,7 +301,13 @@ export class Copies {
       }
     };
     // The handler of each decides, so nothing here ever makes a request that somebody else could approve.
-    const inPerson = { level: "control", requires: () => [], gate: "handler", inPerson: true } as const;
+    const inPerson = {
+      level: "control",
+      requires: () => [],
+      gate: "handler",
+      inPerson: true,
+      ownScreen: "It never becomes a request.",
+    } as const;
     return {
       kind: "copies",
       ops: {

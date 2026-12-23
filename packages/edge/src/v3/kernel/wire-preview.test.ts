@@ -364,7 +364,7 @@ describe("read-only Wire preview", () => {
       context,
     );
     if (result.kind !== "direct") throw Error("expected direct edit");
-    expect(result.effects).toEqual(["Replace bob · use on first"]);
+    expect(result.effects).toEqual(["Replace the Wire of bob: full use on first permanently"]);
     expect(result.targets.map((t) => t.target.targetId)).toEqual(["second", "first"]);
     for (const target of result.targets)
       expect(target.resulting.grants.some((g) => g.wireId === existing.id)).toBe(false);

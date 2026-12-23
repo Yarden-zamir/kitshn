@@ -1,6 +1,17 @@
 // The files of an Active Site without a browser: `site.upload_add` stores one and `site.upload_read` gives its bytes.
 // Both reach any upload under any name, so they need `control`, as `site.import` and `site.export` do.
-import { READS, lost, type CardId, type MemberId } from "@kitshn/core";
+import {
+  READS,
+  TARGET,
+  decides,
+  details,
+  lost,
+  said,
+  sizeText,
+  timeText,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import {
   MAX_UPLOAD_BYTES,
   ROW_ID_PATTERN,
@@ -178,7 +189,30 @@ export function siteFileOps(config: SiteFilesConfig) {
       output: Schema.Struct({ ...Upload.fields, url: Schema.String }),
       ...onCard("control"),
       body: "bytes",
-      ask: { text: "store the file {filename} ({sizeBytes} bytes) in {card}[ as a file of {createdBy}]" },
+      ask: { text: "store a file in {card}" },
+      shows: {
+        cardId: TARGET,
+        filename: decides("Name of the file", (name: string) => {
+          const stored = safeFilename(name);
+          return stored === name ? said`${name}` : said`${name}, which the app stores as ${stored}`;
+        }),
+        sizeBytes: decides("Size", sizeText),
+        createdBy: decides.line((given: string | null | undefined, _input, names) => {
+          const author = given === undefined ? names.author() : given;
+          if (author === null) return said`The file has no author.`;
+          // The ID stands beside the name, so a text that is only like the name of a person reads differently.
+          const name = names.member(author);
+          return name.text === said`${author}`.text
+            ? said`Author: ${author}`
+            : said`Author: ${name} (${author})`;
+        }),
+        id: details("ID", (id: string | undefined) => (id === undefined ? said`a new one` : said`${id}`)),
+        contentType: details("Type", (type: string) => said`${safeContentType(type)}`),
+        sha256: details("SHA-256"),
+        createdAt: details("Time of the file", (at: number | undefined) =>
+          at === undefined ? said`when it arrives` : timeText(at),
+        ),
+      },
       after: lost("Undo in History does not take the file back."),
       run: ({ caller, now, body, authorized }, input) =>
         whileOpen(async () => {
@@ -208,6 +242,11 @@ export function siteFileOps(config: SiteFilesConfig) {
       ...onCard("control"),
       read: "rule",
       ask: { text: "read the uploaded file {id} of {card}" },
+      shows: {
+        cardId: TARGET,
+        id: decides("File"),
+        offset: details("Reads from byte", (offset: number | undefined) => said`${offset ?? 0}`),
+      },
       after: READS,
       run: (_context, { cardId, id, offset = 0 }) =>
         whileOpen(async () => {

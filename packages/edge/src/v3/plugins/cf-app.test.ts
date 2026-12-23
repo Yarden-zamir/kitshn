@@ -253,6 +253,20 @@ describe("cf-app", () => {
     );
     expect(calls).toContain(`PUT ${scripts}/my-app/schedules`);
   });
+
+  it("gives a preview no schedule, also when a person deploys it", async () => {
+    const { api, calls } = fakeApi({ [`GET ${scripts}`]: [{ id: "my-app" }] });
+    const links = [{ relation: "preview_of" as const, toCardId: cardId("shop"), config: { pr: 7 } }];
+    const p = cfAppPlugin({ accountId: "acct", api, cards: cardsOf({ ...app, links }) });
+    await callPlugin(p, "cf-app.deploy", {
+      cardId: "app1",
+      module: "export default {}",
+      compatibilityDate: "2026-11-01",
+      crons: ["*/5 * * * *"],
+    });
+    expect(calls.some((call) => call.includes("/subdomain"))).toBe(true);
+    expect(calls.some((call) => call.includes("/schedules"))).toBe(false);
+  });
 });
 
 describe("approved Worker cleanup", () => {

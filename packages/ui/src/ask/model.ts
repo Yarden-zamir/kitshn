@@ -6,6 +6,7 @@ import {
   type ApprovedRoom,
   type ApprovedWire,
   type AskId,
+  type AskSpot,
   type CardId,
   type Level,
   type MemberId,
@@ -250,6 +251,8 @@ export interface AskView {
   readonly level: Level;
   /** The exact text that the approval binds to (K-1714). */
   readonly command: string;
+  /** Where `command` says the card or the Room by its id. The page shows the name there. */
+  readonly spots?: readonly AskSpot[];
   readonly intent: string | null;
   /** The window that the caller asked for. The strip starts there. */
   readonly requested: Duration;

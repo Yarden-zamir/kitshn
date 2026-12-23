@@ -3,6 +3,7 @@
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
+  isInputLine,
   canonicalJson,
   line,
   DecisionSchema,
@@ -87,6 +88,7 @@ import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { isPerson } from "./person-gate.ts";
+import { READ_MAP, holdsTopRoom } from "./top-room.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -153,6 +155,14 @@ const AskSpec = Schema.Struct({
   /** A kernel op, or a `<plugin>.<op>` that the registry knew when the Ask was made. */
   op: Schema.String,
   text: Schema.String,
+  /** Where `text` says the card or the Room by its id (`askText`). */
+  spots: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ at: Schema.Int, length: Schema.Int, is: Schema.Literals(["card", "room"]) }),
+    ),
+  ),
+  /** `effects` hold what the call sends (`inputsOf`). Missing: a deploy or page, or a request from before that rule. */
+  inputs: Schema.optionalKey(Schema.Literal(true)),
   /** Every requirement of the call: the approver must hold all of them (no granting above one's own level). */
   requirements: Schema.Array(RequirementSchema),
   /** The requirements that only an `asks` Wire covers; an approval with a duration grants a Wire for each. */
@@ -658,6 +668,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     approverName: nameOf(graph, ask.approver),
     op: spec.op,
     text: spec.text,
+    spots: spec.spots ?? [],
     requirements: spec.requirements,
     pending: spec.pending,
     pendingGrants:
@@ -722,6 +733,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     : {
         ...view,
         text: own.text,
+        spots: [],
         approver: own.approver,
         approverName: own.approver,
         requirements: [],
@@ -1240,9 +1252,12 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
   ]);
 }
 
-export function previousWireEffect(graph: Graph, wire: Wire, verb: "Replace" | "Remove") {
-  return `${verb} ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`;
-}
+/** What a Wire allows and where: its level, ops, approvals and end. The words are the same for a new and an old one. */
+const wireText = (graph: Graph, grant: Permission & Target) =>
+  `${grant.ops === null ? "full " : ""}${permission(graph, grant)} on ${label(graph, grant)}${grant.endsAt === null ? " permanently" : ""}`;
+
+export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "Remove") =>
+  `${verb} the Wire of ${showValue(nameOf(graph, wire.who))}: ${wireText(graph, wire)}`;
 
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
 export function requestedWireEffects(
@@ -1253,9 +1268,7 @@ export function requestedWireEffects(
 ) {
   const grant = { ...wire, requirements };
   const lines: AskLine[] = [];
-  const scope = grant.ops === null ? "full " : "";
-  const lifetime = grant.endsAt === null ? " permanently" : "";
-  const headline = `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`;
+  const headline = `${showValue(nameOf(graph, grant.who))} gains ${wireText(graph, grant)}.`;
   lines.push(line.change(headline));
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
@@ -1566,11 +1579,21 @@ export function decisionDetails(
         throw error;
       }
     });
-  const decision = decisionOf(withKnownRepo(graph, spec));
+  // Whoever decides reads what the call sends, whatever else they may see. Its names are those that the approver sees
+  // (`askNames`), so another reader needs the whole map for them.
+  const decides =
+    viewer !== undefined &&
+    (mine ||
+      ((viewer !== ask.caller || requestedGrant(spec) !== undefined) &&
+        answersAsk(graph, ask, viewer, now)) ||
+      (privileged && holdsTopRoom(graph, viewer, READ_MAP, now)));
+  const full = decisionOf(withKnownRepo(graph, spec));
+  const lines = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
+  const decision = { ...full, lines };
   return {
-    effects: privileged ? decision.lines.map(({ text }) => text) : [],
+    effects: lines.map(({ text }) => text),
     /** Who may not see the effects still learns that nothing brings them back. */
-    decision: privileged ? decision : { ...decision, headline: null, lines: [], access: null },
+    decision: privileged ? decision : { ...decision, headline: null, access: null },
     grants: mine || privileged ? grantStatus(graph, spec, now) : null,
     job: spec.run && ask.state === "approved" ? (spec.job ?? UNCONFIRMED_JOB) : null,
     byYou: mine,

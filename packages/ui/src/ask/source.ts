@@ -9,6 +9,7 @@ import {
   type Requirement,
   type RoomId,
   isRecord,
+  visibleText,
 } from "@kitshn/core/client";
 import { KernelReadError, decodeAsk, getJson, type KernelAsk } from "../lib/kernel.ts";
 import { callOp, isPasskeyRefusal, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
@@ -69,6 +70,7 @@ type Review = KernelAsk & {
   readonly oneUse?: boolean;
   readonly decision?: AskDecision;
   readonly newVersions?: boolean;
+  readonly spots?: AskView["spots"];
   readonly review?: string;
   readonly effects?: readonly string[];
   readonly byYou?: boolean;
@@ -138,8 +140,11 @@ export function toAskView(ask: Review): AskView {
     ask.pending.length > 0 ? ask.pending.map((entry) => entry.requirement) : ask.requirements;
   if (shown.length === 0) throw new Error(`Ask ${ask.id} has no requirement`);
   const part = targetKey(shown[0]!) !== targetKey(ask.requirements[0] ?? shown[0]!);
-  const card = ask.cardId === null ? null : { id: ask.cardId as CardId, name: ask.cardName ?? ask.cardId };
-  const room = ask.roomId === null ? null : { id: ask.roomId as RoomId, name: ask.roomName ?? ask.roomId };
+  // A name shows like any other text of a request: no character in it can hide or turn the words around it.
+  const card =
+    ask.cardId === null ? null : { id: ask.cardId as CardId, name: visibleText(ask.cardName ?? ask.cardId) };
+  const room =
+    ask.roomId === null ? null : { id: ask.roomId as RoomId, name: visibleText(ask.roomName ?? ask.roomId) };
   const choices = ask.choices?.map((each) => ({ ...each })) ?? null;
   const chosenPlaceId = ask.chosenPlaceId;
   const view = { card, requested: ask.requestedDuration, choices, chosenPlaceId };
@@ -151,8 +156,8 @@ export function toAskView(ask: Review): AskView {
     ...(ask.review && { review: ask.review }),
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),
     ...(ask.share && { share: ask.share }),
-    caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },
-    approver: ask.approverName,
+    caller: { id: ask.caller, name: visibleText(ask.callerName), verifier: ask.callerVerifier },
+    approver: visibleText(ask.approverName),
     approverId: ask.approver,
     card,
     ...(part && { part }),
@@ -160,6 +165,7 @@ export function toAskView(ask: Review): AskView {
     op: ask.op,
     level: shown.map((need) => need.level).reduce(higherLevel),
     command: ask.text,
+    ...(ask.spots && ask.spots.length > 0 && { spots: ask.spots }),
     intent: ask.intent,
     requested: view.requested,
     needsPasskey: ask.needsPasskey,

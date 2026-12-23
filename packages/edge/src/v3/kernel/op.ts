@@ -20,6 +20,8 @@ import {
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   everyoneViews,
+  isInputLine,
+  type AnyShows,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -114,7 +116,12 @@ import {
   type WireId,
   UnknownPlaceholder,
   askBinding,
+  askText,
+  askTextOf,
   renderAsk,
+  type AskSpot,
+  type AskText,
+  labelOf,
   showValue,
   type Aftermath,
   type AskLine,
@@ -194,6 +201,7 @@ import {
   undoMoves,
   type RowPatch,
 } from "./changes.ts";
+import { chosenRelease, inputsOf, type Inputs } from "./ask-names.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -825,18 +833,21 @@ async function run(
     (call.input.paused || call.input.lockdown || caller.plugin !== null)
   )
     throw invalid("Restart public pages separately from Pause.");
-  const text = restart
+  const render = (input: typeof call.input) =>
+    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, {
+      ...kernelAskContext(call.op, input),
+      ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
+        ? { notes: "[hidden]" }
+        : {}),
+    });
+  const ownText = restart
     ? "Restart public pages"
     : draft
       ? pageText(draft.name, pageAddresses(address), false)
       : planned === null
-        ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
-            ...kernelAskContext(call.op, call.input),
-            ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
-              ? { notes: "[hidden]" }
-              : {}),
-          })
+        ? null
         : organizeText(planned);
+  const { text, spots } = ownText === null ? askTextOf(render, call.input) : { text: ownText, spots: [] };
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
@@ -1064,6 +1075,12 @@ async function run(
       }
     }
   }
+  const { shows, ask }: { readonly shows?: AnyShows | undefined; readonly ask?: AskTemplate | undefined } =
+    kernelOps[call.op];
+  // `bindDrop` lets a page name nothing but its Room, address and files, and its request says these in its own lines.
+  const inputs: Inputs = draft?.siteDrop
+    ? () => []
+    : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input, caller.memberId);
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -1077,6 +1094,8 @@ async function run(
             hash,
             requirements,
             after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+            inputs,
+            ...(spots.length > 0 ? { spots } : {}),
             ...(call.op === "routes.configure" && route
               ? {
                   onAsk: route.remember,
@@ -1205,6 +1224,7 @@ async function run(
           hash,
           requirements,
           after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+          inputs,
           recheckOnly: true,
         },
         false,
@@ -1519,6 +1539,10 @@ export function gate(
     verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
+    /** What the call sends, in the words of its contract. The op may not leave it out. */
+    inputs: Inputs;
+    /** Where `text` says the card or the Room by its id (`askText`). */
+    spots?: readonly AskSpot[];
     oneTimeReview?: () => readonly AskLine[];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
@@ -1670,7 +1694,8 @@ export function gate(
     reusable(graph, approval, call.requirements, now, {
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
-    })
+    }) &&
+    saysTheSame(approval, call.inputs)
   ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
@@ -1796,7 +1821,7 @@ async function runPlugin(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
-  const text = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The existing request binding includes the module. Keep its lookup stable across upgrades.
   const reviewText =
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
@@ -1911,6 +1936,11 @@ async function runPlugin(
     }
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
+  // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
+  const { shows, input = call.input } = call.op.passesOn ?? {
+    shows: (call.op.shows as AnyShows | undefined) ?? {},
+  };
+  const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input, caller.memberId);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
     : gate(
@@ -1920,9 +1950,11 @@ async function runPlugin(
         {
           op: name,
           text: reviewText,
+          ...(spots.length > 0 ? { spots } : {}),
           hash,
           requirements: call.requirements,
           after,
+          inputs,
           ...(call.op.oneTimeReview
             ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
             : {}),
@@ -1940,6 +1972,13 @@ async function runPlugin(
   const previewProblem = verifyPreview?.();
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
+  // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
+  // which release is live.
+  const target = call.requirements.find((need) => need.targetKind === "card");
+  const chosen =
+    used === null || target?.targetKind !== "card"
+      ? {}
+      : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
   if (!siteConfig && (used !== null || plugins.command))
@@ -1981,7 +2020,15 @@ async function runPlugin(
               storage,
               loadGraph(sql),
               caller,
-              { op: name, text: reviewText, hash, requirements: call.requirements, after, recheckOnly: true },
+              {
+                op: name,
+                text: reviewText,
+                hash,
+                requirements: call.requirements,
+                after,
+                inputs,
+                recheckOnly: true,
+              },
               false,
               at,
             );
@@ -2002,6 +2049,7 @@ async function runPlugin(
             authorized(),
         }
       : {}),
+    chosenRelease: chosen,
     caller: {
       ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
@@ -2137,21 +2185,19 @@ async function withJob(
     endedAt: Date.now(),
     ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
     ...(removedRelease === undefined ? {} : { progress: { ...context, removedRelease } }),
+    ...(call.name === "site.rollback" && isRecord(output) && typeof output["releaseTag"] === "string"
+      ? { progress: { ...context, release: output["releaseTag"] } }
+      : {}),
   };
   save(done);
   await onJobDone?.(done);
   return output;
 }
 
-/**
- * The title and id of a card as an Ask text shows it. The title is caller data, so it shows as a quoted value when it
- * is no plain word, and cannot fake a line.
- */
+/** The title and id of a card as an Ask text shows it. */
 export function cardLabel(graph: Graph, cardId: CardId): string {
   const card = graph.cards.get(cardId);
-  if (card === undefined) return cardId;
-  const title = cardTitle(card);
-  return title === card.id ? card.id : `${showValue(title)} (${card.id})`;
+  return card === undefined ? cardId : labelOf(cardTitle(card), card.id);
 }
 
 /** The input without the fields that an approval does not bind (`OpBase.unbound`, the Session key of exec ops). */
@@ -2176,17 +2222,30 @@ export function renderText(
   }
 }
 
+/** Renders an Ask text that says its card as `{card}`. */
+export function renderCardText(
+  template: AskTemplate,
+  input: unknown,
+  context: Readonly<Record<string, string>>,
+  graph: Graph,
+  cardId: CardId,
+): AskText {
+  const render = (card: string) => renderText(template, input, { ...context, card });
+  const shown = cardLabel(graph, cardId);
+  return askText(render(shown), [{ shown, is: "card", render }]);
+}
+
 /** The Ask text of a plugin op: its template with `{card}`, or its op and targets when it declares none. */
 function pluginAskText(
   graph: Graph,
   call: { name: string; op: PluginOp; requirements: readonly Requirement[] },
   rawInput: unknown,
-) {
-  if (call.op.ask === undefined) return requirementsText(call.name, call.requirements);
+): AskText {
+  if (call.op.ask === undefined) return { text: requirementsText(call.name, call.requirements), spots: [] };
   const target = call.requirements.find((need) => need.targetKind === "card");
-  const context: Record<string, string> =
-    target?.targetKind === "card" ? { card: cardLabel(graph, target.targetId) } : {};
-  return renderText(call.op.ask, rawInput, context);
+  return target?.targetKind === "card"
+    ? renderCardText(call.op.ask, rawInput, {}, graph, target.targetId)
+    : { text: renderText(call.op.ask, rawInput, {}), spots: [] };
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
@@ -2318,6 +2377,9 @@ export function createAsk(
     after: Aftermath;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
+    /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
+    inputs?: Inputs;
+    spots?: readonly AskSpot[];
     /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
     lead?: readonly AskLine[];
     headline?: string;
@@ -2369,6 +2431,8 @@ export function createAsk(
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
     op,
     text: ask.text,
+    ...(ask.spots === undefined ? {} : { spots: ask.spots }),
+    ...(ask.inputs === undefined ? {} : { inputs: true }),
     requirements: ask.requirements,
     pending: ask.pending.map(({ requirement }) => ({
       requirement,
@@ -2392,10 +2456,13 @@ export function createAsk(
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
   const { undo, access } = ask.after;
-  const review = classified(lines, {
+  const headline = ask.headline ?? proposal.headline;
+  const known = new Set(lines.map(({ text }) => text));
+  const inputs = ask.inputs?.(approver, headline !== undefined) ?? [];
+  const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
-    headline: ask.headline ?? proposal.headline,
+    headline,
   });
   const spec: AskSpec = {
     ...base,
@@ -2796,6 +2863,23 @@ function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: num
         ),
       })),
     ) === canonicalJson(spec.pending)
+  );
+}
+
+/**
+ * An approval covers what its page said about the inputs, whatever the kind of the line. The same call can come to mean
+ * something else before it runs: a rollback to the release before this one after another deploy, or an address of an app
+ * that everybody can open since. A request from before this rule holds no such lines (`spec.inputs`).
+ */
+function saysTheSame(approval: store.Ask, inputs: Inputs): boolean {
+  const spec = decodeSpec(approval.spec);
+  if (spec.inputs !== true) return true;
+  const { effects = [], kinds = [], headline } = spec;
+  const now = new Set(inputs(approval.approver as MemberId, headline !== undefined).map(({ text }) => text));
+  // `createAsk` leaves out an input that another line says already.
+  return (
+    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&
+    [...now].every((text) => effects.includes(text))
   );
 }
 

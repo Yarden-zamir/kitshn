@@ -1,4 +1,11 @@
-import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, roomTarget, type MemberId } from "@kitshn/core";
+import {
+  EVERYONE_MEMBER_ID,
+  KITSHN_ROOM_ID,
+  inputLines,
+  roomTarget,
+  type AskNames,
+  type MemberId,
+} from "@kitshn/core";
 import { exportPKCS8, generateKeyPair, type JWTPayload } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -355,7 +362,7 @@ describe("github ops", () => {
     body: { repo: "ann/site", repoId: "42", previewTrust: "strict", trustedRefs: ["refs/heads/main"] },
   };
 
-  async function plugin() {
+  async function plugin(card = repoCard) {
     const links: { cardId: string; repo: unknown }[] = [];
     const calls: string[] = [];
     const checkRuns: { repoId: string; request: CheckRunRequest }[] = [];
@@ -364,7 +371,7 @@ describe("github ops", () => {
     const { keys } = await jwtSigner();
     const github = githubPlugin({
       verify: { audiences: [AUDIENCE], ownerIds: ["7"], keys },
-      cards: cardsOf(repoCard),
+      cards: cardsOf(card),
       app: {
         mintToken: async (repo, permission) => {
           calls.push(`mint ${repo.repoId} ${permission}`);
@@ -446,6 +453,32 @@ describe("github ops", () => {
       callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site", expectedRepoId: "41" }),
     ).rejects.toThrow("different GitHub repository");
     expect(links).toEqual([]);
+  });
+
+  it("keeps the settings of a link only for the same name, as the page says, and only for the same repository", async () => {
+    const says = (input: object, config: object) =>
+      inputLines(
+        { shows: github.ops!["link_repo"]!.shows! },
+        { cardId: "repo1", ...input },
+        { config: () => config } as unknown as AskNames,
+        true,
+      ).map(({ text }) => text);
+    const { github, links } = await plugin();
+    const card = repoCard.body;
+    const strict = "Previews deploy without a question for: the owner of the repository";
+    expect(says({ repo: "Ann/Site" }, card)).toContain(strict);
+    await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "Ann/Site" });
+    expect(links.at(-1)?.repo).toMatchObject({ previewTrust: "strict" });
+    // GitHub answers the same ID for an old name, but the page could not know that.
+    expect(says({ repo: "ann/old-name" }, card)).not.toContain(strict);
+    await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" });
+    expect(links.at(-1)?.repo).toEqual({ repo: "ann/site", repoId: "42" });
+    // The page says that the settings stay, so the call must not carry them over to another repository.
+    const moved = await plugin({ ...repoCard, body: { ...card, repoId: "41" } });
+    await expect(
+      callPlugin(moved.github, "github.link_repo", { cardId: "repo1", repo: "ann/site" }),
+    ).rejects.toThrow("That name now points to a different GitHub repository. Review it again.");
+    expect(moved.links).toEqual([]);
   });
 
   it("link_repo takes the repo id from GitHub, needs control on the top Room and the card, and never runs for a preview", async () => {

@@ -10,6 +10,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
+import { demoCallAsks } from "./demo-calls.ts";
 import { demoAnsweredAsks, demoDeployAsks } from "./demo-deploy.ts";
 import { demoKindAsks } from "./demo-kinds.ts";
 import { answerDemoAsk, readDemoQueue, unanswered } from "./demo-queue.ts";
@@ -250,7 +251,7 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
       const queue = readDemoQueue();
       return unanswered(
         [
-          ...demoAnsweredAsks(now).filter((ask) => ask.id === askId),
+          ...[...demoAnsweredAsks(now), ...demoCallAsks(now)].filter((ask) => ask.id === askId),
           ...demoAsks(now),
           ...(moves ? demoMoveAsks(now).toAnswer : []),
           ...demoDeployAsks(now),

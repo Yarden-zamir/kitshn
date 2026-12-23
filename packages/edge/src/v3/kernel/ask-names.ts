@@ -1,0 +1,182 @@
+// What a request says about the inputs of its call (`shows` of the op). The places live in the contract; this file adds
+// what only the Worker knows: names, who may open an app, and which release or backup the call means.
+import {
+  CardDeployStateSchema,
+  capabilityConfig,
+  cardTarget,
+  effectiveAudience,
+  everyoneViews,
+  inputLines,
+  leavesOf,
+  previewOf,
+  roomTarget,
+  said,
+  type AnyShows,
+  type AskLine,
+  type AskNames,
+  type AskTemplate,
+  type CardId,
+  type CapabilityKey,
+  type Graph,
+  type MemberId,
+  type RoomId,
+  type Said,
+  type Target,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import * as store from "../db/store.ts";
+import { restorePoints } from "./backup.ts";
+import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
+import { keptHostnames } from "../plugins/cf-app.ts";
+import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
+
+/** The lines of the inputs for this approver. `titled`: a title of its own takes the place of the `ask` text. */
+export type Inputs = (approver: MemberId, titled: boolean) => readonly AskLine[];
+export const inputsOf =
+  (
+    sql: SqlStorage,
+    graph: Graph,
+    now: number,
+    contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined },
+    input: unknown,
+    caller: MemberId,
+  ): Inputs =>
+  (approver, titled) =>
+    inputLines(contract, input, askNames(sql, graph, approver, now, caller), titled);
+
+const deployState = Schema.decodeUnknownOption(CardDeployStateSchema);
+const ReleaseProgress = Schema.Struct({ release: Schema.String });
+const rollbackRelease = Schema.decodeUnknownOption(ReleaseProgress);
+
+/**
+ * The release that a rollback without one starts. A Compose app: the kept release before the active one, as the machine
+ * picks it. A site on a machine: the newest release that went live, besides the current one. null: kitshn cannot tell.
+ */
+export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): string | null {
+  const card = graph.cards.get(cardId);
+  const workload = card === undefined ? null : capabilityConfig(card, "workload");
+  if (workload === null) return null;
+  if (workload["driver"] === "compose") {
+    const deploy = Option.getOrNull(deployState(workload["deploy"]));
+    if (deploy === null) return null;
+    const at = deploy.retainedReleases.indexOf(deploy.activeRelease);
+    return deploy.retainedReleases[at < 0 ? 1 : at + 1] ?? null;
+  }
+  if (workload["driver"] !== "site") return null;
+  const live = sql
+    .exec<{ revision: string; current: number; routed_at: number | null }>(
+      "SELECT revision, current, routed_at FROM site_releases WHERE card_id=? AND activated IS NOT NULL AND json_extract(plan, '$.placeId')=? ORDER BY revision DESC",
+      cardId,
+      card!.placeId,
+    )
+    .toArray();
+  const deployed = live.find((each) => each.current === 1);
+  if (deployed === undefined) return null;
+  // A rollback on the machine changes no row here, so its Job says which release runs since.
+  const back = store.jobsOfCard(sql, cardId, ["rollback"]).find((job) => job.state !== "failed");
+  let current: string = deployed.revision;
+  if (back !== undefined && back.createdAt > (deployed.routed_at ?? 0)) {
+    const progress = Option.getOrNull(rollbackRelease(back.progress));
+    if (progress === null) return null;
+    current = progress.release;
+  }
+  return live.find((each) => each.revision !== current)?.revision ?? null;
+}
+
+const RELEASE_FIELDS: Readonly<Record<string, string>> = {
+  "compose.rollback": "releaseTag",
+  "site.rollback": "release",
+};
+/** The release that the page of a rollback named, for a call that names none itself. */
+export function chosenRelease(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  op: string,
+  input: unknown,
+): Readonly<Record<string, string>> {
+  const field = Object.hasOwn(RELEASE_FIELDS, op) ? RELEASE_FIELDS[op]! : null;
+  if (field === null || (typeof input === "object" && input !== null && Object.hasOwn(input, field)))
+    return {};
+  const release = previousRelease(sql, graph, cardId);
+  return release === null ? {} : { [field]: release };
+}
+
+/**
+ * Names for the lines of a request. A name shows only when everybody who can answer for the approver may see it, and
+ * else the id stays. Two cards or Rooms with one name show their ids too.
+ */
+export function askNames(
+  sql: SqlStorage,
+  graph: Graph,
+  approver: MemberId,
+  now: number,
+  caller: MemberId,
+): AskNames {
+  const readers = [...leavesOf(graph, approver)];
+  const sees = (target: Target) => readers.every((leaf) => seesTarget(graph, leaf, target, now));
+  const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
+    let same = 0;
+    for (const each of all) if (each.name === name) same += 1;
+    return same > 1 ? said`${name} (${id})` : said`${name}`;
+  };
+  let members: ReadonlySet<string> | null = null;
+  const seesMember = (id: string) => {
+    members ??= readers
+      .map((leaf) =>
+        holdsTopRoom(graph, leaf, READ_MAP, now)
+          ? new Set<string>(graph.members.keys())
+          : new Set<string>(visibleGraph(graph, leaf, now).members.map((member) => member.id)),
+      )
+      .reduce((all, some) => new Set([...all].filter((each) => some.has(each))));
+    return members.has(id);
+  };
+  return {
+    card(id) {
+      const card = graph.cards.get(id as CardId);
+      return card === undefined || !sees(cardTarget(card.id))
+        ? said`${id}`
+        : named(cardTitle(card), id, graph.cards.values());
+    },
+    room(id) {
+      const room = graph.rooms.get(id as RoomId);
+      return room === undefined || !sees(roomTarget(room.id))
+        ? said`${id}`
+        : named(room.name, id, graph.rooms.values());
+    },
+    member(id) {
+      const member = graph.members.get(id as MemberId);
+      return member === undefined || !seesMember(id)
+        ? said`${id}`
+        : named(member.name, id, graph.members.values());
+    },
+    author: () => authorOf(graph, caller),
+    open(id) {
+      const card = graph.cards.get(id as CardId);
+      return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
+    },
+    config(cardId, capability) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? null : capabilityConfig(card, capability as CapabilityKey);
+    },
+    hostnames(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? [] : keptHostnames(card);
+    },
+    preview(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card !== undefined && previewOf(card) !== null;
+    },
+    proxies(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined
+        ? []
+        : proxyLinks(graph, card)
+            .map((link) => link.toCardId)
+            .sort();
+    },
+    previousRelease: (cardId) => previousRelease(sql, graph, cardId as CardId),
+    backupTime: (cardId, runId) =>
+      restorePoints(sql, cardId as CardId).find((point) => point.runId === runId)?.at ?? null,
+  };
+}

@@ -2,7 +2,16 @@ import { wantWords, type RequestAction, type RequestResponse, type RequestView }
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { accessText, capital, changesOf, decisionOf, undoable, warningsOf } from "./consequences.ts";
+import {
+  accessText,
+  capital,
+  changesOf,
+  decisionOf,
+  exactly,
+  inputsOf,
+  undoable,
+  warningsOf,
+} from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
 import { countdown } from "./model.ts";
 import "./request.css";
@@ -120,7 +129,7 @@ function Review(props: RequestPromptProps) {
 
   const sent = decisionOf(request);
   const decision = { ...sent, lines: sent.lines.map((line) => ({ ...line, text: plain(line.text) })) };
-  const access = accessText(decision.access);
+  const access = accessText(decision.access, request.op);
   const rows = request.rows.map((row) => ({
     ...row,
     expired: row.validUntil !== null && row.validUntil <= now,
@@ -182,13 +191,8 @@ function Review(props: RequestPromptProps) {
       }
       musts={[
         ...warningsOf(decision),
-        {
-          title: "Exactly this",
-          icon: "command",
-          tone: "plain",
-          lines: sent.headline === null ? [plain(request.text)] : [],
-          mono: true,
-        },
+        ...(sent.headline === null ? [exactly(request.op, plain(request.text), decision)] : []),
+        inputsOf(decision),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
