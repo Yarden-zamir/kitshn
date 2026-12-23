@@ -20,6 +20,7 @@ import {
   execOpNames,
   isRecord,
 } from "@kitshn/core";
+import { retiredOp } from "../plugins/registry.ts";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
 import { INTENT_ARG, INTENT_MAX_CHARS, RAW_BODY_META } from "@kitshn/core";
@@ -322,7 +323,9 @@ export async function handleMcpMessage(
       if (Option.isNone(decoded)) return failure(id, -32602, "tools/call needs a tool name.");
       const name = decoded.value.name;
       const result = await run.call(name, decoded.value.arguments);
-      return result === null ? failure(id, -32602, `Unknown tool ${name}.`) : success(id, result);
+      return result === null
+        ? failure(id, -32602, retiredOp(name) ?? `Unknown tool ${name}.`)
+        : success(id, result);
     }
     default:
       return failure(id, -32601, `Unknown method ${method}.`);

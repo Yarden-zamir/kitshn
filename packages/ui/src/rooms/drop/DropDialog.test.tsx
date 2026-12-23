@@ -404,3 +404,41 @@ it("uses only live visible Zone Cards and the current storage binding after a ma
   expect(screen.queryByRole("button", { name: "Use lunch.example.com" })).toBeNull();
   expect(site.run).not.toHaveBeenCalled();
 });
+
+it("offers what fits the Room that the person picks, and runs only that", async () => {
+  const user = userEvent.setup();
+  const cards = choice({ id: "files:files", label: "2 file cards" });
+  const page = choice({ id: "files:site", label: "Shared folder site", optionalInput: ["hostname"] });
+  const other = "ask-first" as RoomId;
+  const waiting = Promise.withResolvers<readonly DropCandidate[]>();
+  render(
+    <DropDialog
+      candidates={[cards]}
+      candidatesIn={(id) => (id === other ? waiting.promise : Promise.resolve([cards]))}
+      roomId={ROOM}
+      rooms={[
+        { id: ROOM, parentRoomId: null, name: "Team" },
+        { id: other, parentRoomId: null, name: "Ask first" },
+      ]}
+      ops={ops}
+      onDone={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const pick = async (from: string, to: string) => {
+    await user.click(screen.getByRole("button", { name: from }));
+    await user.click(screen.getByRole("button", { name: to }));
+  };
+  await pick("Team", "Ask first");
+  // Nothing of the first Room can start while the choices of the other one are on their way.
+  const early = screen.getByRole<HTMLButtonElement>("button", { name: /^Deploy/ });
+  expect(early.disabled).toBe(true);
+  waiting.resolve([page]);
+  await user.type(await screen.findByLabelText("Address (optional)"), "docs.example.com");
+  await user.click(screen.getByRole("button", { name: "Deploy Shared folder site" }));
+  expect(cards.run).not.toHaveBeenCalled();
+  expect(page.run).toHaveBeenCalledWith(
+    expect.objectContaining({ roomId: other, hostname: "docs.example.com" }),
+    expect.anything(),
+  );
+});

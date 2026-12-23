@@ -34,7 +34,7 @@ export interface CallOptions {
   readonly passkey?: boolean;
   readonly requestId?: string;
   /**
-   * The raw body of an op with `body: "bytes"`, such as `files.publish`. A Blob carries its length, which R2 needs, and
+   * The raw body of an op with `body: "bytes"`, such as `release.upload`. A Blob carries its length, which R2 needs, and
    * a file Blob streams from disk. The JSON input then goes in the `x-kitshn-input` header.
    */
   readonly body?: Blob;

@@ -284,7 +284,7 @@ describe("scoped Action discovery", () => {
     expect(supportsPassive(catalog, "state.access")).toBe(true);
     expect(supportsPassive(catalog, "state.readiness")).toBe(false);
   });
-  it.each(["state.access", "state.file_destination", ""])(
+  it.each(["state.access", "state.readiness", ""])(
     "only enables advertised deploy operations (%s)",
     async (name) => {
       const catalog = await discoverySupport({
@@ -293,7 +293,7 @@ describe("scoped Action discovery", () => {
         fetch: async () =>
           new Response(null, { headers: { "x-kitshn-passive-state": "1", "x-kitshn-passive-ops": name } }),
       });
-      for (const op of ["state.access", "state.file_destination"])
+      for (const op of ["state.access", "state.readiness"])
         expect(supportsPassive(catalog, op)).toBe(op === name);
     },
   );

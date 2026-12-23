@@ -13,10 +13,6 @@ const site = card("menu", "work", {
   placeId: PLACE_EDGE_ID,
   capabilities: { workload: { version: 1, config: { driver: "site" }, grantedBy: null } },
 });
-const publish = {
-  op: "files.publish",
-  input: { cardId: "menu", path: "index.html", contentType: "text/html" },
-};
 const run = { op: "exec.run", input: { cardId: "box" } };
 const release = { op: "release.activate", input: { cardId: "menu", revision: "rev1" } };
 const { id, ...grant } = wire("read", onCard("menu"), "bob");
@@ -31,13 +27,9 @@ function fixture(wires: Wire[] = [], pause = "off") {
     world([owner, ...wires], { cards: [site, card(PLACE_EDGE_ID, "private", { place: true })] }),
   );
   vi.spyOn(graph, "loadGraph").mockReturnValue(snapshot);
-  const heads: { revision: string }[] = [];
   const sql = {
     exec(query: string) {
       if (query.startsWith("SELECT value FROM meta")) return { toArray: () => [{ value: pause }] };
-      if (query.startsWith("SELECT revision FROM site_heads")) return { toArray: () => heads };
-      if (query.startsWith("SELECT 1 FROM site_heads"))
-        return { toArray: () => heads.filter(({ revision }) => revision === "") };
       throw new Error("Unexpected query");
     },
   } as unknown as SqlStorage;
@@ -88,10 +80,6 @@ function fixture(wires: Wire[] = [], pause = "off") {
     installed,
     machine,
     inspectRelease,
-    heads,
-    disableStorage: () => {
-      registry = createRegistry(plugins);
-    },
   };
 }
 
@@ -102,7 +90,6 @@ describe("state.readiness", () => {
       [run, "route-unknown"],
       [forward, "route-unknown"],
       [release, "routing"],
-      [publish, "upload"],
       [set, "direct"],
       [revoke, "direct"],
     ] as const;
@@ -112,14 +99,7 @@ describe("state.readiness", () => {
   });
   it("hides nonexistent and invisible targets before any plugin or evidence lookup", async () => {
     const { check, machine, installed, inspectRelease } = fixture();
-    for (const call of [
-      run,
-      publish,
-      release,
-      set,
-      revoke,
-      { op: "custom.find", input: { cardId: "menu" } },
-    ]) {
+    for (const call of [run, release, set, revoke, { op: "custom.find", input: { cardId: "menu" } }]) {
       const hidden = await check(call, "bob");
       expect(hidden).toMatchObject({ decision: "unavailable", requirements: [], unconfirmed: [] });
       if ("cardId" in call.input)
@@ -167,13 +147,12 @@ describe("state.readiness", () => {
   it("declines a different Share review", async () => {
     expect(await fixture().check({ ...set, impactId: "previous" })).toMatchObject({ reason: "stale" });
   });
-  it("uses exact operation levels, direct byte authority, passkey eligibility and Pause", async () => {
+  it("uses exact operation levels, passkey eligibility and Pause", async () => {
     const { check, machine } = fixture([
       wire("a", onRoom("kitshn"), "bob", { level: "control", asks: "alice" }),
       wire("b", onCard("box"), "ci", { level: "view" }),
     ]);
     expect(await check(run, "bob")).toMatchObject({ decision: "approval", approverId: "alice" });
-    expect(await check(publish, "bob")).toMatchObject({ reason: "direct-upload" });
     expect(await check(run, "ci")).toMatchObject({ decision: "refused" });
     expect(machine).not.toHaveBeenCalled();
     expect(
@@ -182,42 +161,14 @@ describe("state.readiness", () => {
         "bob",
       ),
     ).toMatchObject({ decision: "passkey" });
-    expect(await fixture([], "pause").check(publish)).toMatchObject({ reason: "paused" });
+    expect(await fixture([], "pause").check(run)).toMatchObject({ reason: "paused" });
   });
   it("offers proof only when the operation can proceed with that caller's proof", async () => {
     const { check } = fixture([
-      wire("restricted", onCard("menu"), "bob", { level: "control", needsPasskey: true, asks: "alice" }),
       wire("proof", onCard("box"), "bob", { level: "control", needsPasskey: true }),
     ]);
-    for (const proof of [false, true])
-      expect(await check(publish, "bob", 100, proof)).toMatchObject({
-        decision: "refused",
-        reason: "direct-upload",
-      });
     expect(await check(run, "bob")).toMatchObject({ decision: "passkey" });
     expect(await check(run, "bob", 100, true)).toMatchObject({ reason: "check-unavailable" });
-    const direct = fixture([wire("proof", onCard("menu"), "bob", { level: "control", needsPasskey: true })]);
-    expect(await direct.check(publish, "bob")).toMatchObject({ decision: "passkey" });
-    expect(await direct.check(publish, "bob", 100, true)).toMatchObject({ decision: "ready" });
-  });
-  it("directs only an owner to manage storage", async () => {
-    const { check, disableStorage } = fixture([wire("publish", onCard("menu"), "ci", { level: "control" })]);
-    disableStorage();
-    expect(await check(publish)).toMatchObject({
-      decision: "owner",
-      message: expect.stringMatching(/^Open Settings/),
-    });
-    expect(await check(publish, "ci")).toMatchObject({
-      decision: "owner",
-      message: expect.stringMatching(/^Ask an owner/),
-    });
-  });
-  it("leaves library replacement to its byte-bound approval path", async () => {
-    const { check } = fixture([wire("delegate", onCard("app"), "bob", { level: "control", asks: "alice" })]);
-    expect(await check({ op: "files.publish", input: { cardId: "app" } }, "bob")).toMatchObject({
-      decision: "unknown",
-      reason: "unsupported",
-    });
   });
   it("never recommends a passkey to a token and distinguishes missing storage", async () => {
     const { check, inspectRelease } = fixture([wire("read", onCard("menu"), "ci")]);
@@ -236,25 +187,11 @@ describe("state.readiness", () => {
       checkedAt: 60100,
     });
   });
-  it("checks access and immutable destinations before asking for a port or path", async () => {
-    const { check, heads } = fixture([wire("view", onCard("box"), "bob")]);
+  it("checks access before asking for a port", async () => {
+    const { check } = fixture([wire("view", onCard("box"), "bob")]);
     expect(await check({ op: forward.op, input: run.input }, "bob")).toMatchObject({
       reason: "missing-access",
     });
-    heads.push({ revision: "rev1" });
-    expect(await check({ op: publish.op, input: { cardId: "menu" } })).toMatchObject({
-      reason: "destination",
-    });
-  });
-  it("validates paths with the write handler and rechecks binding availability", async () => {
-    const { check, disableStorage } = fixture();
-    expect(await check({ op: publish.op, input: { cardId: "menu" } })).toMatchObject({ reason: "path" });
-    expect(await check({ ...publish, input: { ...publish.input, path: "_kitshn/api" } })).toMatchObject({
-      reason: "destination",
-    });
-    expect(await check(publish)).toMatchObject({ decision: "ready", unconfirmed: ["upload"] });
-    disableStorage();
-    expect(await check(publish)).toMatchObject({ decision: "owner", reason: "storage" });
   });
   it("rejects unlisted inputs without including their values in errors", () => {
     const { registry } = fixture();

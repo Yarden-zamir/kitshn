@@ -7,7 +7,6 @@ import {
   type Readiness,
   type ReadinessCall,
 } from "@kitshn/core/client";
-import { contentType } from "@kitshn/core/media";
 import { grantInput, parseAccess, type AccessFlags } from "./access.ts";
 import { fail, usage } from "../cli-error.ts";
 import type { OpClient } from "./client.ts";
@@ -35,8 +34,6 @@ function proposal(op: string, cardId: string, flags: AccessFlags, value?: string
         ),
       };
     }
-    case "files.publish":
-      return { op, input: { cardId, ...(value && { path: value, contentType: contentType(value) }) } };
     case "exec.forward":
       if (value !== undefined && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535))
         return usage("Choose a TCP port from 1 to 65535.");

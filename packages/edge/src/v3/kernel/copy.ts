@@ -165,7 +165,7 @@ function reader(sql: SqlStorage, unknown: string[]) {
         // Only the page of the next release needs the list. Without it, that page says that it cannot compare.
         return { ...row, files: null };
       case "site_file_publications":
-        // A staged key names bytes that nobody checked. The revision stays, so an earlier approval cannot match again.
+        // An older version can have left a staged key. It names bytes that nobody checked.
         return { ...row, staging: null };
       default:
         return row;

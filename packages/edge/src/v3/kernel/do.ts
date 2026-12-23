@@ -36,7 +36,8 @@ import { Copies, within } from "./copies.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
-import { fileDestination } from "./file-destination.ts";
+import { forgetPublished } from "./site-file.ts";
+import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -151,10 +152,10 @@ import {
   type PreviewTrustMode,
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
-import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
+import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
-import { activeSiteRevision, fillSite, pendingSiteRoutes, reserveSite } from "./release-store.ts";
+import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import {
   answerableAsks,
@@ -317,7 +318,7 @@ import {
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
 import type { FileAnswer, FileLease } from "../delivery-file.ts";
-import { SitePublications, cardPrefix, type Bucket } from "../plugins/files.ts";
+import { cardPrefix, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
 import {
   deleteDrop,
@@ -524,7 +525,7 @@ const TokenWaits = Schema.Record(
 type TokenWaits = typeof TokenWaits.Type;
 const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWaits));
 
-/** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
+/** The JSON input of an op with a raw body (`body: "bytes"`, such as `release.upload`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
@@ -792,8 +793,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private tokenRetryAt: number | null = null;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
-  /** Counts the files that arrived, so that a look into R2 knows when it is out of date. */
-  private arrivals = 0;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
@@ -1787,8 +1786,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  protected readonly publications = new SitePublications();
-  private readonly checkSiteFiles = (id: CardId) => this.publications.check(this.filesBucket(), id);
+  private readonly checkSiteFiles: CheckSiteFiles = async (id) => {
+    const page = await this.filesBucket()
+      ?.list({ prefix: cardPrefix(id), limit: 1 })
+      .catch(() => null);
+    return page?.objects.length === 0 && !page.truncated;
+  };
 
   protected filesBucket(): Pick<Bucket, "list"> | null {
     return this.releaseBucket();
@@ -2686,7 +2689,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * What the introspection ops read, and all that the map reads of plugins and diagnostics need. The kernel plugins add
-   * the release and file-destination lookups.
+   * the release lookup.
    */
   private introspectSource(): IntrospectSource {
     return {
@@ -2709,13 +2712,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private kernelPlugins(): Plugin[] {
     const sql = this.ctx.storage.sql;
-    const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
-      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
-        this.filesBucket(),
-      ),
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deployConfig: DeployPluginConfig = {
@@ -4631,7 +4630,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || joinToken);
-    const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
+    const bytes =
+      postOp && (retiredOp(opName) !== null || this.registry().ops.get(opName)?.op.body === "bytes");
     const input = !postOp
       ? Option.none()
       : bytes
@@ -5015,6 +5015,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
+      // The body of a retired upload is no JSON, and nobody reads it.
+      const retired = retiredOp(opName);
+      if (retired !== null) return error(404, "not-found", retired);
       if (bytes) {
         if (Option.isNone(input))
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);
@@ -5560,16 +5563,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return blob === null ? error(404, "not-found", `Card ${card.id} has no favicon.`) : faviconResponse(blob);
   }
 
-  /** A file of an edge Site is in R2 now. */
-  protected fileArrived(cardId: CardId): void {
-    this.arrivals++;
-    if (fillSite(this.ctx.storage.sql, cardId))
-      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-  }
-
   /**
    * A card from before kitshn kept this state: its address shows nothing, so R2 tells whether a file ever arrived. If
-   * the card changed or a file arrived during that look, the next one decides.
+   * the card changed during that look, the next one decides.
    */
   private async noteEmptySite(cardId: CardId): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -5593,9 +5589,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const prefix = place();
     if (bucket === null || prefix === null) return;
-    const { arrivals } = this;
     const { objects } = await bucket.list({ prefix, limit: 1 });
-    if (objects.length > 0 || this.arrivals !== arrivals || place() !== prefix) return;
+    if (objects.length > 0 || place() !== prefix) return;
     reserveSite(sql, cardId);
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
@@ -5730,7 +5725,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
     const impact = this.impactOf(outcome.events);
     this.publish(outcome.events, impact);
-    if (name === "files.publish" || name === "files.delete") this.startPages();
+    if (name === "files.delete") this.startPages();
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
@@ -5890,7 +5885,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.goBacks.forget(cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
-      sql.exec("DELETE FROM site_file_publications WHERE card_id=?", cardId);
+      forgetPublished(sql, cardId);
       purged.push(cardId);
     }
     return purged;

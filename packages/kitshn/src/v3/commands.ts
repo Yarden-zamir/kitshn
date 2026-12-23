@@ -271,13 +271,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     flags: [JSON_FLAG, ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ["wire.set"] }))],
     examples: [
-      "kitshn ready files.publish menu index.html",
       "kitshn ready exec.run kitchen",
       "kitshn ready wire.set menu sam --level use --until 2099-01-01T12:00Z",
       "kitshn ready release.activate menu r1 --json",
     ],
     notes: [
-      "Run without arguments to list checks. The value is a Site path, a TCP port for exec.forward, or a release revision. Use access grant conditions for wire.set. Never include commands or credentials.",
+      "Run without arguments to list checks. The value is a TCP port for exec.forward or a release revision. Use access grant conditions for wire.set. Never include commands or credentials.",
       "A check exits 0 for ready or complete and 1 for any other decision. Invalid arguments exit 2.",
     ],
   },
@@ -994,7 +993,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: [
       "kitshn op state.read",
       'kitshn op card.move \'{"cardId":"a","toRoomId":"r"}\'',
-      "kitshn op files.publish --input in.json --body site.zip",
+      "kitshn op site.upload_add --input in.json --body cat.png",
     ],
   },
   {

@@ -3,7 +3,9 @@ import { describe, it, expect, vi } from "vitest";
 import type { AskId, CardId, ReleaseProgress, RoomId } from "@kitshn/core/client";
 import { prepareSite, resumeSite, selectedPages, sendSite } from "./static-site.ts";
 import type { DropOps } from "./types.ts";
+import { contentType } from "@kitshn/core/media";
 import { markdownPage } from "@kitshn/core/publish";
+import { withStartPage } from "./deploy.ts";
 
 const cardId = "lunch" as CardId;
 const askId = "ask" as AskId;
@@ -133,4 +135,19 @@ it("accepts the build directory itself or its parent without including parent so
     const result = await selectedPages(dist, selected);
     expect([result.changed, result.removed]).toEqual([[], []]);
   }
+});
+
+it("continues a folder without a start page, whose list of files the drop had added", async () => {
+  const { draft, files } = await fixture();
+  const folder = [files[1]!, file("menu.pdf", "lunch")].map((each) =>
+    Object.assign(each, { webkitRelativePath: "lunch/" + each.name }),
+  );
+  const pages = withStartPage(
+    draft.name,
+    folder.map((each) => ({ path: each.name, data: each, type: contentType(each.name, each.type) })),
+  );
+  const siteDrop = await prepareSite(pages, "folder", null);
+  const result = await selectedPages({ ...draft, siteDrop }, folder);
+  expect([result.changed, result.removed]).toEqual([[], []]);
+  expect(result.pages.has("index.html")).toBe(true);
 });

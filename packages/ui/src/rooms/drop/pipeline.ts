@@ -12,13 +12,14 @@ import {
 import type { PluginsList } from "@kitshn/edge/reads";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import { cardFace } from "../face.ts";
-import { DropFailed } from "./deploy.ts";
+import { DropFailed, DropPaused } from "./deploy.ts";
 import { canRunImmediately, dropMachinesOf, matchDropPayload, otherFormats } from "./matchers.ts";
 import { normalizeTaken } from "./normalize.ts";
 import type { TakenDrop } from "./take.ts";
 import type { DropCandidate, DropFormat, DropOps, MatchContext } from "./types.ts";
 
-export { httpDropOps } from "./deploy.ts";
+export { deployVersion, httpDropOps, versionPages } from "./deploy.ts";
+export { normalizeTaken } from "./normalize.ts";
 export { defaultInput } from "./matchers.ts";
 
 /** What a drop does: nothing takes it, the person picks or settles a choice, or its one choice runs at once. */
@@ -28,6 +29,8 @@ export type DropPlan =
       readonly kind: "choose";
       readonly candidates: readonly DropCandidate[];
       readonly formats: readonly DropFormat[];
+      /** What the same drop offers in another Room, where the person may have to ask. */
+      readonly candidatesIn: (roomId: RoomId) => Promise<readonly DropCandidate[]>;
     }
   | { readonly kind: "run"; readonly choice: DropCandidate };
 
@@ -38,14 +41,21 @@ export async function planDrop(
   runAtOnce: boolean,
   title?: string,
 ): Promise<DropPlan> {
-  const matched = await matchDropPayload(await normalizeTaken(taken), title ? { ...ctx, title } : ctx);
-  const candidates = title ? matched.map((choice) => ({ ...choice, defaultTitle: title })) : matched;
+  const payload = await normalizeTaken(taken);
+  const candidatesIn = async (roomId: RoomId) => {
+    const matched = await matchDropPayload(payload, { ...ctx, roomId, ...(title && { title }) });
+    return title ? matched.map((choice) => ({ ...choice, defaultTitle: title })) : matched;
+  };
+  const candidates = await candidatesIn(ctx.roomId);
   if (candidates.length === 0) return { kind: "none" };
   const choice = runAtOnce ? canRunImmediately(candidates) : null;
   return choice === null
-    ? { kind: "choose", candidates, formats: otherFormats(ctx, candidates) }
+    ? { kind: "choose", candidates, formats: otherFormats(ctx, candidates), candidatesIn }
     : { kind: "run", choice };
 }
+
+/** A drop that can go on, or undefined. */
+export const pausedOf = (error: unknown) => (error instanceof DropPaused ? error : undefined);
 
 /** The cards that a failed drop made and could not take back. */
 export const leftCardsOf = (error: unknown): readonly CardId[] =>

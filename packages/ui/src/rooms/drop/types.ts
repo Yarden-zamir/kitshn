@@ -51,6 +51,8 @@ export interface MatchContext {
   readonly title?: string;
   /** The Room under the drop. */
   readonly roomId: RoomId;
+  /** Whether a new page in this Room needs a request. A drop of several files must then fit into one. */
+  readonly asks?: (roomId: RoomId) => boolean;
   readonly machines: readonly DropMachine[];
   /** The DNS zones of kitshn, for a default hostname. */
   readonly zones: readonly string[];

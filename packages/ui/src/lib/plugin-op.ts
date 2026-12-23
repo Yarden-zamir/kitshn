@@ -16,7 +16,7 @@ import {
 } from "./op.ts";
 import { holdWhile } from "./reload.ts";
 
-/** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
+/** The JSON input of an op with a raw body, such as `release.upload` (`INPUT_HEADER` of the Worker). */
 const INPUT_HEADER = "x-kitshn-input";
 
 /**
@@ -161,23 +161,6 @@ export class PluginOpRefused extends Error {
   }
 }
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
-
-/** Older Workers can return an Ask for files.publish. Approval cannot replay the file body. */
-class UploadAsk extends PluginOpRefused {
-  readonly askId: string;
-
-  constructor(askId: string) {
-    super(
-      "Approval cannot upload this file. Check the destination and file contents, then upload again with direct access.",
-    );
-    this.askId = askId;
-  }
-}
-
-export function publishData(result: PluginOpResult) {
-  if (!result.ok && "askId" in result) throw new UploadAsk(result.askId);
-  return pluginData(result);
-}
 
 export interface UploadNotice {
   readonly message: string;

@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   approvalDecision,
@@ -112,7 +112,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
-import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";
+import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -818,7 +818,7 @@ async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
 
 /**
  * Opens the Session of a `deploy.start` Pass and sends the bundle on its stdin: one JSON line with the env, then the
- * tar.gz of `folder` as tar packs it. The output of the machine prints as it comes; a failed deploy fails the command.
+ * tar.gz of `folder` as tar packs it, or only of `paths` in it. The output of the machine prints as it comes; a failed deploy fails the command.
  */
 async function openBundleSession(
   target: remote.Remote,
@@ -828,6 +828,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   kind: "compose" | "site" | "service" = "compose",
+  paths?: readonly string[],
 ) {
   const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
   target.io.err(`kitshn: sending ${cardId} to ${grant.unseen ? HIDDEN_PLACE : grant.placeId}...`);
@@ -850,7 +851,8 @@ async function openBundleSession(
       : spawn(
           "tar",
           kind === "site"
-            ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
+            ? // GNU tar would match a named `./file` with that pattern too, and pack nothing.
+              ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])]
             : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
           { stdio: ["ignore", "pipe", "inherit"] },
         );
@@ -1109,7 +1111,9 @@ async function deployApp(
   const built =
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, cardOf(key, app) !== null, artifact, io)
-      : null;
+      : app.file
+        ? { folder: join(dir, dirname(app.file.path)), paths: [basename(app.file.path)] }
+        : null;
   const files = built?.paths.map((path) => ({
     path,
     contentType: contentType(path),
@@ -1357,29 +1361,33 @@ async function deployApp(
         );
       return done([`Worker ${script}`, ...urls]);
     }
-    case "site": {
-      const site = app.site!;
+    case "site":
+    case "file": {
+      const { site } = app;
       if (!built || !files) return fail("Missing Site artifact.");
       const hostnames = previewHostname
         ? [previewHostname]
-        : site.hostname === undefined
+        : site?.hostname === undefined
           ? undefined
           : [...hostnamesOf(site.hostname)];
-      const manifest = {
-        key,
-        move: ownCardId === null && !preview,
-        hostnames,
-        runsOn: site.runsOn,
-        active: site.active,
-        // A recipe describes the whole release. Removing spa clears an earlier machine fallback.
-        spa: site.spa ?? false,
-        autoindex: site.autoindex,
-        headers: site.headers,
-        commit: commitOf(dir, io.env),
-        files,
-      };
+      const manifest = site
+        ? {
+            key,
+            move: ownCardId === null && !preview,
+            hostnames,
+            runsOn: site.runsOn,
+            active: site.active,
+            // A recipe describes the whole release. Removing spa clears an earlier machine fallback.
+            spa: site.spa ?? false,
+            autoindex: site.autoindex,
+            headers: site.headers,
+            commit: commitOf(dir, io.env),
+            files,
+          }
+        : // A page of one file, as `kitshn publish` makes it. The card keeps its addresses.
+          { key: "site", move: false, files };
       const requestId = io.env["GITHUB_RUN_ID"] ? "github-" + io.env["GITHUB_RUN_ID"] : undefined;
-      const plan = (await callData(client, FIELD_TARGETS.site.deploy, {
+      const plan = (await callData(client, FIELD_TARGETS[field].deploy, {
         cardId: targetCardId,
         requestId,
         manifest,
@@ -1417,6 +1425,9 @@ async function deployApp(
             sessionKey,
             { values: {}, secretKeys: new Set() },
             "site",
+            // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name
+            // as an option.
+            site ? undefined : built.paths.map((path) => "./" + path),
           );
         }
       }
@@ -1465,16 +1476,6 @@ async function deployApp(
           : `${files.length} file(s) as release ${plan.revision}`,
         ...(result.hostnames ?? hostnames ?? []).map((host) => "https://" + host),
       ]);
-    }
-    case "file": {
-      const path = app.file!.path;
-      await callData(
-        client,
-        FIELD_TARGETS.file.deploy,
-        { cardId: targetCardId, path: null, contentType: contentType(path) },
-        { body: await openAsBlob(join(dir, path)) },
-      );
-      return done([path]);
     }
     case "ports": {
       const ports = app.ports!;
@@ -1843,25 +1844,7 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  const answer = await client.call(name, input, options);
-  // A publishing client may have created the card before this call and display only the last error line.
-  if (
-    name === "files.publish" &&
-    !answer.ok &&
-    "error" in answer &&
-    answer.error.code === "refused" &&
-    isRecord(input) &&
-    typeof input.cardId === "string" &&
-    (input.path === null || typeof input.path === "string") &&
-    !("replacement" in input)
-  ) {
-    const id = shellQuote(safeText(input.cardId));
-    const next = `Use kitshn publish <file or folder> --to ${id}, which can ask for approval.`;
-    return fail(
-      `files.publish: ${safeText(answer.error.message)} (refused). Check card ${id} before creating another. ${next}`,
-    );
-  }
-  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
+  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
   return EXIT.ok;
 }
 

@@ -26,6 +26,14 @@ import {
   type IdentityVerifier,
 } from "./contract.ts";
 
+const PUBLISH = "Update kitshn, then run: kitshn publish <file or folder> --to <card>";
+const RETIRED = new Map([
+  ["files.publish", `files.publish is gone. ${PUBLISH}`],
+  ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],
+]);
+/** What an older client reads of an op that is gone, or null. */
+export const retiredOp = (name: string) => RETIRED.get(name) ?? null;
+
 /** The same shape as the op names in `@kitshn/core` ops.ts. registry.test.ts checks that the kernel accepts them. */
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const isName = (text: string, rest: string) =>
@@ -250,7 +258,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
     looks,
     prepare(name, rawInput) {
       const registered = ops.get(name);
-      if (!registered) throw new PluginError("not-found", `No op ${name}.`);
+      if (!registered) throw new PluginError("not-found", retiredOp(name) ?? `No op ${name}.`);
       const { op } = registered;
       let input: unknown;
       try {

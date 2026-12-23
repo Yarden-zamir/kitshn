@@ -21,6 +21,10 @@ export const ADDRESS_IN_USE = "This Site address is already in use.";
 /** The refusal of a version that no longer matches its approval or its page, so a publisher can ask again. */
 export const RELEASE_CHANGED = "The release, authority or predecessor changed. Plan a new release.";
 
+/** The refusal of a new version when another one went live after its publisher looked at the page. */
+export const VERSION_REPLACED =
+  "Somebody published a newer version meanwhile. Look at the page, then choose the files again.";
+
 /** A DNS label from a title: lower case, `-` between words, at most 63 characters. */
 export function slug(title: string): string {
   const words = title
@@ -106,7 +110,24 @@ export function markdownPage(title: string, markdown: string): string {
   if (fence !== null) out.push(`<pre><code>${fence.join("\n")}</code></pre>`);
   flush();
   closeList();
-  return `<!doctype html>
+  return styledPage(title, out.join("\n"));
+}
+
+/** The start page of files that bring none: a link to each of them. Its address would show "Not found." otherwise. */
+export function filesPage(title: string, paths: readonly string[]): string {
+  const links = paths
+    // The Site reads these two itself.
+    .filter((path) => path !== "_headers" && path !== "_redirects")
+    .toSorted()
+    .map((path) => {
+      const href = path.split("/").map(encodeURIComponent).join("/");
+      return `<li><a href="${escapeHtml(href)}">${escapeHtml(path)}</a></li>`;
+    });
+  return styledPage(title, `<h1>${escapeHtml(title)}</h1>\n<ul>\n${links.join("\n")}\n</ul>`);
+}
+
+/** A page around `body`, which is HTML already. */
+const styledPage = (title: string, body: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -125,11 +146,10 @@ blockquote{margin:0;padding-left:1rem;border-left:3px solid #ffd23f}
 </style>
 </head>
 <body><main>
-${out.join("\n")}
+${body}
 </main></body>
 </html>
 `;
-}
 
 /** Uploads in flight at once. Each can hold one file open, so this also bounds open files. */
 export const UPLOAD_CONCURRENCY = 8;
@@ -205,14 +225,17 @@ export async function sendRelease(
     /** A version that a call before this one staged. */
     readonly revision?: string | null | undefined;
     readonly requestId: string;
+    /** The version that this one replaces, or null for none. Without it, kitshn replaces whatever is live. */
+    readonly live?: string | null | undefined;
     readonly manifest: { readonly files: SiteDrop["files"] };
   },
   flow: ReleaseFlow,
 ): Promise<{ readonly release: SiteRelease } | { readonly missing: MissingFiles }> {
-  const { cardId, requestId, manifest } = page;
+  const { cardId, requestId, live, manifest } = page;
   let { revision } = page;
   if (!revision) {
-    const staged = (await flow.call("release.deploy", { cardId, requestId, manifest })) as SiteRelease;
+    const input = { cardId, requestId, manifest, ...(live === undefined ? {} : { live }) };
+    const staged = (await flow.call("release.deploy", input)) as SiteRelease;
     if (staged.state !== "staging") return { release: staged };
     revision = staged.revision;
   }
