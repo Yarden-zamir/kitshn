@@ -39,11 +39,12 @@ export const OLD_ASSET_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Whether the name of a script or style looks like a build tool put a hash of its content into it, as Vite
- * (`index-DiwrgTda.js`), webpack (`123.8c3f2a1b.chunk.js`) and esbuild (`chunk-ABCD1234.js`) do. A name that is only a
- * hash needs a digit or a capital letter, so `bootstrap.js` is none.
+ * (`index-DiwrgTda.js`), webpack (`123.8c3f2a1b.chunk.js`) and esbuild (`chunk-ABCD1234.js`) do. The hash has at least
+ * 8 characters, one of them a digit or a capital letter, so `config-production.js` has none. About one hash of Vite in
+ * 750 has neither, and is not found. Only a hash of 8 characters, as Vite makes it, can hold a `-`.
  */
 export const isHashedAsset = (path: string) =>
-  /(?:[-._][\w-]{8,}|(?:^|\/)(?=[\w-]*[A-Z\d])[\w-]{8,})(?:\.\w+)?\.(?:[cm]?js|css)$/.test(path);
+  /(?:^|[-._/])(?=[\w-]*[A-Z\d])(?:[\w-]{8}|\w{8,})(?:\.\w+)?\.(?:[cm]?js|css)$/.test(path);
 
 /** Whether the client takes HTML, by the closest range that it names. A client that names none takes everything. */
 function takesHtml(accept: string | null): boolean {

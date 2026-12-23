@@ -205,7 +205,7 @@ Each app needs its own deployment authority. The stored recipe, including card m
 
 A page that is open in a browser belongs to the version that it came from. A modern build loads parts of that version later, for example when somebody opens another view. So for one day after a release, a Site also gives out the scripts and styles of the version directly before it. You set nothing up. This works on the edge and on a machine, and also when you go back to an earlier version.
 
-- Only `.js`, `.mjs`, `.cjs` and `.css` files count whose name holds a hash, such as `index-DiwrgTda.js`, `main.8c3f2a1b.js` or `chunk-ABCD1234.js`. Vite, webpack and esbuild name them like this. The rule reads only the name, so a long name such as `my-component.js` also counts.
+- Only `.js`, `.mjs`, `.cjs` and `.css` files count whose name holds a hash, such as `index-DiwrgTda.js`, `main.8c3f2a1b.js` or `chunk-ABCD1234.js`. Vite, webpack and esbuild name them like this. The hash needs at least 8 characters and a digit or a capital letter.
 - Pages, data, pictures and all other files come from the live version only. If both versions have a file, the live one answers.
 - The access of the Site decides, as it is now. When you close the Site, the old files close too. When you open it to more people, they can also load these files of the version before.
 - On a machine this starts with the first release after its daemon has this version of kitshn.
@@ -215,7 +215,7 @@ A page that is open in a browser belongs to the version that it came from. A mod
 - With GitHub Actions, start a new workflow run. Running the same run again changes nothing.
 - With `kitshn deploy` or `kitshn publish`, change a file first, for example add a small text file. The same files answer that they are already live, and the old script stays.
 
-Then open the old address of the script. It must answer 404.
+Then open the old address of the script. After a few seconds it no longer shows the script.
 
 ## Deploy a Worker locally with approval
 

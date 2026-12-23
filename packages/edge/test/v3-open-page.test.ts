@@ -137,7 +137,7 @@ it("gives an open page its scripts and styles of the version before for one day"
 
 it("keeps everything else in the version before out of reach", async () => {
   const { release, got, reads } = await site("open-rest");
-  const rest = ["about.html", "photo-DiwrgTda.png", "data-DiwrgTda.json", "app.js", "bootstrap.js"];
+  const rest = ["about.html", "photo-DiwrgTda.png", "data-DiwrgTda.json", "app.js", "config-production.js"];
   await release({ ...v1, ...Object.fromEntries(rest.map((path) => [path, "old"])) });
   await release(v2);
   for (const path of rest) {

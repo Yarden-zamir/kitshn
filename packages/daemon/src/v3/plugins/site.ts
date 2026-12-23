@@ -266,7 +266,9 @@ export function serveSite(
   let found = releaseFile(record, current, url.pathname, siteNavigation(request) ? record.spa : false);
   if (found === null && isHashedAsset(url.pathname)) {
     const old = before();
-    if (old) found = releaseFile(old.record, old.folder, url.pathname, false);
+    const file = old && releaseFile(old.record, old.folder, url.pathname, false);
+    // A folder with the name of a script answers with its page or its listing. That is no script.
+    if (file && "file" in file && isHashedAsset(file.file)) found = file;
   }
   if (found === null) return new Response("Not found.", { status: 404, headers });
   if ("listing" in found) {

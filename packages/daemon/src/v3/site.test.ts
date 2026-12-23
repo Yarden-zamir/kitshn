@@ -321,10 +321,10 @@ describe("the site plugin (a site on a machine)", () => {
     const host = new PluginHost([staticSite(data)]);
     const context = { cardId: C("docs"), caller: owner };
     onTestFinished(() => void host.call("site.remove", { ...context, input: {} }));
-    const release = async (name: string, more: Record<string, string> = {}, root = "") => {
+    const release = async (name: string, more: Record<string, string> = {}, root = "", autoindex = false) => {
       const files = { "index.html": name, [`part-${name}.js`]: name, "same-DiwrgTda.js": name, ...more };
       const packed = Object.fromEntries(Object.entries(files).map(([path, text]) => [root + path, text]));
-      const input = { hostnames: ["docs.example.com"], spa: true, root };
+      const input = { hostnames: ["docs.example.com"], spa: true, root, autoindex };
       expect((await deploy(host, "docs", input, await bundle(packed))).status.code).toBe(0);
       return currentRelease(data, C("docs"))!;
     };
@@ -334,15 +334,28 @@ describe("the site plugin (a site on a machine)", () => {
     };
     const first = await release(
       "FirstOne",
-      { "old.html": "old", "app.js": "old", "a-DiwrgTda.png": "old" },
+      {
+        "old.html": "old",
+        "app.js": "old",
+        "a-DiwrgTda.png": "old",
+        "page-DiwrgTda.js/index.html": "old",
+        "list-DiwrgTda.js/a.txt": "old",
+      },
       "dist/",
+      true,
     );
     expect(releaseBefore(data, C("docs"))).toBeNull();
     await release("SecondOne");
     expect(await load("/part-FirstOne.js")).toBe("FirstOne");
     expect(await load("/same-DiwrgTda.js")).toBe("SecondOne");
     expect(await load("/old.html")).toBe("SecondOne");
-    for (const path of ["/app.js", "/a-DiwrgTda.png", "/part-NeverWas.js"])
+    for (const path of [
+      "/app.js",
+      "/a-DiwrgTda.png",
+      "/part-NeverWas.js",
+      "/page-DiwrgTda.js",
+      "/list-DiwrgTda.js",
+    ])
       expect(await load(path)).toBe(404);
 
     // The link says since when. A day later its release is still on the disk, and no longer reachable.
