@@ -1,6 +1,6 @@
 import { workloadDriver, type Card } from "@kitshn/core/client";
 import { createContext, useContext } from "react";
-import type { KernelState } from "../lib/kernel.ts";
+import type { KernelState } from "../lib/state.ts";
 
 export type PlacementRecords = KernelState["placements"];
 export const Placements = createContext<PlacementRecords>(undefined);

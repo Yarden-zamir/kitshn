@@ -7,6 +7,7 @@ import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
+  PLACE_EDGE_ID,
   REQUEST_ID,
   SESSION_CLOSE,
   askResubmits,
@@ -1633,7 +1634,10 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
       .map((place) => place.placeId),
     ...state.cards
       .map((card) => card.placeId)
-      .filter((placeId): placeId is string => placeId !== null && !legacyPlaces.has(placeId)),
+      .filter(
+        (placeId): placeId is string =>
+          placeId !== null && placeId !== PLACE_EDGE_ID && !legacyPlaces.has(placeId),
+      ),
   ];
   const seen = new Set<string>();
   const hosts: string[] = [];

@@ -3,6 +3,7 @@
 // error. The subscriber replays a delivery that ended; anyone who sees one cancels it while it is open. The Worker
 // decides each of them again.
 import type { Card, DeliveryView, Graph, MemberId, SubscriptionView } from "@kitshn/core/client";
+import { placeLabel } from "./face.ts";
 import { useState } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
@@ -17,7 +18,6 @@ import {
   canReplay,
   cardEvents,
   handlerText,
-  placeTitle,
   runOnText,
   uploadOf,
   type EventsSource,
@@ -223,7 +223,7 @@ function DeliveryRow(props: {
         <span className="muted ops-meta">
           {when(delivery.event.time)}
           {attempts === null ? "" : ` · ${attempts}`}
-          {delivery.placeId === null ? "" : ` · on ${placeTitle(props.graph, delivery.placeId)}`}
+          {delivery.placeId === null ? "" : ` · on ${placeLabel(props.graph, delivery.placeId)}`}
         </span>
         {delivery.error !== null && <span className="ops-meta mono card-ops-wrap">{delivery.error}</span>}
       </div>

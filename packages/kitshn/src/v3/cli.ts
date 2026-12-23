@@ -806,10 +806,12 @@ const RELEASE_TRIES = 8;
 /** How long a deploy waits for the address of a release that is live. */
 const ROUTE_WAIT_MS = 60_000;
 
-/** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
+/** Whether a card runs on a machine, also on one that the caller may not see, and not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
-  const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
-  return where.machine !== null && where.machine !== undefined;
+  const { card } = (await callData(client, "diagnostics.read", { cardId })) as {
+    card?: { placeId?: string | null };
+  };
+  return typeof card?.placeId === "string" && card.placeId !== PLACE_EDGE_ID;
 }
 
 /**

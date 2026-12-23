@@ -3,13 +3,13 @@
 import type { CardHealth, CardId, Graph, MemberId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import { useContext, useState } from "react";
-import type { KernelState } from "../lib/kernel.ts";
+import type { KernelState } from "../lib/state.ts";
 import { fullTime } from "../panels/history.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { cardFace, placeLabel } from "../rooms/face.ts";
 import { Placements } from "../rooms/placement.ts";
 import { AskAction } from "./AskAction.tsx";
 import { liveApps, siteRecoveryCommand, type LiveApp } from "./releases.ts";
@@ -62,8 +62,8 @@ function AppRow({ app, graph, viewer, now, nav }: LiveNowProps & { readonly app:
   const [open, setOpen] = useState(false);
   const placements = useContext(Placements);
   const last = placements?.[card.id]?.lastDeploy ?? card.placeId;
-  const place = last ? graph.cards.get(last as CardId) : undefined;
-  const where = place === undefined ? "" : ` on ${cardFace(place).title}`;
+  const place = placeLabel(graph, last);
+  const where = place === null ? "" : ` on ${place}`;
   const command = site === null ? null : siteRecoveryCommand(card.id, site);
   return (
     <Row
