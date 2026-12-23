@@ -36,9 +36,8 @@ const HEALTH = "Back from a copy";
 async function openHealth() {
   await click(/^Health/);
   await screen.findByRole("heading", { name: /Fix now/ });
-  // "Can wait" shows five rows until somebody opens the rest.
-  const more = await screen.findByRole("button", { name: /^Show \d+ more$/ });
-  await userEvent.click(more);
+  // "Can wait" shows only five rows at first, and this is one of them.
+  await screen.findByText(HEALTH);
 }
 
 describe("before the first Resume", () => {
@@ -86,6 +85,20 @@ describe("before the first Resume", () => {
     expect(await view.findByText(/^Nothing\. Machines/)).toBeTruthy();
     expect(view.queryByText("Nobody could check this copy")).toBeNull();
     expect(view.queryByText(/It is from/)).toBeNull();
+  });
+
+  it("warns when kitshn could not close the public pages", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false, returned: "nothing" });
+    const read = source.panels.returned.read;
+    vi.spyOn(source.panels.returned, "read").mockImplementation(async () => ({
+      ...(await read())!,
+      addresses: { state: "unmanaged", unknown: [] },
+    }));
+    render(<App demo source={source} />);
+    const view = await dialog(CLOSED);
+    expect(await view.findByText("Public pages may still be open")).toBeTruthy();
+    expect(view.queryByText(/Public pages are closed/)).toBeNull();
+    expect(view.queryByText("Nobody could check this copy")).toBeNull();
   });
 
   it("takes a person out for good, and only after a second click", async () => {

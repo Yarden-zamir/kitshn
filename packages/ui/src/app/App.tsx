@@ -146,7 +146,7 @@ import {
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { ownsKitshn } from "../panels/copies.ts";
 import { ReturnDialog } from "../panels/ReturnDialog.tsx";
-import { takeOut, type TakeOutCall } from "../panels/returned.ts";
+import { sendTakeOut, takeOut, type TakeOutCall } from "../panels/returned.ts";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
@@ -632,23 +632,12 @@ export function App({
       { passkey },
     );
   /** Takes a Member out while kitshn is still closed after a return. The store cannot: it offers an Undo, which waits too. */
-  const takeOutNow = async (calls: readonly TakeOutCall[]) => {
-    const send = async (call: TakeOutCall, passkey: boolean) =>
-      call.name === "member.delete"
-        ? source.call(call.name, call.input, { passkey })
-        : source.call(call.name, call.input, { passkey });
-    try {
-      for (const call of calls) {
-        let result = await send(call, false);
-        if (!result.ok && "error" in result && result.error.code === "passkey")
-          result = await send(call, true);
-        if (!result.ok)
-          throw new Error("askId" in result ? "This waits for an approval." : result.error.message);
-      }
-    } finally {
-      await store.reload();
-    }
-  };
+  const takeOutNow = (calls: readonly TakeOutCall[]) =>
+    sendTakeOut((call, passkey) => {
+      // One branch for each name, so that the name and its input stay in step.
+      if (call.name === "member.delete") return source.call(call.name, call.input, { passkey });
+      return source.call(call.name, call.input, { passkey });
+    }, calls).finally(store.reload);
   /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
     toMap();

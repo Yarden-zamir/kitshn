@@ -178,8 +178,8 @@ function Before(props: PartProps) {
             ` It is from ${from.address}${from.sameAccount ? "" : ", in another Cloudflare account"}.`}
         </p>
         <p>
-          Whoever you removed after that can be back, so take them out here. Until you resume, nothing else
-          changes and only you get in.
+          People you removed since then may be back: take them out here. Apart from that, nothing changes
+          until you resume, and only you get in.
           {addresses.state === "closed" && " Public pages are closed."}
           {addresses.state === "closing" && " Public pages are closing now."}
         </p>
@@ -495,8 +495,8 @@ function GoodToKnow({ copy, now, onOpenCopies }: PartProps) {
           <Row
             icon="database"
             tone="stone"
-            name="What was here before"
-            text="kitshn kept a copy of it."
+            name="What was here before the return"
+            text="kitshn kept a copy of it. What is gone may be in it."
             now={now}
             action={
               <Button size="sm" onClick={onOpenCopies}>

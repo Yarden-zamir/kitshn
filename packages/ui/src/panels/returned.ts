@@ -10,6 +10,7 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  type OpResult,
   type ReturnedCopy,
 } from "@kitshn/core/client";
 import { probePasskeySession } from "../lib/op.ts";
@@ -113,4 +114,16 @@ export function takeOut(
   const kept = new Set(control(after).map((grant) => grant.leafId));
   const lost = new Set(before.map((grant) => grant.leafId).filter((id) => id !== memberId && !kept.has(id)));
   return { calls, all: false, others: [...lost].map((id) => graph.members.get(id)?.name ?? id) };
+}
+
+/** Runs the calls in order, each with the passkey if kitshn asks for it. The first one that does not run throws. */
+export async function sendTakeOut(
+  send: (call: TakeOutCall, passkey: boolean) => Promise<OpResult<"member.delete"> | OpResult<"wire.delete">>,
+  calls: readonly TakeOutCall[],
+): Promise<void> {
+  for (const call of calls) {
+    let result = await send(call, false);
+    if (!result.ok && "error" in result && result.error.code === "passkey") result = await send(call, true);
+    if (!result.ok) throw new Error("askId" in result ? "This waits for an approval." : result.error.message);
+  }
 }

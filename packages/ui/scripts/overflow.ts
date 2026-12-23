@@ -753,7 +753,6 @@ const CHECKS: readonly Check[] = [
     async open(page) {
       if (state === "left") {
         await page.getByRole("button", { name: /^Health/ }).click();
-        await page.getByRole("button", { name: /^Show \d+ more$/ }).click();
         await page.getByRole("button", { name: "Open the list" }).click();
       }
       const view = page.locator(".return-dialog");

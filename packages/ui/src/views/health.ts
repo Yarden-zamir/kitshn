@@ -1038,6 +1038,8 @@ export function healthIssues(input: HealthInput): Issue[] {
   const current = (each: Issue) =>
     each.kind === "app_missing" || each.kind === "pr_waiting" || !missing.has(each.cardId);
   const all = [
+    // First, because it explains much of what follows.
+    ...returnIssues(input),
     ...machineIssues(input, offline),
     ...apps.filter(current),
     ...cloudflareIssues(input),
@@ -1047,7 +1049,6 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...usageIssues(input),
     ...proxyIssues(input),
     ...integrationIssues(input),
-    ...returnIssues(input),
     ...copyIssues(input),
     ...containmentIssues(input),
   ];
