@@ -25,7 +25,7 @@ import {
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { coversScope, isApprover, ruleScope } from "./rule-scope.ts";
+import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
@@ -150,18 +150,14 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
-  const candidates = ruleScope(graph, request.requirements, now, request.passkey).candidates(request.caller);
-  for (const [i, mine] of candidates.entries()) {
+  for (const [i, asks] of askable(graph, request, now).entries()) {
+    if (asks === null) continue;
     const requirement = request.requirements[i]!;
-    if (mine.some((grant) => grant.asks === null)) continue;
     // An approver with nobody who can answer does not count.
-    const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
-      (approver) => {
-        const self = mine.some((grant) => grant.asks === approver && grant.self !== false);
-        return [...leavesOf(graph, approver)].some((id) =>
-          isApprover(graph, id, approver, request.caller, self),
-        );
-      },
+    const approvers = [...asks.keys()].filter((approver) =>
+      [...leavesOf(graph, approver)].some((id) =>
+        isApprover(graph, id, approver, request.caller, asks.get(approver)!),
+      ),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -247,6 +243,8 @@ export interface AnswerRequest {
   readonly passkey: boolean;
   readonly ask: {
     readonly caller: MemberId;
+    /** Whether the caller had a passkey login when they asked. A share that needs one lets nobody else ask. */
+    readonly passkey: boolean;
     /** The `asks` Member of the Wire that made the Ask. */
     readonly approverId: MemberId;
     /** A one-use request to create a specific Wire on the approver's authority. */
@@ -257,16 +255,9 @@ export interface AnswerRequest {
   readonly grant: GrantShape | null;
 }
 
-/** Whether the share that this person asked through lets them give the approval themselves. */
-export function allowsOwnRequest(graph: Graph, ask: AnswerRequest["ask"], now: number): boolean {
-  // Several Wires can ask the same approver. Only if each of them says no, they may not.
-  return !ruleScope(graph, ask.requirements, now, "defer")
-    .candidates(ask.caller)
-    .some((mine) => {
-      const asking = mine.filter((grant) => grant.asks === ask.approverId);
-      return asking.length > 0 && asking.every((grant) => grant.self === false);
-    });
-}
+/** Whether the shares that this caller asked through let them give the approval themselves. */
+export const allowsOwnRequest = (graph: Graph, ask: AnswerRequest["ask"], now: number): boolean =>
+  askable(graph, ask, now).every((asks) => asks?.get(ask.approverId) !== false);
 
 /** Whether this leaf may give the approval, before its own access counts. Who may not can still deny. */
 export const mayApprove = (

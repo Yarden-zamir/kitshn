@@ -102,12 +102,21 @@ export const somebodyCanAnswer = (
   ask: Pick<store.Ask, "caller" | "approver">,
   spec: AskSpec,
   now: number,
+) => leafCanAnswer(graph, loginsOf(graph, ask.approver as MemberId), ask, spec, now);
+
+const leafCanAnswer = (
+  graph: Graph,
+  logins: readonly MemberId[],
+  ask: Pick<store.Ask, "caller" | "approver">,
+  spec: AskSpec,
+  now: number,
 ) =>
   canAnswer(
     graph,
-    loginsOf(graph, ask.approver as MemberId).filter((login) => login !== ask.caller),
+    logins,
     {
       caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
       requestedWire: requestedGrant(spec),
     },
@@ -155,7 +164,15 @@ const open = (sql: SqlStorage, graph: Graph, now: number, of: (ask: store.Ask) =
 
 /** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
 export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
-  open(sql, graph, now, (ask) => ask.caller !== viewer && approvesAsk(graph, ask, viewer, now));
+  open(
+    sql,
+    graph,
+    now,
+    (ask) =>
+      approvesAsk(graph, ask, viewer, now) &&
+      // The login that asked is asked back only if its own access can answer, for example with a passkey.
+      (ask.caller !== viewer || leafCanAnswer(graph, [viewer], ask, decodeSpec(ask.spec), now)),
+  );
 
 /**
  * The viewer's own pending Asks, for `/api/asks/mine` and `state.read`. Every visitor with no login shares

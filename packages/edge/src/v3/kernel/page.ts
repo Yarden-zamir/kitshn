@@ -236,7 +236,12 @@ export function pageConsent(
         {
           approver: by,
           passkey: answer.passkey === true,
-          ask: { caller: caller.memberId, approverId: ask.approver as MemberId, requirements },
+          ask: {
+            caller: caller.memberId,
+            passkey: spec.callerPasskey ?? false,
+            approverId: ask.approver as MemberId,
+            requirements,
+          },
           grant: null,
         },
         now,

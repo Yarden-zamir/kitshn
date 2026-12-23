@@ -379,6 +379,7 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolea
           passkey: approval.passkey,
           ask: {
             caller: request.caller,
+            passkey: request.passkey,
             approverId: approval.approver as MemberId,
             requirements: request.requirements,
           },

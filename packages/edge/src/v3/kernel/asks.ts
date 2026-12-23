@@ -237,6 +237,8 @@ const AskSpec = Schema.Struct({
       needsPasskey: Schema.Boolean,
       endsAt: Schema.NullOr(Schema.Number),
       asks: Schema.NullOr(Schema.String),
+      /** Every condition, when `asks` and `needsPasskey` do not say them all. */
+      requirements: Schema.optionalKey(Schema.Array(Schema.Unknown)),
     }),
   ),
   job: Schema.optionalKey(Schema.String),
@@ -653,6 +655,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
           approver: viewer,
           ask: {
             caller: ask.caller as MemberId,
+            passkey: spec.callerPasskey ?? false,
             approverId: ask.approver as MemberId,
             requirements: spec.requirements,
             requestedWire: requestedGrant(spec),
@@ -965,11 +968,18 @@ export function approvalProblem(
   ask: store.Ask,
   viewer: MemberId,
   now: number,
-  requirements = decodeSpec(ask.spec).requirements,
+  /** What the answer adds, such as the machine that the approver picks. */
+  added: readonly Requirement[] = [],
 ): string | null {
+  const spec = decodeSpec(ask.spec);
   const refusal = approvalRefusal(
     graph,
-    { caller: ask.caller as MemberId, approverId: ask.approver as MemberId, requirements },
+    {
+      caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
+      approverId: ask.approver as MemberId,
+      requirements: [...spec.requirements, ...added],
+    },
     viewer,
     now,
   );

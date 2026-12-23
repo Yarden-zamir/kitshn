@@ -69,7 +69,7 @@ function ordinary(caller: string, row: ReturnType<typeof approval>) {
   const graph = buildGraph(world([asks, ...owners.filter(({ who }) => who !== M(caller))], { members }));
   if (evaluateRule(graph, { caller: M(caller), requirements: [need], passkey: false }, 0).verdict !== "ask")
     return null;
-  const ask = { caller: M(caller), approverId: row.memberId, requirements: [need] };
+  const ask = { caller: M(caller), passkey: false, approverId: row.memberId, requirements: [need] };
   const answers = (approver: MemberId) =>
     evaluateAnswer(graph, { approver, passkey: false, ask, grant: null }, 0).verdict === "run";
   return everybody.filter(answers).sort();

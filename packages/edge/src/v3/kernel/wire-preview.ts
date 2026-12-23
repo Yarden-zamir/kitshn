@@ -73,14 +73,14 @@ function decision(
   for (const approver of eligible) {
     const leaf = graph.members.get(approver);
     if (approver === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") continue;
-    const canAnswer = (passkey: boolean) =>
+    const canAnswer = (proved: boolean) =>
       evaluateAnswer(
         graph,
         {
           approver,
-          passkey,
+          passkey: proved,
           grant: null,
-          ask: { caller, approverId, requirements, requestedWire: proposal },
+          ask: { caller, passkey, approverId, requirements, requestedWire: proposal },
         },
         now,
       ).verdict === "run";
@@ -142,7 +142,7 @@ export function accessAudience(
   const { now, memberId } = context;
   return {
     grants: [...mapGrants(snapshot, target, now)].flatMap((grant) => {
-      const { source, leafId, level, ops, asks, endsAt, needsPasskey } = grant;
+      const { source, leafId, level, ops, asks, self, endsAt, needsPasskey } = grant;
       const proposed = change !== undefined && source.wireId === change.id;
       if (!proposed && !wires.has(source.wireId)) return [];
       // Visibility of a set and a leaf separately does not establish a visible membership path.
@@ -154,6 +154,7 @@ export function accessAudience(
           level,
           ops,
           asks,
+          ...(self === false && { self }),
           endsAt,
           needsPasskey,
           who: source.who,

@@ -146,7 +146,12 @@ import {
   VALUES_READ_ALL,
   PLACE_EDGE_ID,
   isRecord,
+  approverText,
+  legacyConditions,
+  normalizeWireRequirements,
+  principalOf,
   refusalSentence,
+  type WireRequirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -233,6 +238,7 @@ import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from 
 import { oweRestart } from "./run-restarts.ts";
 import {
   cardTitle,
+  combinedRequirements,
   findLeaf,
   graphForProof,
   reviewGraph,
@@ -276,6 +282,7 @@ import {
   shareVerdict,
   writeShare,
   type Share,
+  stricterTwin,
 } from "./share.ts";
 import {
   APP_EXISTS,
@@ -2972,6 +2979,7 @@ export function reusable(
         passkey: answer.passkey === true,
         ask: {
           caller: ask.caller as MemberId,
+          passkey: spec.callerPasskey ?? false,
           approverId: ask.approver as MemberId,
           requirements: answer.requirements,
           requestedWire: requestedGrant(spec),
@@ -3304,6 +3312,7 @@ async function answer(
         passkey,
         ask: {
           caller: askCaller,
+          passkey: spec.callerPasskey ?? false,
           approverId,
           requirements: allRequirements,
           requestedWire: requestedGrant(spec),
@@ -3461,7 +3470,12 @@ async function answer(
               {
                 approver: caller.memberId,
                 passkey: caller.passkey,
-                ask: { caller: askCaller, approverId, requirements: allRequirements },
+                ask: {
+                  caller: askCaller,
+                  passkey: spec.callerPasskey ?? false,
+                  approverId,
+                  requirements: allRequirements,
+                },
               },
               [],
               now,
@@ -4093,11 +4107,17 @@ function creatorGrants(graph: Graph, caller: Caller, roomId: RoomId, now: number
 const runsEveryOp = (grant: Grant) =>
   covers(grant, { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: EVERY_OP }, true);
 
+type CreatorWire = Pick<Wire, "needsPasskey" | "endsAt" | "asks"> & {
+  readonly requirements?: readonly WireRequirement[];
+};
+
 /**
  * The direct `control` Wire that the creator of a new top-level Room gets, or null. It is capped to one grant that
  * actually covered `room.create` in this session: its approver, `needsPasskey` and `endsAt` all come from that grant, so
  * mixed grants never add up to more than one of them gives. A grant that asks nobody wins. Else it is one that asks
  * `approver`, who gets the request.
+ *
+ * The Wire keeps every condition of that grant, also one that only combined requirements can say.
  *
  * A creator gets none when the top Room gives as much already: without a request any access to every op, timed or not,
  * and with one only the right to ask the same approver for every op, for as long and with no stricter passkey.
@@ -4108,7 +4128,7 @@ function creatorWire(
   roomId: RoomId,
   now: number,
   approver: MemberId | null,
-): Pick<Wire, "needsPasskey" | "endsAt" | "asks"> | null {
+): CreatorWire | null {
   const mine = creatorGrants(graph, caller, roomId, now);
   const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
   const authorizing = mine.filter((grant) => covers(grant, create, caller.passkey));
@@ -4121,18 +4141,35 @@ function creatorWire(
     if (a.endsAt !== b.endsAt) return (a.endsAt ?? Infinity) > (b.endsAt ?? Infinity) ? a : b;
     return !a.needsPasskey ? a : b;
   });
-  const { needsPasskey, endsAt, asks } = best;
+  const { needsPasskey, endsAt, asks, self } = best;
   const reaches = (grant: Grant) =>
     grant.asks === asks &&
     runsEveryOp(grant) &&
     (asks === null ||
-      ((needsPasskey || !grant.needsPasskey) && (grant.endsAt ?? Infinity) >= (endsAt ?? Infinity)));
-  return mine.some(reaches) ? null : { needsPasskey, endsAt, asks };
+      ((self === false || grant.self !== false) &&
+        (needsPasskey || !grant.needsPasskey) &&
+        (grant.endsAt ?? Infinity) >= (endsAt ?? Infinity)));
+  if (mine.some(reaches)) return null;
+  const requirements =
+    combinedRequirements(graph, best.source.wireId) ??
+    normalizeWireRequirements({ needsPasskey, asks, ...(self === false && { self }) });
+  return {
+    needsPasskey,
+    endsAt,
+    asks,
+    ...(legacyConditions({ requirements }) === null && { requirements }),
+  };
 }
 
 function approvedCreatorWire(sql: SqlStorage, approvalId: AskId): ReturnType<typeof creatorWire> {
   const { creatorWire: wire } = decodeSpec(found(store.getAsk(sql, approvalId), "Ask", approvalId).spec);
-  return wire === undefined ? null : { ...wire, asks: wire.asks as MemberId | null };
+  if (wire === undefined) return null;
+  const { requirements, ...rest } = wire;
+  return {
+    ...rest,
+    asks: wire.asks as MemberId | null,
+    ...(requirements && { requirements: parseWireRequirements(requirements) }),
+  };
 }
 
 /** What the approver of a `room.create` reads about the access of its creator to the new Room. */
@@ -4145,13 +4182,14 @@ function creatorEffects(
   const lines: AskLine[] = [];
   if (extra !== null && extra.asks !== null) {
     const approver = showValue(nameOf(graph, extra.asks));
+    const self = !extra.requirements?.some((row) => row.kind === "approval" && !row.self);
     const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
     lines.push(
       line.change(
-        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approver}.`,
+        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approverText(approver, self)}.`,
       ),
     );
-    if (!answersEveryOp(graph, caller.memberId, extra.asks, now))
+    if (!answersEveryOp(graph, caller, extra.asks, self, now))
       lines.push(
         line.change(
           `${approver} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
@@ -4170,7 +4208,13 @@ function creatorEffects(
 }
 
 /** Whether anybody can answer for `approver` whatever `caller` asks in a new top-level Room, which only inherits. */
-function answersEveryOp(graph: Graph, caller: MemberId, approver: MemberId, now: number): boolean {
+function answersEveryOp(
+  graph: Graph,
+  { memberId: caller, passkey: proved }: Caller,
+  approver: MemberId,
+  self: boolean,
+  now: number,
+): boolean {
   const requirements = [
     { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: EVERY_OP },
   ] as const satisfies readonly Requirement[];
@@ -4178,7 +4222,8 @@ function answersEveryOp(graph: Graph, caller: MemberId, approver: MemberId, now:
   return [...(approvers.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : approvers)].some((id) => {
     const leaf = graph.members.get(id);
     if (id === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
-    const ask = { caller, approverId: approver, requirements };
+    if (!self && principalOf(graph, id).id === principalOf(graph, caller).id) return false;
+    const ask = { caller, passkey: proved, approverId: approver, requirements };
     const passkey = canUsePasskey(leaf.verifier);
     return evaluateAnswer(graph, { approver: id, passkey, ask, grant: null }, now).verdict === "run";
   });
@@ -4515,6 +4560,8 @@ function execute(
         throw invalid("The Private room holds no Wires.");
       found(graph.members.get(input.who) ?? null, "member", input.who);
       if (input.asks !== null) found(graph.members.get(input.asks) ?? null, "member", input.asks);
+      if (input.wireId === null && stricterTwin(graph, input, input.who) !== null)
+        throw invalid(refusalSentence({ reason: "already-shared" }));
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
       editableWire(sql, wireId);
       writer.wire(wireId, {

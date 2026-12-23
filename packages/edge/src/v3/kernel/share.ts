@@ -41,6 +41,7 @@ import {
   type Recipient,
   type Requirement,
   type WireGrant,
+  type Wire,
   type WireId,
 } from "@kitshn/core";
 import { cardTitle, combinedRequirements, nameOf } from "./graph.ts";
@@ -217,7 +218,7 @@ export function shareVerdict(
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
-  const ask = { caller, requestedWire: shareGrant(share) };
+  const ask = { caller, passkey, requestedWire: shareGrant(share) };
   const answers = (approverId: MemberId) =>
     canAnswer(graph, leavesOf(graph, approverId), { ...ask, approverId }, [requirements], now);
   const named = (asking[0]?.approvers ?? []).filter((who) =>
@@ -241,14 +242,30 @@ export function shareVerdict(
 const conditionsOf = (graph: Graph, wire: WireGrant & { readonly id?: WireId }) =>
   (wire.id && combinedRequirements(graph, wire.id)) ?? normalizeWireRequirements(wire);
 
-/** The Wire that already gives this Member exactly what the share gives, or null. A second one would outlive its Undo. */
-function sameWire(graph: Graph, share: Share, who: MemberId): WireId | null {
+/**
+ * The Wires that already give this Member exactly what `grant` gives. `grant` cannot say who may approve their own
+ * requests, so one that differs only in that is the same: a second Wire beside it would take that choice back.
+ */
+function sameWires(graph: Graph, grant: WireGrant, who: MemberId): Wire[] {
   const shape = (wire: WireGrant & { readonly id?: WireId }) =>
-    canonicalJson([wire.level, wire.ops?.toSorted() ?? null, wire.endsAt, conditionsOf(graph, wire)]);
-  const wanted = shape(shareGrant(share));
-  const wires = graph.wiresOn.get(targetKey(asTarget(share))) ?? [];
-  return wires.find((wire) => wire.who === who && shape(wire) === wanted)?.id ?? null;
+    canonicalJson([
+      wire.level,
+      wire.ops?.toSorted() ?? null,
+      wire.endsAt,
+      conditionsOf(graph, wire).map((row) => (row.kind === "approval" ? row.memberId : row)),
+    ]);
+  const wanted = shape(grant);
+  const wires = graph.wiresOn.get(targetKey(asTarget(grant))) ?? [];
+  return wires.filter((wire) => wire.who === who && shape(wire) === wanted);
 }
+
+/** A second Wire would outlive the Undo of the first. */
+const sameWire = (graph: Graph, share: Share, who: MemberId): WireId | null =>
+  sameWires(graph, shareGrant(share), who)[0]?.id ?? null;
+
+/** The Wire that `grant` repeats without its rule that nobody approves their own request, or null. */
+export const stricterTwin = (graph: Graph, grant: WireGrant, who: MemberId): WireId | null =>
+  sameWires(graph, grant, who).find((wire) => wire.self === false)?.id ?? null;
 
 /** The Wires of a share that everybody in it already has, or null when it would still change something. */
 export function sharedAlready(graph: Graph, share: Share): WireId[] | null {

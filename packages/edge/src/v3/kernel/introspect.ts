@@ -59,6 +59,7 @@ import {
   PolicyFields,
   RoomView,
   StateSummary,
+  OwnRequests,
   WireView,
 } from "../shared/reads.ts";
 import type { PolicyMap } from "../sharing/map.ts";
@@ -218,6 +219,7 @@ const wireView = (graph: Graph, wire: Wire, map?: PolicyMap): typeof WireView.Ty
   ops: wire.ops,
   needsPasskey: wire.needsPasskey,
   asks: wire.asks,
+  ...(wire.self === false && { self: false as const }),
   endsAt: wire.endsAt,
 });
 
@@ -344,6 +346,7 @@ function cardView(
         ops: grant.ops,
         needsPasskey: grant.needsPasskey,
         asks: grant.asks,
+        ...(grant.self === false && { self: false as const }),
         endsAt: grant.endsAt,
         wireId: grant.source.wireId,
         on: targetKey(grant.source.on),
@@ -508,8 +511,8 @@ const approvalFields = {
 };
 const directFields = { kind: Schema.Literal("direct") };
 const ListedWire = Schema.Union([
-  Schema.Struct({ ...WireRecord.members[0].fields, ...PolicyFields }),
-  Schema.Struct({ ...WireRecord.members[1].fields, ...PolicyFields }),
+  Schema.Struct({ ...WireRecord.members[0].fields, self: OwnRequests, ...PolicyFields }),
+  Schema.Struct({ ...WireRecord.members[1].fields, self: OwnRequests, ...PolicyFields }),
 ]);
 const lookup = {
   ...accessScope,

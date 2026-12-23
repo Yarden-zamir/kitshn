@@ -200,6 +200,8 @@ export const PolicyFields = {
   ),
   defaultAgeMs: Schema.optionalKey(Schema.Number),
 };
+/** false: the approver never approves their own request. An older kitshn does not say it. */
+export const OwnRequests = Schema.optionalKey(Schema.Literal(false));
 export const WireView = Schema.Struct({
   ...PolicyFields,
   id: Schema.String,
@@ -211,6 +213,7 @@ export const WireView = Schema.Struct({
   ops: Schema.NullOr(Schema.Array(Schema.String)),
   needsPasskey: Schema.Boolean,
   asks: Schema.NullOr(Schema.String),
+  self: OwnRequests,
   endsAt: Schema.NullOr(Schema.Number),
 });
 const GrantView = Schema.Struct({
@@ -222,6 +225,7 @@ const GrantView = Schema.Struct({
   ops: Schema.NullOr(Schema.Array(Schema.String)),
   needsPasskey: Schema.Boolean,
   asks: Schema.NullOr(Schema.String),
+  self: OwnRequests,
   endsAt: Schema.NullOr(Schema.Number),
   wireId: Schema.String,
   /** `room:<id>` or `card:<id>`: where the Wire of the grant sits. */
