@@ -59,6 +59,7 @@ import {
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
+import { useLater } from "../lib/hooks.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -491,6 +492,7 @@ export function App({
     else setRoute(MAP_ROUTE);
   }, [go]);
 
+  const later = useLater();
   const putActivity = (activity: Activity) => {
     setActivities((current) => {
       const next = new Map(current);
@@ -499,7 +501,7 @@ export function App({
     });
     // A success shows for a moment; a failure stays until the next job of the card replaces it.
     if (activity.state === "succeeded")
-      setTimeout(
+      later(
         () =>
           setActivities((current) => {
             if (current.get(activity.id) !== activity) return current;
