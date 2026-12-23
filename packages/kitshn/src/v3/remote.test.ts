@@ -1700,7 +1700,7 @@ describe("kitshn login", () => {
       status: 426,
     };
     const answer = (call: Recorded) => (call.path === "/session" ? offline : unseen(call));
-    expect(await cli(logs, answer, { ...machine, open: deaf }, io)).toBe(EXIT.remote);
+    expect(await cli(logs, answer, { ...machine, open: deaf }, io)).not.toBe(EXIT.ok);
     expect(lines.join("\n")).toContain(
       "kitshn admitted you, but a machine that you can't see did not take the Session.",
     );

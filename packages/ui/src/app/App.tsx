@@ -22,6 +22,7 @@ import {
   hostsOf,
   importDoDraft,
   PLACE_EDGE_ID,
+  unseenPlace,
   daemonGrants,
   hasCapability,
   isMachineCard,
@@ -94,7 +95,7 @@ import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace, lookName, lookOf } from "../rooms/face.ts";
+import { cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
 import { NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
@@ -312,11 +313,7 @@ function actionEntries(
   for (const card of graph.cards.values()) {
     const actions = manualActions(actionsOf(card), graph, snapshot.viewer, card, now, options);
     if (!actions.length) continue;
-    const detail = [
-      card.name || card.id,
-      graph.rooms.get(card.roomId)?.name,
-      card.placeId && graph.cards.get(card.placeId)?.name,
-    ]
+    const detail = [card.name || card.id, graph.rooms.get(card.roomId)?.name, placeLabel(graph, card.placeId)]
       .filter(Boolean)
       .join(" · ");
     for (const { action } of actions)
@@ -1139,11 +1136,7 @@ export function App({
         label: face.title,
         icon: <CardMark card={each} fallback={face.icon} localOnly />,
         hint: lookName(lookOf(each)),
-        detail: [
-          each.id,
-          graph.rooms.get(each.roomId)?.name,
-          each.placeId && graph.cards.get(each.placeId)?.name,
-        ]
+        detail: [each.id, graph.rooms.get(each.roomId)?.name, placeLabel(graph, each.placeId)]
           .filter(Boolean)
           .join(" · "),
         keywords: [lookOf(each), ...hostsOf(each)].join(" "),
@@ -2318,6 +2311,9 @@ function CardPanel({
               <span className="muted">Configured place</span>
               <CardChip card={host} nav={nav} />
             </>
+          )}
+          {!host && unseenPlace(card.placeId) !== null && (
+            <span className="muted">On {unseenPlace(card.placeId)}</span>
           )}
           <span className="grow" />
           <Button size="sm" onClick={onHistory}>

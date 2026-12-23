@@ -21,12 +21,12 @@ import {
   placeMesh,
   placementProblem,
   siteFile,
-  type CardId,
   rulesOf,
   workloadDriver,
   workloadPlaceProblem,
   type CapabilityKey,
   type Card,
+  type CardId,
   type Graph,
   type JsonObject,
   type JsonValue,
@@ -46,7 +46,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { AccountsPanel } from "../viewers/AccountsPanel.tsx";
 import { cardOpGate } from "./impact.ts";
-import { cardFace, lookName } from "./face.ts";
+import { cardFace, lookName, placeLabel } from "./face.ts";
 import type { RoomsStore } from "./store.ts";
 import "./capabilities.css";
 import { plural } from "../lib/format.ts";
@@ -273,8 +273,10 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
     busy: !!release && release.state !== "confirmed",
   };
   const placeName = (id: string | null) => {
-    const place = id && graph.cards.get(id as CardId);
-    return place ? cardFace(place).title : id ? "Place unknown" : "Unassigned";
+    const label = placeLabel(graph, id);
+    if (label === null) return "Unassigned";
+    // The name of a machine stays as somebody wrote it.
+    return graph.cards.has(id as CardId) ? label : label[0]!.toUpperCase() + label.slice(1);
   };
   const moves = allowed("card.set_place")
     ? moveTargets(card, graph).filter((place) => !placementProblem(placement, place.id))

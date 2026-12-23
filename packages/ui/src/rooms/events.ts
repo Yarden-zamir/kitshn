@@ -3,7 +3,6 @@
 // command shows only to its subscriber (K-2111), so this module never decides who sees what.
 import type {
   Card,
-  CardId,
   DeliveryState,
   DeliveryView,
   EventOpOutput,
@@ -17,7 +16,6 @@ import type { PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { message } from "../lib/stream.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
-import { cardFace } from "./face.ts";
 
 type Subject = SubscriptionView["spec"]["where"]["subject"];
 
@@ -138,12 +136,6 @@ export function runOnText(graph: Graph, subscription: SubscriptionView): string 
   if (typeof runOn === "string") return name(runOn);
   if (Array.isArray(runOn)) return runOn.map(name).join(" → ");
   return `all of ${(runOn as { readonly allOf: readonly string[] }).allOf.map(name).join(" + ")}`;
-}
-
-/** The title of the machine that ran a delivery, as the map shows it; its id when the viewer does not see the card. */
-export function placeTitle(graph: Graph, placeId: string): string {
-  const card = graph.cards.get(placeId as CardId);
-  return card === undefined ? placeId : cardFace(card).title;
 }
 
 /** The attempts and snoozes of a delivery, or null before its first lease. */

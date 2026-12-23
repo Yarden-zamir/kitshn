@@ -1,7 +1,9 @@
 import { integrationLooks } from "@kitshn/core/plugin-names";
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
 import {
+  HIDDEN_PLACE,
   PLACE_EDGE_ID,
+  unseenPlace,
   addressCapabilities,
   siteFile,
   workloadDriver,
@@ -123,6 +125,13 @@ const statusOf = (raw: string | null): DotState => {
 };
 
 /** The face of a card (title, icon, status, address): its name, and the config of its look, with fallbacks for v2 cards. */
+/** How the map names the place of a card, also one whose card this viewer does not get. Null: the card has no place. */
+export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null): string | null {
+  if (placeId === null) return null;
+  const place = graph.cards.get(placeId as CardId);
+  return place === undefined ? (unseenPlace(placeId) ?? HIDDEN_PLACE) : cardFace(place).title;
+}
+
 export function cardFace(card: Card): CardFace {
   const body: Record<string, unknown> = lookConfig(card);
   const v2 = isRecord(body.v2) ? body.v2 : null;

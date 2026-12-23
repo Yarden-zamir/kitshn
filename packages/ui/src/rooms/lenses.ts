@@ -33,7 +33,7 @@ import { bindingsOf, isVault } from "../viewers/stores.ts";
 import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
 import { configDriftOf } from "./deployments.ts";
-import { cardFace } from "./face.ts";
+import { cardFace, placeLabel } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
 import { placementWarning, type PlacementRecords } from "./placement.ts";
 import { effectiveStatus, healthOf } from "./health.ts";
@@ -397,6 +397,7 @@ export interface PreparedLens extends Omit<ResolvedLens, "edges"> {
 }
 
 /** The deterministic palette slot of a machine (0–5); `edge` takes none. */
+const NO_COLOR = 6;
 export const placeSlot = (placeId: CardId): number =>
   [...placeId].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7) % 6;
 
@@ -593,7 +594,8 @@ export function prepareLens(input: LensInput): PreparedLens {
               ? { label: "edge", slot: -1 }
               : place
                 ? { label: `@${cardFace(place).title}`, slot: placeSlot(host) }
-                : null,
+                : // No color: two apps on machines that you can't see say nothing about each other.
+                  { label: `@${placeLabel(graph, host)}`, slot: NO_COLOR },
         });
         // A machine on its own, or under the pointer: a tether from it to each card that it runs.
         if (!warning && place && host !== null && host !== card.id)

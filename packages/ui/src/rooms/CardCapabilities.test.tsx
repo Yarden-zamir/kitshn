@@ -1,4 +1,4 @@
-import { buildGraph, type CardId, type Graph } from "@kitshn/core/client";
+import { HIDDEN_PLACE_ID, PLACE_EDGE_ID, buildGraph, type CardId, type Graph } from "@kitshn/core/client";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -17,14 +17,21 @@ const setup = {
   reload: vi.fn(async () => {}),
 };
 
-function renderCard(cardId: string, snapshot = {}, card = graph.cards.get(cardId as CardId)!) {
+function renderCard(cardId: string, snapshot = {}, card = graph.cards.get(cardId as CardId)!, map = graph) {
   const run = vi.fn(async () => ({ ok: true, data: {} }));
   const store = { snapshot, run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
   render(
-    <CardCapabilities card={card} graph={graph} viewer={DEMO_VIEWER} now={NOW} store={store} setup={setup} />,
+    <CardCapabilities card={card} graph={map} viewer={DEMO_VIEWER} now={NOW} store={store} setup={setup} />,
   );
   return { run, section: screen.getByRole("region", { name: "Capabilities" }) };
 }
+
+/** The map of somebody who does not get the card of a place. */
+const without = (id: string): Graph => {
+  const cards = new Map(graph.cards);
+  cards.delete(id as CardId);
+  return { ...graph, cards };
+};
 
 const menuItem = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
 
@@ -220,8 +227,23 @@ describe("card capabilities", () => {
     const { section } = renderCard("riffle", {
       placements: { riffle: { deployed: true, busy: false, lastDeploy: "private-machine" } },
     });
-    expect(section.textContent).toContain("Last deploymentPlace unknown");
+    expect(section.textContent).toContain("Last deploymentA machine that you can't see");
     expect(section.textContent).not.toContain("private-machine");
+  });
+
+  it.each([
+    [HIDDEN_PLACE_ID, "A machine that you can't see"],
+    [PLACE_EDGE_ID, "The Cloudflare edge"],
+    [null, "Unassigned"],
+  ])("names the place %s without its card", (placeId, label) => {
+    const { section } = renderCard(
+      "riffle",
+      {},
+      { ...graph.cards.get("riffle" as CardId)!, placeId },
+      without("place-edge"),
+    );
+    expect(section.textContent).toContain("Configured place" + label);
+    expect(section.textContent).not.toContain(":hidden");
   });
   it("offers only the recorded machine for repair", async () => {
     const { section } = renderCard("riffle", {
