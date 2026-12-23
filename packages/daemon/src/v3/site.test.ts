@@ -377,6 +377,52 @@ describe("the site plugin (a site on a machine)", () => {
     expect(siteReleases(data, C("docs"))).toEqual(expect.arrayContaining([first, last]));
   });
 
+  it("lets no cache keep a file without asking, and answers 304 while the release stays", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("docs"), caller: owner, input: {} }));
+    const release = async (text: string, headers: Record<string, string> = {}) => {
+      const input = { hostnames: ["docs.example.com"], headers };
+      const files = { "index.html": text, "app.js": text, "same.js": "same" };
+      expect((await deploy(host, "docs", input, await bundle(files))).status.code).toBe(0);
+    };
+    const load = async (path: string, tag?: string | null, method = "GET") => {
+      const init = {
+        unix: siteSocketOf(data, C("docs")),
+        method,
+        headers: tag ? { "if-none-match": tag } : {},
+      };
+      const { status, headers, ...response } = await fetch(`http://site${path}`, init as RequestInit).then(
+        async (answer) => ({ status: answer.status, headers: answer.headers, text: await answer.text() }),
+      );
+      return { status, text: response.text, tag: headers.get("etag"), cache: headers.get("cache-control") };
+    };
+    await release("one");
+    const { tag, ...first } = await load("/app.js");
+    expect(first).toEqual({ status: 200, text: "one", cache: "no-cache" });
+    expect(tag).toMatch(/^"[a-f0-9]{32}"$/);
+    expect((await load("/")).tag).not.toBe(tag);
+    expect(await load("/gone.js")).toMatchObject({ status: 404, tag: null, cache: "no-cache" });
+    for (const known of [tag, `W/${tag}`, `"other", ${tag}`, "*"])
+      for (const method of ["GET", "HEAD"])
+        expect(await load("/app.js", known, method)).toEqual({
+          status: 304,
+          text: "",
+          tag,
+          cache: "no-cache",
+        });
+    expect((await load("/app.js", '"other"')).status).toBe(200);
+
+    // The recipe wins, in any letters. A new release has new tags.
+    await release("two", { "Cache-Control": "public, max-age=60", "X-Frame-Options": "DENY" });
+    expect(await load("/app.js", tag)).toMatchObject({
+      status: 200,
+      text: "two",
+      cache: "public, max-age=60",
+    });
+    expect((await get(data, "docs", "/")).headers.get("x-frame-options")).toBe("DENY");
+  });
+
   it("lists a folder with autoindex, and refuses a bad bundle or a header that touches cookies, keeping the release", async () => {
     const data = tempFolder();
     const host = new PluginHost([staticSite(data)]);

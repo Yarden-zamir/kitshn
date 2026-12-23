@@ -60,8 +60,10 @@ import { escapeHtml } from "@kitshn/core/publish";
 /** How many releases a site keeps, the current one included, for `site.rollback`. */
 export const SITE_KEEP_RELEASES = 3;
 
-/** Headers that every answer of a machine site carries. */
-const SAFE_HEADERS: Readonly<Record<string, string>> = {
+/** Headers of every answer of a machine site, unless its recipe sets them itself. */
+const DEFAULT_HEADERS: Readonly<Record<string, string>> = {
+  // Without it Cloudflare keeps a file for hours, past a release, the end of an old script and a lost access.
+  "cache-control": "no-cache",
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-frame-options": "SAMEORIGIN",
@@ -250,6 +252,16 @@ function releaseFile(record: SiteRecord, release: string, pathname: string, spa:
     : null;
 }
 
+/** The path names the release. Size and time also change when somebody edits the file on the machine. */
+function etagOfFile(path: string): string {
+  const { size, mtimeMs } = statSync(path);
+  return `"${createHash("sha256").update(`${path}\n${size}\n${mtimeMs}`).digest("hex").slice(0, 32)}"`;
+}
+
+/** Cloudflare makes a tag weak when it compresses the file, so a weak tag counts too. */
+const tagMatches = (condition: string | null, etag: string) =>
+  condition?.split(",").some((tag) => [etag, "*"].includes(tag.trim().replace(/^W\//, ""))) ?? false;
+
 /** Answers one request of a site from its current release, or a hashed script or style from the one `before` it. */
 export function serveSite(
   record: SiteRecord,
@@ -257,7 +269,9 @@ export function serveSite(
   request: Request,
   before: () => { readonly record: SiteRecord; readonly folder: string } | null = () => null,
 ): Response {
-  const headers = new Headers({ ...SAFE_HEADERS, ...record.headers });
+  const headers = new Headers(DEFAULT_HEADERS);
+  // One by one: a recipe can write a name in capital letters, and then two values would become one list.
+  for (const [name, value] of Object.entries(record.headers)) headers.set(name, value);
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response("A site answers GET and HEAD.", { status: 405, headers });
   const url = new URL(request.url);
@@ -279,6 +293,10 @@ export function serveSite(
   }
   const file = Bun.file(found.file);
   headers.set("content-type", file.type || "application/octet-stream");
+  const etag = etagOfFile(found.file);
+  headers.set("etag", etag);
+  if (tagMatches(request.headers.get("if-none-match"), etag))
+    return new Response(null, { status: 304, headers });
   return new Response(request.method === "HEAD" ? null : file, { headers });
 }
 
