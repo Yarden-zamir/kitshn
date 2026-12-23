@@ -624,6 +624,22 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(bad.backs()).toEqual([]);
   });
 
+  it("asks again after an empty list of deployments, which jq 1.6 takes for a good one", async () => {
+    let asked = 0;
+    const cloud = cloudflare({
+      fresh: () => ({ files: false }),
+      intercept: (method, path) =>
+        method === "GET" && path === SCRIPT + "/deployments" && asked++ === 0 ? "" : undefined,
+    });
+    const { status, err } = await update(cloud, {
+      // `jq -e` of 1.6 ends with 0 when it reads nothing.
+      jq: (real) =>
+        `[ "$1" = -re ] || exec ${real} "$@"\ninput=$(cat)\n[ -n "$input" ] || exit 0\nprintf '%s' "$input" | ${real} "$@"`,
+    });
+    expect(lastLine(err)).toBe(`${BACK} It passes the same check.`);
+    expect(status).toBe(3);
+  });
+
   it("does not check a first installation, whose new address may need minutes", async () => {
     const cloud = cloudflare({ routes: freshRoutes, versions: new Map(), deployed: [] });
     const { status, out, err } = await update(cloud);

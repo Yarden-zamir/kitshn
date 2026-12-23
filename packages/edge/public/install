@@ -1,6 +1,6 @@
 #!/bin/sh
 # kitshn bootstrap (K-1201 to K-1207). A rerun reuses resources and uploads the selected Worker bundle.
-# Requires sh, curl, jq, tar and base64. Guided setup also needs a terminal and stty.
+# Requires sh, curl, jq 1.6 or newer, tar and base64. Guided setup also needs a terminal and stty.
 #
 #   curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive
 # Automation supplies CLOUDFLARE_API_TOKEN, KITSHN_HOST and KITSHN_OWNER_EMAILS without --interactive.
@@ -429,6 +429,7 @@ running() {
   for pause in 2 2 last; do
     if answer=$(curl -sS --max-time 10 "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments" \
       -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 2>/dev/null) &&
+      [ -n "$answer" ] && # `jq -e` of 1.6 says yes to nothing.
       printf '%s' "$answer" | jq -re 'select(.success == true) | .result.deployments[0].versions |
         if length > 1 then "several" else .[0].version_id | strings end' 2>/dev/null; then
       return
@@ -1132,8 +1133,8 @@ app() {
 # the policy with the circle. So the script makes the Owner policy only with a new admin application.
 owner_policy=""
 if ! printf '%s' "$APPS" | jq -e --arg d "$KITSHN_HOST" 'any(.[]; .domain == $d)' >/dev/null; then
-  owner_policy=$(policy "kitshn circle Owner" "$(jq -nc --argjson include "$(owner_rules)" --argjson mfa "$MFA" \
-    '{name:"kitshn circle Owner",decision:"allow",include:$include,require:[],exclude:[],mfa_config:$mfa}')")
+  owner_policy=$(policy "kitshn circle Owner" "$(jq -nc --argjson people "$(owner_rules)" --argjson mfa "$MFA" \
+    '{name:"kitshn circle Owner",decision:"allow",include:$people,require:[],exclude:[],mfa_config:$mfa}')")
 fi
 public_policy=$(policy "kitshn public paths" '{"name":"kitshn public paths","decision":"bypass","include":[{"everyone":{}}],"require":[],"exclude":[]}')
 machines_policy=$(policy "kitshn machines" '{"name":"kitshn machines","decision":"non_identity","include":[{"any_valid_service_token":{}}],"require":[],"exclude":[]}')
@@ -1290,8 +1291,8 @@ DEVICE_AUD=$(with_old "$tag" /device)
 # The v2 application on /api/fresh of an older run stays as it is; the Worker reads only ACCESS_PASSKEY_AUD.
 # After the first run the Worker owns the people of the policy (packages/edge/src/v3/reconcile/fresh-passkey.ts): it
 # writes each person of a passkey Wire and each owner of the Room kitshn. So the script makes the policy and never changes it.
-fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$(owner_rules)" \
-  --argjson mfa "$FRESH_MFA" '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:$mfa}')")
+fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson people "$(owner_rules)" \
+  --argjson mfa "$FRESH_MFA" '{name:"kitshn fresh passkey",decision:"allow",include:$people,require:[],exclude:[],mfa_config:$mfa}')")
 tag=$(app "$KITSHN_HOST/op/passkey" "kitshn passkey" 10m "$fresh_policy" "$(page chef)" '{"path_cookie_attribute":true}')
 PASSKEY_AUD=$(with_old "$tag" /op/passkey)
 # K-1004: pages and files have no Access application on the whole host; the Worker checks the shares.
@@ -1511,7 +1512,8 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
     # Without it an active object keeps the old code for up to 5 minutes, and the check would ask that one.
     code_update_strategy: {mode: "immediate"},
     assets: {jwt: $jwt, config: {not_found_handling: "single-page-application", html_handling: "none", run_worker_first: true}},
-    bindings: [
+    # jq before 1.8 takes a sum as a value only in parentheses.
+    bindings: ([
       {type: "assets", name: "ASSETS"},
       {type: "version_metadata", name: "CF_VERSION_METADATA"},
       {type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn"},
@@ -1535,7 +1537,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
       {type: "plain_text", name: "FILES_PASSKEY_AUD", text: $files_passkey}
     ] + $plain + $secrets
       + (if $old_host == "" then [] else [{type: "plain_text", name: "KITSHN_OLD_HOST", text: $old_host}] end)
-      + (if $r2 == "" then [] else [{type: "r2_bucket", name: "BUCKET", bucket_name: $r2}] end),
+      + (if $r2 == "" then [] else [{type: "r2_bucket", name: "BUCKET", bucket_name: $r2}] end)),
     keep_bindings: ["secret_text"]
   } + (if $migrations == null then {} else {migrations: $migrations} end)')
 printf '%s' "$metadata" >"$WORK/metadata.json"
