@@ -326,9 +326,8 @@ describe("moving a card to a site (release.deploy)", () => {
     const asked = await op(object, shop, "release.deploy", input);
     expect(asked.status).toBe(202);
     const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as AskView;
-    expect(view.text).toContain("move from cf-worker");
-    expect(view.text).toContain("in Room deployments");
-    expect(view.text).toContain("cannot be undone");
+    expect(view.text).toBe("move Storefront (web) to a Site at https://web.example.com");
+    expect(view.effects).toContain("Publishes 1 file.");
     expect(view.cardId).toBeNull();
     expect(view.pending.map(({ requirement }) => requirement.targetId)).toEqual(["deployments"]);
     expect(view.deploy).toMatchObject({
@@ -337,7 +336,6 @@ describe("moving a card to a site (release.deploy)", () => {
       transition: {
         cardId: "web",
         cardName: "Storefront",
-        additionalEffects: [],
         from: "cf-worker",
         fromPlaceId: PLACE_EDGE_ID,
         toPlaceId: PLACE_EDGE_ID,
@@ -460,11 +458,24 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(view.deploy?.transition).toMatchObject({
       cardId: "web",
       cardName: "Storefront",
-      additionalEffects: ["Replace Active Site config", "Use api", "Read secret TOKEN from Storefront (web)"],
+      deletes: ["KV namespace CACHE (ns-cache)", "any Durable Object data of the Worker"],
     });
-    expect(view.effects).toContain("control on Storefront · secrets.read.TOKEN");
+    const says = (kind: string) =>
+      view.decision.lines.filter((line) => line.kind === kind).map(({ text }) => text);
+    expect(says("final")).toContain('Permanently delete "KV namespace CACHE (ns-cache)"');
+    expect(says("decides")).toEqual([
+      "Hook submit: Whoever may use the app can make it send a POST to api at the path /submit. It checks visitors with Turnstile, with the key TOKEN of Storefront",
+      "Publishes 1 file.",
+    ]);
+    expect(says("detail")).toEqual(
+      expect.arrayContaining([
+        "control on Storefront · secrets.read.TOKEN",
+        "Stays as it is: the address web.example.com",
+      ]),
+    );
     const caller = (await (await call(object, shop, `/api/asks/${asked.body.askId}`)).json()) as AskView;
-    expect(caller.deploy?.transition).toMatchObject({ cardName: "web", additionalEffects: [] });
+    expect(caller.deploy?.transition).toMatchObject({ cardName: "web" });
+    expect(caller.decision.lines).toEqual([]);
   });
 
   it("identifies a Compose move in the Inbox even when only the Room needs approval", async () => {
@@ -477,7 +488,6 @@ describe("moving a card to a site (release.deploy)", () => {
       cardName: "api",
       from: "compose",
       deletes: [],
-      additionalEffects: [],
     });
   });
 

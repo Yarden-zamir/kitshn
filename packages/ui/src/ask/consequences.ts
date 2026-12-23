@@ -18,6 +18,9 @@ export interface Must {
   readonly render?: (line: string) => ReactNode;
 }
 
+/** The part of a piece of a line that must be on screen at once to count as read. `scripts/overflow.ts` uses it too. */
+export const WHOLE = 0.9;
+
 const UNKNOWN = "kitshn does not know if this can be undone.";
 
 /** The decision of a request from an installation that does not send one yet: every line may be final. */

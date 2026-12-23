@@ -364,6 +364,8 @@ function MoveAsk({
   return screen({
     approve: "Approve · Move",
     onApprove: () => onApprove({ room: { roomId: deploy.roomId }, wires: [] }),
+    // The picture and the hint say them.
+    changes: [],
     children: (
       <div className="deploy-move" data-testid="deploy-move">
         <span>
@@ -404,11 +406,7 @@ function RecipeProposal({ deploy }: { deploy: DeployPart }) {
   const [show, setShow] = useState(false);
   const move = deploy.transition;
   const added = move
-    ? [
-        "Site on " + move.toPlaceName,
-        ...move.hostnames.map((host) => "Host · " + host),
-        ...move.additionalEffects,
-      ]
+    ? ["Site on " + move.toPlaceName, ...move.hostnames.map((host) => "Host · " + host)]
     : [
         "Room · " + (deploy.missingRoom ?? deploy.roomName),
         ...deploy.wires

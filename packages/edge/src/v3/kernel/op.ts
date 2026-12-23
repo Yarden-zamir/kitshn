@@ -2609,6 +2609,9 @@ export async function gateDeployEnsure(
     readonly requirements: readonly Requirement[];
     readonly after: Aftermath;
     readonly lines?: readonly AskLine[];
+    /** What the page says about the call, and where `text` names its card (`askText`). */
+    readonly inputs?: Inputs;
+    readonly spots?: readonly AskSpot[];
     readonly placeCriteria?: PlaceCriteria;
     readonly repoRun?: AskSpec["repoRun"];
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
@@ -2726,6 +2729,8 @@ export async function gateDeployEnsure(
       pending,
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
+      ...(options.inputs ? { inputs: options.inputs } : {}),
+      ...(options.spots ? { spots: options.spots } : {}),
       lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
       ...(newApp ? { newApp, oneUse: true } : {}),

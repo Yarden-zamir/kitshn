@@ -35,7 +35,7 @@ import {
   MAX_HOPS,
   MAX_LIST_LIMIT,
   MAX_QUERY_PARAM_CHARS,
-  MAX_VALUE_BYTES,
+  MAX_BODY_BYTES,
   MAX_WHERE_FILTERS,
   ME_PARAM,
   ROW_ID_PATTERN,
@@ -136,9 +136,6 @@ type Site = ActiveSiteVisit;
 
 /** Every mutating runtime call sends this header, which a plain cross-site form or link cannot send. */
 export const REQUESTED_HEADER = "x-kitshn-requested";
-
-/** A request body holds at most a value and its JSON overhead; a larger one is refused before it is read. */
-const MAX_BODY_BYTES = MAX_VALUE_BYTES + 1024;
 
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
 
