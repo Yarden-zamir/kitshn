@@ -54,6 +54,7 @@ import { demoPanelsSource, demoRouteProblem } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
 import { allowsPreview, decodeStoreList, storeData, type StoresSource } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
+import { demoReturn, type ReturnState } from "./demo-returned.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
 import {
   JELLYFIN_RELEASE,
@@ -861,6 +862,8 @@ export interface DemoOptions {
   readonly moves?: boolean;
   /** Another map (demo-large.ts): its graph with what belongs to it, over the built-in snapshot. */
   readonly map?: Pick<RoomsSnapshot, "graph" | "layout"> & Partial<RoomsSnapshot>;
+  /** kitshn came back from a copy. Default: `?returned=` of the address. */
+  readonly returned?: ReturnState;
 }
 
 export function demoRoomsSource({
@@ -868,9 +871,22 @@ export function demoRoomsSource({
   live = true,
   moves: withMoves = live,
   map,
+  returned,
 }: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
-  const graph0 = map?.graph ?? demoGraph(Date.now());
+  const wait = () => new Promise((resolve) => setTimeout(resolve, latencyMs));
+  const seed = map?.graph ?? demoGraph(Date.now());
+  const back = demoReturn(
+    seed,
+    wait,
+    () => snapshot,
+    (left) => {
+      setReturned(left);
+      emit({ type: "graph.changed", changeId: null });
+    },
+    returned,
+  );
+  const graph0 = back?.snapshot.graph ?? seed;
   let snapshot: RoomsSnapshot = {
     graph: graph0,
     pauseMode: "off",
@@ -911,6 +927,11 @@ export function demoRoomsSource({
     cardIssues: demoCardIssues(Date.now()),
     liveMachines: demoLiveMachines(),
     ...map,
+    ...back?.snapshot,
+  };
+  const setReturned = (left: RoomsSnapshot["returned"]) => {
+    const { returned: _, ...rest } = snapshot;
+    snapshot = left === undefined ? rest : { ...rest, returned: left };
   };
   const paused = () => snapshot.pauseMode !== "off";
   const layoutKey = map === undefined ? LAYOUT_KEY : `${LAYOUT_KEY}-map`;
@@ -923,7 +944,6 @@ export function demoRoomsSource({
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
   let joinCodes = 0;
-  const wait = () => new Promise((resolve) => setTimeout(resolve, latencyMs));
   const emit = (event: LiveEvent) => {
     for (const listener of listeners) listener(event);
   };
@@ -1171,17 +1191,23 @@ export function demoRoomsSource({
         expiresAt: Date.now() + DEVICE_INVITE_TTL_MS,
       };
     },
+    // It only takes access away, so it runs during a Pause too, as on the Worker.
     async revoke(memberId) {
       await wait();
-      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
       const { graph } = snapshot;
       const found = graph.members.find((each) => each.id === memberId);
       if (found?.kind !== "leaf" || found.verifier !== "token")
-        throw new PluginOpRefused(`Member ${memberId} is no token.`);
+        throw new PluginOpRefused(
+          `Member ${memberId} is no token.`,
+          false,
+          found === undefined ? "not-found" : "invalid",
+        );
       const approves = graph.wires.filter((each) => each.asks === memberId);
       if (approves.length > 0)
         throw new PluginOpRefused(
           `${found.name} approves the Wires ${approves.map((each) => each.id).join(", ")}. Change their approver first.`,
+          false,
+          "invalid",
         );
       const members = graph.members
         .filter((each) => each.id !== memberId)
@@ -1340,10 +1366,13 @@ export function demoRoomsSource({
         const { pageStop: _, ...running } = snapshot;
         snapshot = running;
       } else snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
+      if (back !== null && snapshot.returned === "waits") setReturned(back.afterResume());
       emit({ type: "graph.changed", changeId: null });
       return { ok: true, data: { paused: paused() } };
     }
-    if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    // Until the first Resume after a return, only these two run.
+    const takesOut = snapshot.returned === "waits" && ["member.delete", "wire.delete"].includes(call.name);
+    if (paused() && !takesOut) return refuse("paused", "kitshn is paused. Resume to change the map.");
     if (call.name === "card.stage_icon") {
       const { base64, contentType } = call.input;
       const image = new Blob([unbase64(base64)], { type: contentType });
@@ -1519,6 +1548,7 @@ export function demoRoomsSource({
           return lists.flat();
         },
         graph: () => snapshot.graph,
+        ...(back !== null && { returned: back.source }),
         changes: (cardId) =>
           log
             .filter((entry) => cardId === null || entry.cards.includes(cardId))

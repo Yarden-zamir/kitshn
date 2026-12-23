@@ -146,6 +146,8 @@ import {
 } from "../panels/PauseDialog.tsx";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { ownsKitshn } from "../panels/copies.ts";
+import { ReturnDialog } from "../panels/ReturnDialog.tsx";
+import { sendTakeOut, takeOut, type TakeOutCall } from "../panels/returned.ts";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
@@ -434,6 +436,8 @@ export function App({
   const [systemTick, setSystemTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
+  /** What an owner sees after kitshn came back from a copy. null: nobody opened or closed it yet. */
+  const [returnOpen, setReturnOpen] = useState<boolean | null>(null);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
   /** The card that a panel points at on the map. */
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
@@ -631,6 +635,17 @@ export function App({
       },
       { passkey },
     );
+  /** Takes a Member out while kitshn is still closed after a return. The store cannot: it offers an Undo, which waits too. */
+  const takeOutNow = (calls: readonly TakeOutCall[]) =>
+    sendTakeOut(
+      (call, passkey) => {
+        // One branch for each name, so that the name and its input stay in step.
+        if (call.name === "member.delete") return source.call(call.name, call.input, { passkey });
+        return source.call(call.name, call.input, { passkey });
+      },
+      source.devices.revoke,
+      calls,
+    ).finally(store.reload);
   /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
     toMap();
@@ -653,6 +668,10 @@ export function App({
     },
     [toMap],
   );
+  const openCopies = () => {
+    openPanel("settings");
+    setSettingsAt("copies");
+  };
   const closePanel = useCallback(() => {
     setPanel(null);
     setSpotlight(null);
@@ -788,6 +807,13 @@ export function App({
   const undoIcon = topPending.undo ? (topPending.undo.passkey ? "key" : "clock") : "undo";
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
+  const returned = snapshot?.returned;
+  // It opens by itself, and stays open over Resume, so the owner sees what is left.
+  // `copies.returned` answers only an owner, so anybody else keeps the ordinary Pause.
+  const owns = ready !== null && snapshot !== null && ownsKitshn(ready, snapshot.viewer, now);
+  const cameBack = owns && returned === "waits";
+  if (cameBack && returnOpen === null) setReturnOpen(true);
+  const openResume = () => (cameBack ? setReturnOpen(true) : setPauseOpen(true));
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
   const linkedId = route.view === "map" ? route.cardId : null;
   const linked = linkedId && store.load.status !== "loading" ? ready?.cards.get(linkedId) : undefined;
@@ -1086,7 +1112,7 @@ export function App({
       label: pauseMode === "off" ? "Pause or lock down" : "Resume",
       icon: <Icon name="pause" />,
       keywords: "pause lockdown resume big red button",
-      run: () => setPauseOpen(true),
+      run: openResume,
     },
     {
       id: "fit",
@@ -1182,6 +1208,11 @@ export function App({
     ready !== null && snapshot !== null && mayConnectAgain(ready, snapshot, placeId, now)
       ? () => setJoining(placeId)
       : undefined;
+  /** Closes the list of the return before it leads somewhere. Health and the banner open it again. */
+  const leaving = (go: () => void) => () => {
+    setReturnOpen(false);
+    go();
+  };
   const entityNav: EntityNav = {
     onOpenCard(cardId) {
       const target = ready?.cards.get(cardId);
@@ -1319,7 +1350,7 @@ export function App({
           />
         )}
         <PageClosures pages={snapshot?.pageClosures ?? []} />
-        {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
+        {pauseMode !== "off" && <PauseBanner mode={pauseMode} returned={cameBack} onOpen={openResume} />}
 
         {store.load.status === "failed" && snapshot === null ? (
           <main className="map dots map-message">
@@ -1447,11 +1478,9 @@ export function App({
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
                 onOpenSettings={() => openPanel("settings")}
-                onOpenCopies={() => {
-                  openPanel("settings");
-                  setSettingsAt("copies");
-                }}
-                onResume={() => setPauseOpen(true)}
+                onOpenCopies={openCopies}
+                onOpenReturn={() => setReturnOpen(true)}
+                onResume={openResume}
                 onConnectAgain={connectAgain}
                 onOpenRoom={(roomId) => {
                   toMap();
@@ -1568,7 +1597,7 @@ export function App({
                 theme={theme}
                 onTheme={changeTheme}
                 pauseMode={pauseMode}
-                onPause={() => setPauseOpen(true)}
+                onPause={openResume}
                 cardName={(cardId) => {
                   const named = ready.cards.get(cardId);
                   return named === undefined ? "A deleted app" : cardFace(named).title;
@@ -1758,6 +1787,27 @@ export function App({
             onClose={() => setWizard(null)}
           />
         )}
+        {ready && snapshot && owns && returnOpen === true && (
+          <ReturnDialog
+            source={source.panels.returned}
+            returned={returned}
+            viewer={snapshot.viewer}
+            now={now}
+            tick={systemTick}
+            setPause={setPause}
+            takeOut={(member, whole) => takeOut(ready, snapshot, member, now, whole)}
+            onTakeOut={takeOutNow}
+            osOf={(cardId) => snapshot.liveMachines?.[cardId]?.os}
+            onConnectAgain={(cardId) => {
+              const again = connectAgain(cardId);
+              return again && leaving(again);
+            }}
+            onOpenCard={(cardId) => leaving(() => entityNav.onOpenCard?.(cardId))()}
+            onOpenSettings={leaving(() => openPanel("settings"))}
+            onOpenCopies={leaving(openCopies)}
+            onClose={() => setReturnOpen(false)}
+          />
+        )}
         {snapshot && pauseOpen && (
           <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
         )}
@@ -1857,7 +1907,7 @@ export function App({
                       : "Resume…"}
                 </>
               ),
-              onSelect: () => setPauseOpen(true),
+              onSelect: openResume,
             }}
           />
         )}

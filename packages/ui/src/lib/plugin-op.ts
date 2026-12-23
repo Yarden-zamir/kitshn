@@ -152,9 +152,12 @@ export async function callExecOp<K extends ExecOpName>(
 export class PluginOpRefused extends Error {
   /** It needs a passkey: a view shows `Locked` with its button. */
   readonly locked: boolean;
-  constructor(message: string, locked = false) {
+  /** Why kitshn said no. null: it waits for an approval, or another part of this page refused. */
+  readonly code: string | null;
+  constructor(message: string, locked = false, code: string | null = null) {
     super(message);
     this.locked = locked;
+    this.code = code;
   }
 }
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
@@ -191,5 +194,6 @@ export const resultNotice = (result: PluginOpResult): string | null =>
 /** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
-  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result));
+  const code = "error" in result ? result.error.code : null;
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code);
 }
