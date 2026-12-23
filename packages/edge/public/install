@@ -1660,7 +1660,7 @@ if [ "$settings" != "{}" ] && [ -n "$needs" ]; then
     end_new
     exit 4
   fi
-  kept "checked: the map works, connected machines: $(jq -r .connected "$WORK/now"), public pages that answer as before: $(jq -r '.good // [] | length' "$WORK/before")"
+  kept "checked: the map works, machines that reported to it: $(jq -r .reached "$WORK/now"), public pages that answer as before: $(jq -r '.good // [] | length' "$WORK/before")"
 fi
 
 say ""

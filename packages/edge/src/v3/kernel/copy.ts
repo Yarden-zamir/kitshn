@@ -122,8 +122,9 @@ function reader(sql: SqlStorage, unknown: string[]) {
   const keep = (table: CopiedTable, row: Row): Row | null => {
     switch (table) {
       case "meta": {
-        const fate = fateOfMeta(row["key"] as string);
-        if (fate === null) unknown.push(`meta ${row["key"]}`);
+        const key = row["key"] as string;
+        const fate = fateOfMeta(key);
+        if (fate === null) unknown.push(`meta ${key}`);
         return isCopied(fate) ? row : null;
       }
       case "members":
@@ -239,11 +240,12 @@ export function captureCopy(sql: SqlStorage, { address, account }: CopyOrigin): 
   let table = "";
   for (const name of TABLES) {
     if (!store.hasTable(sql, name)) continue;
-    const { columns, rows } = read(name);
+    const source = read(name);
+    const { columns } = source;
     text.add(`${table}\n${JSON.stringify(name)}:{"columns":${JSON.stringify(columns)},"rows":[`);
     table = ",";
     let row = "\n";
-    for (const values of rows()) {
+    for (const values of source.rows()) {
       text.add(row + JSON.stringify(columns.map((column) => encodeValue(values[column]!))));
       row = ",\n";
     }

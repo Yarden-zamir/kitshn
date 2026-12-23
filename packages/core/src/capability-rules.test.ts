@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { opButtonOpProblem } from "./active-site.ts";
 import { opWritesCapability } from "./capability-rules.ts";
 
 describe("opWritesCapability", () => {
@@ -11,5 +12,13 @@ describe("opWritesCapability", () => {
       expect(opWritesCapability(key, "card.set_capability")).toBe(false);
       expect(opWritesCapability(key, "card.remove_capability")).toBe(false);
     }
+  });
+});
+
+describe("a button of an Active Site", () => {
+  it("never moves the data or the files of a Site", () => {
+    for (const op of ["site.export", "site.import", "site.upload_add", "site.upload_read"])
+      expect(opButtonOpProblem(op), op).toBe(`An op button may not run ${op}.`);
+    expect(opButtonOpProblem("site.kv_set")).toBeNull();
   });
 });

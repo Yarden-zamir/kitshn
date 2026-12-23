@@ -73,7 +73,7 @@ describe.each([
       // kitshn counts these up or draws them anew, on purpose.
       const own = ({ meta, trust_settings, ...rest }: typeof rows) => ({
         ...rest,
-        meta: meta.filter(({ key }) => !String(key).startsWith("machine-policy:")),
+        meta: meta.filter(({ key }) => !(key as string).startsWith("machine-policy:")),
         trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
       });
       expect(own(rows)).toEqual(own(before.rows));

@@ -1447,6 +1447,7 @@ const uploadBindings = {
   "files.publish": "unbound",
   "cf-app.assets_upload": "unbound",
   "files.drop_offline": "verified-digest",
+  "site.upload_add": "verified-digest",
   "release.upload": "release-manifest",
 } as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
 function unboundUpload(op: string, verifiedFile?: string) {
@@ -1893,8 +1894,9 @@ async function runPlugin(
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
   // `lowersAccess` run; the rule below still applies.
-  if (paused && call.op.read === undefined && call.op.gate !== "handler" && call.op.lowersAccess !== true)
-    throw new OpFailure("paused", PAUSED_MESSAGE);
+  const waitsForResume =
+    call.op.read === undefined && call.op.gate !== "handler" && call.op.lowersAccess !== true;
+  if (paused && waitsForResume) throw new OpFailure("paused", PAUSED_MESSAGE);
   // A `caller` read, a self-gated op and a call of the caller's own data name no requirement (the registry checks
   // that only they do): the handler checks the caller itself.
   const unchecked = call.requirements.length === 0;
@@ -1946,7 +1948,7 @@ async function runPlugin(
       plugins.command?.dispatch(used?.id);
     });
   const authorized = () => {
-    if (caller.current?.() === false) return false;
+    if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
     const at = Date.now();
     if (!used)

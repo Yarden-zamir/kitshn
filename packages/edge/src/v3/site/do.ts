@@ -395,6 +395,14 @@ export class SiteDO extends DurableObject {
     });
   }
 
+  async stageFile(upload: SiteUpload, maxBytes: number) {
+    return this.data.stageFile(upload, maxBytes);
+  }
+
+  async finishFile(upload: SiteUpload, maxBytes: number) {
+    return this.data.finishFile(upload, maxBytes);
+  }
+
   async getUpload(id: string): Promise<SiteUpload | null> {
     return this.data.getUpload(id);
   }
@@ -1072,6 +1080,8 @@ export function cloudflareSiteBackend(
     | "createdRow"
     | "runQuery"
     | "recordUpload"
+    | "stageFile"
+    | "finishFile"
     | "getUpload"
     | "cleanupUpload"
     | "uploadStats"
@@ -1105,6 +1115,8 @@ export function cloudflareSiteBackend(
     createdRow: (scope, id, collection) => stub.createdRow(scope, id, collection),
     runQuery: (sql, params) => stub.runQuery(sql, params),
     recordUpload: (upload, maxTotalBytes, quota) => stub.recordUpload(upload, maxTotalBytes, quota),
+    stageFile: (upload, maxBytes) => stub.stageFile(upload, maxBytes),
+    finishFile: (upload, maxBytes) => stub.finishFile(upload, maxBytes),
     getUpload: (id) => stub.getUpload(id),
     deleteUpload: (id, rule, caller) => stub.cleanupUpload(id, rule, caller),
     uploadStats: () => stub.uploadStats(),
