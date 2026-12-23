@@ -19,7 +19,6 @@ import { type Session, type Sessions, allow, steady } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
-export type StageRequests = Kernel["stage"];
 export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" | "providerLeaf"> {
   keyAuthority?(sessions: Sessions, member: MemberId): string | null;
   /** Without it, this installation has no signed checks. */

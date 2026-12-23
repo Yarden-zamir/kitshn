@@ -278,4 +278,3 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     impactId: fingerprint("sharing-v1", { full, changes, next: next ?? null, old: old ?? null }),
   };
 }
-export type WirePreview = ReturnType<typeof previewWire>;

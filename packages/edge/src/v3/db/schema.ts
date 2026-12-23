@@ -53,7 +53,6 @@ export const MEMBER_KINDS = ["leaf", "set"] as const;
 
 export type Level = (typeof LEVELS)[number];
 export type TargetKind = (typeof TARGET_KINDS)[number];
-export type MemberKind = (typeof MEMBER_KINDS)[number];
 
 /** A SQL list of constant strings, for `IN (...)` checks. The values are our own constants, never input. */
 export const sqlList = (values: ReadonlyArray<string>) => values.map((value) => `'${value}'`).join(", ");
