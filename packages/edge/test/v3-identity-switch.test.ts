@@ -1524,3 +1524,111 @@ scenario("nobody leaves a group while a share would then need its own asker", as
   asks(true);
   expect(await shrink()).toMatchObject({ ok: true });
 });
+
+// What a share says about a person's own requests stays while combined approvals are off again (#829).
+
+/** Sam has two logins and an agent, all in the team. The work login controls everything, and combined approvals are off. */
+async function ownRequests(f: Awaited<ReturnType<typeof fixture>>, ...shares: StoredPolicyWire[]) {
+  await f.turnOn();
+  const person = { kind: "leaf", verifier: "person", body: {} } as const;
+  putMember(f.sql, { ...person, id: "sam-work", externalId: "sam-work@example.com" });
+  putMember(f.sql, { kind: "identity", id: "Sam", body: { name: "Sam" } });
+  for (const id of ["sam", "sam-work", "bot"]) addMemberEdge(f.sql, "Sam", id);
+  putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+  for (const id of ["Sam", "owner"]) addMemberEdge(f.sql, "team", id);
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putWire(f.sql, { ...admin, id: "work", who: "sam-work" as MemberId });
+  f.share(...shares);
+  expect(await f.set(false)).toMatchObject({ ok: true });
+  const as = (person: string) => (name: string, input: unknown) =>
+    f.op(name, input, { person, passkey: false });
+  const [sam, work] = [as("sam"), as("sam-work")];
+  return { sam, work, rename: (name = "New") => sam("room.rename", { roomId: "garden", name }) };
+}
+const NOT_OWN = "You can't approve your own request here. Somebody else from Team has to approve it.";
+const refusedOwn = { ok: false, error: { code: "refused", message: NOT_OWN } };
+const byTeam = (self: boolean, rest: Parameters<typeof combined>[1] = {}, recentPasskey = false) =>
+  combined(["team"], { who: "sam", level: "control", ...rest }, recentPasskey, self);
+
+scenario("a share that needs a passkey opens nothing for a request without one", async (f) => {
+  const { work, rename } = await ownRequests(f, byTeam(false), byTeam(true, { id: "step" }, true));
+  expect(await work("ask.answer", approve(await rename()))).toEqual(refusedOwn);
+});
+
+scenario("a new Room keeps that nobody approves their own request", async (f) => {
+  const { sam, work } = await ownRequests(
+    f,
+    byTeam(false, { targetId: KITSHN_ROOM_ID, ops: ["room.create"] }),
+  );
+  const create = () => sam("room.create", { name: "Shed", parentRoomId: null });
+  const request = approve(await create());
+  const page = await (await f.fetchAs("owner", "/api/asks/" + request.askId)).json<{ effects: string[] }>();
+  expect(page.effects.join()).toContain("an approval from Team, never for their own request.");
+  expect(await f.op("ask.answer", request)).toMatchObject({ ok: true });
+  const made = (await create()) as unknown as { data: { roomId: string } };
+  const { roomId } = made.data;
+  expect(identitySnapshot(f.sql).wires.filter((wire) => wire.targetId === roomId)).toMatchObject([
+    { who: "sam", requirements: [{ kind: "approval", memberId: "team", self: false }] },
+  ]);
+  const next = approve(await sam("room.rename", { roomId, name: "Next" }));
+  expect(await work("ask.answer", next)).toEqual(refusedOwn);
+  expect(await f.op("ask.answer", next)).toMatchObject({ ok: true });
+});
+
+scenario("the same grant again adds no weaker share", async (f) => {
+  const { work, rename } = await ownRequests(f, byTeam(false));
+  const scope = { targetKind: "room", targetId: "garden", level: "control" };
+  const grant = { ...scope, asks: "team", needsPasskey: false, ops: null, endsAt: null };
+  const count = () => identitySnapshot(f.sql).wires.length;
+  const before = count();
+  expect(await f.op("wire.share", { ...grant, who: [{ memberId: "sam" }] })).toMatchObject({
+    ok: true,
+    data: { changeId: "0", wires: [{ wireId: "all", existing: true }] },
+  });
+  expect(await f.op("wire.set", { ...grant, who: "sam", wireId: null })).toMatchObject({
+    ok: false,
+    error: { message: "This share already exists." },
+  });
+  expect(count()).toBe(before);
+  expect(await work("ask.answer", approve(await rename()))).toEqual(refusedOwn);
+  // Another level is another share.
+  expect(await f.op("wire.set", { ...grant, level: "use", who: "sam", wireId: null })).toMatchObject({
+    ok: true,
+  });
+});
+
+scenario(
+  "access says that nobody approves their own request, where the ordinary rule enforces it",
+  async (f) => {
+    await ownRequests(f, byTeam(false), byTeam(true, { id: "other", level: "use" }));
+    const access = await f.op("state.access", { _passive: true, roomId: "garden" }, { passkey: false });
+    const summary = await f.op("state.read", {}, { passkey: false });
+    if (!access.ok || !summary.ok) throw new Error("no access");
+    type Shown = { id?: string; wireId?: string; asks: string | null; self?: false };
+    const { wires, grants } = access.data as unknown as { wires: Shown[]; grants: Shown[] };
+    const { rooms } = summary.data as unknown as { rooms: { id: string; wires: Shown[] }[] };
+    const said = (shown: Shown[]) =>
+      Object.fromEntries(shown.flatMap((each) => (each.asks ? [[each.wireId ?? each.id, each.self]] : [])));
+    for (const shown of [wires, grants, rooms.find(({ id }) => id === "garden")!.wires])
+      expect(said(shown)).toEqual({ all: false, other: undefined });
+  },
+);
+
+scenario("the login that asked finds its request in the Inbox when its passkey can answer it", async (f) => {
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const sam = "sam" as MemberId;
+  putWire(f.sql, { ...admin, id: "ask", who: sam, asks: sam });
+  const rename = () =>
+    f.op("room.rename", { name: "New", roomId: "garden" }, { person: "sam", passkey: false });
+  const queue = async () =>
+    (await (await f.fetchAs("sam", "/api/asks/pending")).json<{ asks: { id: string }[] }>()).asks.map(
+      ({ id }) => id,
+    );
+  // Nobody can answer the first one: sam's own access only asks.
+  expect(await rename()).toMatchObject({ askId: expect.any(String) });
+  expect(await queue()).toEqual([]);
+  putWire(f.sql, { ...admin, id: "step", who: sam, needsPasskey: true });
+  const request = approve(await rename());
+  expect(await queue()).toEqual([request.askId]);
+  expect(await f.op("ask.answer", request, { person: "sam" })).toMatchObject({ ok: true });
+});

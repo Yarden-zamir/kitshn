@@ -5,7 +5,7 @@ import { buildGraph } from "./build.ts";
 import type { MemberId } from "./model.ts";
 import { organizeEffects } from "./organize.ts";
 import { mayAskThemselves } from "./rule-scope.ts";
-import { evaluateAnswer, evaluateRule } from "./rule.ts";
+import { evaluateAnswer, evaluateRule, type Requirement } from "./rule.ts";
 import { M, identity, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
 import { buildWirePolicy, type PolicyCall } from "./wire-policy.ts";
 import {
@@ -134,6 +134,34 @@ describe("a request of one's own", () => {
     });
   });
 
+  it("counts only the shares that let this call ask, with the proof that the caller had", () => {
+    const doc = { ...onCard("doc"), level: "use", op: "files.write" } as const;
+    const graph = buildGraph(
+      world(
+        [
+          wire("full", onRoom("kitshn"), "dana-work", { level: "control" }),
+          wire("strict", app, "dana", { level: "use", asks: "Team", self: false }),
+          // It says yes, and only a login with a passkey can ask through it.
+          wire("proved", app, "dana", { level: "use", asks: "Team", needsPasskey: true }),
+          wire("asks", onCard("box"), "dana", { level: "use", asks: "Team" }),
+          wire("holds", onCard("doc"), "dana", { level: "use" }),
+          // It says no, and nothing asks through it, because Dana holds this Card already.
+          wire("spare", onCard("doc"), "dana", { level: "use", asks: "Team", self: false }),
+        ],
+        { members },
+      ),
+    );
+    const answer = (passkey: boolean, ...requirements: Requirement[]) => {
+      const call = { caller: M("dana"), passkey, requirements };
+      expect(evaluateRule(graph, call, 0).verdict).toBe("ask");
+      const ask = { ...call, approverId: M("Team") };
+      return evaluateAnswer(graph, { approver: M("dana-work"), passkey: true, ask, grant: null }, 0).verdict;
+    };
+    expect(answer(false, need)).toBe("refuse");
+    expect(answer(true, need)).toBe("run");
+    expect(answer(false, { ...onCard("box"), level: "use", op: "files.write" }, doc)).toBe("run");
+  });
+
   it("matters only for an approver who can be the one who asks", () => {
     const graph = buildGraph(world([], { members }));
     const matters = (who: string, approver: string) => mayAskThemselves(graph, M(who), M(approver));
@@ -141,6 +169,12 @@ describe("a request of one's own", () => {
       true,
       true,
       true,
+    ]);
+    // Everyone stands for each login.
+    expect([matters("everyone", "Dana"), matters("dana", "everyone"), matters("bot", "everyone")]).toEqual([
+      true,
+      true,
+      false,
     ]);
     expect([matters("bot", "Dana"), matters("sam", "lee"), matters("dana", "bot")]).toEqual([
       false,
