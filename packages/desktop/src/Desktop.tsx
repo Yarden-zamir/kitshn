@@ -190,6 +190,10 @@ function Connection({
             <Prompt
               request={review}
               onClose={() => setReview(null)}
+              onDisown={async () => {
+                await run({ type: "disown", request: review.id });
+                setReview(null);
+              }}
               onRespond={async (response) => {
                 await run({ type: "respond", reviewed: review, response });
                 setReview(null);

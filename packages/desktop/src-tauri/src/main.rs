@@ -161,6 +161,9 @@ enum Action {
         kind: String,
         target: String,
     },
+    Disown {
+        request: String,
+    },
     Respond {
         reviewed: Box<Request>,
         response: Answer,
@@ -232,7 +235,7 @@ async fn accounts(state: tauri::State<'_, Desktop>) -> Result<(Vec<Account>, usi
 }
 async fn authenticate(state: &Desktop, site: &str, old: Option<&Login>) -> Result<Login> {
     let token = login(&state.homes, site).await?;
-    let c: Capabilities = post(site, &token, None, "capabilities", json!({"version":1})).await?;
+    let c: Capabilities = post(site, &token, None, "capabilities", json!({"version":1,"device":if cfg!(windows) {"Kitshn Desktop on Windows"} else {"Kitshn Desktop on a Mac"}})).await?;
     c.person.validate(site, old.map(|o| &o.person))?;
     if c.expires_at <= now() || c.handle.is_empty() {
         return Err(RECONNECT.into());
@@ -386,6 +389,12 @@ async fn act(
             }
             l.commit("revoke", json!({"kind":kind,"target":target}))
                 .await?;
+        }
+        Action::Disown { request } => {
+            if !inbox.requests.iter().any(|r| r.id == request) {
+                return Err(INVALID.into());
+            }
+            l.call::<Value>("disown", json!({"requestId":request})).await?;
         }
         Action::Respond { reviewed, response } => {
             review(&inbox, &reviewed, &response)?;

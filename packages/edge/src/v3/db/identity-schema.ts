@@ -5,7 +5,7 @@ export const identitySchema = [
     id TEXT PRIMARY KEY, handle_hash TEXT NOT NULL, digest TEXT NOT NULL,
     member TEXT NOT NULL, email TEXT NOT NULL, authority TEXT NOT NULL,
     issued INTEGER NOT NULL, expires INTEGER NOT NULL, device TEXT,
-    active INTEGER NOT NULL CHECK(active IN (0,1)), UNIQUE(handle_hash,digest)
+    active INTEGER NOT NULL CHECK(active IN (0,1)), name TEXT NOT NULL, UNIQUE(handle_hash,digest)
   )`,
   "CREATE UNIQUE INDEX current_login ON auth_sessions(handle_hash) WHERE active=1",
   "CREATE TABLE auth_signouts (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)",

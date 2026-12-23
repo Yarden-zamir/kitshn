@@ -348,7 +348,7 @@ export class Requests {
         id,
         installation: review.origin.installation,
         caller: review.origin.caller,
-        originDevice: review.attempt?.device ?? null,
+        originDevice: actor.leaf === review.origin.caller ? (review.attempt?.device ?? null) : null,
         op: review.op,
         target: review.target,
         text: review.text,
@@ -522,6 +522,29 @@ export class Requests {
       this.close(review, "cancelled");
       return true;
     });
+  }
+
+  /** Closes a request for the person who started it, or whose login did. The login that did it, or why not. */
+  disown(id: string, actor: Actor, now: number): string | Refusal {
+    return this.storage.transactionSync(() => {
+      if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length)
+        return { reason: "request-gone" };
+      const { review, closed } = this.refresh(this.load(id, now));
+      if (actor.leaf !== review.origin.caller) return { reason: "request-gone" };
+      if (closed) return { reason: "request-closed", state: closed };
+      if (review.attempt === null) return { reason: "session-gone" };
+      const { sessionRef } = review.attempt;
+      this.close(review, "cancelled");
+      return sessionRef;
+    });
+  }
+
+  /** The login behind an open request, for the person whose login it is. */
+  startedBy(id: string, actor: Actor, now: number): string | null {
+    const { review, closed } = this.load(id, now);
+    return closed === null && actor.leaf === review.origin.caller
+      ? (review.attempt?.sessionRef ?? null)
+      : null;
   }
 
   /** Called by the owning reconciler after it observes the effect of the persisted intent. */

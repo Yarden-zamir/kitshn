@@ -53,6 +53,7 @@ function fixture() {
     load,
     respond: vi.fn(async () => {}),
     verify: vi.fn(async () => {}),
+    disown: vi.fn(async () => "Chrome on a Mac"),
     reconnect: vi.fn(async () => {}),
     subscribe: (fn: () => void) => {
       invalidate = fn;
@@ -233,6 +234,35 @@ it("requires the verification callback and a new gesture after a failed verifica
   click("Close");
   expect(approve()).toBeNull();
   expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("signs out the other login behind a request that the person did not start, after one question", async () => {
+  const { source } = fixture();
+  const verify = { ...approval, kind: "verification" as const, actions: ["verify" as const] };
+  const mine = { ...request, originDevice: "Chrome on a Mac", rows: [verify] };
+  const show = async (current: boolean) => {
+    source.load.mockResolvedValue({
+      ...account,
+      requests: [{ ...mine, login: { since: Date.now() - 60_000, current } }],
+    });
+    const view = render(<RequestInbox source={source} opened="one" />);
+    await enabled("Verify");
+    return view;
+  };
+  const own = await show(true);
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+  own.unmount();
+  await show(false);
+  click("This wasn’t me");
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "sign out Chrome on a Mac?",
+  );
+  click("Keep it");
+  expect(source.disown).not.toHaveBeenCalled();
+  click("This wasn’t me");
+  click("Sign it out");
+  await screen.findByText(/Chrome on a Mac is signed out/);
+  expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
 });
 
 it("shows the reason of kitshn for a refused answer", async () => {

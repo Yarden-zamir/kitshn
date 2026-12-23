@@ -168,6 +168,8 @@ pub struct Request {
     pub installation: String,
     caller: String,
     origin_device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<Value>,
     op: String,
     target: String,
     text: String,

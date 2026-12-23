@@ -249,6 +249,12 @@ function Connected({
         await identityLogin("session", signal);
         await client.refresh(signal);
       },
+      disown: async (requestId) => {
+        const { ended } = await client.send("disown", { requestId }, signal);
+        check(typeof ended === "string");
+        client.invalidate();
+        return ended;
+      },
       verify: async (response) => {
         try {
           await collect(response);

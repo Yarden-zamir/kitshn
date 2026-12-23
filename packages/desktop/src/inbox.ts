@@ -21,6 +21,7 @@ export interface Snapshot {
 export type Action =
   | { type: "refresh" | "reconnect" | "signOut" | "prepare" | "cancelKey" }
   | { type: "bind" | "enroll"; fingerprint: string }
+  | { type: "disown"; request: string }
   | { type: "revoke"; kind: "sessions" | "devices"; target: string }
   | { type: "respond"; reviewed: RequestView; response: RequestResponse };
 

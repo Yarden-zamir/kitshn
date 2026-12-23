@@ -112,9 +112,10 @@ async function fixture(state: DurableObjectState) {
   }
   const map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  async function login(id: string, browser = false) {
+  async function login(id: string, browser = false, minutes = 5) {
     const email = id + "@example.com";
-    const token = await accessToken("admin", { email });
+    const expiresAt = Math.floor(Date.now() / 1000) + minutes * 60;
+    const token = await accessToken("admin", { email }, { expiresAt });
     const proof = await accessToken("step", { email });
     const headers: Record<string, string> = browser ? { origin } : {};
     async function post(
@@ -1553,6 +1554,38 @@ scenario(
     expect(await (await sam.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
   },
 );
+
+scenario("a person closes a request that they did not start, and signs its login out", async (f) => {
+  const { sql, login, grant, admin } = f;
+  await grant([approval, verification]);
+  const thief = await login("sam", false, 9);
+  const sam = await login("sam", true);
+  sql.exec("UPDATE auth_sessions SET name='Chrome on a Mac' WHERE member='sam'");
+  const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+  const [seen] = await sam.inbox(askId);
+  expect(seen).toMatchObject({ originDevice: "Chrome on a Mac", login: { current: false } });
+  expect((await thief.inbox(askId))[0]).toMatchObject({ login: { current: true } });
+  // The approver sees who asks, and nothing about their logins.
+  const [other] = await admin.inbox(askId);
+  expect(other).toMatchObject({ caller: "sam", originDevice: null });
+  expect(other).not.toHaveProperty("login");
+  const disown = async (from: typeof sam) => {
+    const response = await from.post("disown", { requestId: askId });
+    return [response.status, await response.json()];
+  };
+  expect(await disown(admin)).toMatchObject([409, { error: { reason: "request-gone" } }]);
+  expect(await disown(thief)).toMatchObject([409, { error: { reason: "this-login" } }]);
+  expect(await disown(sam)).toEqual([200, { ended: "Chrome on a Mac" }]);
+  expect(await sam.inbox(askId)).toMatchObject([{ state: "cancelled" }]);
+  expect(await disown(sam)).toMatchObject([409, { error: { reason: "request-closed" } }]);
+  // Neither its handle nor its Access assertion works again.
+  expect((await thief.post("inbox")).status).toBe(403);
+  expect((await thief.post("capabilities", { version: 1 }, {}, false)).status).toBe(403);
+  expect(sql.exec("SELECT member,summary FROM changes ORDER BY id DESC LIMIT 1").one()).toEqual({
+    member: "sam",
+    summary: "Signed out Chrome on a Mac, because it sent a request that they did not start",
+  });
+});
 
 scenario("an approver whose own share asks for a trusted device verifies there, then approves", async (f) => {
   const { sql, login, grant, room } = f;

@@ -51,6 +51,8 @@ function request(value: unknown, installation: string): value is RequestView {
     value.installation === installation &&
     typeof value.caller === "string" &&
     (value.originDevice === null || typeof value.originDevice === "string") &&
+    (value.login === undefined ||
+      (isRecord(value.login) && time(value.login.since) && typeof value.login.current === "boolean")) &&
     string(value.op) &&
     typeof value.target === "string" &&
     typeof value.text === "string" &&

@@ -490,7 +490,25 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       const actor = authority.source().actor(identity.memberId);
       return actor ? requests.read(id, actor, s.now()) : null;
     },
-    read: (id: string) => requests.read(id, context().actor, s.now()),
+    read(id: string) {
+      const { actor } = context();
+      const view = requests.read(id, actor, s.now());
+      const ref = view && requests.startedBy(id, actor, s.now());
+      return view && ref && live(s, ref, actor.leaf)
+        ? { ...view, login: { since: s.live(ref).issued, current: ref === login?.sessionRef } }
+        : view;
+    },
+    /** The person did not start this request: close it and end the login that did. */
+    disown(id: string) {
+      const { actor } = context();
+      return s.store.transactionSync(() => {
+        const ref = requests.startedBy(id, actor, s.now());
+        allow(ref === null || ref !== login?.sessionRef, { reason: "this-login" });
+        const session = requests.disown(id, actor, s.now());
+        if (typeof session !== "string") throw new Refused(session);
+        return s.end(session);
+      });
+    },
     cancel: (call: Call, id: string) =>
       requests.cancel(
         id,

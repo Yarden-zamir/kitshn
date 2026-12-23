@@ -53,6 +53,8 @@ type Login = {
   expires: number;
   device: string | null;
   active: number;
+  /** What the login calls itself, such as "Chrome on a Mac". A hint, never a proof. */
+  name: string;
 };
 export type Session = Pick<Login, "id" | "member" | "expires" | "device">;
 const publicSession = ({ id, member, expires, device }: Login): Session => ({ id, member, expires, device });
@@ -209,7 +211,12 @@ export class Sessions {
   }
   // Call lazily with the verified transport's Access assertion. Only a new login returns a handle.
   // A supplied handle must already exist. Never adopt a client-chosen value.
-  async authenticate(token: string, handle?: string, onRotate?: (oldId: string, next: Session) => undefined) {
+  async authenticate(
+    token: string,
+    handle?: string,
+    onRotate?: (oldId: string, next: Session) => undefined,
+    name = "Unknown device",
+  ) {
     const verified = await this.verify(token, false);
     const secret = handle ?? randomId();
     const hash = digest(secret);
@@ -240,8 +247,8 @@ export class Sessions {
       } else steady(!old);
       const id = randomId();
       this.sql.exec(
-        `INSERT INTO auth_sessions(id,handle_hash,digest,member,email,authority,issued,expires,device,active)
-        VALUES(?,?,?,?,?,?,?,?,?,1)`,
+        `INSERT INTO auth_sessions(id,handle_hash,digest,member,email,authority,issued,expires,device,active,name)
+        VALUES(?,?,?,?,?,?,?,?,?,1,?)`,
         id,
         hash,
         verified.digest,
@@ -251,6 +258,7 @@ export class Sessions {
         verified.issued,
         verified.expires,
         old?.device ?? null,
+        old?.name ?? name,
       );
       const session = publicSession(this.live(id));
       if (old) steady(onRotate?.(old.id, session) === undefined);
@@ -274,6 +282,17 @@ export class Sessions {
           login.authority,
         );
     });
+  }
+  /** Ends another login of the same person, and keeps its Access assertion from starting a new one. */
+  end(id: string) {
+    const login = this.live(id);
+    this.sql.exec(
+      "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
+      login.digest,
+      login.expires,
+    );
+    this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", id);
+    return login;
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

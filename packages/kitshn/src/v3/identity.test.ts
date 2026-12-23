@@ -137,7 +137,7 @@ it("negotiates HTTPS login without transferring a passkey and pins the verified 
   f.save(null);
   expect(await f.run(["login", "--passkey"])).toBe(0);
   expect(f.calls.map((c) => c.path)).toEqual(["/api/identity/capabilities", "/op/state.read"]);
-  expect(f.calls[0]?.body).toEqual({ version: 1 });
+  expect(f.calls[0]?.body).toEqual({ version: 1, device: expect.stringMatching(/^kitshn on ./) });
   expect(f.calls[0]?.headers.has("Kitshn-Login")).toBe(false);
   expect(f.calls[1]?.headers.get("Kitshn-Login")).toBe(identity.handle);
   expect(f.saved()).toEqual(tokens);

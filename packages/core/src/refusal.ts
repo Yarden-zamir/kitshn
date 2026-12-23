@@ -68,6 +68,7 @@ const REASONS = {
   ),
   "verification-expired": says("This verification took too long, or it was used already.", "Start it again."),
   "method-not-allowed": says("This share doesn't accept that way to verify.", "Choose another way."),
+  "this-login": says("This request comes from the login that you use now.", "Sign out here instead."),
   "session-gone": says("That login has ended already.", null),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
   "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),

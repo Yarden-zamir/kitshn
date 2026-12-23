@@ -21,6 +21,8 @@ export interface RequestPromptProps {
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
+  /** The person did not start it: close it and sign out the login that did. */
+  readonly onDisown?: (() => Promise<void>) | undefined;
   /** It follows another screen: its buttons rest first. */
   readonly arriving?: boolean;
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
@@ -85,6 +87,46 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
+const since = (at: number) =>
+  new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** Asks once, and names the login, because it can be the person's own browser. */
+function Disown({ device, act }: { readonly device: string; readonly act: () => Promise<void> }) {
+  const [asking, ask] = useState(false);
+  const [busy, wait] = useState(false);
+  if (!asking)
+    return (
+      <Button size="sm" className="quiet" onClick={() => ask(true)}>
+        This wasn’t me
+      </Button>
+    );
+  return (
+    <div className="request-disown" role="group" aria-label="This wasn’t me">
+      <p>
+        Close this request and sign out <RequestText value={device} />?
+      </p>
+      <div className="request-actions">
+        <Button size="sm" disabled={busy} onClick={() => ask(false)}>
+          Keep it
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy}
+          onClick={() => {
+            wait(true);
+            void act()
+              .catch(() => {})
+              .finally(() => wait(false));
+          }}
+        >
+          Sign it out
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
 export function RequestPrompt(props: RequestPromptProps) {
   // Another version, and another look at it, starts from the top: nothing counts as read, and the buttons rest.
@@ -99,7 +141,7 @@ export function RequestPrompt(props: RequestPromptProps) {
 }
 
 function Review(props: RequestPromptProps) {
-  const { request, onRespond, onClose, arriving, onLookAgain, next } = props;
+  const { request, onRespond, onClose, onDisown, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const locked = useRef(false);
@@ -156,6 +198,7 @@ function Review(props: RequestPromptProps) {
           from: (
             <>
               asks from <RequestText value={request.originDevice} />
+              {request.login && <>, signed in {since(request.login.since)}</>}
             </>
           ),
         }),
@@ -276,6 +319,9 @@ function Review(props: RequestPromptProps) {
       }
     >
       {verifies && <p className="decision-note">Only verify a request that you started.</p>}
+      {!ended && onDisown && request.login?.current === false && (
+        <Disown device={request.originDevice ?? "that login"} act={onDisown} />
+      )}
     </Decision>
   );
 }

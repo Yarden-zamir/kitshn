@@ -8,6 +8,8 @@ import { browserRegistration, desktop, nativeResponse, registrationChallenge } f
 import { allow, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { distinctName, refusalText, type MemberId, type Refusal } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
+import { addChange } from "../db/store.ts";
+import { encodePatch } from "../kernel/changes.ts";
 import { policyMap } from "../sharing/map.ts";
 import { decodeResponse, decodeViews, identityTag, type Transport } from "./transport.ts";
 
@@ -57,6 +59,33 @@ function credentials(request: Request, s: Sessions) {
   const handle = native ? (h.get("Kitshn-Login") ?? undefined) : cookies[0]?.slice(cookie.length + 1);
   wellFormed(handle === undefined || /^[\w-]{43}$/.test(handle));
   return { native, handle, token: string(h.get(ACCESS_JWT_HEADER)) };
+}
+const BROWSERS = [
+  ["Edg", "Edge"],
+  ["Firefox", "Firefox"],
+  ["Chrome", "Chrome"],
+  ["Safari", "Safari"],
+] as const;
+const SYSTEMS = [
+  ["iPhone", "an iPhone"],
+  ["iPad", "an iPad"],
+  ["Android", "Android"],
+  ["Mac", "a Mac"],
+  ["Windows", "Windows"],
+  ["Linux", "Linux"],
+] as const;
+/** How a login names itself: a client in `device`, a browser in its usual header. The person reads it as a hint. */
+function loginName(request: Request, native: boolean, device: unknown) {
+  if (native) {
+    if (device === undefined) return "An app or terminal";
+    wellFormed(typeof device === "string" && /^[^\p{Cc}\p{Bidi_Control}]{1,80}$/u.test(device));
+    return device;
+  }
+  const agent = request.headers.get("user-agent") ?? "";
+  const find = (names: readonly (readonly [string, string])[]) =>
+    names.find(([key]) => agent.includes(key))?.[1];
+  const system = find(SYSTEMS);
+  return (find(BROWSERS) ?? "A browser") + (system ? " on " + system : "");
 }
 function person(s: Sessions, actor: Session) {
   return {
@@ -278,7 +307,8 @@ export async function identityHttp(
         }
         allow(!active, { reason: "another-account" });
       }
-      const { session, handle } = await s.authenticate(token);
+      const name = loginName(request, client.native, body.device);
+      const { session, handle } = await s.authenticate(token, undefined, undefined, name);
       wellFormed(handle);
       const info = { person: person(s, session), expiresAt: session.expires };
       return client.native ? json({ ...info, handle }) : setCookie(json(info), handle);
@@ -335,6 +365,25 @@ export async function identityHttp(
       return json(
         s.store.transactionSync(() => ({ purpose, ...registrationChallenge(s, actor, purpose, body.key) })),
       );
+    }
+    if (!passkey && path === "disown") {
+      allow(requests, { reason: "switched-off" });
+      const actions = requests.actions(actor);
+      const id = string(body.requestId);
+      const ended = s.store.transactionSync(() => {
+        const login = actions.disown(id);
+        addChange(s.sql, {
+          at: s.now(),
+          member: login.member as MemberId,
+          summary: `Signed out ${login.name}, because it sent a request that they did not start`,
+          patch: encodePatch([]),
+          undoes: null,
+          undoBlocked: "Sign in there again instead.",
+        });
+        return login.name;
+      });
+      changed();
+      return json({ ended });
     }
     let reply: Response;
     if (path === "respond" || (!passkey && (path === "challenge" || path === "requirements")))

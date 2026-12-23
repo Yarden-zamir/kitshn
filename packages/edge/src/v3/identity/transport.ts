@@ -16,6 +16,7 @@ type Submission =
 // Construct per authenticated action. Only the request owner resolves the frozen attempt,
 // matches codes and records evidence atomically. No session or proof reference crosses HTTP.
 export interface RequestActions {
+  disown(requestId: string): { member: string; name: string };
   answer(response: RequestResponse): boolean;
   answerRequirements(
     response: RequestResponse,

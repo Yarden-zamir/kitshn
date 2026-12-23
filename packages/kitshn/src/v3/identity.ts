@@ -1,5 +1,6 @@
 import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
 import { REQUEST_ID } from "@kitshn/core/client";
+import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
 import { RefusedError, fail } from "../cli-error.ts";
@@ -101,7 +102,10 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
   const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
   const data = rotate
     ? await post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
-    : await post(fetcher, origin, loginHeaders(token), "capabilities", { version: 1 });
+    : await post(fetcher, origin, loginHeaders(token), "capabilities", {
+        version: 1,
+        device: ("kitshn on " + hostname()).slice(0, 80),
+      });
   if (data === null && !previous) return undefined;
   const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();

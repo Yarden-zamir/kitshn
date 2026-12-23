@@ -41,7 +41,7 @@ function authenticated(s: Sessions, actor: Session): Authenticated {
   steady(current.member === actor.member);
   return {
     identity: { memberId: current.member as MemberId, plugin: null, preview: false },
-    login: { sessionRef: current.id, device: current.device ? "Enrolled device" : "Access" },
+    login: { sessionRef: current.id, device: s.live(current.id).name },
   };
 }
 
