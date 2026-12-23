@@ -105,6 +105,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "place.set_ingress",
   "place.set_mesh",
   "place.stats",
+  "place.update",
   "plugins.list",
   "ports.connect",
   "ports.open_door",
