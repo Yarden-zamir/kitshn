@@ -40,9 +40,11 @@ export async function loginMethods(
     };
   }
 
-  // New applications must never opt in to Google through an empty (inherit-all) selection.
+  // New applications must never opt in to Google through an empty (inherit-all) selection. When Google is the only
+  // login method of the account, the owner already chose it for every login, so a new application names it.
   const seen = new Set<string>();
   const allowed_idps: string[] = [];
+  const google: string[] = [];
   let total: number | undefined;
   for (let page = 1; ; page++) {
     const { result, result_info: info } = await read(() =>
@@ -81,10 +83,13 @@ export async function loginMethods(
       )
         throw invalid();
       seen.add(provider.id);
-      if (provider.type !== "google" && provider.type !== "google-apps") allowed_idps.push(provider.id);
+      (provider.type === "google" || provider.type === "google-apps" ? google : allowed_idps).push(
+        provider.id,
+      );
     }
     if (seen.size === total) break;
   }
-  if (!allowed_idps.length) throw invalid();
-  return { allowed_idps };
+  const chosen = allowed_idps.length ? allowed_idps : google;
+  if (!chosen.length) throw invalid();
+  return { allowed_idps: chosen };
 }
