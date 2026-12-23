@@ -78,8 +78,14 @@ const isCopy = (value: unknown): value is StoredCopy =>
   typeof value.bytes === "number" &&
   ["daily", "update", "asked"].includes(String(value.reason));
 
-const call = async (name: `copies.${string}`) =>
-  pluginData(await callPluginOp(name, {}, null, { passkey: true }));
+/** The login can end between two calls. The Worker then names a route, which tells an owner nothing. */
+const inWords = (error: unknown): never => {
+  throw error instanceof Error && error.message.includes("/op/passkey/")
+    ? new Error("Your passkey login ended. Try again.")
+    : error;
+};
+const call = (name: `copies.${string}`) =>
+  callPluginOp(name, {}, null, { passkey: true }).then(pluginData).catch(inWords);
 
 export const httpCopies: CopiesSource = {
   prepare: () => void probePasskeySession(),
@@ -94,7 +100,7 @@ export const httpCopies: CopiesSource = {
     if (!isCopy(data)) throw new Error("copies.make: bad answer");
     return data;
   },
-  read: ({ name, bytes }, onBytes) => callPluginFile("copies.read", { name }, bytes, onBytes),
+  read: ({ name, bytes }, onBytes) => callPluginFile("copies.read", { name }, bytes, onBytes).catch(inWords),
   async recoveryKey() {
     const data = await call("copies.recovery_key");
     if (!isRecord(data) || typeof data.key !== "string") throw new Error("copies.recovery_key: bad answer");

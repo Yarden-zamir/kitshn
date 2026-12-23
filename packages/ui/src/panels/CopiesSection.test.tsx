@@ -230,6 +230,15 @@ describe("the calls behind it", () => {
     await expect(httpCopies.read(copy, () => {})).rejects.toThrow("stopped before the end");
   });
 
+  it("says in plain words that the passkey login ended", async () => {
+    const message = "This op needs a passkey: retry on /op/passkey/copies.read.";
+    const refuse = () => Response.json({ ok: false, error: { code: "passkey", message } }, { status: 403 });
+    for (const each of [() => httpCopies.read(copy, () => {}), httpCopies.list, httpCopies.make]) {
+      answer(refuse());
+      await expect(each()).rejects.toThrow("Your passkey login ended. Try again.");
+    }
+  });
+
   it("gives the words of the Worker when it refuses", async () => {
     answer(
       Response.json(
