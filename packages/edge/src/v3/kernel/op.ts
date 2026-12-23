@@ -394,6 +394,20 @@ export function takenHost(
   return null;
 }
 
+/** The refusal of a hostname that another card holds. It names that card only to a caller who may see it. */
+export function hostTakenText(
+  graph: Graph,
+  { host, holder }: { readonly host: string; readonly holder: CardId },
+  viewer: MemberId | undefined,
+  now: number,
+): string {
+  const text = `Hostname ${host} is already in use.`;
+  const card = graph.cards.get(holder);
+  return card === undefined || viewer === undefined || !seesTarget(graph, viewer, cardTarget(holder), now)
+    ? text
+    : `${text} The card ${cardTitle(card)} (${holder}) holds it.`;
+}
+
 /** The card and the hostnames that a kernel write of capability configs claims, or null for any other op. */
 function writtenClaim(
   call: AnyCall,
@@ -1205,7 +1219,7 @@ async function run(
   for (const host of claim?.hostnames ?? [])
     plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
-  if (taken !== null) throw new OpFailure("refused", `Hostname ${taken.host} is already in use.`);
+  if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   const used = gated.approval;
   if (restart && call.op === "pause.set") {
     if (!plugins.restartPages) throw new OpFailure("offline", "Site storage is unavailable.");
@@ -1972,6 +1986,8 @@ async function runPlugin(
   const previewProblem = verifyPreview?.();
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
+  // The gate made this check for an approved call. A refusal here starts no Job, and no receipt says that it may have run.
+  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId);
   // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
@@ -2609,6 +2625,9 @@ export async function gateDeployEnsure(
     readonly requirements: readonly Requirement[];
     readonly after: Aftermath;
     readonly lines?: readonly AskLine[];
+    /** What the page says about the call, and where `text` names its card (`askText`). */
+    readonly inputs?: Inputs;
+    readonly spots?: readonly AskSpot[];
     readonly placeCriteria?: PlaceCriteria;
     readonly repoRun?: AskSpec["repoRun"];
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
@@ -2726,6 +2745,8 @@ export async function gateDeployEnsure(
       pending,
       after: options.after,
       ...(options.lines ? { lines: options.lines } : {}),
+      ...(options.inputs ? { inputs: options.inputs } : {}),
+      ...(options.spots ? { spots: options.spots } : {}),
       lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
       ...(newApp ? { newApp, oneUse: true } : {}),

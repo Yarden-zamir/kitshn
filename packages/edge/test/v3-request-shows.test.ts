@@ -386,7 +386,7 @@ it("names what a deploy keeps when the call does not name it", async () => {
     const kept = await lines("compose.deploy", deploy);
     expect(kept).toContain("Its containers keep what they may use of the machine: devices, bind:/data/media");
     expect(kept).toContain('Keeps calling outside APIs through: "Prices API"');
-    expect(kept).toContain("Keeps the Actions: sync");
+    expect(kept).toContain("Stays as it is: the Actions sync");
     const gone = await lines("compose.deploy", { ...deploy, hostAccess: [], proxies: [], actions: {} });
     expect(gone).toContain("Its containers may use of the machine: nothing more than usual");
     expect(gone).toContain("Calls outside APIs through: (none)");

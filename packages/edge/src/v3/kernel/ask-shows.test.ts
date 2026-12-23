@@ -36,12 +36,19 @@ function inputsIn(ast: SchemaAST.AST): readonly string[] {
 }
 const fieldsOf = (op: Contract) => [...new Set(inputsIn(Schema.toType(op.input).ast))].sort();
 
+const stamped = <A extends object>(actions: Readonly<Record<string, A>>) =>
+  Object.fromEntries(
+    Object.entries(actions).map(([name, action]) => [name, { ...action, grantedBy: "alice" }]),
+  );
 /** Names that no reader could mistake: the id of each thing in angle brackets. */
 const NAMES: AskNames = {
   card: (id) => said`${id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
   author: () => "bob",
+  caller: () => "alice",
+  features: () => ({}),
+  storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
   config: () => null,
   hostnames: () => [],
@@ -126,13 +133,24 @@ describe("the page of a request", () => {
   });
 
   // Each text of the caller tries to pose as a line of kitshn, and each switch, number and form gets its turn.
+  // A call that sends a whole set also meets the set of another turn, so each part of an entry differs once.
   it.each(asking.filter(([, op]) => op.shows !== undefined))("says each input of %s in words", (name, op) => {
     for (let turn = 0; turn < TURNS; turn++) {
       const value = sample(Schema.toType(op.input).ast, name, turn);
-      for (const titled of [true, false]) {
-        const lines = inputLines({ shows: op.shows!, ask: op.ask }, value, NAMES, titled);
+      const old = sample(Schema.toType(op.input).ast, name, turn + 1) as Readonly<Record<string, never>>;
+      const had = {
+        ...NAMES,
+        features: () => old["active"] ?? {},
+        config: (_id: string, what: string) => old[what] ?? null,
+      };
+      for (const [titled, names] of [
+        [true, NAMES],
+        [false, NAMES],
+        [true, had],
+      ] as const) {
+        const lines = inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled);
         // The same call gives the same request.
-        expect(inputLines({ shows: op.shows!, ask: op.ask }, value, NAMES, titled)).toEqual(lines);
+        expect(inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled)).toEqual(lines);
         for (const { text } of lines) {
           expect(text).toMatch(/^(kitshn|[A-Z])/);
           expect(text).not.toContain(PRIVATE);
@@ -269,7 +287,8 @@ const KEEPS: AskNames = {
   ...NAMES,
   hostnames: () => ["a.example.com"],
   proxies: () => ["prices-api"],
-  config: (_id, capability) => (capability === "actions" ? { sync: {} } : { hostAccess: ["devices"] }),
+  config: (_id, capability) =>
+    capability === "actions" ? { sync: { run: ["bin/sync"] } } : { hostAccess: ["devices"] },
 };
 /** Every optional input whose place says nothing when it is left out, and why the page needs no line for it. */
 const SILENT: Readonly<Record<string, readonly string[]>> = {
@@ -303,8 +322,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "github.set_check_run.annotations",
     "github.set_check_run.summary",
     "github.set_check_run.text",
-    "service.apply.port",
-    "service.publish.port",
     "site.sql.params",
     "ssh-agent.sign.flags",
   ],
@@ -577,6 +594,27 @@ it.each(ROWS)("says on the first screen what %s does (%j)", (name, input, says) 
   const first = lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
   expect(first).toEqual(expect.arrayContaining([...says]));
   expect(JSON.stringify(lines)).not.toContain("s3cret");
+});
+
+it.each([
+  ["service.apply", { command: ["node"] }],
+  ["service.publish", { command: ["node"] }],
+  ["cf-app.deploy", { module: "export {}" }],
+])("says which addresses %s keeps when it names none", (name, input) => {
+  const says = (more: object) =>
+    inputLines(
+      { shows: all[name]!.shows! },
+      { cardId: "app", ...input, ...more },
+      { ...NAMES, hostnames: () => ["old.example.com"] },
+      false,
+    ).map(({ text }) => text);
+  const noPort = "Port of the machine: none, so no address reaches the app";
+  const service = name !== "cf-app.deploy";
+  expect(says({})).toEqual(
+    expect.arrayContaining(["Address: old.example.com", ...(service ? [noPort] : [])]),
+  );
+  expect(says({ hostnames: [] })).toContain("Address: (none)");
+  expect(says({ hostnames: [] })).not.toContain(noPort);
 });
 
 it("says what a preview does not get, whatever the call sends", () => {

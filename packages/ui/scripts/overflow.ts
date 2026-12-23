@@ -9,6 +9,7 @@
 // PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
 import { stopScreen } from "../../edge/src/v3/shared/stop-screen.ts";
+import { WHOLE } from "../src/ask/consequences.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -121,6 +122,7 @@ const ASKS = [
   "ask-connect-again",
   "ask-ten-actions",
   "ask-long-command",
+  "ask-release-open",
 ];
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
@@ -134,6 +136,9 @@ const CALLS = [
   "ask-site-rollback",
   "ask-dispatch",
   "ask-files",
+  "ask-release-files",
+  "ask-release-shares",
+  "ask-release-one",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];
@@ -213,6 +218,7 @@ async function inWindow(page: Page, selector: string) {
 /**
  * Fails unless the open request shows its buttons and every line that must be read with no scrolling, at 390×844 on a
  * phone and 1280×800 on a desktop. Lines that cannot fit must say so and hold Approve until all of them were on screen.
+ * It measures the same pieces as the page (`useReading`), so both agree on what shows.
  */
 async function firstScreen(page: Page) {
   if (page.viewportSize()!.width > 1000) await page.setViewportSize({ width: 1280, height: 800 });
@@ -223,7 +229,7 @@ async function firstScreen(page: Page) {
     () => !document.querySelector(".decision-actions button")!.matches(":disabled, :disabled *"),
   );
   const look = () =>
-    page.evaluate(() => {
+    page.evaluate((whole) => {
       const all = (selector: string) =>
         [...document.querySelectorAll<HTMLButtonElement>(selector)].filter((el) => el.checkVisibility());
       const shows = (el: Element) => {
@@ -240,10 +246,11 @@ async function firstScreen(page: Page) {
         hiddenButtons: all(".decision-actions button")
           .filter((el) => !shows(el))
           .map(text),
-        hiddenLines: all(".must > :first-child, .must li, .must pre")
+        hiddenLines: all("[data-must]")
           .filter((el) => {
-            const box = el.getBoundingClientRect();
-            return box.top < body.top - 1 || box.bottom > Math.min(body.bottom, innerHeight) + 1;
+            const { top, bottom, height } = el.getBoundingClientRect();
+            const seen = Math.min(bottom, body.bottom, innerHeight) - Math.max(top, body.top, 0);
+            return seen / height < whole;
           })
           .map(text),
         approve: approve ? (approve.disabled ? "off" : "on") : "none",
@@ -252,7 +259,7 @@ async function firstScreen(page: Page) {
         ),
         says: all(".decision-unread").some(shows),
       };
-    });
+    }, WHOLE);
   // Approve is off until the first measurement. Then it works or the screen says what to read. A decided one has none.
   let now = await look();
   for (let wait = 0; wait < 30 && now.approve === "off" && !now.says; wait += 1) {
@@ -498,6 +505,8 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
   while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
   const settled = async () => {
     await page.locator(".world:not(.glide)").waitFor({ state: "attached" });
+    // A slow browser starts the movement a few frames late, so it lasts longer than its class.
+    await page.waitForFunction(() => document.querySelector(".world")!.getAnimations().length === 0);
     await page.waitForTimeout(250);
   };
   await settled();

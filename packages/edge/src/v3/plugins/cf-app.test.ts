@@ -146,6 +146,7 @@ describe("cf-app", () => {
         cardId: "app-gr52-1-prod",
         script: "kitshn-app-gr52-1-prod",
         hostnames: ["gr52.example.com", "extra.org"],
+        named: true,
       },
     ]);
     expect(calls).toContain(`UPLOAD ${scripts}/kitshn-app-gr52-1-prod metadata,worker.js`);

@@ -279,8 +279,11 @@ describe("move-to-site Ask", () => {
       const toggle = await screen.findByText("Details");
       expect(toggle.closest("details")?.open).toBe(false);
       expect(title()).toBe("Move blog to a Site");
-      for (const line of ["Replace Active Site config", "Use api", "Read secret TOKEN from blog (blog-prod)"])
-        expect(screen.getByText(line).closest("details")).toBeNull();
+      const asksFor = screen.getByRole("region", { name: "What it asks for" });
+      expect(asksFor.closest("details")).toBeNull();
+      expect([...asksFor.querySelectorAll("li")].map((line) => line.textContent)).toEqual(
+        moveToSite.decision.lines.flatMap(({ kind, text }) => (kind === "decides" ? [text] : [])),
+      );
       expect(screen.getByRole("region", { name: "Cannot be undone" }).closest("details")).toBeNull();
     },
   );
@@ -294,7 +297,6 @@ describe("move-to-site Ask", () => {
         ...deploy,
         transition: {
           ...deploy.transition!,
-          additionalEffects: [],
           from: "compose",
           retire: "Compose app blog",
           deletes: [],
@@ -308,7 +310,6 @@ describe("move-to-site Ask", () => {
     expect(screen.getByRole("region", { name: "Cannot be undone" }).textContent).toBe(
       "Cannot be undoneRetire Compose app blog",
     );
-    expect(screen.queryByText("Replace Active Site config")).toBeNull();
   });
 
   it("shows the driver and place before and after, what kitshn retires and the hostnames, and approves once", async () => {
@@ -316,16 +317,16 @@ describe("move-to-site Ask", () => {
     const move = within(screen.getByTestId("deploy-move"));
     expect(move.getByText("Worker")).toBeTruthy();
     expect(move.getByText("Site")).toBeTruthy();
-    expect(move.getAllByText("place-edge")).toHaveLength(2);
+    expect(move.getAllByText("Cloudflare edge")).toHaveLength(2);
     expect(screen.getByRole("link", { name: "blog.example.com" }).getAttribute("href")).toBe(
       "https://blog.example.com/",
     );
     // What the move retires and deletes for good, named before the approval.
     const final = screen.getByRole("region", { name: "Cannot be undone" });
     expect([...final.querySelectorAll("li")].map((line) => line.textContent)).toEqual([
-      "Retire Worker script kitshn-blog",
-      "Permanently delete KV namespace CACHE",
-      "Permanently delete any Durable Object data of the Worker",
+      'Retire "Worker script kitshn-blog"',
+      'Permanently delete "KV namespace CACHE"',
+      'Permanently delete "any Durable Object data of the Worker"',
     ]);
     expect(screen.getByText(moveToSite.command).closest("details")?.open).toBe(false);
     // Nothing to pick: no Room menu, no Wires, no Duration strip.

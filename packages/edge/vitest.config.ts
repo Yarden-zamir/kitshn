@@ -19,6 +19,7 @@ const kernelTests = [
   "test/v3-key-expiry.test.ts",
   "test/v3-driver-move.test.ts",
   "test/v3-publish.test.ts",
+  "test/v3-release-says.test.ts",
   "test/v3-usage.test.ts",
   "test/v3-connect-again.test.ts",
   "test/v3-held-tunnel.test.ts",

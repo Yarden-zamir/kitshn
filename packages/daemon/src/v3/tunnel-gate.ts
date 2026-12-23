@@ -68,14 +68,28 @@ export async function tunnelGate(
   keys = accessKeys,
 ) {
   const active = new Map<Socket, Set<CardId>>();
-  const authorize = async (req: IncomingMessage) => {
+  const routeOf = (req: IncomingMessage) => {
     const hostname = req.headers.host?.split(":")[0]?.toLowerCase();
     if (!hostname || !grants.authority()) return null;
     // Extra addresses on the card share its first accepted service. The Worker owns the hostname map.
     const accepted = routes();
     const available = accepted.filter((item) => grants.get(item.cardId)?.tunnelHosts?.includes(hostname));
     const route = available.find((item) => item.hostname.toLowerCase() === hostname) ?? available[0];
-    if (!route) return null;
+    return route ? { hostname, accepted, route } : null;
+  };
+  /**
+   * K-1116: the HTTPS address of a Site that a visitor opened over plain HTTP, which Cloudflare names in
+   * `X-Forwarded-Proto`; else null. An app may take HTTP from a device, and a home network does not pass this gate.
+   */
+  const secureAddress = (req: IncomingMessage) => {
+    if (req.headers["x-forwarded-proto"] !== "http") return null;
+    const found = routeOf(req);
+    return found?.route.plugin === "site" ? `https://${found.hostname}${req.url ?? "/"}` : null;
+  };
+  const authorize = async (req: IncomingMessage) => {
+    const found = routeOf(req);
+    if (!found) return null;
+    const { hostname, accepted, route } = found;
     const { cardId } = route;
     const token = req.headers[ACCESS_TOKEN_HEADER];
     const rule = pathRule(access, cardId, hostname, req.url ?? "");
@@ -138,6 +152,12 @@ export async function tunnelGate(
     return route.service;
   };
   const forward = async (req: IncomingMessage, res: ServerResponse) => {
+    const location = secureAddress(req);
+    if (location) {
+      res.writeHead(308, { location });
+      res.end();
+      return;
+    }
     const service = await authorize(req);
     if (!service) {
       res.writeHead(403);
@@ -186,6 +206,11 @@ export async function tunnelGate(
   const server = createServer((req, res) => void forward(req, res).catch(() => res.destroy()));
   server.on("upgrade", (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on("error", () => client.destroy());
+    const location = secureAddress(req);
+    if (location) {
+      client.end(`HTTP/1.1 308 Permanent Redirect\r\nLocation: ${location}\r\nConnection: close\r\n\r\n`);
+      return;
+    }
     void authorize(req)
       .then(async (service) => {
         if (!service || client.destroyed) {
