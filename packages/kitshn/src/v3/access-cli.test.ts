@@ -155,6 +155,20 @@ describe("access dispatch", () => {
       expect(r.text.split(text)).toHaveLength(3);
     expect(r.text).not.toContain("approval by alice");
   });
+  it("says who never approves their own request, also while combined approvals are off", async () => {
+    const asks = { asks: "jo", self: false };
+    const r = await cli("book", [
+      catalog(),
+      ok(state),
+      ok({
+        ...card,
+        wires: [],
+        inheritedWires: [{ ...inherited, ...asks }],
+        grants: [{ ...audience.grants[0], ...asks }],
+      }),
+    ]);
+    expect(r.text.split("approval by jo, never for their own request")).toHaveLength(3);
+  });
   it("distinguishes an older server from a report with no queries", async () => {
     const { queries, ...site } = card.site;
     const report = (site: object) => cli("book", [catalog(), ok(state), ok({ ...card, site })]);
