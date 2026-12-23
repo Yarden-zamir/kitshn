@@ -191,12 +191,12 @@ const NO_FLAGS = new Uint8Array(4);
 
 /**
  * HEIC keeps the EXIF and the XMP beside the picture, and AVIF here keeps the XMP in the index. `last`: the index comes
- * after the picture, as Samsung phones write it, without XMP.
+ * after the picture, as Samsung phones write it.
  */
 function indexed(brand: "heic" | "avif", gone: boolean, last = false): Uint8Array<ArrayBuffer> {
   const heic = brand === "heic";
   const place = join(big(heic ? 6 : 0), heic ? "Exif\0\0" : "", exif("MM", gone));
-  const info = last ? new Uint8Array(0) : xmp(gone);
+  const info = xmp(gone);
   const entry = (id: number, type: string, more = "") =>
     box("infe", Uint8Array.of(heic ? 2 : 3, 0, 0, 0), big(id, heic ? 2 : 4), big(0, 2), type, "\0", more);
   const start = box("ftyp", brand, big(0), "mif1", brand);
@@ -249,13 +249,23 @@ function movie(gone: boolean, quicktime: boolean): Uint8Array<ArrayBuffer> {
     placeBox(gone, "\xa9xyz", `\0${String.fromCharCode(ISO_PLACE.length)}\x15\xc7${ISO_PLACE}`),
     box("\xa9too", "\0\x04\0\0Lavf"),
   );
-  const names = ["com.apple.quicktime.make", "com.apple.quicktime.location.ISO6709"];
+  const values = [
+    ["com.apple.quicktime.make", "Camera 52"],
+    ["com.apple.quicktime.location.ISO6709", place],
+    ["allocation", "Studio A"],
+    // Only its key says that this is a place.
+    ...(quicktime ? [] : [["com.apple.quicktime.location.name", blank(gone, "Oude Kerk")]]),
+  ] as [string, string][];
+  const keys = box("keys", NO_FLAGS, big(values.length), ...values.map(([name]) => key(name)));
+  const list = box(
+    "ilst",
+    ...values.map(([, value], n) => box(`\0\0\0${"\x01\x02\x03\x04"[n]}`, dataBox(value))),
+  );
   const meta = box(
     "meta",
     quicktime ? "" : NO_FLAGS,
     box("hdlr", new Uint8Array(8), "mdta", new Uint8Array(12)),
-    box("keys", NO_FLAGS, big(2), ...names.map(key)),
-    box("ilst", box("\0\0\0\x01", dataBox("Camera 52")), box("\0\0\0\x02", dataBox(place))),
+    ...(quicktime ? [list, keys] : [keys, list]),
   );
   const loci = "\0\0\0\0\x15\xc7Oude Kerk\0\0\0\x04\xe4\x67\0\x34\x5f\x83\0\x0c\0\0earth\0\0";
   const track = box("trak", box("mdia", picture(20)), box("udta", placeBox(gone, "loci", loci)));
@@ -277,6 +287,6 @@ export const SAMPLES: Readonly<Record<string, (gone: boolean) => Uint8Array<Arra
       box("mdat", picture()),
       box("uuid", XMP_ID, xmp(gone)),
     ),
-  // The index comes last, after a picture part with a long size.
+  // The index comes last, after a picture part with a long size. In it the values come before their keys.
   mov: (gone) => join(box("ftyp", "qt  ", big(0)), box("wide"), wide("mdat", picture()), movie(gone, true)),
 };

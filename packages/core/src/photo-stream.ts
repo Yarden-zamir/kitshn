@@ -27,14 +27,14 @@ export class Reader {
   wanted = 0;
   #steps = STEPS;
 
-  readonly step = () => this.#spend(1);
-  #spend(steps: number) {
+  readonly step = () => this.spend(1);
+  spend(steps: number) {
     this.#steps -= steps;
     if (this.#steps < 0) throw new Unsure();
   }
   /** Metadata to read. It costs the more, the longer it is. */
   *read(length: number): Walk<Uint8Array> {
-    this.#spend(length / 1024);
+    this.spend(length / 1024);
     return yield* this.look(length);
   }
 

@@ -1708,11 +1708,14 @@ export type UploadDeleteResult =
   | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" | "full" };
 
 /** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`, with the name as every file system takes it. */
-export const uploadKey = (cardId: string, id: string, filename: string) =>
+export const uploadKey = (cardId: string, id: string, filename: string | null) =>
   `files/${cardId}/${UPLOADS_DIR}${id}/${safeFilename(filename)}`;
 
 /** The card of an `uploadKey`. */
 export const uploadCard = (r2Key: string) => r2Key.split("/")[1]!;
+
+/** The name in an `uploadKey`. Older versions kept this one, so a file that comes again after an update has it too. */
+export const uploadKeyName = (r2Key: string) => r2Key.split("/").at(-1)!;
 
 /** The prefix of every upload of a card, which the retention purge deletes. */
 export const uploadsPrefix = (cardId: string) => `files/${cardId}/${UPLOADS_DIR}`;

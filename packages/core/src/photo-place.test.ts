@@ -193,10 +193,12 @@ describe("a file that it cannot read", () => {
   });
 });
 
-it("finds the place behind a picture of 20 MB whose index comes last", () => {
+it("finds the place behind a picture of 20 MB whose index comes last, and changes nothing after it", () => {
   const [start, place, gone] = [
     box("ftyp", "heic"),
-    ...[false, true].map((is) => join("Exif\0\0", exif("MM", is), new Uint8Array(70_000))),
+    ...[false, true].map((is) =>
+      join("Exif\0\0", exif("MM", is), xmp(is), `<a GPSx="1"/>`, new Uint8Array(70_000)),
+    ),
   ] as [Uint8Array, Uint8Array, Uint8Array];
   const picture = new Uint8Array(20_000_000).fill(0x45);
   const size = (part: Uint8Array) => box("mdat", picture, part);
@@ -263,6 +265,13 @@ describe("EXIF", () => {
     expect(end(5)).toBe(latin1(place));
   });
 
+  it("leaves a value that another field uses too", () => {
+    const data = exif("II", false);
+    const at = latin1(data).indexOf("2026:12:23 10:00:00");
+    data[latin1(data).indexOf("\x06\0\x05\0\x01\0\0\0") + 8] = at;
+    expect(latin1(through(image(data)))).toContain("2026:12:23 10:00:00");
+  });
+
   it("leaves a value alone that would lie in a directory or outside of the EXIF", () => {
     const data = exif("II", false);
     const latitude = latin1(data).indexOf("\x02\0\x05\0\x03\0\0\0");
@@ -295,6 +304,24 @@ describe("a PNG", () => {
       image(chunk("eXIf", exif("MM", true), 77)),
     );
   });
+
+  const XMP = "XML:com.adobe.xmp\0\0\0\0\0";
+  it("can hold a part that is longer than a look", () => {
+    const long = (gone: boolean, wrong = 0) =>
+      image(chunk("iTXt", join(XMP, xmp(gone, "a".repeat(300_000)), xmp(gone)), wrong));
+    expect(same(through(long(false)), long(true))).toBe(true);
+    expect(same(through(long(false, 77), 999), long(true, 77))).toBe(true);
+  });
+
+  it("has a right checksum when a part costs too much in its middle", () => {
+    const place = `<a GPSx="1"/>`;
+    const out = through(
+      image(chunk("iTXt", join(XMP, place, " ".repeat(70_000), "<b/>".repeat(20_000), place))),
+    );
+    const data = out.subarray(PNG_START.length + 8, -12 - 4);
+    expect(latin1(data)).toMatch(/^[^<]*<a GPSx=" "\/> +(<b\/>)+<a GPSx="1"\/>$/);
+    expect(same(out, image(chunk("iTXt", data)))).toBe(true);
+  });
 });
 
 describe("XMP", () => {
@@ -312,6 +339,9 @@ describe("XMP", () => {
     ],
     ["the name of a space", `<a xmlns:GPS="http://x"/>`, `<a xmlns:GPS="http://x"/>`],
     ["a comment", `<!-- don't --><a GPSx="1"/>`, `<!-- don't --><a GPSx=" "/>`],
+    ["a short comment", `<!----><!x><!--a--><a GPSx="1"/>`, `<!----><!x><!--a--><a GPSx=" "/>`],
+    ["a tag in a comment", `<!-- > <GPSx> --><b>1.5</b>`, `<!-- > <GPSx> --><b>1.5</b>`],
+    ["a comment without a space", `<!--a> <GPSx>--><b>1.5</b>`, `<!--a> <GPSx>--><b>1.5</b>`],
     ["text about it", `<b>GPSLatitude="1.5"</b>`, `<b>GPSLatitude="1.5"</b>`],
     ["an open end", `<a GPSLatitude="1.5`, `<a GPSLatitude="   `],
   ])("handles %s", (_, before, after) => {

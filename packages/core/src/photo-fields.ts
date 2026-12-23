@@ -33,16 +33,6 @@ const TYPE_BYTES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 const DIRECTORIES = 8;
 const GPS_ENTRIES = 64;
 
-/** The bytes that begin EXIF, up to the two orders of its numbers. */
-export const EXIF_HEADER = 10;
-/** Where the first EXIF begins in `b`, or -1. */
-export function exifIn(b: Uint8Array): number {
-  let at = b.indexOf(0x45);
-  while (at >= 0 && !(b[at + 1] === 0x78 && (has(b, at, "Exif\0\0II*\0") || has(b, at, "Exif\0\0MM\0*"))))
-    at = b.indexOf(0x45, at + 1);
-  return at;
-}
-
 /**
  * The GPS directory in the EXIF that `b` holds and its values, with whatever a format puts before it. With zeros in all
  * of them the directory is empty. An entry that stayed would read as a place at 0° north and 0° east.
@@ -57,9 +47,12 @@ export function exifPlaces(b: Uint8Array, step: () => void): Range[] {
   /** The entries that a directory has room for. */
   const entries = (at: number) =>
     at < 8 || at + 2 > t.length ? 0 : Math.min(short(at), Math.floor((t.length - at - 2) / 12));
+  const lengthOf = (entry: number) => (TYPE_BYTES[short(entry + 2)] ?? 0) * long(entry + 4);
 
   const directories = [long(4)];
   const places: number[] = [];
+  /** Where values of other fields lie. A writer can store one value once for two fields. */
+  const others = new Set<number>();
   for (let i = 0; i < directories.length && i < DIRECTORIES; i++) {
     const at = directories[i]!;
     const count = entries(at);
@@ -70,7 +63,8 @@ export function exifPlaces(b: Uint8Array, step: () => void): Range[] {
       step();
       const tag = short(entry);
       if (tag === GPS_DIRECTORY) places.push(long(entry + 8));
-      if (tag === EXIF_DIRECTORY) follow(long(entry + 8));
+      else if (tag === EXIF_DIRECTORY) follow(long(entry + 8));
+      else if (lengthOf(entry) > 4) others.add(long(entry + 8));
     }
     const next = at + 2 + count * 12;
     if (count > 0 && next + 4 <= t.length) follow(long(next));
@@ -85,12 +79,13 @@ export function exifPlaces(b: Uint8Array, step: () => void): Range[] {
     for (let entry = at + 2; entry < end; entry += 12) {
       step();
       own &&= short(entry) <= LAST_GPS_TAG;
-      const length = (TYPE_BYTES[short(entry + 2)] ?? 0) * long(entry + 4);
+      const length = lengthOf(entry);
       if (short(entry) > LAST_GPS_TAG || length === 0) continue;
       const from = length <= 4 ? entry + 8 : long(entry + 8);
       const to = length <= 4 ? entry + 12 : from + length;
-      // A value outside of the directories, inside of the EXIF. Anything else is damaged.
-      if (length > 4 && (to > t.length || kept.some(([a, z]) => from < z && to > a))) continue;
+      // A value of its own, outside of the directories and inside of the EXIF. Anything else is damaged.
+      if (length > 4 && (to > t.length || others.has(from) || kept.some(([a, z]) => from < z && to > a)))
+        continue;
       found.push([start + from, start + to]);
     }
     if (own) found.push([start + at, start + end]);
@@ -145,7 +140,8 @@ export class XmpPlaces {
         if (!met) break;
         this.#tag = this.#word;
         if (this.#tag.startsWith("!")) {
-          this.#mode = text[to] === ">" ? "text" : "comment";
+          this.#mode = text[to] === ">" && /^!(?!--)|^!--.*--$/.test(this.#tag) ? "text" : "comment";
+          this.#word = "";
           continue;
         }
         if (text[to] === ">") this.#close(this.#tag.endsWith("/"));
@@ -166,7 +162,9 @@ export class XmpPlaces {
           this.#mode = "value";
         }
       } else if (this.#mode === "comment") {
-        if (until(">").met) this.#mode = "text";
+        const { from, to, met } = until(">");
+        this.#word = (this.#word + text.slice(from, to)).slice(-2);
+        if (met && (this.#word === "--" || !this.#tag.startsWith("!--"))) this.#mode = "text";
       } else {
         const { from, to, met } = until(this.#quote);
         if (this.#blank) found.push([from, to]);
@@ -187,6 +185,30 @@ export class XmpPlaces {
     else if (this.#inside === "" && !empty && !/^[/?]/.test(name) && isPlace(name)) this.#inside = name;
     this.#mode = "text";
   }
+}
+
+// ── A picture whose index comes last ─────────────────────────────────────────
+
+/** What EXIF, in both orders of its numbers, and XMP begin with. */
+const EXIF_LOW = "Exif\0\0II*\0";
+const EXIF_HIGH = "Exif\0\0MM\0*";
+const XMP_START = "<x:xmpmeta";
+const XMP_END = "</x:xmpmeta>";
+export const START_BYTES = 10;
+
+/** Where the first EXIF or XMP begins in `b`, or -1. */
+export function startIn(b: Uint8Array): number {
+  for (let at = 0; at + START_BYTES <= b.length; at++) {
+    const byte = b[at];
+    if (byte === 0x45 && (has(b, at, EXIF_LOW) || has(b, at, EXIF_HIGH))) return at;
+    if (byte === 0x3c && has(b, at, XMP_START)) return at;
+  }
+  return -1;
+}
+/** The places in the XMP that `b` begins with. Behind it, the picture goes on. */
+export function xmpPlaces(b: Uint8Array, step: () => void): Range[] {
+  const end = textAt(b, 0, b.length).indexOf(XMP_END);
+  return new XmpPlaces().find(end < 0 ? b : b.subarray(0, end), step);
 }
 
 // ── The index of a HEIC or AVIF file ─────────────────────────────────────────

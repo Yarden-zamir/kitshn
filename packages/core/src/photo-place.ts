@@ -7,19 +7,21 @@
 // such as the picture itself, passes without a look at it.
 
 import {
-  EXIF_HEADER,
+  START_BYTES,
   XmpPlaces,
-  exifIn,
   exifPlaces,
   has,
   moved,
   picturePlaces,
+  startIn,
   textAt,
   u16,
   u32,
   u32le,
   u64,
+  xmpPlaces,
   type Part,
+  type Range,
 } from "./photo-fields.ts";
 import { Reader, streamOf, type PlaceRemover, type Walk } from "./photo-stream.ts";
 
@@ -35,13 +37,15 @@ const SPACE = 0x20;
 // ── The checksum of PNG ──────────────────────────────────────────────────────
 
 let table: Uint32Array | undefined;
-/** How the CRC-32 of data changes when `before` becomes `after`. A checksum that was wrong stays wrong. */
-function crcChange(before: Uint8Array, after: Uint8Array) {
+/**
+ * How the CRC-32 of data changes when `before` becomes `after`. `crc` is the change of what came before them. A checksum
+ * that was wrong stays wrong.
+ */
+function crcChange(crc: number, before: Uint8Array, after: Uint8Array) {
   table ??= Uint32Array.from({ length: 256 }, (_, n) => {
     for (let bit = 0; bit < 8; bit++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
     return n;
   });
-  let crc = 0;
   for (let i = 0; i < before.length; i++) crc = table[(crc ^ before[i]! ^ after[i]!) & 255]! ^ (crc >>> 8);
   return crc;
 }
@@ -90,7 +94,10 @@ const INNER: ReadonlyMap<number, ReadonlySet<number>> = new Map([
   [TRAK, codes("udta", "meta")],
   [UDTA, codes("meta")],
 ]);
-const PLACE_KEY = /location|gps|latitude|longitude/i;
+/** The names that phones, cameras and programs use. `allocation` is none of them. */
+const PLACE_KEY = /(?:^|[^a-z]|geo)location|gps|latitude|longitude/i;
+/** A position as ISO 6709 writes it, such as `+52.3731+004.8922/`. It is a place whatever its key says. */
+const POSITION = /^[+-]\d{2,6}(?:\.\d+)?[+-]\d{3,7}(?:\.\d+)?/;
 
 class Walker extends Reader {
   /** What a HEIC file said about parts that come later, in order. */
@@ -121,23 +128,25 @@ class Walker extends Reader {
   }
 
   /**
-   * Looks for EXIF in the data of a picture whose index comes last. Samsung phones write such files, with the EXIF
-   * behind the picture, so only the end needs a look.
+   * Looks for EXIF and XMP in the data of a picture whose index comes last. Samsung phones write such files, with the
+   * EXIF behind the picture, so only the end needs a look.
    */
   *search(end: number): Walk {
     yield* this.pass(Math.max(0, end - TAIL - this.at));
-    while (this.at + EXIF_HEADER <= end) {
-      if ((yield* this.look(EXIF_HEADER)).length < EXIF_HEADER) return;
+    while (this.at + START_BYTES <= end) {
+      if ((yield* this.look(START_BYTES)).length < START_BYTES) return;
       const all = this.bytes.subarray(this.at - this.from, Math.min(this.size, end - this.from));
-      const at = exifIn(all);
-      if (at < 0) this.at += all.length - EXIF_HEADER + 1;
+      const at = startIn(all);
+      if (at < 0) this.at += all.length - START_BYTES + 1;
       else {
         this.at += at;
         // Nothing says how long it is.
         const held = Math.min(PIECE, end - this.at);
-        const exif = yield* this.read(held);
-        if (exif.length === held) this.wipe(exifPlaces(exif, this.step), ZERO);
-        this.at += EXIF_HEADER;
+        const part = yield* this.read(held);
+        if (part.length < held) return;
+        if (has(part, 0, "<")) this.wipe(xmpPlaces(part, this.step), SPACE);
+        else this.wipe(exifPlaces(part, this.step), ZERO);
+        this.at += START_BYTES;
       }
     }
   }
@@ -206,27 +215,38 @@ class Walker extends Reader {
       const size = u32(head, 0) + 12;
       const type = u32(head, 4);
       if (type === IEND || size > 2 ** 31) return;
-      const isXmp = type === ITXT && has(yield* this.look(8 + PNG_XMP.length), 8, PNG_XMP);
-      // A longer one cannot get its new checksum, so it stays.
-      if ((type === EXIF || isXmp) && size <= HOLD) {
-        const chunk = yield* this.read(size);
-        if (chunk.length < size) return;
-        const before = new Uint8Array(chunk.subarray(8, size - 4));
-        // In XMP, the language and the name in that language come before the XML.
-        const xml = isXmp ? before.indexOf(0, before.indexOf(0, PNG_XMP.length) + 1) + 1 : 0;
-        const found = isXmp
-          ? new XmpPlaces().find(before.subarray(xml), this.step)
-          : exifPlaces(before, this.step);
-        if (found.length > 0) {
-          this.wipe(moved(found, 8 + xml), isXmp ? SPACE : ZERO);
-          const after = yield* this.look(size);
-          const change = crcChange(before, after.subarray(8, size - 4));
-          for (let at = size - 4, shift = 24; at < size; at++, shift -= 8)
-            this.wipe([[at, at + 1]], after[at]! ^ (change >>> shift));
-        }
+      const next = this.at + size;
+      if (type === EXIF && size <= HOLD)
+        yield* this.checked(size - 12, HOLD, ZERO, (exif) => exifPlaces(exif, this.step));
+      else if (type === ITXT && has(yield* this.look(8 + PNG_XMP.length), 8, PNG_XMP)) {
+        const xmp = new XmpPlaces();
+        yield* this.checked(size - 12, PIECE, SPACE, (piece) => xmp.find(piece, this.step));
       }
-      this.at += size;
+      this.at = next;
     }
+  }
+
+  /** The data of a chunk in pieces of `most` bytes, and its checksum, which is known only behind the last of them. */
+  *checked(size: number, most: number, fill: number, find: (piece: Uint8Array) => readonly Range[]): Walk {
+    this.spend(size / 1024);
+    this.at += 8;
+    let change = 0;
+    for (let left = size; left > 0; left -= most) {
+      const held = Math.min(left, most);
+      const before = new Uint8Array(yield* this.look(held));
+      if (before.length < held) return;
+      try {
+        this.wipe(find(before), fill);
+      } catch {
+        // It gave up, and does so for each piece from here on. What changed before still needs its checksum.
+      }
+      change = crcChange(change, before, yield* this.look(held));
+      this.at += held;
+    }
+    if (change !== 0)
+      (yield* this.look(4)).forEach((byte, at) =>
+        this.wipe([[at, at + 1]], byte ^ (change >>> (24 - 8 * at))),
+      );
   }
 
   *webp(end: number): Walk {
@@ -330,11 +350,13 @@ class Walker extends Reader {
     yield* this.pass(begin);
     while (this.at + 8 <= end) {
       this.step();
-      const head = yield* this.look(8);
+      // The value of a text begins behind 24 bytes, which hold two sizes, two types and a language.
+      const head = yield* this.look(Math.min(24 + 40, end - this.at));
       if (head.length < 8) return;
       const size = u32(head, 0);
       if (size < 8 || this.at + size > end) return;
-      if (keys.has(u32(head, 4)) || PLACE_BOXES.has(u32(head, 4))) yield* this.place(size);
+      const isPosition = size > 24 && POSITION.test(textAt(head, 24, Math.min(size - 24, 40)));
+      if (isPosition || keys.has(u32(head, 4)) || PLACE_BOXES.has(u32(head, 4))) yield* this.place(size);
       yield* this.pass(size);
     }
   }

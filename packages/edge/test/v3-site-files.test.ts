@@ -171,6 +171,16 @@ describe("site.upload_add", () => {
     expect(await uploads(cardId)).toEqual([listed]);
   });
 
+  it("takes a file for the same when an older version kept its name with safe letters only", async () => {
+    const { cardId } = await site("add-old-name");
+    const old = await add(file(cardId, "a", { filename: "O_Brien.jpg" }), "a");
+    expect(await add(file(cardId, "a", { filename: "O'Brien.jpg" }), "a")).toEqual(old);
+    expect(problem(await add(file(cardId, "a", { filename: "O'Brian.jpg" }), "a"))).toContain("(filename)");
+    const own = file(cardId, "b", { id: "two", filename: "חתול.jpg" });
+    expect((await add(own, "b")).ok).toBe(true);
+    expect(problem(await add({ ...own, filename: "____.jpg" }, "b"))).toContain("(filename)");
+  });
+
   it("goes in once when two runs send it at the same moment, also when only one fits", async () => {
     const { cardId } = await site("add-twice", { uploads: { enabled: true, maxTotalBytes: 6 } });
     const input = file(cardId, "race");

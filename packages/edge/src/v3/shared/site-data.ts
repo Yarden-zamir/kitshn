@@ -17,7 +17,7 @@ import {
   receives,
   rowData,
   rowShapeProblem,
-  safeFilename,
+  uploadKeyName,
   type RowShape,
   type ShapeChange,
   ruleAllows,
@@ -999,8 +999,7 @@ export class SiteData {
     let result: UploadCommit = "invalid";
     this.sql.transaction(() => {
       const { contentType, sizeBytes } = upload;
-      // The name as older versions kept it, so a handle that was sent before an update still finds its upload.
-      const filename = safeFilename(upload.filename);
+      const filename = uploadKeyName(upload.r2Key);
       const proof = checkRequest(
         this.sql,
         request.scope,

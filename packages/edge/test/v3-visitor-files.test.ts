@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { ActiveConfig } from "@kitshn/core/active-site";
+import { safeFilename, type ActiveConfig } from "@kitshn/core/active-site";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SAMPLES, jpeg } from "../../core/src/photo-samples.ts";
 import worker from "../src/v3/worker.ts";
@@ -56,11 +56,20 @@ async function page(name: string, active: ActiveConfig = UPLOADS) {
     });
     return { status: response.status, body: (await response.json()) as Record<string, string> };
   };
+  /** What makes an upload the same one when it comes again. */
+  const handle = async () => {
+    const prepared = await call("/_kitshn/recovery/prepare", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "upload", name: "" }),
+    });
+    return { "x-kitshn-request-id": ((await prepared.json()) as { id: string }).id };
+  };
   const download = async (url: string) => {
     const response = await call(url);
     return { bytes: new Uint8Array(await response.arrayBuffer()), headers: response.headers };
   };
-  return { cardId, call, upload, download };
+  return { cardId, handle, upload, download };
 }
 
 describe("a photo or video of a visitor", () => {
@@ -107,21 +116,13 @@ describe("a photo or video of a visitor", () => {
   });
 
   it("is found again when the same upload comes twice, because its digest is that of the bytes that came", async () => {
-    const { cardId, call, upload, download } = await page("place-again");
-    const prepared = await call("/_kitshn/recovery/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "upload", name: "" }),
-    });
-    const again = { "x-kitshn-request-id": ((await prepared.json()) as { id: string }).id };
+    const { cardId, handle, upload, download } = await page("place-again");
+    const again = await handle();
     const photo = jpeg(false);
-    const send = (bytes: Uint8Array<ArrayBuffer>, headers: object = again) =>
-      upload(bytes, bytes.length, headers, "recovery/upload");
+    const send = (bytes: Uint8Array<ArrayBuffer>) => upload(bytes, bytes.length, again, "recovery/upload");
     const first = await send(photo);
     expect(first.status).toBe(201);
     expect(await send(photo)).toEqual({ status: 200, body: first.body });
-    // A handle from before an update carries the name as kitshn kept it then.
-    expect((await send(photo, { ...again, "x-kitshn-filename": "______1.jpg" })).body).toEqual(first.body);
     // What kitshn stored is another file than what came.
     expect((await send(jpeg(true))).status).toBe(409);
     expect(shaOf((await download(first.body["url"]!)).bytes)).toBe(shaOf(jpeg(true)));
@@ -179,6 +180,22 @@ describe("the name of a file", () => {
       expect(headers.get("content-disposition")).toMatch(
         /^inline; filename="[\w.-]+"; filename\*=UTF-8''[\w.%~-]+$/,
       );
+    }
+  });
+
+  it("finds an upload again that began before an update, when a name had only safe letters", async () => {
+    const { handle, upload } = await page("name-again");
+    for (const name of [NAME, "O'Brien.jpg", "写".repeat(70) + ".heic"]) {
+      const request = await handle();
+      const send = (sent: string) =>
+        upload(
+          bytesOf("x"),
+          1,
+          { ...request, "x-kitshn-filename": encodeURIComponent(sent) },
+          "recovery/upload",
+        );
+      const { body } = await send(safeFilename(name));
+      expect(await send(name), name).toEqual({ status: 200, body });
     }
   });
 
