@@ -53,6 +53,8 @@ export class LocalCloudflare {
   silent = false;
   /** Runs once, just before the next upload of the Worker. */
   beforeUpload: (() => Promise<unknown>) | null = null;
+  /** The next upload of the Worker is refused, and the answer repeats this text. */
+  repeats: string | null = null;
   /** Somebody else uploads another version right after the next one. */
   overtaken = false;
   private bindings: Binding[] = [];
@@ -282,6 +284,9 @@ export class LocalCloudflare {
       const before = this.beforeUpload;
       this.beforeUpload = null;
       await before?.();
+      const { repeats } = this;
+      this.repeats = null;
+      if (repeats !== null) return refuse(400, 10021, `bad binding ${repeats}`);
       const form = await request.formData();
       const metadata = JSON.parse(await (form.get("metadata") as Blob).text()) as { bindings: Binding[] };
       this.worker = await (form.get("worker.js") as Blob).text();

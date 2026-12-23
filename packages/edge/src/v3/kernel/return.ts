@@ -159,7 +159,13 @@ export class Returns {
     const { sql } = this.source.storage();
     const asked = this.asked(setting);
     if (asked === null) return holdsData(sql) ? null : "unreadable";
-    return this.outcome(sql, asked) === undefined ? asked : null;
+    if (this.outcome(sql, asked) === undefined) return asked;
+    // The same copy came back already from another file, and nobody needs this one.
+    if (!this.tried(sql).some(({ file }) => file === asked.file)) {
+      this.note(sql, asked.file, null);
+      putReturned(sql, { ...returnedCopy(sql)!, filesGone: false });
+    }
+    return null;
   }
 
   private asked(setting: string | undefined): Asked | null {
