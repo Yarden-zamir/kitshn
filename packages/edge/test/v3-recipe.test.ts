@@ -762,7 +762,8 @@ describe("a key on the card of the app itself", () => {
     const asked = { env: { TOKEN: secret }, given: { params: ["TOKEN"], bagged: [] } };
     expect((await env(object, shop, asked))["reasons"]).toEqual({ TOKEN: NOT_USED });
     await inDb(object, (sql) => {
-      repoWire(sql, ["stores.*"]);
+      // It may even list the names of the keys, but not read this one.
+      repoWire(sql, ["stores.*", "secrets.list"]);
       deleteWire(sql, "w-shop-stores");
       putWire(
         sql,
