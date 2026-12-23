@@ -34,6 +34,17 @@ export function validFallback(path: string) {
   );
 }
 
+/** After a new release, an open page can still load the scripts and styles of the version before for this long. */
+export const OLD_ASSET_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether the name of a script or style looks like a build tool put a hash of its content into it, as Vite
+ * (`index-DiwrgTda.js`), webpack (`123.8c3f2a1b.chunk.js`) and esbuild (`chunk-ABCD1234.js`) do. A name that is only a
+ * hash needs a digit or a capital letter, so `bootstrap.js` is none.
+ */
+export const isHashedAsset = (path: string) =>
+  /(?:[-._][\w-]{8,}|(?:^|\/)(?=[\w-]*[A-Z\d])[\w-]{8,})(?:\.\w+)?\.(?:[cm]?js|css)$/.test(path);
+
 /** Whether the client takes HTML, by the closest range that it names. A client that names none takes everything. */
 function takesHtml(accept: string | null): boolean {
   const ranges = (accept?.trim() || "*/*").split(",").map((range) =>

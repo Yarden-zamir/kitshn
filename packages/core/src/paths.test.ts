@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { siteNavigation, validFallback } from "./paths.ts";
+import { isHashedAsset, siteNavigation, validFallback } from "./paths.ts";
 
 it("requires document navigation and keeps reserved and asset paths out of the fallback", () => {
   const visit = (path: string, headers: Record<string, string> = {}, method = "GET") =>
@@ -68,4 +68,31 @@ it("requires document navigation and keeps reserved and asset paths out of the f
     "app.js",
   ])
     expect(validFallback(bad), bad).toBe(false);
+});
+
+it("knows the script and style names of Vite, webpack and esbuild, and no plain name", () => {
+  for (const path of [
+    "assets/index-DiwrgTda.js", // Vite: also only letters
+    "assets/part-C3d_x-9Z.css",
+    "_nuxt/BXDEPdMS.js",
+    "main.8c3f2a1b.js", // webpack
+    "static/js/123.abcdef0123.chunk.js",
+    "8c3f2a1b9d.js",
+    "chunk-ABCD1234.js", // esbuild
+    "app-XKZQWERT.mjs",
+  ])
+    expect(isHashedAsset(path), path).toBe(true);
+  for (const path of [
+    "app.js",
+    "assets/index.js",
+    "bootstrap.js",
+    "service-worker.js",
+    "jquery-3.7.1.min.js",
+    "photo-DiwrgTda.png",
+    "index-DiwrgTda.html",
+    "data-DiwrgTda.json",
+    "index-DiwrgTda.js.map",
+    "part-DiwrgTda.js/index.html",
+  ])
+    expect(isHashedAsset(path), path).toBe(false);
 });

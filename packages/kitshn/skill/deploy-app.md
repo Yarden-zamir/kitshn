@@ -200,6 +200,17 @@ Full and single-app deploys share a queue for each Git ref or pull request becau
 
 Each app needs its own deployment authority. The stored recipe, including card mappings and metadata, must fit in 256 KiB.
 
+## Release a Site while people have it open
+
+A page that is open in a browser belongs to the version that it came from. A modern build loads parts of that version later, for example when somebody opens another view. So for one day after a release, a Site also gives out the scripts and styles of the version directly before it. You set nothing up. This works on the edge and on a machine, and also when you go back to an earlier version.
+
+- Only `.js`, `.mjs`, `.cjs` and `.css` files count whose name holds a hash, such as `index-DiwrgTda.js`, `main.8c3f2a1b.js` or `chunk-ABCD1234.js`. Vite, webpack and esbuild name them like this. The rule reads only the name, so a long name such as `my-component.js` also counts.
+- Pages, data, pictures and all other files come from the live version only. If both versions have a file, the live one answers.
+- The access of the Site decides, as it is now. When you close the Site, the old files close too. When you open it to more people, they can also load these files of the version before.
+- On a machine this starts with the first release after its daemon has this version of kitshn.
+
+**A script held a key or a private address.** Replace the key first, because anybody can have a copy of the script. Then release the Site without it. The old script stays at its old address for up to a day. To end that at once, release the Site once more: only the version directly before counts, and that one is clean now.
+
 ## Deploy a Worker locally with approval
 
 Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the Worker has assets and needs approval, keep the command open during review.

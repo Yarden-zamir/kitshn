@@ -1014,7 +1014,7 @@ async function fromBucket(
   env: V3Env,
   answer: Extract<ContentAnswer, { kind: "objects" }>,
   v2: boolean,
-  openAssets: () => Promise<Cache>,
+  { openAssets, now }: Pick<ReturnType<typeof createSiteCache>, "openAssets" | "now">,
   ctx?: SiteContext,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
@@ -1024,17 +1024,20 @@ async function fromBucket(
       text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503),
     );
   const url = new URL(request.url);
-  const keys =
+  const fallback =
     answer.fallbackKey && siteNavigation(request) && !answer.keys.includes(answer.fallbackKey)
-      ? [...answer.keys, answer.fallbackKey]
-      : answer.keys;
+      ? [answer.fallbackKey]
+      : [];
+  // The live version wins. The start page would be no script, so the version before comes first.
+  const old = answer.before && now() < answer.before.until ? answer.before.key : null;
+  const keys = [...answer.keys, ...(old ? [old] : []), ...fallback];
   const condition = !v2 && (answer.revision || !answer.public) ? request.headers.get("if-none-match") : null;
   const tags = condition?.split(",").map(weakTag) ?? [];
   // The first key binds the card and release. Keep the raw path too: two spellings of one R2 key
   // can have different _headers or _redirects. A navigation can select an extra fallback object.
   let entry: AssetEntry | undefined;
   if (!v2 && answer.public && answer.revision && keys.length && !request.headers.has("range")) {
-    const variant = keys === answer.keys ? "asset" : "nav";
+    const variant = fallback.length ? "nav" : "asset";
     const key = new Request(
       `${url.origin}/_kitshn/cache/${variant}/${encodeURIComponent(answer.revision)}/${encodeURIComponent(keys[0]!)}/${encodeURIComponent(url.pathname)}`,
     );
@@ -1098,7 +1101,14 @@ async function fromBucket(
       return new Response(null, { status: 304, headers });
     }
     const response = new Response(hasBody(object) ? object.body : null, { headers });
-    if (entry && request.method === "GET" && object.size <= MAX_CACHE_BYTES && !headers.has("set-cookie"))
+    // A stored copy would outlast the day of an old file.
+    if (
+      entry &&
+      key !== old &&
+      request.method === "GET" &&
+      object.size <= MAX_CACHE_BYTES &&
+      !headers.has("set-cookie")
+    )
       ctx?.waitUntil(storeAsset(entry, response));
     return response;
   }
@@ -1189,7 +1199,7 @@ export async function serveHost(
   const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
     const response = await unlessStopped(() =>
-      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx),
+      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache, ctx),
     );
     if (response === null) return stoppedPage();
     if (
@@ -1298,7 +1308,7 @@ export async function serveHost(
           viewer,
         );
   if (answer.kind === "objects") {
-    const read = () => fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+    const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
     return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
   }
   if (answer.kind === "private") {

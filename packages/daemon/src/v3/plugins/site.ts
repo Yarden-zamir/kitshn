@@ -32,7 +32,7 @@ import {
   siteIndexes,
   type ShapeChange,
 } from "@kitshn/core/active-site";
-import { siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
+import { OLD_ASSET_MS, isHashedAsset, siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
@@ -138,6 +138,7 @@ export interface SiteRecord {
 export const siteFolderOf = (data: string, cardId: CardId) => join(data, "sites", cardId);
 const releasesOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "releases");
 const currentOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "current");
+const beforeOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "before");
 const recordOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "site.json");
 export const siteSocketOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "site.sock");
 
@@ -159,12 +160,32 @@ export function siteReleases(data: string, cardId: CardId): string[] {
   return existsSync(folder) ? readdirSync(folder).sort().reverse() : [];
 }
 
-/** Points `current` at `release` in one rename, so a reader sees the old release or the new one, never neither. */
-export function swapCurrent(data: string, cardId: CardId, release: string): void {
-  const next = `${currentOf(data, cardId)}.next`;
+/** The release that `current` replaced, and until when an open page still gets its scripts and styles; or null. */
+export function releaseBefore(data: string, cardId: CardId) {
+  try {
+    const link = beforeOf(data, cardId);
+    const release = readlinkSync(link).split(sep).at(-1);
+    return release ? { release, until: lstatSync(link).mtimeMs + OLD_ASSET_MS } : null;
+  } catch {
+    return null;
+  }
+}
+
+function point(link: string, release: string): void {
+  const next = `${link}.next`;
   rmSync(next, { force: true });
   symlinkSync(join("releases", release), next);
-  renameSync(next, currentOf(data, cardId));
+  renameSync(next, link);
+}
+
+/**
+ * Points `current` at `release` in one rename, so a reader sees the old release or the new one, never neither. The
+ * link `before` keeps the release that this replaces, and its own time says when.
+ */
+export function swapCurrent(data: string, cardId: CardId, release: string): void {
+  const current = currentRelease(data, cardId);
+  if (current !== null && current !== release) point(beforeOf(data, cardId), current);
+  point(currentOf(data, cardId), release);
 }
 
 /** The path of the file that answers `pathname`, or null. Nothing outside the release folder answers. */
@@ -221,23 +242,32 @@ function listingPage(folder: string, pathname: string): string {
   return `<!doctype html><meta charset="utf-8"><title>${escapeHtml(base)}</title><h1>${escapeHtml(base)}</h1><ul>${items}</ul>`;
 }
 
-/** Answers one request of a site from its current release. */
-export function serveSite(record: SiteRecord, current: string, request: Request): Response {
+/** The file of a release that answers `pathname`. The root resolves inside the release, whatever links the disk holds. */
+function releaseFile(record: SiteRecord, release: string, pathname: string, spa: SiteSpa) {
+  const root = join(release, record.root);
+  return existsSync(root) && within(realpathSync(release), realpathSync(root))
+    ? resolveSitePath(root, pathname, { ...record, spa })
+    : null;
+}
+
+/** Answers one request of a site from its current release, or a hashed script or style from the one `before` it. */
+export function serveSite(
+  record: SiteRecord,
+  current: string,
+  request: Request,
+  before: () => { readonly record: SiteRecord; readonly folder: string } | null = () => null,
+): Response {
   const headers = new Headers({ ...SAFE_HEADERS, ...record.headers });
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response("A site answers GET and HEAD.", { status: 405, headers });
   const url = new URL(request.url);
   if (url.pathname.startsWith(ACTIVE_PREFIX))
     return new Response("This site turns on no Active Site features.", { status: 404, headers });
-  const root = join(current, record.root);
-  // The root of a release resolves inside the release, whatever links the disk holds.
-  const inside = existsSync(root) && within(realpathSync(current), realpathSync(root));
-  const found = inside
-    ? resolveSitePath(root, url.pathname, {
-        ...record,
-        spa: record.spa && siteNavigation(request) ? record.spa : false,
-      })
-    : null;
+  let found = releaseFile(record, current, url.pathname, siteNavigation(request) ? record.spa : false);
+  if (found === null && isHashedAsset(url.pathname)) {
+    const old = before();
+    if (old) found = releaseFile(old.record, old.folder, url.pathname, false);
+  }
   if (found === null) return new Response("Not found.", { status: 404, headers });
   if ("listing" in found) {
     headers.set("content-type", "text/html; charset=utf-8");
@@ -395,7 +425,11 @@ export function sitePlugin({
           const current = record(cardId, revision);
           if (current === null || revision === null)
             return new Response("This site has no release yet.", { status: 503 });
-          const response = serveSite(current, join(releasesOf(data, cardId), revision), request);
+          const response = serveSite(current, join(releasesOf(data, cardId), revision), request, () => {
+            const before = releaseBefore(data, cardId);
+            const old = before && Date.now() < before.until ? record(cardId, before.release) : null;
+            return old && { record: old, folder: join(releasesOf(data, cardId), before!.release) };
+          });
           releaseHeaders(response.headers, revision);
           if (current.spa) response.headers.append("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
           return response;
@@ -416,12 +450,13 @@ export function sitePlugin({
   // Every site that has a release serves again after a daemon restart.
   for (const each of records()) if (currentRelease(data, each.cardId) !== null) serve(each.cardId);
 
-  /** Keeps the newest `SITE_KEEP_RELEASES` releases and the current one. */
+  /** Keeps `SITE_KEEP_RELEASES` releases: the current one, the one before it and then the newest. */
   function prune(cardId: CardId): string[] {
     const current = currentRelease(data, cardId);
     const all = siteReleases(data, cardId);
-    const kept = all.slice(0, SITE_KEEP_RELEASES);
-    if (current !== null && !kept.includes(current)) kept.push(current);
+    const first = [current, releaseBefore(data, cardId)?.release].filter((each) => all.includes(each!));
+    const keep = [...new Set([...first, ...all])].slice(0, SITE_KEEP_RELEASES);
+    const kept = all.filter((release) => keep.includes(release));
     for (const release of all)
       if (!kept.includes(release)) {
         rmSync(join(releasesOf(data, cardId), release), { recursive: true, force: true });
