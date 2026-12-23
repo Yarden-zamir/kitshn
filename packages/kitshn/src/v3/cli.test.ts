@@ -1439,7 +1439,7 @@ export default defineApps({
     expect(op("release.upload")?.input).toEqual({ cardId: "menu", revision: "rev-1", path: "menu.pdf" });
     expect(op("release.upload")?.body.toString()).toBe("lunch");
     expect(op("files.publish")).toBeUndefined();
-    expect(out.join("\n")).toContain("https://menu.example.com");
+    expect(out.join("\n")).toMatch(/https:\/\/menu\.example\.com(\s|$)/);
   });
 
   it("sends a file app to a machine without the other files of its folder", async () => {
@@ -1474,6 +1474,7 @@ export default defineApps({
       );
       expect(code, err.join("\n")).toBe(EXIT.ok);
       expect(sent).toEqual(["./-menu.pdf"]);
+      expect(out.join("\n")).toContain("https://menu.example.com/-menu.pdf");
     } finally {
       open.mockRestore();
       runSession.mockRestore();
