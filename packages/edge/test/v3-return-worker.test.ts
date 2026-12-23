@@ -116,6 +116,7 @@ it("lets a machine connect before Resume, tells it that only the named owner has
       ownKeys: false,
       combinedApprovals: "off",
       owners: [{ id: "named", added: false }],
+      named: ["named@example.com"],
       leftovers: { closed: [], done: true },
       sitesChecked: true,
       resumedAt: null,

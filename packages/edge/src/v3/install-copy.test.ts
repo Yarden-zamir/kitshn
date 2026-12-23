@@ -209,6 +209,114 @@ it(
   },
 );
 
+describe("what is there before the copy", { timeout: 240_000 }, () => {
+  const kitshnKey = () => cloudflare.variable("KITSHN_STORES_KEY");
+  const env = { KITSHN_IMPORT: COPY, KITSHN_STORES_KEY: KEY };
+
+  it("goes on after a run that stopped between the upload and its address, also from another account", async () => {
+    await account();
+    cloudflare.refusesAddress = true;
+    const first = await cloudflare.install(env);
+    expect(first.status, first.text).toBe(1);
+    expect(cloudflare.variable("KITSHN_IMPORT")).toContain("deploys/kitshn-import-");
+    cloudflare.refusesAddress = false;
+    const second = await cloudflare.install(env);
+    expect(second.status, second.text).toBe(0);
+    expect(await status()).toEqual({ state: "done", code: null });
+  });
+
+  it("goes on after an ordinary run that stopped before its address", async () => {
+    await account();
+    cloudflare.refusesAddress = true;
+    expect((await cloudflare.install({})).status).toBe(1);
+    cloudflare.refusesAddress = false;
+    const run = await cloudflare.install(env);
+    expect(run.status, run.text).toBe(0);
+    expect(kitshnKey()).toBe(KEY);
+  });
+
+  it("goes on with the same file when the address does not answer yet, and with no other one", async () => {
+    await account();
+    cloudflare.beforeUpload = async () => void (cloudflare.silent = false);
+    await cloudflare.install(env);
+    cloudflare.silent = true;
+    // Another file could replace the key of a kitshn that holds data.
+    const other = join(release.dir, "other.json");
+    writeFileSync(other, readFileSync(COPY, "utf8").replace(/"seal":"[^"]*"/, `"seal":"${"a".repeat(64)}"`));
+    const stopped = await cloudflare.install({ ...env, KITSHN_IMPORT: other });
+    expect(stopped.status).toBe(1);
+    expect(stopped.text).toContain("nobody knows whether it holds data");
+    cloudflare.beforeUpload = async () => void (cloudflare.silent = false);
+    const same = await cloudflare.install(env);
+    expect(same.status, same.text).toBe(0);
+    // It came back in the first run, so the second one changed nothing.
+    expect(((await op(ANA, "copies.returned")).data!["returned"] as ReturnedCopy).owners).toHaveLength(1);
+  });
+
+  it("comes back into a kitshn in which somebody only looked at the empty map", async () => {
+    await account();
+    expect((await cloudflare.install({})).status).toBe(0);
+    const made = kitshnKey();
+    const state = (await (await cloudflare.as(ANA, "/api/state")).json()) as { members: unknown[] };
+    expect(state.members.length).toBeGreaterThan(0);
+    expect(await status()).toEqual({ state: "empty", code: null });
+    const run = await cloudflare.install(env);
+    expect(run.status, run.text).toBe(0);
+    expect(kitshnKey()).toBe(KEY);
+    expect(made).not.toBe(KEY);
+    await resume();
+    expect((await op(ANA, "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toEqual({
+      value: SECRET,
+    });
+  });
+
+  it("keeps the key of that kitshn when the one of the copy is lost", async () => {
+    await account();
+    await cloudflare.install({});
+    const made = kitshnKey();
+    const run = await cloudflare.install({ KITSHN_IMPORT: COPY, KITSHN_IMPORT_WITHOUT_KEY: "1" });
+    expect(run.status, run.text).toBe(0);
+    expect(kitshnKey()).toBe(made);
+  });
+
+  it("says that it replaced the key when somebody changed something just before the copy", async () => {
+    await account();
+    await cloudflare.install({});
+    cloudflare.beforeUpload = () => op(ANA, "room.create", { name: "Just now", parentRoomId: null });
+    const run = await cloudflare.install(env);
+    expect(run.status, run.text).toBe(1);
+    expect(run.text).toContain("kitshn holds data since a moment");
+    expect(run.text).toContain("this run replaced the recovery key of kitshn");
+    expect(run.text).not.toContain("nothing of your data changed");
+    expect(await (await cloudflare.as(ANA, "/api/state")).text()).toContain("Just now");
+  });
+
+  it("asks for the key on the terminal without showing it", async () => {
+    await account();
+    const lost = await cloudflare.install({ KITSHN_IMPORT: COPY }, "\n");
+    expect(lost.status).toBe(1);
+    expect(lost.text).toContain("every secret needs a new value");
+    const short = await cloudflare.install({ KITSHN_IMPORT: COPY }, "short\n");
+    expect(short.text).toContain("at least 32 characters");
+    const run = await cloudflare.install({ KITSHN_IMPORT: COPY }, `${KEY}\n`);
+    expect(run.status, run.text).toBe(0);
+    expect(run.text).toContain("Recovery key of the kitshn that made this copy (hidden");
+    expect(run.text).not.toContain(KEY);
+    // It hides the line and then puts the terminal back.
+    expect(readFileSync(cloudflare.modes, "utf8").split("\n")).toEqual(["-g", "-echo", "saved", ""]);
+    expect(kitshnKey()).toBe(KEY);
+  });
+
+  it("asks nothing about a copy in an ordinary update", async () => {
+    await account();
+    await cloudflare.install({});
+    cloudflare.asked.length = 0;
+    expect((await cloudflare.install({})).status).toBe(0);
+    expect(cloudflare.asked).toContain("/deploy/check");
+    expect(cloudflare.asked).not.toContain("/join/import-status");
+  });
+});
+
 describe("the file", { timeout: 60_000 }, () => {
   const text = readFileSync(COPY, "utf8");
   it.each([

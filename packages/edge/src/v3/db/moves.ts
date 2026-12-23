@@ -179,6 +179,8 @@ export const KV_FATES = {
   "card-issue": "again",
   site_meta: "again",
   "site-prune": "again",
+  /** Files that a safety copy in the bucket of this kitshn needs. */
+  "site-kept": "never",
   join: "never",
   "device-invites": "never",
   push: "never",

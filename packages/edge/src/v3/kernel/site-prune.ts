@@ -10,6 +10,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { pagesPending } from "./public-pages.ts";
+import { keptVersions } from "./site-retention.ts";
 import { approvalEnds, decodeSpec } from "./asks.ts";
 import { PRUNE_KIND, VIEW_MS, activeSiteRevision, isEmptySite, revisionPrefix } from "./release-store.ts";
 
@@ -220,9 +221,10 @@ function choose(
     }
     gone.push(row.revision);
   }
+  const kept = new Set(keptVersions(sql, cardId, now).map(({ revision }) => revision));
   return {
-    files: gone.filter((revision) => stored.has(revision)),
-    rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now),
+    files: gone.filter((revision) => stored.has(revision) && !kept.has(revision)),
+    rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now && !kept.has(revision)),
     open,
   };
 }
@@ -235,6 +237,7 @@ function nextDue(sql: SqlStorage, cardId: string, now: number): number | null {
   // A version that is not confirmed yet asks for its own pass.
   if (site.live?.state === "confirmed") times.push(site.wentLive + VIEW_MS);
   times.push(pageEnds(sql, site, now) ?? Infinity);
+  times.push(...keptVersions(sql, cardId, now).map(({ until }) => until));
   const next = Math.min(Infinity, ...times.filter((time) => time > now));
   return next === Infinity ? null : next;
 }

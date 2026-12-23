@@ -6,8 +6,10 @@ import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
+  checkK105,
   opPatternCovers,
   type Graph,
+  type MemberId,
   type OpError,
   type OpInput,
 } from "@kitshn/core";
@@ -30,9 +32,11 @@ const Returned = Schema.Struct({
   ownKeys: Schema.Boolean,
   combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
   owners: Schema.Array(Schema.Struct({ id: Schema.String, added: Schema.Boolean })),
+  /** The emails that the installer named last. Only a change of them names owners again. */
+  named: Schema.Array(Schema.String),
   /** The addresses that no card names and that kitshn closed in Cloudflare (reconcile/leftovers.ts). */
   leftovers: Schema.Struct({ closed: Schema.Array(Schema.String), done: Schema.Boolean }),
-  /** kitshn looked in the bucket which Sites lost their files, and says so on their cards. */
+  /** kitshn looked in the bucket which Sites lost their files, and says so on their cards. It can come after Resume. */
   sitesChecked: Schema.Boolean,
   resumedAt: Schema.NullOr(Schema.Number),
   /** After Resume, nothing of the list was left. */
@@ -74,15 +78,19 @@ interface Rows {
   readonly wires: readonly unknown[];
 }
 
+/** The named owners that nobody took out or took full control from. `whole`: the stored graph. */
+export function ownersLeft({ owners }: Returned, whole: Graph, now: number): readonly MemberId[] {
+  const k105 = checkK105(whole, now);
+  return k105.ok ? k105.owners.filter((owner) => owners.some(({ id }) => id === owner)) : [];
+}
+
 /**
- * The map before Resume: all Rooms and cards, the named owners with full control, and nobody else. The machines keep
- * their Member without any access, because they connect to learn that everything is closed.
+ * The map before Resume: all Rooms and cards, the named owners that are left with full control, and nobody else. The
+ * machines keep their Member without any access, because they connect to learn that everything is closed.
  */
-export function closedRows<T extends Rows>(rows: T, returned: Returned): T {
-  // One named owner can take another one out.
-  const owners = returned.owners.filter(({ id }) => rows.members.some((member) => member.id === id));
+export function closedRows<T extends Rows>(rows: T, owners: readonly MemberId[]): T {
   const cards = new Set(rows.cards.map(({ id }) => id));
-  const kept = new Set(owners.map(({ id }) => id));
+  const kept = new Set<string>(owners);
   for (const member of rows.members)
     if (
       member.id === EVERYONE_MEMBER_ID ||
@@ -99,7 +107,7 @@ export function closedRows<T extends Rows>(rows: T, returned: Returned): T {
     ...rows,
     members: rows.members.filter(({ id }) => kept.has(id)),
     edges: new Map([...edges].filter(([set]) => kept.has(set))),
-    wires: owners.map(({ id }): store.Wire => ({
+    wires: owners.map((id): store.Wire => ({
       id: `returned:${id}`,
       targetKind: "room",
       targetId: KITSHN_ROOM_ID,

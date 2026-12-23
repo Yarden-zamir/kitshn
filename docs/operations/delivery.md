@@ -125,7 +125,8 @@ If the installer itself is killed before it can check, run it again.
 
 | Where it stopped | An empty kitshn | A kitshn with data |
 | --- | --- | --- |
-| Before the upload of the Worker | Nothing changed. The file in the bucket goes after a day. | The same. |
+| Before the upload of the Worker | Nothing changed. The file in the bucket goes within two days. | The same. |
+| Between the upload of the Worker and its address | It stays shut. The same command goes on, also when the address does not answer yet. | It runs on. When it does not answer, the installer stops before any change, because nobody knows what it holds. |
 | While the object reads the file | It stays shut. It tries again by itself only when the storage did not answer. | It runs on with its data, and this request never runs again. |
 | While it keeps the present state first | Does not apply. | It runs on with its data. |
 | In the transaction | It stays shut and holds nothing. | It runs on with its data. |
@@ -136,7 +137,7 @@ If the installer itself is killed before it can check, run it again.
 
 | State | Meaning |
 | --- | --- |
-| `empty` | A new kitshn. No copy was asked for. |
+| `empty` | Nobody did anything in this kitshn yet. No copy was asked for. |
 | `ready` | kitshn holds data. |
 | `waiting` | The storage or the new version does not answer yet. |
 | `failed` | An empty kitshn, shut until another run. The code says why. |

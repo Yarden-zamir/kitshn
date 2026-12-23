@@ -19,8 +19,9 @@
 # off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of the secrets of cards, at least 32
 # characters; without it the script makes one, and a second run keeps the stored key unless KITSHN_SET_STORES_KEY=1).
 #
-# KITSHN_IMPORT brings kitshn back from a copy (docs/user/infrastructure.md): the file of `kitshn export`. With it,
-# KITSHN_STORES_KEY is the recovery key of that copy. KITSHN_IMPORT_WITHOUT_KEY=1 goes on without that key, and every
+# KITSHN_IMPORT brings kitshn back from a copy (docs/user/infrastructure.md): the file of `kitshn export`. The script asks
+# for the recovery key of that copy on the terminal. Without a terminal, KITSHN_STORES_KEY gives it.
+# KITSHN_IMPORT_WITHOUT_KEY=1 goes on without that key, and every
 # secret loses its value. KITSHN_IMPORT_REPLACE=1 replaces the data of a running kitshn with its own older copy.
 # KITSHN_IMPORT=none starts a new kitshn where one still waits for its copy.
 #
@@ -121,13 +122,29 @@ if [ "$(command -v curl)" != curl ]; then
   curl() { command curl --max-time 60 "$@"; }
 fi
 # Read only from the controlling terminal. Standard input may still contain the rest of this script.
+# terminal: opens it as 3, or fails when there is none.
+terminal() {
+  command -v stty >/dev/null && ( : </dev/tty ) 2>/dev/null || return 1
+  exec 3</dev/tty
+  tty_state=$(stty -g <&3)
+}
+# hidden PROMPT: reads one line from the terminal into $answer and does not show it.
+hidden() {
+  trap 'stty "$tty_state" <&3; rm -rf "$WORK"' EXIT
+  trap 'exit 1' HUP INT TERM
+  stty -echo <&3
+  printf '%s' "$1" >&2
+  read -r answer <&3 || die "setup cancelled."
+  stty "$tty_state" <&3
+  trap - HUP INT TERM
+  trap 'rm -rf "$WORK"' EXIT
+  printf '\n' >&2
+}
 if [ "${1:-}" = --interactive ]; then
   set +x
   command -v jq >/dev/null || fetch_jq
   command -v stty >/dev/null || die "interactive setup needs stty. Run it in a local terminal."
-  ( : </dev/tty ) 2>/dev/null || die "run interactive setup in a local terminal."
-  exec 3</dev/tty
-  tty_state=$(stty -g <&3) || die "run interactive setup in a local terminal."
+  terminal || die "run interactive setup in a local terminal."
   printf 'Cloudflare domain (press Enter for a free workers.dev address): ' >&2
   read -r domain <&3 || die "setup cancelled."
   domain=$(printf '%s' "$domain" | jq -Rr 'ascii_downcase')
@@ -143,15 +160,8 @@ if [ "${1:-}" = --interactive ]; then
   KITSHN_OWNER_EMAILS=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rr 'ascii_downcase')
   printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rse 'test("^[^@,[:space:]]+@[^@,[:space:]]+[.][^@,[:space:]]+$")' >/dev/null ||
     die "enter one email address where you can receive a sign-in code."
-  trap 'stty "$tty_state" <&3; rm -rf "$WORK"' EXIT
-  trap 'exit 1' HUP INT TERM
-  stty -echo <&3
-  printf 'Cloudflare account API token (hidden): ' >&2
-  read -r CLOUDFLARE_API_TOKEN <&3 || die "setup cancelled."
-  stty "$tty_state" <&3
-  trap - HUP INT TERM
-  trap 'rm -rf "$WORK"' EXIT
-  printf '\n' >&2
+  hidden 'Cloudflare account API token (hidden): '
+  CLOUDFLARE_API_TOKEN=$answer
 fi
 normalize_login() {
   printf '%s' "$1" | jq -Rrs 'gsub("^\\s+|\\s+$"; "") | ascii_downcase'
@@ -664,22 +674,46 @@ unfinished() {
   exit "$code"
 }
 
-# import_status HOST: the state of its copy that kitshn answers there, and why, as "state code". Nothing without an answer.
+# import_status HOST: the state of its copy that kitshn answers there, and why, as "state code". "silent " when nobody
+# answers, and nothing when the answer is another one, as from a kitshn that does not know the question.
 import_status() {
-  curl -sS --max-time 10 "https://$1/join/import-status" 2>/dev/null |
-    jq -er 'select(.state | type == "string") | "\(.state) \(.code // "")"' 2>/dev/null
+  curl -sS --max-time 10 -o "$WORK/status" "https://$1/join/import-status" 2>/dev/null || { printf 'silent '; return; }
+  jq -er 'select(.state | type == "string") | "\(.state) \(.code // "")"' "$WORK/status" 2>/dev/null
 }
+# served: whether an earlier run got as far as the address of the map. Before that, nobody reached kitshn. A question that
+# Cloudflare does not answer counts as yes, because then kitshn can hold data.
+served() (
+  case "$saved_host" in
+  *.workers.dev) [ "$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/subdomain" 2>/dev/null | jq -r .enabled 2>/dev/null)" != false ] ;;
+  *)
+    domains=$(api GET "/accounts/$ACCOUNT/workers/domains?hostname=$saved_host" 2>/dev/null) || exit 0
+    routes=$(api GET "/zones/$(zone_for "$saved_host")/workers/routes" 2>/dev/null) || exit 0
+    printf '%s' "$domains" | jq -e --arg h "$saved_host" --arg s "$SCRIPT" 'any(.[]; .hostname == $h and .service == $s)' >/dev/null ||
+      printf '%s' "$routes" | jq -e --arg s "$SCRIPT" 'any(.[]; .script == $s)' >/dev/null
+    ;;
+  esac
+)
 # IMPORT: the request that this version of the Worker carries, also when an earlier run made it. COPY: `new` puts the
 # file into the bucket, `wait` waits for a request of an earlier run. HOLDS: whether this kitshn holds data.
 IMPORT=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_IMPORT") | .text // empty][0] // ""')
 COPY=""
 HOLDS=no
-if [ "${1:-}" != --google-login ] && [ "$settings" != "{}" ]; then
+same_file=$(printf '%s' "$IMPORT" | jq -r --argjson copy "$copy" '.seal != null and .seal == $copy.seal' 2>/dev/null) || same_file=false
+# An ordinary update asks nothing.
+if [ "${1:-}" != --google-login ] && [ "$settings" != "{}" ] && { [ -n "$IMPORT" ] || [ "$copy" != '{}' ]; }; then
   status=$(import_status "$saved_host") || status=""
   case "$status" in
   "waiting "* | "failed "*) [ -z "$IMPORT" ] || COPY=wait ;;
   "empty "*) ;;
-  # An older kitshn does not know the question. It counts as one with data, so nothing here replaces it.
+  "silent " | "")
+    # The run before this one stopped before the address, or a moment after it with the same file.
+    if ! served; then [ -z "$IMPORT" ] || COPY=wait
+    elif [ "$status" = "silent " ] && [ "$same_file" = true ]; then :
+    elif [ "$status" = "silent " ] && [ "$copy" != '{}' ] && [ "${KITSHN_IMPORT_REPLACE:-0}" = 0 ]; then
+      die "kitshn does not answer at https://$saved_host, so nobody knows whether it holds data. A new address can take some minutes. Run the script again when it answers. If you want to replace whatever it holds, add KITSHN_IMPORT_REPLACE=1."
+    # An older kitshn does not know the question. It counts as one with data, so nothing here replaces it.
+    else HOLDS=yes; fi
+    ;;
   *) HOLDS=yes ;;
   esac
 fi
@@ -689,7 +723,7 @@ if [ "${KITSHN_IMPORT:-}" = none ]; then
 elif [ "$copy" != '{}' ]; then
   case "$HOLDS:${status:-}" in
   "yes:done "*)
-    if [ "$(printf '%s' "$IMPORT" | jq -r '.seal // empty' 2>/dev/null)" = "$(printf '%s' "$copy" | jq -r .seal)" ]; then
+    if [ "$same_file" = true ]; then
       kept "this copy came back already, so its file changes nothing"
     else COPY=new; fi
     ;;
@@ -705,7 +739,15 @@ if [ "$COPY" = new ]; then
     [ "${KITSHN_SET_STORES_KEY:-}" != 1 ] || die "a kitshn with data keeps its key. Leave KITSHN_SET_STORES_KEY out."
     has_secret KITSHN_STORES_KEY || die "this kitshn has no recovery key, so it cannot check a copy."
   elif [ -z "${KITSHN_STORES_KEY:-}" ] && [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}" = 0 ]; then
-    die "a copy needs its recovery key. Run the script again with KITSHN_STORES_KEY=<recovery key>. An owner saw it in kitshn, and it is in the password manager of that person.
+    # In the command it would stay in the history of the shell.
+    set +x
+    if terminal; then
+      hidden "Recovery key of the kitshn that made this copy (hidden; press Enter if it is lost): "
+      KITSHN_STORES_KEY=$answer
+      answer=""
+      [ -z "$KITSHN_STORES_KEY" ] || [ ${#KITSHN_STORES_KEY} -ge 32 ] || die "a recovery key has at least 32 characters. Run the script again and paste the whole key."
+    fi
+    [ -n "${KITSHN_STORES_KEY:-}" ] || die "a copy needs its recovery key. An owner saw it in kitshn, and it is in the password manager of that person. Run the script again in a terminal, which asks for it, or give it in KITSHN_STORES_KEY.
 If the key is lost for good, KITSHN_IMPORT_WITHOUT_KEY=1 goes on without it. Then people, access, cards and settings come back, every secret needs a new value, and nobody can tell whether somebody changed the file."
   fi
   kept "a copy of $(printf '%s' "$copy" | jq -r '"\(.address // "a kitshn") from \(.at)"')"
@@ -1390,7 +1432,7 @@ if try GET "/accounts/$ACCOUNT/r2/buckets"; then
     changed "created the R2 bucket kitshn"
   fi
   R2=kitshn
-  # K-812: the files of a Compose deploy go when its job ends; a rule removes any left after a day.
+  # K-812: the files of a Compose deploy go when its job ends; a rule removes any left within two days.
   rules=$(api GET "/accounts/$ACCOUNT/r2/buckets/kitshn/lifecycle")
   if printf '%s' "$rules" | jq -e '.rules // [] | any(.id == "kitshn deploys")' >/dev/null; then
     kept "R2 rule: deploy files expire after a day"
@@ -1408,7 +1450,7 @@ fi
 
 if [ "$COPY" = new ]; then
   [ -n "$R2" ] || die "a copy comes back through R2. Turn it on at https://dash.cloudflare.com/$ACCOUNT/r2/overview, then run the script again."
-  # Nobody can guess the name. The rule above deletes the file after a day, also when this run stops here.
+  # Nobody can guess the name. The rule above deletes the file within two days, also when this run stops here.
   file="deploys/kitshn-import-$(head -c 60 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-32).json"
   for pause in 5 15 last; do
     curl -sS --max-time 300 -X PUT "$API/accounts/$ACCOUNT/r2/buckets/kitshn/objects/deploys%2F${file#*/}" \
@@ -1556,10 +1598,13 @@ fi
 # a second run keeps the stored key. A kitshn that holds nothing takes the key of the copy that comes back. The script
 # never prints the key: Cloudflare keeps it, and an owner can read it in kitshn.
 new_stores_key=true
-if has_secret KITSHN_STORES_KEY && [ "${KITSHN_SET_STORES_KEY:-}" != 1 ] && ! { [ "$COPY" = new ] && [ "$HOLDS" = no ]; }; then
+replaced_key=false
+if has_secret KITSHN_STORES_KEY && [ "${KITSHN_SET_STORES_KEY:-}" != 1 ] &&
+  ! { [ "$COPY" = new ] && [ "$HOLDS" = no ] && [ -n "${KITSHN_STORES_KEY:-}" ]; }; then
   new_stores_key=false
   kept "Worker secret KITSHN_STORES_KEY (set KITSHN_SET_STORES_KEY=1 and KITSHN_STORES_KEY to replace it)"
 else
+  if has_secret KITSHN_STORES_KEY; then replaced_key=true; fi
   stores_key=${KITSHN_STORES_KEY:-$(head -c 32 /dev/urandom | base64 | tr -d '\n')}
   printf '%s' "$stores_key" | secret KITSHN_STORES_KEY \
     "stored the master key of the secrets of cards as the Worker secret KITSHN_STORES_KEY"
@@ -1760,7 +1805,7 @@ if [ -n "$COPY" ]; then
   *" newer") why="the copy comes from a newer kitshn than $(cat "$WORK/bundle/version"). Run the newest installer, without KITSHN_BUNDLE." ;;
   *" not-a-copy") why="the file is no whole copy of a kitshn. Run the script again with the file as kitshn wrote it." ;;
   *" too-large") why="the file is larger than 40 MB, so it is no copy of a kitshn." ;;
-  *" file-missing") why="the file is not in the bucket any more, which deletes it after a day. $again" ;;
+  *" file-missing") why="the file is not in the bucket any more, which deletes it within two days. $again" ;;
   *" no-storage") why="kitshn has no storage. Turn on R2 at https://dash.cloudflare.com/$ACCOUNT/r2/overview, then run the script again." ;;
   *" no-key") why="kitshn has no recovery key. Run the script again with KITSHN_STORES_KEY." ;;
   *" no-owner") why="this run named no owner. Run the script again with KITSHN_OWNER_EMAILS." ;;
@@ -1774,7 +1819,11 @@ if [ -n "$COPY" ]; then
     printf 'kitshn: the copy did not come back: %s\n' "$why" >&2
     case "$status" in
     "replaced "*) ;;
-    "refused "*) printf 'kitshn: nothing of your data changed, and kitshn runs on with it.\n' >&2 ;;
+    "refused "*)
+      printf 'kitshn: kitshn runs on with its data.\n' >&2
+      # The answer before the upload said that kitshn holds nothing, and somebody changed something since.
+      [ "$replaced_key" = false ] || printf 'kitshn: but this run replaced the recovery key of kitshn with the one of the copy. Secrets that it stored before cannot be read. Type them again, or run the script with KITSHN_SET_STORES_KEY=1 and the earlier key in KITSHN_STORES_KEY.\n' >&2
+      ;;
     *) printf 'kitshn: until the copy comes back, kitshn stays shut and nobody gets in. To start a new kitshn instead, set KITSHN_IMPORT=none.\n' >&2 ;;
     esac
     exit 1
@@ -1821,7 +1870,7 @@ if [ -n "$COPY" ]; then
   say "The copy knows nothing that happened after it. So look at https://$KITSHN_HOST who comes back and who controls"
   say "everything, take away what should not come back, and then press Resume."
   if [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}" = 1 ]; then
-    say "kitshn made a new recovery key. Every secret needs a new value. Nobody could check the file, so look at each owner."
+    say "This kitshn has another recovery key than the copy. Every secret needs a new value. Nobody could check the file, so look at each owner."
   fi
   say "Save the recovery key: kitshn op copies.recovery_key '{}' --passkey"
   exit 0

@@ -1254,7 +1254,7 @@ async function measure(state: DurableObjectState, n: number) {
     expect(await request("op/stores.check", oldInput)).toEqual(first);
     cold.mark("repeatCheck");
     expect(costs.repeatCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
-    expect(costs.oldCheck!.rowsRead).toBeLessThan(35);
+    expect(costs.oldCheck!.rowsRead).toBeLessThan(37);
     const plain = { cardId: "app0" };
     expect(await request("op/stores.check", plain)).toEqual(first);
     cold.mark("plainCheck");

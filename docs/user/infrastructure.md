@@ -66,34 +66,43 @@ Apps on machines keep running the whole time.
    curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh
    ```
 
-2. Run it with the copy and its key. Name only owners whom you trust to look through what comes back:
+2. Run it with the copy. Name only owners whom you trust to look through what comes back:
 
    ```sh
-   export CLOUDFLARE_API_TOKEN=<token> KITSHN_STORES_KEY=<recovery key>
+   export CLOUDFLARE_API_TOKEN=<token>
    KITSHN_IMPORT=kitshn.json KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh kitshn-install.sh
    ```
 
-   If it stops, it says what to change. Run it again after that. Until the copy is back, kitshn stays shut and nobody gets in.
+   It asks for the recovery key and does not show it. Paste the whole key.
 
-3. Open the map and sign in as one of the owners that you named. It says **kitshn came back from a copy**. kitshn is closed: only the owners that you named get in, public pages ask for a login, and no work starts.
-4. Look at who can control everything, and at the others. The copy knows nothing that happened after it, so somebody whom you removed since then is back. Choose **Take out…** for each one who must not come back. Before Resume you can only take access and people away.
+   If the installer stops, it says what to change. Run the same command again after that. Until the copy is back, kitshn stays shut and nobody gets in.
+
+   Did you install kitshn again before you found the copy? As long as nobody changed anything there, the same command works.
+
+3. Open the map and sign in as one of the owners that you named. A window says **kitshn came back from a copy**. kitshn is closed: only the owners that you named get in, public pages ask for a login, and no work starts. If you close the window, **Resume…** in the bar at the top opens it again.
+4. Look at who gets back in. The copy knows nothing that happened after it, so somebody whom you removed since then can be back. Before Resume you can only take access and people away.
+   - **Can control everything** comes first. **Others** come back with the access that they had. Choose **Show names** to see them.
+   - Choose **Take out…** for each one who must not come back, and confirm. They lose all access. Somebody whose approval others need, or a machine, can lose only full control now. Take away the rest after Resume.
+   - **Nobody could check this copy** means that it came back without its recovery key. Then resume only if you know everybody on the list.
+   - **Good to know** names the addresses in Cloudflare that the copy does not know. kitshn closes them.
 5. Choose **Resume kitshn** and confirm with your passkey. Now everybody else gets in again.
-6. Do what is left. **After the return** lists it, and Health opens it again. An entry goes away when it is done, and the list goes away with the last one:
+6. Do what is left. The window now says **After the return** and lists it. Later, **Back from a copy** in Health opens it again. An entry goes away when it is done, and the list goes away with the last one:
 
    | What it lists | What to do |
    | --- | --- |
    | A machine to connect again | Choose **Connect again…** and run its command on the machine. In another account [every machine needs this](machines.md#connect-a-machine-again). In the same account most machines connect by themselves. |
    | SSH on a machine | Run the command that it shows, once and as an administrator. |
-   | A webhook without a token | Choose **New token** and give it to the service that calls the Action. |
-   | A secret without a value | Open the card and type it again. |
+   | A webhook without a token | Choose **New token** and give the address and the token to the service that calls the Action. The token shows only once. |
+   | A secret without a value | Open the card and type it again. `(preview)` stands behind a value for previews. |
    | A Site without files | Publish it again. |
    | Combined approvals are off | [Turn them on](combined-approvals.md) again. Until then, shares that need them give nothing. |
 
 7. Save the recovery key of this kitshn, and [export a new copy](#keep-a-copy-of-kitshn).
 
-Without the map, use a terminal. The first two commands show the list, and the last two resume:
+Without the map, use a terminal. `copies.returned` shows the list, and the last two commands resume:
 
 ```sh
+export KITSHN_SERVER=https://kitshn.example.com
 kitshn login
 kitshn op copies.returned '{}'
 kitshn login --passkey
@@ -106,7 +115,7 @@ kitshn closes an address in Cloudflare that the copy does not know, and keeps it
 
 ### Without the recovery key
 
-The installer stops, because it would lose something. If the key is gone for good, add `KITSHN_IMPORT_WITHOUT_KEY=1` and leave out `KITSHN_STORES_KEY`. People, access, cards and settings come back. Every secret keeps its name and needs a new value. Nobody can tell whether somebody changed the file, so check each owner and each Action before Resume. kitshn makes a new recovery key.
+The installer stops, because it would lose something. If the key is gone for good, add `KITSHN_IMPORT_WITHOUT_KEY=1`. People, access, cards and settings come back. Every secret keeps its name and needs a new value. Nobody can tell whether somebody changed the file, so check each owner and each Action before Resume. This kitshn has another recovery key than the copy.
 
 ### Take a running kitshn back to its own copy
 
@@ -116,7 +125,7 @@ This replaces everything that changed after the copy. It takes only a copy that 
 KITSHN_IMPORT=kitshn.json KITSHN_IMPORT_REPLACE=1 KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh kitshn-install.sh
 ```
 
-kitshn first keeps a copy of its present state. If that fails, nothing changes. Its name ends with `-return.json`, and the same command with that file takes you back again. Go on with step 3 above. Machines, SSH and the recovery key stay as they are now.
+kitshn first keeps a copy of its present state. If that fails, nothing changes. Its name ends with `-return.json`, and the same command with that file takes you back again. As long as that copy is there, kitshn also keeps the files that the Sites had, also of Sites that the older copy does not know. Go on with step 3 above. Machines, SSH and the recovery key stay as they are now.
 
 To go back only for one app, use [Go back](active-sites.md#go-back-to-an-earlier-time) on its page.
 

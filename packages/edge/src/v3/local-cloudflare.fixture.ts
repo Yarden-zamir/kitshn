@@ -2,7 +2,7 @@
 // real curl, and the Worker that it uploads runs in workerd with its Durable Object and its bucket. Access is here only
 // the keys that sign a login, so nothing shows that Cloudflare itself lets somebody through.
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -45,6 +45,14 @@ export class LocalCloudflare {
   };
   /** Each write of the installer and of kitshn, as "METHOD path". */
   readonly writes: string[] = [];
+  /** Each path of kitshn that the installer asked for. */
+  readonly asked: string[] = [];
+  /** The next answer to `PUT …/workers/domains` is an error, so a run stops after its upload. */
+  refusesAddress = false;
+  /** The address of the map does not answer the installer. */
+  silent = false;
+  /** Runs once, just before the next upload of the Worker. */
+  beforeUpload: (() => Promise<unknown>) | null = null;
   /** Somebody else uploads another version right after the next one. */
   overtaken = false;
   private bindings: Binding[] = [];
@@ -55,6 +63,8 @@ export class LocalCloudflare {
   private keys!: Awaited<ReturnType<typeof generateKeyPair>>;
   private server!: Server;
   private readonly dir = mkdtempSync(join(tmpdir(), "kitshn-account-"));
+  /** What the installer told the terminal: `-echo` hides what somebody types. */
+  readonly modes = join(this.dir, "modes");
 
   constructor(
     private readonly bundle: string,
@@ -79,6 +89,12 @@ export class LocalCloudflare {
           ...(method === "GET" ? {} : { body: Buffer.concat(chunks) }),
         };
         const url = request.url ?? "/";
+        if (url.startsWith("/site/")) {
+          this.asked.push(url.slice("/site".length));
+          // Without an address, no request of the installer reaches kitshn.
+          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === HOST))
+            return void request.socket.destroy();
+        }
         const answer = url.startsWith("/site/")
           ? this.visit(url.slice("/site".length), init)
           : this.api(new Request(`https://api.cloudflare.com/client/v4${url.slice("/api".length)}`, init));
@@ -105,10 +121,26 @@ export class LocalCloudflare {
     rmSync(this.dir, { recursive: true, force: true });
   }
 
-  /** Runs `public/install`. */
-  async install(env: Record<string, string>) {
+  /** Runs `public/install`, without a terminal or with one on which somebody types `typed`. */
+  async install(env: Record<string, string>, typed?: string) {
     const real = (process.env["PATH"] ?? "").split(":");
-    const child = spawn("sh", [join(import.meta.dirname, "../../public/install")], {
+    let script = join(import.meta.dirname, "../../public/install");
+    rmSync(join(this.dir, "stty"), { force: true });
+    if (typed !== undefined) {
+      // As in install.test.ts: only the device is another one, and `stty` notes what it hides.
+      const terminal = join(this.dir, "tty");
+      writeFileSync(terminal, typed);
+      writeFileSync(this.modes, "");
+      writeFileSync(join(this.dir, "stty"), `#!/bin/sh\necho "$1" >>"${this.modes}"\necho saved\n`, {
+        mode: 0o755,
+      });
+      const changed = readFileSync(script, "utf8").replaceAll("/dev/tty", `"${terminal}"`);
+      script = join(this.dir, "install");
+      writeFileSync(script, changed);
+    }
+    const child = spawn("sh", [script], {
+      // A new session has no terminal, also when a person runs these tests in one.
+      detached: true,
       env: {
         PATH: [this.dir, ...real].join(":"),
         REAL_CURL: "/usr/bin/curl",
@@ -247,6 +279,9 @@ export class LocalCloudflare {
       return answer({});
     }
     if (path === `${script}/kitshn` && method === "PUT") {
+      const before = this.beforeUpload;
+      this.beforeUpload = null;
+      await before?.();
       const form = await request.formData();
       const metadata = JSON.parse(await (form.get("metadata") as Blob).text()) as { bindings: Binding[] };
       this.worker = await (form.get("worker.js") as Blob).text();
@@ -308,6 +343,7 @@ export class LocalCloudflare {
     // Everything else is a list of things that somebody makes, changes and deletes.
     const [, name, id] = /\/(apps|policies|dns_records|routes|domains)(?:\/([^/]+))?$/.exec(path) ?? [];
     if (name === undefined) return method === "GET" ? refuse(404, 7003, "not found") : answer({});
+    if (name === "domains" && method === "PUT" && this.refusesAddress) return refuse(400, 1, "not now");
     const list = this.lists[name]!;
     if (method === "GET")
       return id === undefined ? answer(list) : answer(list.find((item) => item.id === id));

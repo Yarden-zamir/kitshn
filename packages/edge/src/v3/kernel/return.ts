@@ -3,8 +3,10 @@
 // failed, an empty kitshn is no new one: it answers only `GET /join/import-status`. Afterwards kitshn is closed until
 // Resume (closed.ts). `copies.returned` says what an owner checks before that, and what is left to do after it.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
+  PRIVATE_ROOM_ID,
   callerLeaves,
   checkK105,
   effectiveAudience,
@@ -21,8 +23,8 @@ import type { KvKind, MetaKey } from "../db/moves.ts";
 import { sqlList, V3_VERSION_KEY } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { ReturnedCopy, ReturnedState } from "@kitshn/core/client";
-import { awaitsResume, forgetGraph, putReturned, returnedCopy, type Returned } from "./closed.ts";
-import { within, type Copies, type CopyBucket } from "./copies.ts";
+import { forgetGraph, ownersLeft, putReturned, returnedCopy, type Returned } from "./closed.ts";
+import { COPIES_KEPT_MS, within, type Copies, type CopyBucket } from "./copies.ts";
 import {
   COPY_MAX_BYTES,
   CopyError,
@@ -37,14 +39,17 @@ import { cardTitle, combinedRequirements, omittedWires, wholeGraph } from "./gra
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { retireMachine } from "./join.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
-import { emptySites, reserveSite, revisionPrefix } from "./release-store.ts";
+import { OWNERS_SET_ID } from "./owners.ts";
+import { activeSiteRevision, emptySites, pruneAt, reserveSite, revisionPrefix } from "./release-store.ts";
+import { DELETED_SITES_KIND, keepSite, siteIds, trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
+import { PREVIEW_PREFIX } from "../plugins/stores.ts";
 
 const FILES_PREFIX = "deploys/kitshn-import-";
 
 /** `KITSHN_IMPORT`, which `public/install` writes. It stays on the Worker after the copy came back. */
 const Asked = Schema.Struct({
-  /** Where the file is. The name is random, and the bucket deletes it after a day. */
+  /** Where the file is. The name is random, and the bucket deletes it within two days. */
   file: Schema.String.check(Schema.isPattern(new RegExp(`^${FILES_PREFIX}[0-9A-Za-z]{32}\\.json$`))),
   /** The seal at the end of the file, by which kitshn knows the same copy again. */
   seal: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
@@ -69,17 +74,19 @@ const decodeTried = Schema.decodeUnknownOption(Schema.fromJsonString(Tried));
 /** What `GET /join/import-status` answers. It names nobody and nothing. */
 export interface ImportStatus {
   /**
-   * `empty`: a new kitshn. `ready`: it holds data. `done`: the copy came back. `waiting`: kitshn holds nothing and tries
-   * again by itself. `failed`: it holds nothing and needs another run of the installer. `refused`: it kept its data.
+   * `empty`: nobody did anything here yet. `ready`: it holds data. `done`: the copy came back. `waiting`: it holds
+   * nothing and tries again by itself. `failed`: it holds nothing and needs another run of the installer. `refused`: it
+   * kept its data.
    */
   readonly state: "empty" | "ready" | "done" | "waiting" | "failed" | "refused";
   readonly code: CopyRefusal | null;
 }
 
-/** The time for the whole file. */
-const FILE_WAIT_MS = 15_000;
+/** For the file and the copy of the present state together. Cloudflare restarts an object whose start takes 30 seconds. */
+const WAIT_MS = 25_000;
 /** kitshn asks the storage again at most this often. */
 const RETRY_MS = 5_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ReturnSource {
   storage(): DurableObjectStorage;
@@ -92,11 +99,45 @@ export interface ReturnSource {
   background(work: Promise<void>): void;
 }
 
-const holdsData = (sql: SqlStorage) =>
-  store.hasTable(sql, "meta") &&
-  store.getMeta(sql, V3_VERSION_KEY) !== null &&
-  store.hasTable(sql, "members") &&
-  store.holdsMembers(sql);
+const WORK_TABLES = [
+  "changes",
+  "rooms",
+  "cards",
+  "card_capabilities",
+  "members",
+  "member_edges",
+  "asks",
+  "jobs",
+];
+/**
+ * Whether a copy would replace something that somebody made. A start and the first visit alone make the two Rooms, the
+ * cards of the domains and the owners that the installer names, so that kitshn still counts as empty: on a bad day many
+ * people find the copy only after they looked at the empty map. Everything that a person does stands in History, and the
+ * other rows show it once History is gone.
+ */
+export function holdsData(sql: SqlStorage): boolean {
+  if (!store.hasTable(sql, "meta") || store.getMeta(sql, V3_VERSION_KEY) === null) return false;
+  // This runs before `migrateV3`, so an old database can lack a table. Then an owner is enough.
+  if (!WORK_TABLES.every((table) => store.hasTable(sql, table)))
+    return store.hasTable(sql, "members") && store.holdsMembers(sql);
+  const { found } = sql
+    .exec<{ found: number }>(
+      `SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM asks) OR EXISTS (SELECT 1 FROM jobs)
+         OR EXISTS (SELECT 1 FROM meta WHERE key = '${TRIED_KEY}')
+         OR EXISTS (SELECT 1 FROM rooms WHERE id NOT IN (?1, ?2))
+         OR EXISTS (SELECT 1 FROM cards c WHERE c.id != ?3 AND NOT EXISTS (
+           SELECT 1 FROM card_capabilities z WHERE z.card_id = c.id AND z.capability = 'zone'))
+         OR EXISTS (SELECT 1 FROM members m WHERE m.kind = 'leaf' AND m.id != ?4 AND NOT EXISTS (
+           SELECT 1 FROM member_edges e WHERE e.member_id = m.id AND e.set_id = ?5)) AS found`,
+      KITSHN_ROOM_ID,
+      PRIVATE_ROOM_ID,
+      PLACE_EDGE_ID,
+      EVERYONE_MEMBER_ID,
+      OWNERS_SET_ID,
+    )
+    .one();
+  return found === 1;
+}
 
 export class Returns {
   private failure: { readonly code: CopyRefusal; readonly at: number } | null = null;
@@ -179,6 +220,8 @@ export class Returns {
   }
 
   private async bring(asked: Asked, data: boolean): Promise<void> {
+    const end = Date.now() + WAIT_MS;
+    const left = () => Math.max(0, end - Date.now());
     const storage = this.source.storage();
     const bucket = this.source.bucket();
     const masterKey = this.source.masterKey();
@@ -187,18 +230,20 @@ export class Returns {
     const owners = this.source.owners();
     if (owners.length === 0) throw new CopyError("The installer named no owner.", "no-owner");
     if (data && !asked.replace) throw new CopyError("This kitshn holds data.", "not-empty");
-    const bytes = await this.file(bucket, asked.file);
+    const bytes = await this.file(bucket, asked.file, left);
     // A kitshn with data takes only a copy of its own, and the seal proves that.
     const checked = data || !asked.unchecked;
     const copy = checked ? await openCopy(bytes, masterKey) : openUnchecked(bytes);
     if (data && copy.account !== this.source.account())
       throw new CopyError("The copy belongs to another account.", "other-account");
-    const before = data ? await this.source.copies().beforeReturn() : null;
+    const before = data ? await this.source.copies().beforeReturn(left()) : null;
     const tried = this.tried(storage.sql);
     const now = Date.now();
     storage.transactionSync(() => {
       const { sql } = storage;
       const kept = data ? takeAlong(sql) : null;
+      // A domain that somebody added before they found the copy.
+      const zones = store.hasTable(sql, "meta") ? store.getMeta(sql, "publishing_zones") : null;
       clear(sql);
       try {
         bringBack(storage, copy, { account: this.source.account(), now });
@@ -206,6 +251,8 @@ export class Returns {
         // The document has the right frame, and its rows fit no kitshn.
         throw error instanceof CopyError ? error : new CopyError(`Bad rows: ${String(error)}`, "not-a-copy");
       }
+      if (zones !== null && store.getMeta(sql, "publishing_zones") === null)
+        store.putMeta(sql, "publishing_zones", zones);
       if (kept !== null) giveBack(sql, kept, now);
       else if (copy.account === this.source.account()) distrustCloudflare(sql, now);
       if (!checked) sql.exec(`UPDATE "values" SET value = '' WHERE encrypted = 1`);
@@ -232,6 +279,7 @@ export class Returns {
         ownKeys: data,
         combinedApprovals: approvalsOf(copy),
         owners: named,
+        named: owners,
         leftovers: { closed: [], done: false },
         sitesChecked: copy.account !== this.source.account(),
         resumedAt: null,
@@ -241,13 +289,13 @@ export class Returns {
     });
   }
 
-  private async file(bucket: CopyBucket, name: string): Promise<Uint8Array> {
+  private async file(bucket: CopyBucket, name: string, left: () => number): Promise<Uint8Array> {
     let bytes: ArrayBuffer | undefined;
     try {
-      const object = await within(bucket.get(name));
+      const object = await within(bucket.get(name), left());
       if (object !== null) {
         if (object.size > COPY_MAX_BYTES) throw new CopyError("The file is too large.", "too-large");
-        bytes = await within(object.arrayBuffer(), FILE_WAIT_MS);
+        bytes = await within(object.arrayBuffer(), left());
       }
     } catch (error) {
       if (error instanceof CopyError && error.code !== "failed") throw error;
@@ -258,36 +306,49 @@ export class Returns {
   }
 
   /**
-   * At each start: deletes the file of a copy that came back, and takes the owners that the installer names now, so a
-   * wrong email needs only another run of the installer.
+   * At each start, with what came back: takes the owners that the installer names now, so a wrong email needs only
+   * another run of the installer. Without a change of that setting, somebody whom a named owner took out stays out.
    */
-  started(): void {
+  started(): Returned | null {
     const storage = this.source.storage();
     const { sql } = storage;
     const returned = returnedCopy(sql);
-    if (returned?.filesGone === false) this.source.background(this.deleteFiles());
-    if (returned?.resumedAt === null && !returned.sitesChecked) this.source.background(this.checkSites());
-    const emails = this.source.owners();
-    if (returned === null || returned.resumedAt !== null || emails.length === 0) return;
-    const named = returned.owners.flatMap(({ id }) => {
-      const member = store.getMember(sql, id);
-      return member?.kind === "leaf" ? [member.externalId] : [];
-    });
-    if (named.toSorted().join() === emails.toSorted().join()) return;
-    storage.transactionSync(() => {
+    if (returned === null) return null;
+    this.goOn(returned);
+    const named = this.source.owners();
+    if (
+      returned.resumedAt !== null ||
+      named.length === 0 ||
+      named.toSorted().join() === returned.named.toSorted().join()
+    )
+      return returned;
+    return storage.transactionSync(() => {
       const added = new Set(returned.owners.flatMap(({ id, added }) => (added ? [id] : [])));
-      const owners = nameOwners(sql, emails, Date.now()).map((owner) => ({
+      const owners = nameOwners(sql, named, Date.now()).map((owner) => ({
         ...owner,
         added: owner.added || added.has(owner.id),
       }));
-      putReturned(sql, { ...returned, owners });
+      const next = { ...returned, owners, named };
+      putReturned(sql, next);
       forgetGraph(sql);
+      return next;
     });
   }
 
+  /** At each start and each alarm: the work in the bucket that did not end yet. */
+  goOn(returned = returnedCopy(this.source.storage().sql)): void {
+    if (returned?.filesGone === false) this.source.background(this.deleteFiles());
+    if (returned?.sitesChecked === false && !this.checking) {
+      this.checking = true;
+      this.source.background(this.checkSites().finally(() => (this.checking = false)));
+    }
+  }
+  private checking = false;
+
   /**
    * kitshn removes older versions of a Site, so the one of the copy can be gone. Then the card says that no file is there,
-   * as for a new Site. Nobody publishes before Resume, so nothing changes meanwhile. The next start tries again.
+   * as for a new Site. When the bucket did not answer, the next start or alarm tries again, also after Resume. Then
+   * somebody can have published meanwhile, so it touches only a version that is still live.
    */
   private async checkSites(): Promise<void> {
     const { sql } = this.source.storage();
@@ -302,20 +363,26 @@ export class Returns {
       )
       .toArray();
     try {
-      const lost: string[] = [];
+      const lost: (typeof sites)[number][] = [];
       for (let i = 0; i < sites.length; i += 6)
         await Promise.all(
           sites.slice(i, i + 6).map(async ({ card_id, revision }) => {
             const prefix = revisionPrefix(card_id, revision);
-            if ((await within(bucket.list({ prefix, limit: 1 }))).objects.length === 0) lost.push(card_id);
+            if ((await within(bucket.list({ prefix, limit: 1 }))).objects.length === 0)
+              lost.push({ card_id, revision });
           }),
         );
-      const returned = awaitsResume(sql);
+      const returned = returnedCopy(sql);
       if (returned === null) return;
       this.source.storage().transactionSync(() => {
-        for (const cardId of lost) {
-          sql.exec("DELETE FROM site_releases WHERE card_id = ?", cardId);
-          reserveSite(sql, cardId as CardId);
+        for (const { card_id, revision } of lost) {
+          if (activeSiteRevision(sql, card_id) !== revision) continue;
+          // What the copy brought. The draft of a release that somebody makes now stays.
+          sql.exec(
+            "DELETE FROM site_releases WHERE card_id = ? AND (current = 1 OR state = 'confirmed')",
+            card_id,
+          );
+          reserveSite(sql, card_id as CardId);
         }
         putReturned(sql, { ...returned, sitesChecked: true });
       });
@@ -326,7 +393,7 @@ export class Returns {
 
   /**
    * A file holds everything, so it goes at once, and so do those of earlier runs that failed. The next start tries again,
-   * and the bucket deletes each of them after a day.
+   * and the bucket deletes each of them within two days.
    */
   private async deleteFiles(): Promise<void> {
     const { sql } = this.source.storage();
@@ -427,7 +494,9 @@ const KEPT_KINDS = [
   "carried-ingress",
   "join-orphan",
   "join-retired",
+  "machine-site-ids",
   "push",
+  "site-kept",
 ] as const satisfies readonly KvKind[];
 const KEPT_META = [
   "publishing_zones",
@@ -440,6 +509,14 @@ type Row = Record<string, SqlStorageValue>;
 interface Kept {
   readonly rows: Readonly<Record<string, readonly Row[]>>;
   readonly machines: ReadonlyMap<string, store.Json>;
+  /** Each Site with files or data in this account, also a deleted one. */
+  readonly sites: readonly {
+    readonly id: string;
+    readonly card: store.Card | null;
+    readonly revision: string | null;
+    /** When it was deleted, as `site-retention.ts` stores it. */
+    readonly deleted: ArrayBuffer | null;
+  }[];
 }
 
 const MACHINES = `SELECT card_id, json_extract(config, '$.machine') AS machine FROM card_capabilities
@@ -463,10 +540,16 @@ function takeAlong(sql: SqlStorage): Kept {
       meta: all(`SELECT * FROM meta WHERE key IN (${sqlList(KEPT_META)})${metaOf}`),
     },
     machines: machinesOf(sql),
+    sites: siteIds(sql).map((id) => ({
+      id,
+      card: store.getCard(sql, id),
+      revision: activeSiteRevision(sql, id) || null,
+      deleted: store.getPluginKv(sql, DELETED_SITES_KIND, id),
+    })),
   };
 }
 
-function giveBack(sql: SqlStorage, { rows, machines }: Kept, now: number): void {
+function giveBack(sql: SqlStorage, { rows, machines, sites }: Kept, now: number): void {
   sql.exec("DELETE FROM cf_objects");
   sql.exec(`DELETE FROM plugin_kv WHERE plugin_kind IN (${sqlList(KEPT_KINDS)})`);
   sql.exec("DELETE FROM meta WHERE key = 'publishing_zones'");
@@ -492,6 +575,16 @@ function giveBack(sql: SqlStorage, { rows, machines }: Kept, now: number): void 
   }
   for (const [cardId, machine] of machines)
     if (!returned.has(cardId) && isJsonObject(machine)) retireMachine(sql, machine, now);
+  // The copy of the state before is worth little without the files of its Sites. So nothing of a Site goes for good while
+  // that copy is there. A daily run removes it, so it can stay a day longer than its time.
+  const until = now + COPIES_KEPT_MS + DAY_MS;
+  for (const { id, card, revision, deleted } of sites) {
+    keepSite(sql, id, revision, until);
+    if (store.getCard(sql, id) !== null) pruneAt(sql, id, until);
+    // Nothing else knows any more that a Site without a card still has files.
+    else if (card !== null) trackSiteCard(sql, id, card, null, now);
+    else if (deleted !== null) store.putPluginKv(sql, DELETED_SITES_KIND, id, deleted);
+  }
 }
 
 // ── Into an empty kitshn of the same account ──────────────────────────────
@@ -537,7 +630,7 @@ type Work = Pick<ReturnedCopy, "machines" | "webhooks" | "secrets" | "sites" | "
 
 /**
  * What needs a hand, worked out from the present state, so an entry goes away when somebody did it or deleted its card,
- * Action or key. It is cheap enough for each read of the map: only a return without the recovery key reads the secrets.
+ * Action or key. Every read of the map of an owner asks for it, but only until nothing is left.
  */
 function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned): Work {
   const card = namer(graph);
@@ -556,13 +649,12 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
       sshAgain: last === null ? !returned.ownKeys : last.sshAgain,
     };
   });
-  const lost = returned.checked
-    ? []
-    : sql
-        .exec<{ card_id: string; key: string }>(
-          `SELECT card_id, key FROM "values" WHERE encrypted = 1 AND value = '' AND key NOT GLOB 'preview:*' ORDER BY card_id, key`,
-        )
-        .toArray();
+  // Also after a return with the recovery key: the copy can come from a kitshn that lost its own.
+  const lost = sql
+    .exec<{ card_id: string; key: string }>(
+      `SELECT card_id, key FROM "values" WHERE encrypted = 1 AND value = '' ORDER BY card_id, key`,
+    )
+    .toArray();
   const combined = returned.combinedApprovals;
   return {
     machines: resumed
@@ -576,7 +668,9 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
     ),
     secrets: [...Map.groupBy(lost, ({ card_id }) => card_id)].map(([cardId, rows]) => ({
       ...card(cardId),
-      keys: rows.map(({ key }) => key),
+      keys: rows.map(({ key }) =>
+        key.startsWith(PREVIEW_PREFIX) ? `${key.slice(PREVIEW_PREFIX.length)} (preview)` : key,
+      ),
     })),
     sites: [...emptySites(sql).keys()].filter((id) => graph.cards.has(id as CardId)).map(card),
     // After Resume it matters only while a share needs it.
@@ -601,6 +695,8 @@ export function returnState(source: ReviewSource): ReturnedState | undefined {
     work.combinedApprovals === "on"
   )
     return "left";
+  // Nothing to show yet. A Site can still turn out to have lost its files.
+  if (!returned.sitesChecked) return undefined;
   // Forgotten for good, so a machine that connects again next year brings no list back.
   putReturned(source.sql, { ...returned, settled: true });
   return undefined;
@@ -612,6 +708,7 @@ export function reviewReturn(source: ReviewSource): ReturnedCopy | null {
   const { sql, now } = source;
   const returned = returnedCopy(sql)!;
   const graph = wholeGraph(sql);
+  const left = ownersLeft(returned, graph, now);
   const list = {
     madeAt: returned.madeAt,
     returnedAt: returned.returnedAt,
@@ -619,7 +716,7 @@ export function reviewReturn(source: ReviewSource): ReturnedCopy | null {
     checked: returned.checked,
     before: returned.before,
     owners: returned.owners.flatMap(({ id, added }) => {
-      const member = store.getMember(sql, id);
+      const member = left.includes(id as MemberId) ? store.getMember(sql, id) : null;
       return member?.kind === "leaf" ? [{ memberId: id as MemberId, email: member.externalId, added }] : [];
     }),
     ...workOf(source, graph, returned),

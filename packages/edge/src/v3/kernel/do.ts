@@ -149,7 +149,7 @@ import * as store from "../db/store.ts";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
 import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
-import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
+import { claimSitePurge, deletedSites, forgetPurgedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { isLibraryCard, singleFileKey } from "./library.ts";
@@ -929,9 +929,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           });
           (keepCopy as (() => void) | null)?.();
           recoverServiceCalls(sql, Date.now());
-          this.returns.started();
-          this.returned = awaitsResume(sql);
-          this.returnOpen = returnedCopy(sql)?.settled === false;
+          const returned = this.returns.started();
+          this.returned = returned?.resumedAt === null ? returned : null;
+          this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
         }),
       0,
@@ -4549,7 +4549,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const owners = checkK105(loadGraph(sql), now);
     if (!owners.ok || !owners.owners.includes(memberId)) return undefined;
     const state = returnState(this.reviewSource());
-    this.returnOpen = state !== undefined;
+    this.returnOpen = state !== undefined || returnedCopy(sql)?.settled === false;
     return state;
   }
 
@@ -4620,7 +4620,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (this.returned === null) return true;
     if (verifier === "token") return path === CONNECT_PATH;
     const leaf = verifier === "person" ? store.leafIdOf(this.ctx.storage.sql, verifier, externalId) : null;
-    return leaf !== null && this.returned.owners.some(({ id }) => id === leaf);
+    return leaf !== null && this.named(leaf);
+  }
+  private named(memberId: string): boolean {
+    const owners = checkK105(loadGraph(this.ctx.storage.sql), Date.now());
+    return owners.ok && owners.owners.includes(memberId as MemberId);
   }
 
   private async serve(request: Request, tag: UsageTag): Promise<Response> {
@@ -5783,7 +5787,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     identityRequest?: OperationRequest,
   ): Promise<OpOutcome> {
     if (this.returned !== null) {
-      const refusal = this.returned.owners.some(({ id }) => id === caller.memberId)
+      const refusal = this.named(caller.memberId)
         ? waitsForResume(name, input, {
             reads:
               (isOpName(name) && kernelOps[name].read !== undefined) ||
@@ -6020,7 +6024,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error(`v3 deleted site ${cardId} not purged; it runs again`, purgeError);
         continue;
       }
-      forgetDeletedSite(sql, cardId);
+      forgetPurgedSite(sql, cardId);
       this.goBacks.forget(cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
@@ -6471,6 +6475,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   override async alarm(): Promise<void> {
     if (this.returns.shut) return;
+    if (this.returnOpen) this.returns.goOn();
     const now = Date.now();
     let usageOnly = false;
     try {

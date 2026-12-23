@@ -8,6 +8,7 @@ import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { openCopy } from "../src/v3/kernel/copy.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, wholeGraph } from "../src/v3/kernel/graph.ts";
+import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { Returns, type ImportStatus } from "../src/v3/kernel/return.ts";
 import type { ReturnedCopy } from "@kitshn/core/client";
 import { copyOf, ORIGIN, RECOVERY_KEY } from "./copy.ts";
@@ -438,8 +439,16 @@ describe("the owners that the installer names", () => {
     await quiet(object);
     const [, added] = (await review(object)).owners;
     expect((await op(object, "ana", "member.delete", { memberId: added!.memberId })).ok).toBe(true);
-    expect((await review(object)).owners.map(({ email }) => email)).toEqual(["ana@example.com"]);
+    const left = async () => (await review(object)).owners.map(({ email }) => email);
+    expect(await left()).toEqual(["ana@example.com"]);
+    // The installer still names them, but nobody changed that since. So a restart brings nobody back.
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    expect(await left()).toEqual(["ana@example.com"]);
+    expect((await request(object, "new", "/api/state")).status).toBe(403);
     expect((await resume(object)).ok).toBe(true);
+    expect(await inside(object, (sql) => store.leafIdOf(sql, "person", "new@example.com"))).toBeNull();
 
     // ana owns kitshn too, but the installer named only the new owner. So nobody else gets in before Resume.
     await install(bytes);
@@ -449,6 +458,27 @@ describe("the owners that the installer names", () => {
     await quiet(other);
     const [only] = await inside(other, (sql) => returnedCopy(sql)!.owners);
     expect((await op(other, "new", "member.delete", { memberId: only!.id })).error?.code).toBe("k105");
+  });
+
+  it("get no answer any more once somebody took their full control", async () => {
+    const { bytes } = await fullCopy();
+    await install(bytes);
+    testInstaller.owners = ["ana@example.com", "new@example.com"];
+    const object = crypto.randomUUID();
+    await status(object);
+    await quiet(object);
+    expect((await request(object, "new", "/api/state")).status).toBe(200);
+    const [, added] = (await review(object)).owners;
+    const wires = await inside(object, (sql) =>
+      [...wholeGraph(sql).wires.values()].flatMap(({ id, who }) => (who === added!.memberId ? [id] : [])),
+    );
+    expect(wires).toHaveLength(1);
+    expect((await op(object, "ana", "wire.delete", { wireId: wires[0] })).ok).toBe(true);
+    expect((await request(object, "new", "/api/state")).status).toBe(403);
+    expect((await op(object, "new", "pause.set", { paused: false }, true)).error?.message).toContain(
+      "the installer named",
+    );
+    expect((await review(object)).owners.map(({ email }) => email)).toEqual(["ana@example.com"]);
   });
 
   it("change with the next run of the installer, so a wrong email locks nobody out", async () => {
@@ -757,6 +787,146 @@ describe("a kitshn with data", () => {
     expect(await rooms(object)).toContain("later");
   });
 
+  it("keeps the files of every Site as long as the copy of the state before", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const at = (days: number, letter: string) =>
+      `${new Date(Date.now() + days * DAY).toISOString().replace(/[-:.TZ]/g, "")}-${letter.repeat(22)}`;
+    const [first, second, only, goneFirst, goneSecond] = [
+      at(-20, "a"),
+      at(-10, "b"),
+      at(-9, "c"),
+      at(-20, "d"),
+      at(-10, "e"),
+    ];
+    const live = (sql: SqlStorage, cardId: string, revision: string) => {
+      sql.exec("DELETE FROM site_releases WHERE card_id = ?", cardId);
+      sql.exec(
+        `INSERT INTO site_releases (revision, card_id, caller, request_id, manifest, state, current, plan)
+         VALUES (?, ?, 'ana', ?, '{}', 'confirmed', 1, '{"previous":null}')`,
+        revision,
+        cardId,
+        revision,
+      );
+      sql.exec("INSERT OR REPLACE INTO site_heads VALUES (?, ?)", cardId, revision);
+    };
+    const site = (id: string) =>
+      card(id, {
+        placeId: "place-edge",
+        capabilities: { workload: { driver: "site", hostname: `${id}.example.com` } },
+      });
+    const key = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/index.html`;
+    // The test bucket is one for all objects of this file.
+    const [page, late, gone] = ["page", `late-${crypto.randomUUID()}`, `gone-${crypto.randomUUID()}`];
+    const { object } = await running();
+    const older = await fullCopy(false, undefined, (sql) => {
+      live(sql, page, first);
+      store.putCard(sql, site(gone));
+      live(sql, gone, goneFirst);
+    });
+    await inside(object, (sql) => {
+      live(sql, page, second);
+      // One that somebody made after the copy, and one that somebody deleted after it.
+      store.putCard(sql, site(late));
+      live(sql, late, only);
+      sql.exec("INSERT INTO site_heads VALUES (?, ?)", gone, goneSecond);
+    });
+    const files = [
+      key(page, first),
+      key(page, second),
+      key(late, only),
+      key(gone, goneFirst),
+      key(gone, goneSecond),
+    ];
+    const stray = key(page, at(-15, "f"));
+    for (const file of [...files, stray]) await RELEASE_BUCKET.put(file, "x");
+    const there = async () => {
+      const found = await Promise.all(files.map(async (file) => ((await fileIsThere(file)) ? [file] : [])));
+      return found.flat();
+    };
+    await install(older.bytes, { replace: true });
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    const { before } = await review(object);
+    await resume(object);
+    await quiet(object);
+    /** What the alarm does at that time, as often as it needs. */
+    const cleanUp = (days: number) =>
+      runInDurableObject(stub(object), async (instance, { storage }) => {
+        const now = Date.now() + days * DAY;
+        // The public pages are not part of this test.
+        storage.sql.exec("DELETE FROM public_pages");
+        store.putMeta(storage.sql, "pages_known", "1");
+        store.deleteMeta(storage.sql, "pages_dirty");
+        const purged = await instance.purgeDeletedSites(now);
+        for (const id of [page, gone])
+          storage.sql.exec(
+            "INSERT OR REPLACE INTO plugin_kv (plugin_kind, scope_key, blob) VALUES ('site-prune', ?, CAST('1' AS BLOB))",
+            id,
+          );
+        await instance.pruneReleases(now);
+        await instance.pruneReleases(now + 2 * 60 * 1000);
+        return purged;
+      });
+    expect(await cleanUp(29)).toEqual([]);
+    expect(await there()).toEqual(files);
+    // The clean-up runs, and a file that no copy needs goes as always.
+    expect(await fileIsThere(stray)).toBe(false);
+    const due = await inside(
+      object,
+      (sql) =>
+        sql
+          .exec<{ due: number }>(
+            "SELECT CAST(CAST(blob AS TEXT) AS INTEGER) AS due FROM plugin_kv WHERE plugin_kind = 'site-prune' AND scope_key = ?",
+            page,
+          )
+          .one().due,
+    );
+    expect(Math.round((due - Date.now()) / DAY)).toBe(31);
+
+    // Another old copy in between changes nothing about that.
+    const another = await fullCopy(false, undefined, (sql) => {
+      store.putLayout(sql, "map", { zoom: 9 });
+      live(sql, page, first);
+    });
+    await install(another.bytes, { replace: true });
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    await resume(object);
+    await quiet(object);
+    expect(await cleanUp(29)).toEqual([]);
+    expect(await there()).toEqual(files);
+
+    // The copy of the state before comes back with the files of all of its Sites.
+    const saved = await runInDurableObject(
+      stub(object),
+      async (_, { id }) =>
+        new Uint8Array(await (await ownPages(RELEASE_BUCKET, id).get(COPIES_PREFIX + before))!.arrayBuffer()),
+    );
+    await install(saved, { replace: true });
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    await vi.waitFor(async () =>
+      expect(await inside(object, (sql) => returnedCopy(sql)!.sitesChecked)).toBe(true),
+    );
+    expect((await review(object)).sites).toEqual([]);
+    expect(await inside(object, (sql) => [...wholeGraph(sql).cards.keys()])).toContain(late);
+    await resume(object);
+    await quiet(object);
+    expect(await there()).toEqual(files);
+
+    // Once both copies are gone, only what is live stays, and nothing of the deleted Site.
+    expect((await cleanUp(32)).toSorted()).toEqual([gone, "old-page"]);
+    expect(await there()).toEqual([
+      key(page, second),
+      key(late, only),
+      key(gone, goneFirst),
+      key(gone, goneSecond),
+    ]);
+  });
+
   it("leaves no list behind for machines that connect by themselves", async () => {
     const { object } = await running();
     const older = await fullCopy(false, undefined, (sql) => {
@@ -841,6 +1011,53 @@ describe("a kitshn with data", () => {
   });
 });
 
+it("waits less than 30 seconds for the storage in all", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { bytes } = await fullCopy(true);
+  const object = crypto.randomUUID();
+  await install(bytes);
+  await status(object);
+  await quiet(object);
+  await resume(object);
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const start = now;
+  const allowed: number[] = [];
+  const returns = await inside(object, async (_, { storage }) => {
+    const asked = JSON.stringify({
+      file: `deploys/kitshn-import-${"y".repeat(32)}.json`,
+      seal: "c".repeat(64),
+      unchecked: false,
+      replace: true,
+    });
+    const returns = new Returns({
+      storage: () => storage,
+      bucket: () =>
+        ({
+          get: async () => {
+            now += 20_000;
+            return { size: bytes.length, arrayBuffer: async () => ((now += 3_000), bytes.slice().buffer) };
+          },
+        }) as never,
+      masterKey: () => RECOVERY_KEY,
+      account: () => ORIGIN.account,
+      copies: () => ({
+        beforeReturn: async (waitMs) => {
+          allowed.push(waitMs);
+          throw new Error("late");
+        },
+      }),
+      owners: () => ["ana@example.com"],
+      background: () => {},
+    });
+    await returns.run(returns.pending(asked)!);
+    return returns.status(asked).state;
+  });
+  expect(returns).toBe("refused");
+  expect(allowed).toHaveLength(1);
+  expect(now - start + allowed[0]!).toBeLessThanOrEqual(25_000);
+});
+
 it("deletes the file of the copy, also when the first try fails", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const { bytes } = await fullCopy();
@@ -903,11 +1120,81 @@ it("an empty kitshn without a copy is a new one", async () => {
   expect(await stub(object).importStatus("{}")).toEqual({ state: "waiting", code: null });
 });
 
+describe("a kitshn in which nobody did anything yet", () => {
+  /** What the first visit of an owner makes. */
+  async function visited() {
+    const object = crypto.randomUUID();
+    await status(object);
+    await quiet(object);
+    await runInDurableObject(stub(object), (_, { storage }) =>
+      seedOwners(storage, ["ana@example.com", "new@example.com"], Date.now()),
+    );
+    expect(await status(object)).toEqual({ state: "empty", code: null });
+    return object;
+  }
+
+  it("takes a copy as an empty one, and keeps a domain that somebody added", async () => {
+    const object = await visited();
+    const zones = JSON.stringify([{ name: "example.org", id: "zone-new" }]);
+    await inside(object, (sql) => store.putMeta(sql, "publishing_zones", zones));
+    const { bytes, rights: before } = await fullCopy(false, "account-of-before");
+    await install(bytes);
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    expect(await inside(object, (sql) => store.getMeta(sql, "publishing_zones"))).toBe(zones);
+    // The owners of the first visit are gone with it.
+    expect((await review(object)).owners).toHaveLength(1);
+    expect(await inside(object, (sql) => store.leafIdOf(sql, "person", "new@example.com"))).toBeNull();
+    await resume(object);
+    expect(await inside(object, (sql) => Object.keys(rights(sql)).length)).toBeGreaterThanOrEqual(
+      Object.keys(before).length,
+    );
+  });
+
+  it.each([
+    ["a Room", (sql: SqlStorage) => store.putRoom(sql, { id: "r", name: "R", parentRoomId: null })],
+    ["a card", (sql: SqlStorage) => store.putCard(sql, card("c", {}))],
+    [
+      "another person",
+      (sql: SqlStorage) =>
+        store.putMember(sql, {
+          id: "eve",
+          kind: "leaf",
+          verifier: "person",
+          externalId: "eve@example.com",
+          body: {},
+        }),
+    ],
+    [
+      "an entry in History",
+      (sql: SqlStorage) =>
+        void store.addChange(sql, {
+          at: 1,
+          member: "ana",
+          summary: "x",
+          patch: [],
+          undoes: null,
+          undoBlocked: null,
+        }),
+    ],
+  ])("holds data with %s", async (_name, change) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const object = await visited();
+    await inside(object, (sql) => change(sql));
+    expect(await status(object)).toEqual({ state: "ready", code: null });
+    const { bytes } = await fullCopy(false, "account-of-before");
+    await install(bytes);
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual({ state: "refused", code: "not-empty" });
+  });
+});
+
 describe("the list after Resume", () => {
   const mapSays = async (object: string, who: Who = "ana") =>
     ((await (await request(object, who, "/api/state")).json()) as { returned?: string }).returned;
   /** The daemon of a machine connected, with or without the SSH key of before. */
-  const heard = (object: string, placeId: string, sshAgain: boolean) =>
+  const heard = (object: string, placeId: string | null, sshAgain: boolean) =>
     runInDurableObject(stub(object), (instance) => {
       Object.assign(instance, {
         bridge: () => ({
@@ -917,7 +1204,7 @@ describe("the list after Resume", () => {
           connection: () => ({ agent: "disconnected", generation: null, lastSeen: null, tunnel: null }),
           machinePlugin: () => null,
           pushGrants: async () => {},
-          heardSince: (id: string) => (id === placeId ? { sshAgain } : null),
+          heardSince: (id: string) => (placeId === null || id === placeId ? { sshAgain } : null),
         }),
       });
     });
@@ -985,6 +1272,82 @@ describe("the list after Resume", () => {
     await op(object, "ana", "pause.set", { paused: true, lockdown: true });
     expect(await mapSays(object)).toBeUndefined();
     expect((await request(object, "bob", "/api/state")).status).toBe(200);
+  });
+
+  it("still finds the Sites without files when the bucket answers only after Resume", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bytes } = await fullCopy(false, undefined, (sql) => {
+      sql.exec("DELETE FROM card_capabilities WHERE capability = 'actions'");
+      sql.exec("UPDATE cards SET place_id = 'place-edge' WHERE id = 'site'");
+      sql.exec("UPDATE wires SET needs_passkey = 0");
+    });
+    await install(bytes);
+    testBucket.wrap = (bucket) =>
+      new Proxy(bucket, {
+        get: (target, name) =>
+          name === "list" ? () => Promise.reject(new Error("down")) : Reflect.get(target, name, target),
+      });
+    const object = crypto.randomUUID();
+    await status(object);
+    await quiet(object);
+    await heard(object, null, false);
+    await resume(object);
+    await quiet(object);
+    // No list without an entry, and kitshn did not forget the question.
+    expect(await mapSays(object)).toBeUndefined();
+    expect(await inside(object, (sql) => returnedCopy(sql))).toMatchObject({
+      sitesChecked: false,
+      settled: false,
+    });
+    // While kitshn asks again, somebody publishes one of the two, and begins a release of the other one.
+    testBucket.wrap = sameBucket;
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      const alarm = instance.alarm();
+      sql.exec("UPDATE site_releases SET current = 0 WHERE card_id = 'site'");
+      for (const [card, state, current] of [
+        ["site", "confirmed", 1],
+        ["page", "staging", 0],
+      ])
+        sql.exec(
+          `INSERT INTO site_releases (revision, card_id, caller, request_id, manifest, state, current, plan)
+           VALUES (?, ?, 'ana', ?, '{}', ?, ?, '{}')`,
+          `new-${card}`,
+          card,
+          `new-${card}`,
+          state,
+          current,
+        );
+      sql.exec("UPDATE site_heads SET revision = 'new-site' WHERE card_id = 'site'");
+      await alarm;
+    });
+    await vi.waitFor(async () =>
+      expect(await inside(object, (sql) => returnedCopy(sql)!.sitesChecked)).toBe(true),
+    );
+    expect(await mapSays(object)).toBe("left");
+    expect((await review(object)).sites).toEqual([{ cardId: "page", name: "page" }]);
+    const rows = await inside(object, (sql) =>
+      sql.exec<{ revision: string }>("SELECT revision FROM site_releases ORDER BY revision").toArray(),
+    );
+    expect(rows.map(({ revision }) => revision)).toEqual(["new-page", "new-site", "r-site"]);
+  });
+
+  it("names every secret without a value, whatever copy came last", async () => {
+    // A copy of a kitshn that came back without its key, and that has a new one now.
+    const { bytes } = await fullCopy(false, undefined, (sql) => {
+      sql.exec("UPDATE \"values\" SET value = '' WHERE encrypted = 1");
+      sql.exec(
+        "INSERT INTO \"values\" (card_id, key, value, encrypted) VALUES ('vault', 'preview:TOKEN', '', 1)",
+      );
+    });
+    await install(bytes);
+    const object = crypto.randomUUID();
+    await status(object);
+    await quiet(object);
+    const answer = await op(object, "ana", "copies.returned");
+    expect(answer.ok, JSON.stringify(answer)).toBe(true);
+    const list = await review(object);
+    expect(list.checked).toBe(true);
+    expect(list.secrets).toEqual([{ cardId: "vault", name: "vault", keys: ["TOKEN", "TOKEN (preview)"] }]);
   });
 
   it("names combined approvals while a share still needs them", async () => {

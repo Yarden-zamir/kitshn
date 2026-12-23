@@ -286,8 +286,9 @@ describe("universal secrets and values", () => {
         apps: {
           bindings: () => ({}),
           setBindings: () => {},
-          envOf: () => ({ appKey: "app", env: {}, previewStores: {}, secrets: ["app"] }),
+          envOf: () => ({ appKey: "app", env: {}, previewStores: {}, secrets: ["app"], previews: false }),
           appCards: () => [],
+          isPreview: () => false,
         },
       },
       "app" as CardId,

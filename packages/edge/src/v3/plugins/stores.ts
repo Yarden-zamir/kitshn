@@ -67,7 +67,7 @@ import {
 } from "./contract.ts";
 
 /** The row key of a preview override. Keys cannot hold `:`, so an override never clashes with a key. */
-const PREVIEW_PREFIX = "preview:";
+export const PREVIEW_PREFIX = "preview:";
 const overrideKey = (key: string) => `${PREVIEW_PREFIX}${key}`;
 
 /** An environment variable name, because `inject` hands keys to workloads as variables. */

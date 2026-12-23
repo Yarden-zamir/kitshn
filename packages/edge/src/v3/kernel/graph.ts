@@ -22,7 +22,7 @@ import { ACCESS_WINDOW_MS, type WireRequirement } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
-import { awaitsResume, closedRows } from "./closed.ts";
+import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
 
 export const toRoom = (row: store.Room): Room => ({
   id: row.id as RoomId,
@@ -250,7 +250,11 @@ function graphs(sql: SqlStorage) {
   const shown =
     returned === null
       ? whole
-      : recordedGraph(((closed) => ({ ...closed, recorded: closed.wires }))(closedRows(rows, returned)));
+      : recordedGraph(
+          ((closed) => ({ ...closed, recorded: closed.wires }))(
+            closedRows(rows, ownersLeft(returned, whole, Date.now())),
+          ),
+        );
   if (revision !== null) snapshots.set(storageKey(sql), { revision, whole, shown });
   return { whole, shown };
 }

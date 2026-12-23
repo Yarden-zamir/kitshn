@@ -142,7 +142,12 @@ export class Copies {
   }
 
   /** Seals and stores a captured copy. A write that ends after the wait still counts. */
-  private async keep(captured: Captured, reason: Reason, at: number): Promise<StoredCopy> {
+  private async keep(
+    captured: Captured,
+    reason: Reason,
+    at: number,
+    waitMs = COPY_WAIT_MS,
+  ): Promise<StoredCopy> {
     const needs = this.needs();
     if (needs === null) throw new CopyError("This kitshn has no storage or no recovery key.");
     const chunks = await sealCopy(captured, needs.masterKey, at);
@@ -167,7 +172,7 @@ export class Copies {
           problem: problem !== null && problem.at > at ? { ...problem, since: problem.at } : null,
         });
       });
-    await within(stored);
+    await within(stored, waitMs);
     return copy;
   }
 
@@ -206,10 +211,10 @@ export class Copies {
   }
 
   /** The present state, just before an older copy takes its place. Its name, once it is in the bucket. */
-  async beforeReturn(): Promise<string> {
+  async beforeReturn(waitMs: number): Promise<string> {
     try {
       const captured = captureCopy(this.source.sql(), this.source.origin());
-      return (await this.keep(captured, "return", Date.now())).name;
+      return (await this.keep(captured, "return", Date.now(), waitMs)).name;
     } catch (error) {
       throw new CopyError(`No copy of the present state: ${String(error)}`, "safety-copy");
     }
