@@ -789,7 +789,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private tokenRetryAt: number | null = null;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
-  /** Counts the files that arrived, so that a look into R2 knows when it is out of date. */
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */

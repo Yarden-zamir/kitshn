@@ -1530,7 +1530,6 @@ export function gate(
     /** As in `gateDeployEnsure`: what the caller may lack and still ask for. */
     askable?: readonly Requirement[];
     publish?: AskSpec["publish"];
-    verifiedFile?: string;
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     /** What the call sends, in the words of its contract. The op may not leave it out. */
