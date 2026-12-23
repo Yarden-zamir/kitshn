@@ -20,6 +20,7 @@ import worker, {
   TEST_OBJECT_HEADER,
   testBucket,
   testInstaller,
+  TestKitshnV3,
 } from "./v3-kernel-worker.ts";
 
 /** kitshn comes back from a copy (kernel/return.ts), through its Durable Object from the first start on. */
@@ -929,6 +930,8 @@ describe("a kitshn with data", () => {
       expect(await inside(object, (sql) => returnedCopy(sql)!.sitesChecked)).toBe(true),
     );
   };
+  /** No alarm runs by itself, so no other clean-up removes a file that the test just put there, or runs beside `cleanUp`. */
+  const holdAlarm = () => vi.spyOn(TestKitshnV3.prototype, "alarm").mockResolvedValue();
   /** What the alarm does with the files of Sites after that many days, as often as it needs. */
   const cleanUp = (object: string, days: number, cards: readonly string[]) =>
     runInDurableObject(stub(object), async (instance, { storage }) => {
@@ -952,6 +955,7 @@ describe("a kitshn with data", () => {
     runInDurableObject(stub(object), (instance) => instance["copies"].daily(Date.now() + days * DAY));
 
   it("keeps the files of every Site as long as the copy of the state before", async () => {
+    holdAlarm();
     const [first, second, only, goneFirst, goneSecond] = [
       at(-20, "a"),
       at(-10, "b"),
@@ -1038,6 +1042,7 @@ describe("a kitshn with data", () => {
   });
 
   it("keeps no file for ever when a Site came back without its own", async () => {
+    holdAlarm();
     const [first, second] = [at(-20, "a"), at(-10, "b")];
     const page = `empty-${crypto.randomUUID()}`;
     const { object } = await running();
