@@ -126,7 +126,8 @@ export default defineApps(({ repo }) => {
 ```
 
 - `needs` puts `web` first. If it fails or needs approval, `api` waits for another deploy.
-- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A label gets the zone suffix. A full hostname stays as written.
+- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A service without `hostname` gives up its address with the next deploy. A label gets the zone suffix. A full hostname stays as written.
+- An address belongs to one card. To hand it over, first deploy the old app with its other hostnames, then the new app with this one. If the address is in use, kitshn names the card that holds it when you may see that card. An address that the card does not have yet also needs `use` on the card of its domain, whichever way you deploy.
 - Keep secret values out of recipes. For each `env` key, kitshn checks `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, then the default. A secret has no default. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
 - Name each required key in the Compose service, for example `environment: [DB_PASSWORD]`. Workers receive secrets as secret bindings.
 - Mount `${KITSHN_SOCKET_DIR}` and serve HTTP on `default.sock` there, or set `port` in the recipe. With `strategy: "blue-green"` and a port, listen on `${KITSHN_PORT}`. Both slots share named volumes. Avoid a fixed `container_name`. The slots use the Docker project names `<card>-b` and `<card>-g`. kitshn refuses a blue/green deploy while another app on the machine has one of them as its Card ID.
@@ -200,6 +201,22 @@ Full and single-app deploys share a queue for each Git ref or pull request becau
 
 Each app needs its own deployment authority. The stored recipe, including card mappings and metadata, must fit in 256 KiB.
 
+## Release a Site while people have it open
+
+A page that is open in a browser belongs to the version that it came from. A modern build loads parts of that version later, for example when somebody opens another view. So for one day after a release, a Site also gives out the scripts and styles of the version directly before it. You set nothing up. This works on the edge and on a machine, and also when you go back to an earlier version.
+
+- Only `.js`, `.mjs`, `.cjs` and `.css` files count whose name holds a hash, such as `index-DiwrgTda.js`, `main.8c3f2a1b.js` or `chunk-ABCD1234.js`. Vite, webpack and esbuild name them like this. The hash needs at least 8 characters and a digit or a capital letter.
+- Pages, data, pictures and all other files come from the live version only. If both versions have a file, the live one answers.
+- The access of the Site decides, as it is now. When you close the Site, the old files close too. When you open it to more people, they can also load these files of the version before.
+- On a machine this starts with the first release after its daemon has this version of kitshn.
+
+**A script held a key or a private address.** Replace the key first, because anybody can have a copy of the script. Then release the Site without it. The old script stays at its old address for up to a day. To end that at once, release the Site once more, because only the version directly before counts. That must be a new release:
+
+- With GitHub Actions, start a new workflow run. Running the same run again changes nothing.
+- With `kitshn deploy` or `kitshn publish`, change a file first, for example add a small text file. The same files answer that they are already live, and the old script stays.
+
+Then open the old address of the script. After a few seconds it no longer shows the script.
+
 ## Deploy a Worker locally with approval
 
 Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the Worker has assets and needs approval, keep the command open during review.
@@ -220,5 +237,5 @@ GitHub reruns use the same run ID. To recover a Site release, keep the build and
 - For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` for Compose or supervised service history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 - If a Site deploy stops before the end, keep the build unchanged and run the same `kitshn deploy` or the same GitHub workflow run again. It finishes the release under the approval that it has. The previous release serves until the new one is complete. If somebody changed the Card or published another version meanwhile, a local deploy makes a new release, and an old workflow run tells you to start a new one.
-- For a Site, check **Releases** after activation. A route can still await verification. If the old app of a move is not removed yet, the new Site stays active. The same deploy again finishes it, and no other release starts before that.
+- For a Site, check **Releases** after activation. A deploy waits up to a minute for the address of the live release. If the route still awaits verification then, the deploy fails although the release is live, and the same deploy again finishes it. If the old app of a move is not removed yet, the new Site stays active. The same deploy again finishes it, and no other release starts before that.
 - Before you [move a Worker or Compose app to a site](places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.

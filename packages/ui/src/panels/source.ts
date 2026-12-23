@@ -12,9 +12,10 @@ import {
 import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
-import { getJson } from "../lib/kernel.ts";
+import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
+import { httpCopies, type CopiesSource } from "./copies.ts";
 
 export interface Change {
   readonly id: string;
@@ -157,6 +158,10 @@ export interface HealthDiagnostics {
   readonly moreProblems: number;
 }
 
+/** Why the Worker does not even show an owner the state: their Wire asks for more than `ordinaryConditions` takes. */
+export const REFUSED_INSTALLATION =
+  "Your own access asks for a stricter check than a passkey login, so kitshn gives you no copy. Ask another owner.";
+
 export interface PanelsSource {
   /** System diagnostics require view on the top Room. */
   readonly diagnostics: () => Promise<HealthDiagnostics>;
@@ -174,8 +179,10 @@ export interface PanelsSource {
   readonly takeOver: (host: string, worker: string) => Promise<void>;
   /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
   readonly plugins: () => Promise<PluginsList>;
-  /** `GET /api/installation`: the newest version and the last good backups. Admin only. */
+  /** `GET /api/installation`: the newest version, the last good backups and the copies. Admin only. */
   readonly installation: () => Promise<InstallationRead>;
+  /** The copies of kitshn itself, for an owner in person. */
+  readonly copies: CopiesSource;
   readonly library: () => Promise<readonly LibraryItem[]>;
   /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
   readonly deleteFiles: (cardId: CardId) => Promise<void>;
@@ -543,11 +550,16 @@ export const httpPanelsSource: PanelsSource = {
   },
   plugins: async () => decodePlugins(await getJson("/api/plugins")),
   async installation() {
-    const body = await getJson("/api/installation");
+    const body = await getJson("/api/installation").catch((error: unknown) => {
+      throw error instanceof KernelReadError && error.status === 403
+        ? new Error(REFUSED_INSTALLATION)
+        : error;
+    });
     if (!isRecord(body) || !Array.isArray(body.backups))
       throw new Error("/api/installation: expected the state of the installation.");
     return body as unknown as InstallationRead;
   },
+  copies: httpCopies,
   library: async () =>
     listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
       id: str,

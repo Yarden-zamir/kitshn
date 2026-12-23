@@ -1,12 +1,12 @@
 import { runInDurableObject } from "cloudflare:test";
 import { createHash } from "node:crypto";
-import { safeFilename, uploadsPrefix } from "@kitshn/core/active-site";
+import { shownFilename, uploadsPrefix } from "@kitshn/core/active-site";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASK_DURATION_HEADER } from "../src/v3/kernel/do.ts";
 import { UPLOAD_PART_BYTES } from "../src/v3/plugins/site-files.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import worker from "../src/v3/worker.ts";
-import { stubAccessCerts } from "./access.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import {
   UPLOADS,
@@ -37,6 +37,24 @@ beforeEach(() => stubAccessCerts());
 afterEach(() => vi.restoreAllMocks());
 
 describe("site.upload_add", () => {
+  it("stands in the list of kitshn ops, but not among the MCP tools (#801)", async () => {
+    await person("list-add@example.com");
+    const names = async (params?: object) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params });
+      const headers = {
+        "content-type": "application/json",
+        "cf-access-jwt-assertion": await accessToken("admin-aud", { email: "list-add@example.com" }),
+      };
+      const request = new Request("https://kit.example.com/mcp", { method: "POST", headers, body });
+      const answer = (await (await worker.fetch(request, v3Env)).json()) as {
+        result: { tools: { name: string }[] };
+      };
+      return answer.result.tools.map((tool) => tool.name);
+    };
+    expect(await names()).not.toContain("site.upload_add");
+    expect(await names({ _meta: { "kitshn.com/raw-body": true } })).toContain("site.upload_add");
+  });
+
   it("stores the file with its ID, author and time, and the page serves it under the address of the answer", async () => {
     const { host, cardId } = await site("add-one");
     await wire(cardId, "everyone", "view");
@@ -46,7 +64,7 @@ describe("site.upload_add", () => {
       data: {
         id: "one",
         url: "/_kitshn/uploads/one",
-        filename: "_____1.png",
+        filename: "חתול 1.png",
         contentType: "image/png",
         sizeBytes: 4,
         createdBy: "ana",
@@ -117,7 +135,7 @@ describe("site.upload_add", () => {
       return view.decision.lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
     };
     const what = [
-      `Name of the file: ${JSON.stringify(name)}, which the app stores as ${safeFilename(name)}`,
+      `Name of the file: ${JSON.stringify(name)}, which the app stores as ${JSON.stringify(shownFilename(name))}`,
       "Size: 4 B",
     ];
     expect(await shown(asked)).toEqual([...what, "Author: ana"]);

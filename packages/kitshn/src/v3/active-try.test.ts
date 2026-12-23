@@ -6,6 +6,8 @@ import {
   checkDiskQuotas,
   checkCompoundIndexes,
 } from "../../../edge/test/site-conformance.ts";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -14,6 +16,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { SDK_SOURCE } from "../../../edge/src/v3/shared/site-sdk.ts";
+import { SAMPLES } from "../../../core/src/photo-samples.ts";
 import { startActiveTry, type ActiveTryServer } from "./active-try.ts";
 
 const config = {
@@ -23,7 +26,7 @@ const config = {
   visitorChoices: true,
   collections: { todos: { indexes: ["done"] }, events: { rules: { create: "none" } } },
   queries: { mine: { sql: "SELECT id FROM rows WHERE created_by = :me AND collection = :c", params: ["c"] } },
-  uploads: { enabled: true, maxBytes: 1024 },
+  uploads: { enabled: true, maxBytes: 8192 },
   hooks: {
     agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" },
     ping: { target: { kind: "card", cardId: "laptop", path: "/ping" }, rateLimit: { max: 1, windowSec: 60 } },
@@ -109,6 +112,71 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+
+/** Another process that runs `body` on the database of the Site, once it said that it is there. */
+async function otherProcess(body: string) {
+  const script = `
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(process.argv[1]);
+    const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    ${body}`;
+  const child = spawn(process.execPath, ["--no-warnings", "-e", script, join(dataDir, "site.sqlite")], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const ended = once(child, "exit");
+  await once(child.stdout, "data");
+  return { stop: () => void child.kill(), ended };
+}
+
+it("takes every write while a test reads the database in a loop from another process (#804)", async () => {
+  // A read that is always open: the next one starts before the write can find a gap.
+  const reader = await otherProcess(`
+    for (let first = true; ; first = false) {
+      db.exec("BEGIN");
+      db.prepare("SELECT count(*) FROM sqlite_schema").get();
+      if (first) console.log("ready");
+      pause(5);
+      db.exec("COMMIT");
+    }`);
+  try {
+    const failed: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const { status } = await call("PUT", "kv/loop", i);
+      if (status !== 200) failed.push(status);
+    }
+    expect(failed).toEqual([]);
+  } finally {
+    reader.stop();
+    await reader.ended;
+  }
+});
+
+it("writes while another process has a read open", async () => {
+  const reader = await otherProcess(`
+    db.exec("BEGIN");
+    db.prepare("SELECT count(*) FROM sqlite_schema").get();
+    console.log("ready");
+    pause(60_000);`);
+  try {
+    expect((await call("PUT", "kv/open", 1)).status).toBe(200);
+  } finally {
+    reader.stop();
+    await reader.ended;
+  }
+});
+
+it("waits with a write until another process ends its own", async () => {
+  const writer = await otherProcess(`
+    db.exec("BEGIN IMMEDIATE");
+    console.log("ready");
+    pause(300);
+    db.exec("COMMIT");`);
+  try {
+    expect((await call("PUT", "kv/wait", 1)).status).toBe(200);
+  } finally {
+    await writer.ended;
+  }
+});
 
 describe("kitshn try: the Active Site runtime", () => {
   it("passes static paths to wrangler and answers me and sdk.js itself", async () => {
@@ -221,6 +289,30 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(await status()).toEqual({ status: "removed", id: upload.id });
   });
 
+  it("takes the place out of a photo, and keeps the name in its own letters", async () => {
+    for (const [format, sample] of [
+      ["jpeg", SAMPLES["jpeg"]!],
+      ["mov", SAMPLES["mov"]!],
+    ] as const) {
+      const photo = sample(false);
+      const created = await fetch(`${base}/_kitshn/uploads`, {
+        method: "POST",
+        headers: {
+          "x-kitshn-requested": "1",
+          origin: base,
+          "content-type": "image/jpeg",
+          "x-kitshn-filename": encodeURIComponent(`תמונה 1.${format}`),
+        },
+        body: photo,
+      });
+      const upload = (await created.json()) as { url: string };
+      expect(upload).toMatchObject({ filename: `תמונה 1.${format}`, sizeBytes: photo.length });
+      const file = await fetch(`${base}${upload.url}`);
+      expect(file.headers.get("content-disposition")).toContain("%D7%AA%D7%9E%D7%95%D7%A0%D7%94%201");
+      expect(Buffer.compare(Buffer.from(await file.arrayBuffer()), sample(true))).toBe(0);
+    }
+  });
+
   it("stores uploads and serves them under a sandbox CSP, within maxBytes", async () => {
     const created = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",
@@ -235,7 +327,7 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(created.status).toBe(201);
     const upload = (await created.json()) as { id: string; url: string };
     expect(upload).toMatchObject({
-      filename: "a_b.png",
+      filename: "a b.png",
       contentType: "image/png",
       sizeBytes: 9,
       createdBy: "local-use",
@@ -269,7 +361,7 @@ describe("kitshn try: the Active Site runtime", () => {
     const big = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",
       headers: { "x-kitshn-requested": "1", origin: base },
-      body: "x".repeat(2048),
+      body: "x".repeat(9000),
     });
     expect(big.status).toBe(413);
     expect((await call("DELETE", `uploads/${upload.id}`)).status).toBe(204);

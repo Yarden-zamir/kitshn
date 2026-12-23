@@ -93,6 +93,7 @@ import {
   type Member,
   type Wire,
   signedInOpen,
+  withHostnames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
@@ -363,13 +364,14 @@ import { newerRequest } from "./first-deploy.ts";
 import { nextRestart, runRestarts } from "./run-restarts.ts";
 import type { WorkflowRun } from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
-import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
+import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
   NO_CHANGE,
   unchanged,
   commit,
   PAUSED_MESSAGE,
+  hostTakenText,
   pauseModeOf,
   retainedSiteHosts,
   requestsPassive,
@@ -394,6 +396,7 @@ import {
   type JoinContext,
 } from "./join.ts";
 import { KERNEL_NAMESPACES as KERNEL_OP_NAMESPACES } from "@kitshn/core";
+import type { DeployedWorker } from "../plugins/cf-app.ts";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
@@ -2078,7 +2081,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Refuses a hostname that `cardId` may not claim: outside the zones, a host of kitshn, held by another card, or, with
-   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op.
+   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op. `viewer`: who reads the
+   * refusal (`hostTakenText`).
    */
   protected validateDeployHostnames(
     cardId: CardId,
@@ -2086,6 +2090,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     claimant?: HostClaimant,
     siteRelease = false,
     lan?: boolean,
+    viewer: MemberId | undefined = claimant?.memberId,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -2099,7 +2104,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.validateCardHostname(host, !external, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
-        throw new PluginError("refused", `Hostname ${host} is already in use.`);
+        throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
     }
     if (claimant === undefined) return;
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
@@ -2641,10 +2646,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Updates the `cf-worker` workload of a card after a deploy, and schedules Cloudflare reconciliation. An imported
    * kitshn 2 static site (`external:kitshn2`) becomes a `cf-worker` workload here.
    */
-  protected deployCardUpdated(
-    cardId: CardId,
-    deployed: { readonly script: string; readonly hostnames: readonly string[] },
-  ): void {
+  protected deployCardUpdated(cardId: CardId, { script, hostnames, named }: DeployedWorker): void {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
@@ -2655,18 +2657,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (card.capabilities[legacy] !== undefined) writeDeployedCapability(sql, cardId, legacy, null);
       writeDeployedCapability(sql, cardId, "workload", {
         config: {
-          ...rest,
+          ...(named ? withHostnames(rest, hostnames) : rest),
           driver: "cf-worker",
-          script: deployed.script,
-          hostnames: [...deployed.hostnames],
-          ...(deployed.hostnames[0] === undefined ? {} : { address: deployed.hostnames[0] }),
+          script,
+          hostnames: [...hostnames],
+          ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
           status: "online",
         },
         grantedBy: card.capabilities.workload?.grantedBy ?? null,
       });
     });
-    this.clearWorkerRouteBackoff(deployed.hostnames);
-    for (const hostname of deployed.hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
+    this.clearWorkerRouteBackoff(hostnames);
+    for (const hostname of hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     if (this.cloudflare() !== null) {
       this.reconcileAgain = true;
@@ -2712,8 +2714,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -2738,8 +2740,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant, lan) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -2975,6 +2977,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
+                validateHostnames: (cardId, hostnames, viewer) =>
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
               },
               (events) => this.publish(events),
               () =>
@@ -3081,13 +3085,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * An edge plugin or a kernel op of the same name always wins. In a namespace of an edge plugin (`site`: an Active
    * Site on the edge, a site on a machine), only a built-in plugin of the daemon serves the ops that the edge has not.
    */
-  private registryFor(name: string, input: unknown): Registry {
+  private registryFor(name: string, input: unknown, caller: Caller): Registry {
     const edge = this.registry();
     if (isOpName(name) || isExecOp(name) || isStatsOp(name) || isEventOpName(name) || edge.ops.has(name))
       return edge;
     const builtInOnly = edge.plugins.has(name.slice(0, name.indexOf(".")));
     const machine =
-      this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, builtInOnly) ?? null;
+      this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, caller, builtInOnly) ?? null;
     if (machine === null) return edge;
     try {
       return createRegistry([machine]);
@@ -5073,6 +5077,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const reply = await handleMcp(mcpBody, tools, {
         discoveryScope: () =>
           pauseModeOf(sql) === "off" ? discoveryScope(graph, memberId, Date.now()) : null,
+        rawBodyTools: () => rawBodyTools(this.registry()),
         call: (name, input, hint) =>
           this.op({ ...caller, ask: { ...hint, labels, noAsk: passive } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
@@ -5649,7 +5654,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
-    const registry = this.registryFor(name, input);
+    const registry = this.registryFor(name, input, caller);
     let recipeCapabilityDropped = false;
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,

@@ -16,7 +16,7 @@ import {
   MAX_UPLOAD_BYTES,
   ROW_ID_PATTERN,
   safeContentType,
-  safeFilename,
+  shownFilename,
   uploadCard,
   uploadKey,
   uploadLimitsOf,
@@ -193,7 +193,7 @@ export function siteFileOps(config: SiteFilesConfig) {
       shows: {
         cardId: TARGET,
         filename: decides("Name of the file", (name: string) => {
-          const stored = safeFilename(name);
+          const stored = shownFilename(name);
           return stored === name ? said`${name}` : said`${name}, which the app stores as ${stored}`;
         }),
         sizeBytes: decides("Size", sizeText),
@@ -216,12 +216,11 @@ export function siteFileOps(config: SiteFilesConfig) {
       after: lost("Undo in History does not take the file back."),
       run: ({ caller, now, body, authorized }, input) =>
         whileOpen(async () => {
-          const filename = safeFilename(input.filename);
           const file: SiteUpload = {
             id: input.id ?? crypto.randomUUID(),
             // Two calls can send one ID at the same time. Each writes its own object, so the later one removes only that.
-            r2Key: uploadKey(input.cardId, crypto.randomUUID(), filename),
-            filename,
+            r2Key: uploadKey(input.cardId, crypto.randomUUID(), input.filename),
+            filename: shownFilename(input.filename),
             contentType: safeContentType(input.contentType),
             sizeBytes: input.sizeBytes,
             createdBy: input.createdBy === undefined ? config.principalOf(caller.memberId) : input.createdBy,

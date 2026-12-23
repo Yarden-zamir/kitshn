@@ -13,7 +13,7 @@ kitshn op site.upload_add --body cat.png "$(jq -n --argjson size "$(wc -c < cat.
 kitshn op site.upload_read '{"cardId":"club","id":"cat-1"}' | jq -r .base64 | base64 -d > copy.png
 ```
 
-- `site.upload_add` stores one file. The file is the raw body. The input names the Card, `filename`, `contentType`, `sizeBytes` and `sha256`. It can also name the `id`, the author (`createdBy`) and the time (`createdAt`). Without them, the file gets a new ID, belongs to the caller and dates from now. An approval covers exactly this file.
+- `site.upload_add` stores one file. The file is the raw body. The input names the Card, `filename`, `contentType`, `sizeBytes` and `sha256`. It can also name the `id`, the author (`createdBy`) and the time (`createdAt`). Without them, the file gets a new ID, belongs to the caller and dates from now. An approval covers exactly this file. So kitshn changes nothing in it, and a photo keeps the place where it was taken.
 - The same `id` again changes nothing and returns the stored upload. If the name, type, size or author differs, the call is refused.
 - The size of a file, the size of all files and the number of files keep their limits. No event and no handler starts.
 - `site.upload_read` returns a file as `base64`, in parts of at most 4 MiB. If `next` is not null, there is more: pass it as the `offset` of the next call.

@@ -34,7 +34,6 @@ import {
   showValue,
   isZoneCard,
   isValueReadOp,
-  secretReadOp,
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
   type Target,
@@ -888,24 +887,10 @@ function transitionView(
 ) {
   const card = requirements.find((need) => need.op === "cf-app.teardown" || need.op === "compose.remove");
   if (card?.targetKind !== "card") throw new Error("Site move has no predecessor card");
-  const additionalEffects = new Set<string>();
-  if (showEffects) {
-    const read = secretReadOp("");
-    for (const need of requirements) {
-      const name = title(graph, need);
-      const target =
-        name === need.targetId ? showValue(name) : `${showValue(name)} (${showValue(need.targetId)})`;
-      if (need.level === "use") additionalEffects.add(`Use ${target}`);
-      else if (need.op === "site.configure") additionalEffects.add("Replace Active Site config");
-      else if (need.op?.startsWith(read))
-        additionalEffects.add(`Read secret ${need.op.slice(read.length)} from ${target}`);
-    }
-  }
   return {
     ...move,
     cardId: card.targetId,
     cardName: showEffects ? title(graph, card) : card.targetId,
-    additionalEffects: [...additionalEffects],
     fromPlaceName: placeTitle(graph, move.fromPlaceId),
     toPlaceName: placeTitle(graph, move.toPlaceId),
   };
@@ -1442,9 +1427,14 @@ export function proposedEffects(
   if (droppedWires(graph, spec).some((wire) => isOAuth(graph.members.get(wire.who))))
     lines.push(line.final("Undo cannot give a connected app its access back."));
   // What a new app needs is what its approver holds. The repository gets none of it.
+  // A release says in words what it does with that access.
   if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
     for (const need of spec.requirements)
-      add(`${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`);
+      lines.push(
+        line[spec.op === "release.deploy" ? "detail" : "change"](
+          `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
+        ),
+      );
   return { ...(headline === undefined ? {} : { headline }), lines, gained };
 }
 

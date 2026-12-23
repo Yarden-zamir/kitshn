@@ -532,6 +532,8 @@ export default defineApps({
       cardId: "new-1",
       command: ["rclone", "sync", "a", "b"],
       restart: "always",
+      // The recipe has no `hostname`, so the service gives up every address.
+      hostnames: [],
       env: { MODE: "fast", TOKEN: "fixture" },
       secretKeys: ["TOKEN"],
       recipeKey: "sync",
@@ -864,6 +866,7 @@ describe("kitshn deploy", () => {
     expect(op("service.publish")?.input).toMatchObject({
       cardId: "web",
       command: ["web"],
+      hostnames: [],
       key: expect.any(String),
     });
     expect(op("service.publish")?.input).not.toHaveProperty("env");
@@ -1299,23 +1302,25 @@ export default defineApps({
     expect(op("release.deploy")).toBeUndefined();
   });
 
-  it.each([
-    ["routing", "is active on board, but kitshn has not confirmed its route yet", "previous release"],
-    ["activating", "is not active (activating). Any previous release remains in place", "serves its files"],
-  ])("distinguishes activation from route confirmation in %s", async (state, says, never) => {
+  /** Deploys a Site whose release has the state `stateAt(ms)` after so much waiting. */
+  async function deployUntil(stateAt: (waited: number) => string) {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
       "dist/index.html": "hi",
     });
+    let waited = 0;
+    const release = { revision: "rev-1", placeId: "place-edge" };
     server = await fakeKitshn((call) =>
       call.path === "/op/deploy.context"
         ? run(CONTEXT)
         : call.path === "/op/subscriptions.list"
           ? run({ subscriptions: [] })
           : call.path === "/op/release.deploy"
-            ? run({ revision: "rev-1", placeId: "place-edge", state: "staging" })
+            ? run({ ...release, state: "staging" })
             : call.path === "/op/release.activate"
-              ? run({ revision: "rev-1", placeId: "place-edge", state })
+              ? stateAt(waited) === "refused"
+                ? refuse("The approved release changed.", "refused")
+                : run({ ...release, state: stateAt(waited) })
               : run({}),
     );
     const code = await runCli(["deploy"], {
@@ -1324,16 +1329,50 @@ export default defineApps({
       out: (line) => out.push(line),
       err: (line) => err.push(line),
       write: () => {},
-      sleep: async () => {},
+      sleep: async (ms) => void (waited += ms),
     });
+    const tries = server.calls.filter((call) => call.path === "/op/release.activate").length;
+    return { code, waited, tries, message: err.join("\n") };
+  }
+  const WAITS = "Waiting up to a minute for its address to answer.";
+
+  it("ends green when the address of a live release answers after 30 seconds (#800)", async () => {
+    const { code, waited, message } = await deployUntil((ms) => (ms < 30_000 ? "routing" : "confirmed"));
+    expect([code, message.split(WAITS).length - 1]).toEqual([EXIT.ok, 1]);
+    expect(waited).toBeLessThan(35_000);
+  });
+
+  it("says nothing of a wait when the address answers at once, and passes a refusal on at once", async () => {
+    const quick = await deployUntil((ms) => (ms < 3000 ? "routing" : "confirmed"));
+    expect([quick.code, quick.message.includes(WAITS)]).toEqual([EXIT.ok, false]);
+    await server.close();
+    const refused = await deployUntil((ms) => (ms < 20_000 ? "routing" : "refused"));
+    expect(refused.code).toBe(EXIT.failed);
+    expect(refused.message).toContain("The approved release changed.");
+    expect(refused.waited).toBeLessThan(25_000);
+  });
+
+  it.each([
+    ["routing", "is active on board, but kitshn has not confirmed its route yet", "previous release", 60_000],
+    [
+      "activating",
+      "is not active (activating). Any previous release remains in place",
+      "serves its files",
+      7000,
+    ],
+    ["staging", "is not active (staging). Any previous release remains in place", "serves its files", 7000],
+  ])("distinguishes activation from route confirmation in %s", async (state, says, never, wait) => {
+    const { code, waited, tries, message } = await deployUntil(() => state);
     expect(code).toBe(EXIT.failed);
-    const message = err.join("\n");
     expect(message).toContain(says);
     expect(message).not.toContain(never);
     expect(message).not.toContain("The previous app stays");
     expect(message).toContain("Run the same command again");
     expect(message).not.toContain("kitshn op ");
-    expect(server.calls.filter((call) => call.path === "/op/release.activate")).toHaveLength(8);
+    expect(message.split(WAITS).length - 1).toBe(state === "routing" ? 1 : 0);
+    expect(waited).toBeGreaterThanOrEqual(wait);
+    expect(waited).toBeLessThan(wait + 4000);
+    if (state !== "routing") expect(tries).toBe(8);
   });
 
   it.each([

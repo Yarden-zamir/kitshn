@@ -76,6 +76,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "cloudflare_problem",
   "runtime_unconfigured",
   "reconcile_off",
+  "copies_failing",
   "edge_plugin_off",
   "daemon_legacy",
   "usage_quota",

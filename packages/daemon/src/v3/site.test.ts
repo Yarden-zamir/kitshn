@@ -1,14 +1,25 @@
 import { checkTable } from "../../../edge/test/site-conformance.ts";
 import { jobSpecHash } from "@kitshn/core/client";
+import { OLD_ASSET_MS } from "@kitshn/core/paths";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lutimesSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
 import {
+  SITE_KEEP_RELEASES,
   currentRelease,
+  releaseBefore,
   resolveSitePath,
   siteFolderOf,
   sitePlugin,
@@ -303,6 +314,113 @@ describe("the site plugin (a site on a machine)", () => {
     expect(restored.text).toBe("<h1>one</h1>");
     expect(restored.headers.get("x-kitshn-release")).toBe(one);
     expect(restored.headers.get("server-timing")).toContain(`kitshn;desc="${one}"`);
+  });
+
+  it("gives an open page its scripts of the release before for one day, also after going back", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    const context = { cardId: C("docs"), caller: owner };
+    onTestFinished(() => void host.call("site.remove", { ...context, input: {} }));
+    const release = async (name: string, more: Record<string, string> = {}, root = "", autoindex = false) => {
+      const files = { "index.html": name, [`part-${name}.js`]: name, "same-DiwrgTda.js": name, ...more };
+      const packed = Object.fromEntries(Object.entries(files).map(([path, text]) => [root + path, text]));
+      const input = { hostnames: ["docs.example.com"], spa: true, root, autoindex };
+      expect((await deploy(host, "docs", input, await bundle(packed))).status.code).toBe(0);
+      return currentRelease(data, C("docs"))!;
+    };
+    const load = async (path: string) => {
+      const { status, text } = await get(data, "docs", path);
+      return status === 200 ? text : status;
+    };
+    const first = await release(
+      "FirstOne",
+      {
+        "old.html": "old",
+        "app.js": "old",
+        "a-DiwrgTda.png": "old",
+        "page-DiwrgTda.js/index.html": "old",
+        "list-DiwrgTda.js/a.txt": "old",
+      },
+      "dist/",
+      true,
+    );
+    expect(releaseBefore(data, C("docs"))).toBeNull();
+    await release("SecondOne");
+    expect(await load("/part-FirstOne.js")).toBe("FirstOne");
+    expect(await load("/same-DiwrgTda.js")).toBe("SecondOne");
+    expect(await load("/old.html")).toBe("SecondOne");
+    for (const path of [
+      "/app.js",
+      "/a-DiwrgTda.png",
+      "/part-NeverWas.js",
+      "/page-DiwrgTda.js",
+      "/list-DiwrgTda.js",
+    ])
+      expect(await load(path)).toBe(404);
+
+    // The link says since when. A day later its release is still on the disk, and no longer reachable.
+    const link = join(siteFolderOf(data, C("docs")), "before");
+    const age = (ms: number) => lutimesSync(link, new Date(Date.now() - ms), new Date(Date.now() - ms));
+    age(OLD_ASSET_MS - 60_000);
+    expect(await load("/part-FirstOne.js")).toBe("FirstOne");
+    age(OLD_ASSET_MS);
+    expect(await load("/part-FirstOne.js")).toBe(404);
+
+    await release("ThirdOne");
+    expect(await load("/part-FirstOne.js")).toBe(404);
+    await host.call("site.rollback", { ...context, input: { release: first } });
+    expect(await load("/part-ThirdOne.js")).toBe("ThirdOne");
+    // The release that this replaces is the oldest one, and stays as one of the three.
+    const last = await release("FourthOne");
+    expect(await load("/part-FirstOne.js")).toBe("FirstOne");
+    expect(siteReleases(data, C("docs"))).toHaveLength(SITE_KEEP_RELEASES);
+    expect(siteReleases(data, C("docs"))).toEqual(expect.arrayContaining([first, last]));
+  });
+
+  it("lets no cache keep a file without asking, and answers 304 while the release stays", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("docs"), caller: owner, input: {} }));
+    const release = async (text: string, headers: Record<string, string> = {}) => {
+      const input = { hostnames: ["docs.example.com"], headers };
+      const files = { "index.html": text, "app.js": text, "same.js": "same" };
+      expect((await deploy(host, "docs", input, await bundle(files))).status.code).toBe(0);
+    };
+    const load = async (path: string, tag?: string | null, method = "GET") => {
+      const init = {
+        unix: siteSocketOf(data, C("docs")),
+        method,
+        headers: tag ? { "if-none-match": tag } : {},
+      };
+      const { status, headers, ...response } = await fetch(`http://site${path}`, init as RequestInit).then(
+        async (answer) => ({ status: answer.status, headers: answer.headers, text: await answer.text() }),
+      );
+      return { status, text: response.text, tag: headers.get("etag"), cache: headers.get("cache-control") };
+    };
+    await release("one");
+    const { tag, ...first } = await load("/app.js");
+    expect(first).toEqual({ status: 200, text: "one", cache: "no-cache" });
+    expect(tag).toMatch(/^"[a-f0-9]{32}"$/);
+    expect((await load("/")).tag).not.toBe(tag);
+    expect(await load("/gone.js")).toMatchObject({ status: 404, tag: null, cache: "no-cache" });
+    for (const known of [tag, `W/${tag}`, `"other", ${tag}`, "*"])
+      for (const method of ["GET", "HEAD"])
+        expect(await load("/app.js", known, method)).toEqual({
+          status: 304,
+          text: "",
+          tag,
+          cache: "no-cache",
+        });
+    expect((await load("/app.js", '"other"')).status).toBe(200);
+
+    // The recipe wins, in any letters. A new release has new tags.
+    await release("two", { "Cache-Control": "public, max-age=60", "X-Frame-Options": "DENY" });
+    expect(await load("/app.js", tag)).toMatchObject({
+      status: 200,
+      text: "two",
+      cache: "public, max-age=60",
+    });
+    expect((await get(data, "docs", "/")).headers.get("x-frame-options")).toBe("DENY");
   });
 
   it("lists a folder with autoindex, and refuses a bad bundle or a header that touches cookies, keeping the release", async () => {

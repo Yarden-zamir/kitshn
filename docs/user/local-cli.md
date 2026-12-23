@@ -169,7 +169,7 @@ For `status` and `mesh`, select the daemon with either `--socket` or `--data`. A
 
 For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only when an attested caller cannot read `machine.json` and calls through the daemon. On Windows use `--socket`. Direct calls reject either flag.
 
-Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
+Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. An operation that takes a file stands in `kitshn ops` with its command, `kitshn op <name> --body <file>`. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
 For `kitshn skill show [guide]`, the CLI reads from `KITSHN_SERVER` or the joined machine’s server. The standalone CLI also carries the package guides. Without a connection, the native CLI can show the installed entry guide and tells you which details need a connection.
 

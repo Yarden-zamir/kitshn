@@ -1,3 +1,4 @@
+import type { MemberId } from "@kitshn/core/client";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,6 +139,39 @@ describe("an expired Access session", () => {
     expect(reloadPage).not.toHaveBeenCalled();
     act(release);
     expect(reloadPage).toHaveBeenCalledOnce();
+  });
+});
+
+describe("another account in the same tab", () => {
+  it("does not see the recovery key that the owner before it opened", async () => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    const first = await base.load();
+    const owner = first.graph.wires.find((wire) => wire.id === "w-owner")!;
+    const wires = [
+      ...first.graph.wires,
+      { ...owner, id: "w-owner-dana" as typeof owner.id, who: "dana" as MemberId },
+    ];
+    const load = vi.fn(async (): Promise<RoomsSnapshot> => ({ ...first, graph: { ...first.graph, wires } }));
+    let push: Parameters<RoomsSource["subscribe"]>[0] = () => {};
+    renderLive({
+      load,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    });
+    await screen.findByRole("region", { name: "Room Games" });
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show" }));
+    expect(await screen.findByText(/^demo-only-not-a-real-key/)).toBeTruthy();
+
+    const dana = { ...(await load()), viewer: "dana" as MemberId };
+    load.mockResolvedValue(dana);
+    act(() => push({ type: "graph.changed", changeId: null }));
+    // Dana owns kitshn too, so the section stays.
+    await waitFor(() => expect(document.documentElement.outerHTML).not.toContain("demo-only-not-a-real-key"));
+    expect(await screen.findByRole("button", { name: "Show" })).toBeTruthy();
   });
 });
 

@@ -165,7 +165,7 @@ Use `site.submitUpload()` and `site.cleanupUpload()` for recoverable uploads. Lo
 - Use `useKv(key, "me")` for personal values, `useKv(key)` for shared keys, `useSiteState()` for the shared document and `usePresence()` for live visitors.
 - `useQuery(name, params)` checks declared parameters. Omit `:me` and pass `{}` for a query with no client parameters. Give computed columns simple SQL aliases for typed names. SQLite values can be strings, numbers or null. Collection shapes type reads and writes. Collections without shapes accept JSON objects.
 - `useHook(name)` and `useOp(name)` return a mutation with `mutate(input)`. Hooks take JSON. Op inputs expose the keys the browser can set. Recipe inbound targets suggest known KV keys. Other keys remain valid.
-- Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. A mutation rejects on error. Check uncertain outcomes before repeating a write.
+- Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. If the session ends and the same person signs in again, their next write goes out. If another person signed in, the write is refused with "Account changed. Review the action before sending." A write that loses its session is refused with 401 `sign-in`, never sent without its author. A mutation rejects on error. Check uncertain outcomes before repeating a write.
 
 ### Recover a mutation in React
 
@@ -230,7 +230,7 @@ kitshn.onEvent((message) => {});
 
 ### Save a draft without racing a delete
 
-Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Changing the signed-in account or leaf invalidates the handle.
+Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Another person invalidates the handle. The same person can sign in again, also with another login of the same identity. A save without a session gets 401 `sign-in`.
 
 ```js
 const draft = kitshn.kv("draft", { scope: "me", debounceMs: 200 });
@@ -270,8 +270,10 @@ See [Five kinds of Active Site](site-examples.md).
 
 ## Breaking changes
 
-Two changes with recoverable actions protect visitors’ data and files. Sites written for earlier releases may need to change.
+These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
 
+- **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](site-examples.md#4-media-gallery-or-drop-box).
+- **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.
 - **Guests no longer follow queued hook calls live.** Live `hook` events go only to the signed-in sender and to Site control. `GET /_kitshn/delivery/<id>` (`kitshn.deliveryStatus(id)`) answers 404 to a guest, as it does for any delivery the caller did not send. On a public Site, `kitshn.hook(...).onStatus(...)` no longer fires for a guest. To show progress to guests, prepare a handle with `kitshn.prepare("hook", name)`, send with `kitshn.submitHook(name, payload, handle)` and poll `kitshn.status(handle)`. It answers with the delivery’s status in the same browser, which holds the recovery cookie. Signed-in senders can keep using `onStatus`.
 - **A referenced file cannot be deleted.** `DELETE /_kitshn/uploads/<id>` (`kitshn.deleteUpload(id)`) answers 409 `attached` while any row’s ID or JSON contains the upload ID. Remove or replace the reference in the row first, then delete the file.
 

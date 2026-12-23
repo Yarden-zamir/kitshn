@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo } from "./common.ts";
-import { toolArguments } from "./tool.ts";
+import { OPS_REQUEST, opLine, toolArguments } from "./tool.ts";
 import { fakeKitshn, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let server: FakeKitshn | undefined;
@@ -203,4 +203,16 @@ describe("kitshn tool call", () => {
       kv: "a=b",
     });
   });
+});
+
+it("lists an op that takes a file with the command that sends it (#801)", () => {
+  expect(OPS_REQUEST).toMatchObject({
+    method: "tools/list",
+    params: { _meta: { "kitshn.com/raw-body": true } },
+  });
+  expect(opLine({ name: "card.move" })).toBe("card.move");
+  expect(opLine({ name: "state.read", _meta: { "kitshn.com/passive": 1 } })).toBe("state.read");
+  expect(opLine({ name: "site.upload_add", _meta: { "kitshn.com/raw-body": true } })).toBe(
+    "site.upload_add\tkitshn op site.upload_add --body <file>",
+  );
 });

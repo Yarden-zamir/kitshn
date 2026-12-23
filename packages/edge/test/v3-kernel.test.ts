@@ -2605,7 +2605,7 @@ describe("card.set_capability", () => {
     });
     expect([taken.status, taken.body.error?.message]).toEqual([
       403,
-      "Hostname app.example.com is already in use.",
+      "Hostname app.example.com is already in use. The card app.txt (app) holds it.",
     ]);
     const created = await op(object, "ana", "card.create", {
       kind: "site",
@@ -2613,7 +2613,9 @@ describe("card.set_capability", () => {
       placeId: null,
       body: { hostname: "app.example.com" },
     });
-    expect(created.body.error?.message).toBe("Hostname app.example.com is already in use.");
+    expect(created.body.error?.message).toBe(
+      "Hostname app.example.com is already in use. The card app.txt (app) holds it.",
+    );
     // The card that holds it keeps it, and a free hostname goes through.
     expect((await setConfig(object, "ana", "app", { hostname: "app.example.com" })).body.ok).toBe(true);
     expect(
@@ -2893,6 +2895,36 @@ describe("/mcp", () => {
     // A raw body needs HTTP, so the upload is not a tool.
     expect(names).not.toContain("release.upload");
     for (const tool of tools) expect(tool.inputSchema.type).toBe("object");
+  });
+
+  it("adds the ops that take a file only for a client that asks for them, and never runs one as a tool (#801)", async () => {
+    const object = await seed();
+    const list = async (params?: object) =>
+      (await rpc(object, "agent", { id: 1, method: "tools/list", params })).result?.tools as {
+        name: string;
+        description: string;
+        inputSchema: { type: string };
+        _meta?: object;
+      }[];
+    const tools = await list();
+    // Another request also carries `_meta`, such as a progress token.
+    expect(await list({ _meta: { progressToken: 1 } })).toEqual(tools);
+    const ops = await list({ _meta: { "kitshn.com/raw-body": true } });
+    expect(ops.slice(0, tools.length)).toEqual(tools);
+    const files = ops.slice(tools.length);
+    expect(files.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["files.publish", "release.upload", "cf-app.assets_upload"]),
+    );
+    for (const { name, description, inputSchema, _meta } of files) {
+      expect(description).toContain(`kitshn op ${name} --body <file>`);
+      expect([inputSchema.type, _meta]).toEqual(["object", { "kitshn.com/raw-body": true }]);
+    }
+    const call = await rpc(object, "agent", {
+      id: 2,
+      method: "tools/call",
+      params: { name: "files.publish", arguments: { cardId: "app" } },
+    });
+    expect(call.error?.code).toBe(-32602);
   });
 
   it("describes each tool and marks reads from the op definition", async () => {

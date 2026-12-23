@@ -17,6 +17,7 @@ import {
   receives,
   rowData,
   rowShapeProblem,
+  uploadKeyName,
   type RowShape,
   type ShapeChange,
   ruleAllows,
@@ -997,7 +998,8 @@ export class SiteData {
   ): UploadCommit {
     let result: UploadCommit = "invalid";
     this.sql.transaction(() => {
-      const { filename, contentType, sizeBytes } = upload;
+      const { contentType, sizeBytes } = upload;
+      const filename = uploadKeyName(upload.r2Key);
       const proof = checkRequest(
         this.sql,
         request.scope,

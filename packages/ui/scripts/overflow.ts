@@ -9,11 +9,13 @@
 // PNG of every view.
 // Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
 import { stopScreen } from "../../edge/src/v3/shared/stop-screen.ts";
+import { WHOLE } from "../src/ask/consequences.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
+import type { CopyState } from "../src/panels/demo-copies.ts";
 import { build, preview } from "vite";
 
 type Theme = "light" | "dark";
@@ -69,6 +71,23 @@ const CARDS = [
   "trip.mp4",
   "example.com",
 ];
+/** Every state of the copies that the demo has. */
+const COPIES: Readonly<Record<CopyState, true>> = {
+  normal: true,
+  fresh: true,
+  "key-unseen": true,
+  failed: true,
+  "update-failed": true,
+  "no-storage": true,
+  "no-key": true,
+  "unknown-entry": true,
+  "passkey-declined": true,
+  "passkey-timeout": true,
+  "download-stops": true,
+  many: true,
+  slow: true,
+  "not-now": true,
+};
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
 const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
@@ -94,6 +113,7 @@ const ASKS = [
   "ask-connect-again",
   "ask-ten-actions",
   "ask-long-command",
+  "ask-release-open",
 ];
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
@@ -107,6 +127,9 @@ const CALLS = [
   "ask-site-rollback",
   "ask-dispatch",
   "ask-files",
+  "ask-release-files",
+  "ask-release-shares",
+  "ask-release-one",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];
@@ -186,6 +209,7 @@ async function inWindow(page: Page, selector: string) {
 /**
  * Fails unless the open request shows its buttons and every line that must be read with no scrolling, at 390×844 on a
  * phone and 1280×800 on a desktop. Lines that cannot fit must say so and hold Approve until all of them were on screen.
+ * It measures the same pieces as the page (`useReading`), so both agree on what shows.
  */
 async function firstScreen(page: Page) {
   if (page.viewportSize()!.width > 1000) await page.setViewportSize({ width: 1280, height: 800 });
@@ -196,7 +220,7 @@ async function firstScreen(page: Page) {
     () => !document.querySelector(".decision-actions button")!.matches(":disabled, :disabled *"),
   );
   const look = () =>
-    page.evaluate(() => {
+    page.evaluate((whole) => {
       const all = (selector: string) =>
         [...document.querySelectorAll<HTMLButtonElement>(selector)].filter((el) => el.checkVisibility());
       const shows = (el: Element) => {
@@ -213,10 +237,11 @@ async function firstScreen(page: Page) {
         hiddenButtons: all(".decision-actions button")
           .filter((el) => !shows(el))
           .map(text),
-        hiddenLines: all(".must > :first-child, .must li, .must pre")
+        hiddenLines: all("[data-must]")
           .filter((el) => {
-            const box = el.getBoundingClientRect();
-            return box.top < body.top - 1 || box.bottom > Math.min(body.bottom, innerHeight) + 1;
+            const { top, bottom, height } = el.getBoundingClientRect();
+            const seen = Math.min(bottom, body.bottom, innerHeight) - Math.max(top, body.top, 0);
+            return seen / height < whole;
           })
           .map(text),
         approve: approve ? (approve.disabled ? "off" : "on") : "none",
@@ -225,7 +250,7 @@ async function firstScreen(page: Page) {
         ),
         says: all(".decision-unread").some(shows),
       };
-    });
+    }, WHOLE);
   // Approve is off until the first measurement. Then it works or the screen says what to read. A decided one has none.
   let now = await look();
   for (let wait = 0; wait < 30 && now.approve === "off" && !now.says; wait += 1) {
@@ -243,7 +268,8 @@ async function firstScreen(page: Page) {
   const more = page.getByRole("button", { name: "Read on" });
   for (let step = 0; (await look()).approve === "off"; step += 1) {
     if (step > 60) throw new Error("Approve stays off after all lines were read");
-    if (await more.isVisible()) await more.click();
+    // It goes away once all is read, which can be right before the click. The loop looks again.
+    if (await more.isVisible()) await more.click({ timeout: 1000 }).catch(() => {});
     await page.waitForTimeout(100);
   }
   if ((await look()).hiddenButtons.length > 0) throw new Error("the buttons moved while reading");
@@ -470,6 +496,8 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
   while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
   const settled = async () => {
     await page.locator(".world:not(.glide)").waitFor({ state: "attached" });
+    // A slow browser starts the movement a few frames late, so it lasts longer than its class.
+    await page.waitForFunction(() => document.querySelector(".world")!.getAnimations().length === 0);
     await page.waitForTimeout(250);
   };
   await settled();
@@ -704,6 +732,21 @@ const CHECKS: readonly Check[] = [
     await panel.getByRole("group", { name: "Move to" }).waitFor();
   }),
   ...PANELS.map((name) => map(`panel-${name}`, (page) => openPanel(page, name))),
+  ...Object.keys(COPIES).map((state): Check => ({
+    name: `copies-${state}`,
+    path: `?demo=1&copies=${state}`,
+    async open(page) {
+      const copies = (await openPanel(page, "Settings")).getByRole("region", { name: "Copies" });
+      await copies.locator(".rows, p").first().waitFor();
+      await copies.evaluate((section) => section.scrollIntoView({ block: "start" }));
+      if (state === "many") await copies.getByRole("button", { name: "Older copies" }).click();
+      if (state === "key-unseen") await copies.getByRole("button", { name: "Show", exact: true }).click();
+      if (state === "download-stops" || state.startsWith("passkey-")) {
+        await copies.getByRole("button", { name: "Download" }).click();
+        await copies.getByRole("status").waitFor();
+      }
+    },
+  })),
   map("history-diff", async (page) => {
     const panel = await openPanel(page, "History");
     await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();

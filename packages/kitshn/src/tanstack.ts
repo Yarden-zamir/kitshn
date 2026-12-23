@@ -90,7 +90,7 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
     });
     const stop = site.watch((event) => {
       if (event.type === "reset") {
-        clearMutations(prefix);
+        if (!event.samePerson) clearMutations(prefix);
         void client.resetQueries({ queryKey: prefix });
         return;
       }

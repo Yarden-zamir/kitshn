@@ -54,7 +54,7 @@ const seeded = (now: number): RequestView[] => [
     originDevice: "MacBook",
     op: "release.deploy",
     target: "Trek planning",
-    text: "release.deploy trek-planning in Room sites. Publish Site on edge. 48 files, keep Active Site config.",
+    text: 'release a new version of "Trek planning" (trek-planning) at https://trek.example.com',
     effects: [],
     decision: { headline: null, lines: [], undo: "call", access: "none" },
     expiresAt: now + 8 * MINUTE,

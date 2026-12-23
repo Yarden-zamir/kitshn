@@ -490,6 +490,7 @@ type SiteConfig = {
     readonly read?: "view" | "use" | "control";
     readonly create?: "use" | "control";
     readonly delete?: "author" | "author | control" | "control";
+    readonly keepLocation?: boolean;
   };
   readonly ops?: {
     readonly [x: string]: {

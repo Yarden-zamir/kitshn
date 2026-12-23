@@ -161,6 +161,9 @@ function reader(sql: SqlStorage, unknown: string[]) {
       }
       case "event_subscriptions":
         return isDelegated(row["owner"]) ? null : row;
+      case "site_releases":
+        // Only the page of the next release needs the list. Without it, that page says that it cannot compare.
+        return { ...row, files: null };
       case "site_file_publications":
         // An older version can have left a staged key. It names bytes that nobody checked.
         return { ...row, staging: null };

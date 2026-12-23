@@ -11,7 +11,7 @@ import {
 } from "@kitshn/core/client";
 import type { AskView } from "./model.ts";
 
-type Call = readonly [
+export type Call = readonly [
   id: string,
   op: string,
   level: AskView["level"],
@@ -206,7 +206,7 @@ const CALLS: readonly Call[] = [
       headline: null,
       lines: [
         line.decides(
-          "Action step_01 runs in the service worker, in its own folder. Whoever controls the app can start it. Command: bin/import --part 1 --of 10 --from /data/import/incoming",
+          'Action step_01 runs in the service worker, in its own folder. Whoever controls the app can start it. It gets every key of "Shop keys", "Backup keys" (a later one wins a name that both have). Command: bin/import --part 1 --of 10 --from /data/import/incoming',
         ),
         line.decides(
           "Action step_02 runs in the service worker, in its own folder. Whoever may use the app can start it. Command: bin/import --part 2 --of 10 --from /data/import/incoming",
@@ -279,8 +279,9 @@ const spotOf = (command: string, label: string) => {
   const at = command.indexOf(label);
   return at < 0 ? {} : { spots: [{ at, length: label.length, is: "card" as const }] };
 };
-export const demoCallAsks = (now: number): AskView[] =>
-  CALLS.map(([id, op, level, [cardId, name], intent, command, decision]) => ({
+export const demoCallAsks = (now: number): AskView[] => asksOf(CALLS, now);
+export const asksOf = (calls: readonly Call[], now: number): AskView[] =>
+  calls.map(([id, op, level, [cardId, name], intent, command, decision]) => ({
     id: id as AskId,
     caller: { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
     approver: "you",
