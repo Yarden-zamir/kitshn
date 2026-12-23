@@ -150,7 +150,7 @@ export const composeTools: readonly McpTool[] = COMPOSE_MACHINE_OPS.map((name) =
 
 /**
  * The kernel tools, the exec tools, the stats tools, the event tools, the compose tools and every plugin `call` op. An op with a raw
- * body needs HTTP (`/op/<name>`), so JSON-RPC does not offer it.
+ * body needs HTTP (`/op/<name>`), so JSON-RPC does not offer it, and neither one that only a person in person calls.
  */
 export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
@@ -159,7 +159,7 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...eventTools,
   ...composeTools,
   ...[...(registry?.ops.values() ?? [])]
-    .filter(({ op }) => op.body !== "bytes")
+    .filter(({ op }) => op.body !== "bytes" && op.inPerson !== true)
     .map(({ name, op }) =>
       tool(name, op.input, { description: op.description, read: op.read !== undefined, passive: op.passive }),
     ),

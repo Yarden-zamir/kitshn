@@ -1,10 +1,11 @@
+import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { signAttestation, signCardCall } from "@kitshn/core/attest";
 import { fingerprintOf, newMachineKey } from "@kitshn/core/machine";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import type { CardId, DaemonGrants, MeshProxyTarget, MemberId } from "@kitshn/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { getCard, getWire, putCard, putMember, putWire, stateRows, type Card } from "../src/v3/db/store.ts";
+import { getCard, getWire, putCard, putMember, putWire, type Card } from "../src/v3/db/store.ts";
 import { attestedGroupId } from "../src/v3/kernel/do.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { withMeshProxies } from "../src/v3/kernel/connect.ts";
@@ -913,13 +914,13 @@ describe("proxy grants in the kernel", () => {
     expect(await grantor()).toBe(leaves.bob);
   });
 
-  it("excludes proxy_token Members and their Wires from stateRows export", async () => {
+  it("excludes proxy_token Members and their Wires from a copy", async () => {
     const { cardId } = await setup("export-filter");
     const issued = await op("proxy.issue_token", { cardId, name: "CI export check", expiresInDays: 7 });
     expect(issued.ok).toBe(true);
     const tokenMemberId = issued.data?.["memberId"] as string;
     const tokenWireId = issued.data?.["wireId"] as string;
-    const exported = await inDurable((sql) => stateRows(sql));
+    const exported = await inDurable((sql) => copiedRows(sql));
     expect(exported.members.some((m) => m.id === tokenMemberId)).toBe(false);
     expect(exported.wires.some((w) => w.id === tokenWireId)).toBe(false);
   });

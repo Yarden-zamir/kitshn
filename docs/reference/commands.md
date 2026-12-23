@@ -42,6 +42,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`ssh-agent`](#ssh-agent-npm-and-daemon) | npm and daemon | Creates or replaces a signing key, lists keys or serves signing requests. | Compare the public key fingerprint and check the requesting client's result. | The agent does not export private keys. |
 | [`git-cred`](#git-cred-npm-and-daemon) | npm and daemon | Answers Git with a short-lived GitHub token for a matching repository. | Check Git access to the intended repository without printing credentials. | The helper skips unmatched repositories. Git setup alone requests no token. |
 | [`login`](#login-npm-and-daemon) | npm and daemon | Opens browser sign-in and stores local login state. | Check the viewer returned by `state.read` on the intended server. | Login grants no additional card permissions. |
+| [`export`](#export-npm-and-daemon) | npm and daemon | Makes a copy of the whole installation and writes it to stdout. Changes no setting. | Check the exit code and that the file ends with its seal. | Only an owner in person with a fresh passkey. No files of pages and no data of apps. |
 | [`op`](#op-npm-and-daemon) | npm and daemon | Calls a named operation with its declared effects. | Inspect the typed result and check the affected target or returned work ID. | A receipt alone cannot prove the target applied a change. |
 | [`tool`](#tool-npm-and-daemon) | npm and daemon | Lists remote MCP tools or calls one with JSON input. | Check the tool result, any Ask and the target state. | No raw file transfer or interactive Session. |
 | [`mcp`](#mcp-npm-and-daemon) | npm and daemon | Serves MCP over stdio, including local mesh tools when enabled. | Check the client's tool list and the result of each requested tool. | Remote MCP alone cannot reach the local mesh. |
@@ -691,6 +692,22 @@ kitshn login [--passkey] [--server <url>]
 kitshn login
 kitshn login --passkey
 kitshn login --server https://kitshn.example.com
+~~~
+
+### `export` (npm and daemon)
+
+~~~text
+kitshn export > <file>
+~~~
+
+**Flags**  `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn export > kitshn.json
 ~~~
 
 ### `op` (npm and daemon)

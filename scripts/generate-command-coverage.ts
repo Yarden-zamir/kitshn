@@ -68,6 +68,11 @@ const coverage: Record<string, Coverage> = {
     "Check the card, sample times and window.",
     "Only machine and Compose metrics.",
   ],
+  "app:export": [
+    "Makes a copy of the whole installation and writes it to stdout. Changes no setting.",
+    "Check the exit code and that the file ends with its seal.",
+    "Only an owner in person with a fresh passkey. No files of pages and no data of apps.",
+  ],
   "app:publish": [
     "Makes a page of a file or folder, or a new version of it. Changes no access.",
     "Open the printed address. Check who can open it and which files it left out.",
@@ -318,7 +323,8 @@ function exampleArgs(example: string): string[] | null {
       line
         .replace(/^sudo ~\/\.local\/bin\//, "")
         .replace(/^(?:printf|echo) [^|]+\| /, "")
-        .replace(/ \| (?!kitshn\b)[^|]+$/, ""));
+        .replace(/ \| (?!kitshn\b)[^|]+$/, "")
+        .replace(/ > [\w.]+$/, ""));
   if (!invocation.startsWith("kitshn ") || invocation.includes("|"))
     throw new Error(`Unsupported example: ${example}`);
   const args: string[] = [];

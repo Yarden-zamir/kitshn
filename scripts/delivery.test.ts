@@ -304,6 +304,7 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   ).toEqual([
     "pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
     "pnpm --filter @kitshn/ui overflow",
+    "pnpm --filter @kitshn/ui site-worker",
   ]);
 });
 

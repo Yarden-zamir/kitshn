@@ -67,7 +67,7 @@ export function routeSource(graph: Graph, { cardId, gatewayId }: Configuration) 
 // A pending approval belongs to these three Card identities. Remember their current
 // generation only when an Ask is actually opened. A move, rejoin, removal or change
 // of binding retires the generation even if Undo restores identical Card fields.
-const reviewKey = (id: string) => "gateway-review:" + id;
+const reviewKey = (id: string) => `gateway-review:${id}` as const;
 export function routeApproval(sql: SqlStorage, input: Configuration) {
   const revision = getMeta(sql, "graph_revision");
   if (!revision) throw new Error("Missing graph revision");

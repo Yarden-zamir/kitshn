@@ -1,3 +1,4 @@
+import { copiedRows } from "./copy.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT, exportJWK } from "jose";
@@ -5,7 +6,7 @@ import { expect, it } from "vitest";
 import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putWire, stateRows } from "../src/v3/db/store.ts";
+import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
@@ -141,7 +142,7 @@ test("commits an ordinary grant once and recovers a lost reply from private stor
   ).toEqual({ state: "stale" });
   expect(sharingAdapter(s, hooks, await login("ana")).status(p.requestId)).toEqual({ state: "stale" });
   expect(count()).toBe(1);
-  expect(JSON.stringify(stateRows(sql))).not.toContain(p.requestId);
+  expect(JSON.stringify(copiedRows(sql))).not.toContain(p.requestId);
   const { requirements: _, ...scope } = p.wires[0]!;
   expect(api.snapshot().wires).toContainEqual({ ...scope, asks: null, needsPasskey: false });
 });

@@ -20,5 +20,6 @@ describe("a button of an Active Site", () => {
     for (const op of ["site.export", "site.import", "site.upload_add", "site.upload_read"])
       expect(opButtonOpProblem(op), op).toBe(`An op button may not run ${op}.`);
     expect(opButtonOpProblem("site.kv_set")).toBeNull();
+    expect(opButtonOpProblem("copies.recovery_key")).not.toBeNull();
   });
 });

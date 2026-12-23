@@ -1,3 +1,4 @@
+import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
   KITSHN_ROOM_ID,
@@ -26,7 +27,6 @@ import {
   putRoom,
   putWire,
   recentChanges,
-  stateRows,
   type StoredPolicyWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -266,7 +266,7 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     "Turned on combined approvals and trusted devices",
     "Started turning on combined approvals and trusted devices",
   ]);
-  expect(stateRows(f.sql).meta.map((row) => row["key"])).not.toContain(IDENTITY_SWITCH_KEY);
+  expect(copiedRows(f.sql).meta.map((row) => row["key"])).not.toContain(IDENTITY_SWITCH_KEY);
 });
 
 scenario("a cancel ends the drain, and the old alarm cannot turn it on", async (f) => {

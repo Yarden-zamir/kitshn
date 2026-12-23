@@ -1,3 +1,4 @@
+import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { uploadsPrefix, type SiteRow } from "@kitshn/core/active-site";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
@@ -7,7 +8,7 @@ import { MAX_CARRIED, type ClosePlan, type GoBackReply, type GoBackStep } from "
 import { recordSubmission, recordUploadEvent } from "../src/v3/site/submissions.ts";
 import { faults, remember, restartSite, restores, usePointInTime } from "./point-in-time.ts";
 import { ADMISSION_MS, SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
-import { putCard, stateRows } from "../src/v3/db/store.ts";
+import { putCard } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
 import { HOST_TTL_MS } from "../src/v3/public-page.ts";
 import worker from "../src/v3/worker.ts";
@@ -675,7 +676,10 @@ describe("an app goes back in time", () => {
     // There is one way back, and it is used.
     expect(await undo(cardId)).toMatchObject({ ok: false, error: { code: "invalid" } });
     // The way back names a moment of this one database, so an export of kitshn leaves it out.
-    const exported = await runInDurableObject(kernel(), (_, state) => stateRows(state.storage.sql).plugin_kv);
+    const exported = await runInDurableObject(
+      kernel(),
+      (_, state) => copiedRows(state.storage.sql).plugin_kv,
+    );
     expect(exported.map((row) => row["plugin_kind"])).not.toContain("site-go-back");
   });
 

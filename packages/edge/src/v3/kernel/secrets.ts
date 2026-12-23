@@ -1,6 +1,7 @@
 // The keys of the kernel itself, all derived from the Worker secret KITSHN_STORES_KEY with HKDF, each with its own
-// label, so one key never serves two purposes: the key that binds an approval to its call (K-1714), and the key that
-// seals the kernel secrets (the SSH CA key and the service token of the session proxy) in the `secrets` table.
+// label, so one key never serves two purposes: the key that binds an approval to its call (K-1714), the key that seals
+// the kernel secrets (the SSH CA key and the service token of the session proxy) in the `secrets` table, and the key of
+// the seal of a copy (copy.ts).
 import { ASK_BINDING_KEY_BYTES } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { open, seal } from "../plugins/stores.ts";
@@ -21,9 +22,8 @@ const hkdf = (info: string) =>
 const randomText = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
 
 /**
- * K-1714: the key of `askBinding`. From KITSHN_STORES_KEY when the Worker has it (the bootstrap always sets it). Known
- * limit: without it (local development, the demo), the key comes from a random seed in `meta`, which the R2 state
- * export holds; revisit if a kitshn runs Asks with no KITSHN_STORES_KEY.
+ * K-1714: the key of `askBinding`. From KITSHN_STORES_KEY when the Worker has it (the bootstrap always sets it). Without
+ * it (local development, the demo), the key comes from a random seed in `meta`, which never leaves this database.
  */
 export async function askBindingKey(
   sql: SqlStorage,
@@ -37,6 +37,12 @@ export async function askBindingKey(
   );
   return new Uint8Array(bits);
 }
+
+/** The HMAC key of the seal of a copy of the installation. */
+export const copySealKey = async (masterKey: string): Promise<Uint8Array<ArrayBuffer>> =>
+  new Uint8Array(
+    await crypto.subtle.deriveBits(hkdf("kitshn installation copy seal"), await hkdfBase(masterKey), 256),
+  );
 
 /** The AES-GCM key of the `secrets` table. */
 export async function secretsKey(masterKey: string): Promise<CryptoKey> {

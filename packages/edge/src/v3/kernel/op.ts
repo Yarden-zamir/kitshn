@@ -1953,6 +1953,7 @@ async function runPlugin(
     const at = Date.now();
     if (!used)
       return (
+        unchecked ||
         evaluateRule(
           current,
           { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },

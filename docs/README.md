@@ -57,7 +57,7 @@ The index groups existing K numbers by domain. Sections marked kitshn 2 preserve
 | K-15xx | [History, Undo and the Pause](internals/history-and-pause.md) |
 | K-16xx | [Devices, links and features from the machine map](internals/machine-map-features.md) |
 | K-17xx | [Machine identity, approvals and GitHub tokens](internals/agent-rights.md) |
-| K-18xx | [Logs, backups and the state export](internals/logs-and-backups.md) |
+| K-18xx | [Logs, backups and copies of kitshn](internals/logs-and-backups.md) |
 | K-19xx | [Notifications](internals/notifications.md) |
 | K-20xx | [Ports](internals/ports.md) |
 | K-21xx | [Events and deliveries](internals/events.md) |
