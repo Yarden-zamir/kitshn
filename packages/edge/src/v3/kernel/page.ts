@@ -5,6 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
   cardTarget,
+  deciding,
   detail,
   effectiveAudience,
   evaluateAnswer,
@@ -103,11 +104,12 @@ export interface PageRequest {
   readonly live?: AskSpec | undefined;
 }
 
-/** The names of the files and their checksum, for Details. The first screen says how many there are. */
+/** How many files, for the first screen, and their names and checksum, for Details. */
 export function pageFiles(files: readonly SiteArtifactFile[]): readonly AskLine[] {
   const names = files.map(({ path }) => path);
   const digest = createHash("sha256").update(canonicalJson(files)).digest("hex");
   return [
+    deciding(names.length === 1 ? said`Publishes 1 file.` : said`Publishes ${names.length} files.`),
     detail(said`Files: ${some(names, NAMES_SHOWN)}`),
     detail(said`Checksum of the files: ${digest.slice(0, 16)}`),
   ];
@@ -149,7 +151,6 @@ export function pageAsk(
       ...(added.length
         ? [line.change(`New since the live version was approved: ${namesOf(graph, added)}.`)]
         : []),
-      line.change(`${page.files.length} ${page.files.length === 1 ? "file" : "files"}.`),
     ],
     // New files give nobody access. A new page opens to everybody who can open its Room.
     gained: page.cardId ? [] : effectiveAudience(graph, target, now).grants.filter(isFullGrant),

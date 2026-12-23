@@ -175,7 +175,7 @@ describe("the approval of a page", () => {
       "New page report in Team.",
       "Address: https://report.example.com",
       "Who can open it: Ana.",
-      "2 files.",
+      "Publishes 2 files.",
       "Files: index.html, style.css",
       expect.stringMatching(/^Checksum of the files: [0-9a-f]{16}$/),
     ]);
@@ -226,7 +226,7 @@ describe("the approval of a page", () => {
       kind: string;
       text: string;
     }[];
-    expect(lines).toContainEqual(expect.objectContaining({ kind: "change", text: "101 files." }));
+    expect(lines).toContainEqual(expect.objectContaining({ kind: "decides", text: "Publishes 101 files." }));
     const files = lines.find(({ text }) => text.startsWith("Files: "))!;
     expect(files.kind).toBe("detail");
     expect(files.text).toContain("f199.txt and 1 more");

@@ -824,7 +824,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   kind: "compose" | "site" | "service" = "compose",
-  paths: readonly string[] = ["."],
+  paths?: readonly string[],
 ) {
   const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
   const machine = grant.placeId;
@@ -848,7 +848,8 @@ async function openBundleSession(
       : spawn(
           "tar",
           kind === "site"
-            ? ["-czf", "-", "--exclude=.?*", "-C", folder, ...paths]
+            ? // GNU tar would match a named `./file` with that pattern too, and pack nothing.
+              ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])]
             : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
           { stdio: ["ignore", "pipe", "inherit"] },
         );
@@ -1423,7 +1424,7 @@ async function deployApp(
             "site",
             // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name
             // as an option.
-            site ? ["."] : built.paths.map((path) => "./" + path),
+            site ? undefined : built.paths.map((path) => "./" + path),
           );
         }
       }
