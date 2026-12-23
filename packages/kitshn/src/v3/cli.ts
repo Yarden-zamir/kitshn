@@ -686,7 +686,8 @@ function serviceInput(
     ...(service.cwd === undefined ? {} : { cwd: service.cwd }),
     ...(service.restart === undefined ? {} : { restart: service.restart }),
     ...(service.port === undefined ? {} : { port: service.port }),
-    ...(service.hostname === undefined ? {} : { hostnames: [...hostnamesOf(service.hostname)] }),
+    // The recipe says all of a service. Without a `hostname`, the service gives up every address.
+    hostnames: service.hostname === undefined ? [] : [...hostnamesOf(service.hostname)],
     env: at.env.values,
     secretKeys: [...at.env.secretKeys],
     recipeKey: at.key,
@@ -723,6 +724,11 @@ async function deployService(
     await callData(client, "actions.configure", { cardId: input.cardId, actions: app.actions });
   return result;
 }
+
+/** `release.activate` runs at most this often, unless the release is live and only waits for its address. */
+const RELEASE_TRIES = 8;
+/** How long a deploy waits for the address of a release that is live. */
+const ROUTE_WAIT_MS = 60_000;
 
 /** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
@@ -1336,8 +1342,19 @@ async function deployApp(
       }
       let result = plan;
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-      for (let attempt = 0; attempt < 8 && result.state !== "confirmed"; attempt++) {
-        if (attempt > 0) await sleep(1000);
+      let waited = 0;
+      for (let attempt = 0; result.state !== "confirmed"; attempt++) {
+        // A live release only waits for its address, and a new address can need most of a minute. Each try can write
+        // on the server, so the longer wait asks less often.
+        const longer = attempt >= RELEASE_TRIES;
+        if (longer && (result.state !== "routing" || waited >= ROUTE_WAIT_MS)) break;
+        if (attempt === RELEASE_TRIES)
+          io.err(`kitshn: ${label}The release is live. Waiting up to a minute for its address to answer.`);
+        if (attempt > 0) {
+          const pause = longer ? 4000 : 1000;
+          waited += pause;
+          await sleep(pause);
+        }
         result = (await callData(client, "release.activate", {
           ...ref,
           ...(result.state === "staging" || result.state === "activating" ? { manifest } : {}),

@@ -19,6 +19,7 @@ import {
   decides,
   details,
   inside,
+  keptAddresses,
   leftOut,
   parts,
   releaseLine,
@@ -197,11 +198,11 @@ const commandBefore = (label: string) =>
 type ServiceInput = typeof ServicePublishInput.Type;
 const serviceShows: Shows<typeof ServicePublishInput.Type> = {
   command: decides("Command", command),
-  hostnames: addresses,
-  port: decides("Port of the machine", (port: number | undefined, { hostnames }: ServiceInput) =>
+  hostnames: keptAddresses,
+  port: decides("Port of the machine", (port: number | undefined, input: ServiceInput, names) =>
     port !== undefined
       ? said`${port}`
-      : (hostnames ?? []).length > 0
+      : (input.hostnames ?? names.hostnames(targetOf(input))).length > 0
         ? said`none, so no address reaches the app`
         : null,
   ),

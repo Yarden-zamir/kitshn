@@ -146,7 +146,7 @@ export function createHooks<C extends SiteContract>(site: Site<C>) {
     const revision = useRef(0);
     useEffect(() => {
       const off = site.watch((event) => {
-        if (event.type === "reset") {
+        if (event.type === "reset" && !event.samePerson) {
           revision.current++;
           set({ ...empty, loading: false });
         }

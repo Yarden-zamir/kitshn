@@ -134,7 +134,12 @@ interface ServiceEnv {
   readonly secretKeys: readonly string[];
 }
 
-function serviceOf(cardId: CardId, raw: unknown): { service: ServiceRecord; env: ServiceEnv } {
+/** `stored`: the record of the last deploy, which keeps its addresses when this one names none. */
+function serviceOf(
+  cardId: CardId,
+  raw: unknown,
+  stored: ServiceRecord | null,
+): { service: ServiceRecord; env: ServiceEnv } {
   let input: ApplyInput;
   try {
     input = decode(ApplyInput, raw);
@@ -167,7 +172,8 @@ function serviceOf(cardId: CardId, raw: unknown): { service: ServiceRecord; env:
     cwd: input.cwd ?? null,
     restart: input.restart ?? "on-failure",
     port: input.port ?? null,
-    hostnames: [...(input.hostnames ?? [])],
+    // The card keeps the addresses that a deploy does not name, so they stay open. An empty list closes all of them.
+    hostnames: [...(input.hostnames ?? stored?.hostnames ?? [])],
     recipeKey: input.recipeKey ?? null,
     environment: input.environment ?? null,
     running: true,
@@ -453,7 +459,11 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
             try {
               const { env, secretKeys } = await receiveBundle(io.stdin, archive, { requireSecretKeys: true });
               failure = "Invalid service settings. Check the command and keep secret values in env.";
-              const candidate = serviceOf(cardId, { ...settings, env, secretKeys, cwd: basename(stage) });
+              const candidate = serviceOf(
+                cardId,
+                { ...settings, env, secretKeys, cwd: basename(stage) },
+                record(cardId),
+              );
               failure = "Invalid service archive. Check the committed source and remove symbolic links.";
               validateTarGz(readFileSync(archive), { symlinks: false });
               failure =
@@ -503,7 +513,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         level: "control",
         async run(context) {
           const cardId = cardOf(context, "service.apply");
-          return withCardLock(data, cardId, () => activate(serviceOf(cardId, context.input)));
+          return withCardLock(data, cardId, () => activate(serviceOf(cardId, context.input, record(cardId))));
         },
       },
       "service.start": {

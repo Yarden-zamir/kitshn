@@ -165,7 +165,7 @@ Use `site.submitUpload()` and `site.cleanupUpload()` for recoverable uploads. Lo
 - Use `useKv(key, "me")` for personal values, `useKv(key)` for shared keys, `useSiteState()` for the shared document and `usePresence()` for live visitors.
 - `useQuery(name, params)` checks declared parameters. Omit `:me` and pass `{}` for a query with no client parameters. Give computed columns simple SQL aliases for typed names. SQLite values can be strings, numbers or null. Collection shapes type reads and writes. Collections without shapes accept JSON objects.
 - `useHook(name)` and `useOp(name)` return a mutation with `mutate(input)`. Hooks take JSON. Op inputs expose the keys the browser can set. Recipe inbound targets suggest known KV keys. Other keys remain valid.
-- Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. A mutation rejects on error. Check uncertain outcomes before repeating a write.
+- Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. If the session ends and the same person signs in again, their next write goes out. If another person signed in, the write is refused with "Account changed. Review the action before sending." A write that loses its session is refused with 401 `sign-in`, never sent without its author. A mutation rejects on error. Check uncertain outcomes before repeating a write.
 
 ### Recover a mutation in React
 
@@ -230,7 +230,7 @@ kitshn.onEvent((message) => {});
 
 ### Save a draft without racing a delete
 
-Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Changing the signed-in account or leaf invalidates the handle.
+Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Another person invalidates the handle. The same person can sign in again, also with another login of the same identity. A save without a session gets 401 `sign-in`.
 
 ```js
 const draft = kitshn.kv("draft", { scope: "me", debounceMs: 200 });

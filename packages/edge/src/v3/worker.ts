@@ -1153,6 +1153,8 @@ const siteClosed = () =>
     { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
   );
 
+const toHttps = (request: Request) => Response.redirect(request.url.replace(/^http:/, "https:"), 308);
+
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
  * offline page while that origin is down.
@@ -1168,11 +1170,6 @@ export async function serveHost(
   const library = env.KITSHN_ZONE
     ? (LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null)
     : null;
-  // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
-  if (library !== null && url.protocol === "http:") {
-    url.protocol = "https:";
-    return Response.redirect(url.toString(), 308);
-  }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
   const restarts = cache.restarts();
   const lookup = () =>
@@ -1188,6 +1185,10 @@ export async function serveHost(
       },
       ctx,
     );
+  // K-1116: a page, a file and a Site open over HTTPS only. 308 keeps the method. An app on a machine, which is `none`
+  // here, may take HTTP from a device.
+  if (url.protocol === "http:" && (library !== null || (await lookup()).kind !== "none"))
+    return toHttps(request);
   /** Null while public pages are stopped, which needs no read. A stop can also land while R2 reads the file. */
   const unlessStopped = async (read: () => Promise<Response>) => {
     if (await cache.stopped(env.BUCKET, ctx)) return null;
@@ -1255,6 +1256,8 @@ export async function serveHost(
     }
     if (site.kind === "closed") return siteClosed();
     if (site.kind === "site") {
+      // The lookup above can be some seconds old and not know a new Site yet.
+      if (url.protocol === "http:") return toHttps(request);
       if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
       if (cache.restarts() !== restarts) return serveHost(request, env, stub, ctx, cache);
       const sites = env.SITE_DO;

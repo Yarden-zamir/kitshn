@@ -251,9 +251,9 @@ interface OpBase<I extends Schema.Top> {
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
   headline?(input: I["Type"]): string;
   /**
-   * When the one rule would make an Ask, spend an approval or send the caller to a passkey step-up for this call, throw a `PluginError` first for what no
-   * approval of this call can grant, such as a borrowed grant that must be held outright. Never called when the rule
-   * lets the call run outright.
+   * Throws a `PluginError` for what no approval of this call can grant, such as a borrowed grant that must be held
+   * outright. It comes before any Ask, approval or passkey step-up, and before a call that the one rule lets run: then
+   * the refused call starts no Job.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId): void;
   /**

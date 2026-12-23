@@ -35,7 +35,7 @@ import {
   MAX_HOPS,
   MAX_LIST_LIMIT,
   MAX_QUERY_PARAM_CHARS,
-  MAX_VALUE_BYTES,
+  MAX_BODY_BYTES,
   MAX_WHERE_FILTERS,
   ME_PARAM,
   ROW_ID_PATTERN,
@@ -137,9 +137,6 @@ type Site = ActiveSiteVisit;
 /** Every mutating runtime call sends this header, which a plain cross-site form or link cannot send. */
 export const REQUESTED_HEADER = "x-kitshn-requested";
 
-/** A request body holds at most a value and its JSON overhead; a larger one is refused before it is read. */
-const MAX_BODY_BYTES = MAX_VALUE_BYTES + 1024;
-
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -218,8 +215,9 @@ function refuse(site: Site, need: Level): Response {
 // A precondition, never an authorization grant. Recompute it for the actual write.
 function saveScope(site: Site) {
   const { leafId, principalId, signedIn } = site.caller;
+  // The person counts: another login of the same identity keeps the editor.
   return createHash("sha256")
-    .update(JSON.stringify([site.cardId, leafId, principalId, signedIn]))
+    .update(JSON.stringify([site.cardId, principalId ?? leafId, principalId, signedIn]))
     .digest("base64url");
 }
 function me(site: Site, url: URL, edge: boolean): Response {
@@ -1728,7 +1726,9 @@ async function routeFeature(
     (keyPath === "state" || keyPath.startsWith("kv/")) &&
     request.headers.get("x-kitshn-scope") !== saveScope(site)
   )
-    return fail(409, "identity-changed", "The Site or account changed. Open a new editor.");
+    return site.caller.signedIn
+      ? fail(409, "identity-changed", "The Site or account changed. Open a new editor.")
+      : signIn(site, "Sign in to go on with this editor.");
   if (keyPath === "state")
     return config.state === true
       ? kv(request, url, site, backend(), { personal: false, key: STATE_KEY, state: true })

@@ -89,6 +89,22 @@ export function configHostnames(body: unknown): string[] {
 }
 
 /**
+ * The config after a deploy that names the addresses of its card: it holds exactly `hostnames`, the first one as its
+ * `address`. A deploy that names none keeps the config as it is and never calls this.
+ */
+export function withHostnames(config: JsonObject, hostnames: readonly string[]): JsonObject {
+  // The keys keep their order, so the same deploy again writes nothing.
+  const next: Record<string, JsonObject[string]> = { ...config, hostnames: [...hostnames] };
+  delete next["hostname"];
+  if (hostnames[0] === undefined) delete next["address"];
+  else next["address"] = hostnames[0];
+  const v2 = config["v2"];
+  if (isRecord(v2))
+    next["v2"] = Object.fromEntries(Object.entries(v2).filter(([key]) => key !== "addresses"));
+  return next;
+}
+
+/**
  * The config of what runs the card: its workload, else its first external capability; null for neither. Deploys keep
  * their release state here (`deploy`, `repoId`, `appKey`).
  */

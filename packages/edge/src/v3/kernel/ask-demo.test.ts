@@ -2,6 +2,7 @@
 import {
   afterOf,
   type AskDecision,
+  buildGraph,
   cardTarget,
   inputLines,
   askText,
@@ -12,12 +13,19 @@ import {
   type AskNames,
   type AskTemplate,
   labelOf,
+  type CardId,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import type { ActiveConfig } from "@kitshn/core/active-site";
+import { M, card, onCard, onRoom, room, wire, world } from "../../../../core/src/testkit.ts";
 import { demoCallAsks } from "../../../../ui/src/ask/demo-calls.ts";
+import { demoDeployAsks } from "../../../../ui/src/ask/demo-deploy.ts";
+import { demoReleaseAsks } from "../../../../ui/src/ask/demo-releases.ts";
 import { contracts } from "../../../scripts/operations.ts";
-import { classified, decisionOf, requirementsText } from "./asks.ts";
+import { configureNeeds } from "../plugins/site-config.ts";
+import { SERVES_NOTHING, releaseLines, releaseTitle, type ReleaseView } from "../plugins/release-shows.ts";
+import { classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
 
 interface Contract {
   readonly input: Schema.Decoder<{ readonly cardId: string }>;
@@ -37,6 +45,9 @@ const names: AskNames = {
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
   author: () => "bob",
+  caller: () => "alice",
+  features: () => ({}),
+  storedActions: (_cardId, actions) => actions,
   open: (id) => id === "status-page",
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),
   hostnames: () => [],
@@ -115,6 +126,7 @@ const CALLS: Readonly<Record<string, object>> = {
           level: at % 3 === 0 ? "control" : "use",
           service: "worker",
           run: ["bin/import", "--part", String(at + 1), "--of", "10", "--from", "/data/import/incoming"],
+          ...(at === 0 ? { secrets: ["shop-keys", "backup-keys"] } : {}),
         },
       ]),
     ),
@@ -163,6 +175,201 @@ describe("the demo requests", () => {
           afterOf(op.after, input) as Pick<AskDecision, "undo" | "access">,
         ) as never,
       ),
+    });
+  });
+});
+
+const files = (names: Readonly<Record<string, string>>) =>
+  Object.entries(names).map(([path, sha256]) => ({ path, sha256, contentType: "text/html" }));
+const control = { read: "control", create: "use", update: "author", delete: "author" } as const;
+const view = { ...control, read: "view" } as const;
+/** An app for a trip with a collection for each part of it. */
+const TRIP = [
+  ..."activities addresses albums answers bookings budget checklists comments contacts days documents drivers".split(
+    " ",
+  ),
+  ..."expenses flights guests hotels ideas invites luggage meals notes payments places polls receipts".split(
+    " ",
+  ),
+  ..."reminders routes tasks tickets votes".split(" "),
+];
+const trip = (notes: typeof view | typeof control): ActiveConfig => ({
+  collections: Object.fromEntries(TRIP.map((name) => [name, { rules: name === "notes" ? notes : control }])),
+});
+/** A guest book whose newest entries stand on its first page. `more`: what the release adds to its hook. */
+const guests = (columns: string, more: object = {}): ActiveConfig => ({
+  collections: { entries: { rules: control } },
+  hooks: {
+    newsletter: {
+      target: { kind: "card", cardId: "api" as CardId, path: "/subscribe" },
+      grantedBy: AGENT,
+      ...more,
+    },
+  },
+  ops: { announce: { cardId: "api" as CardId, op: "site.kv_set", grantedBy: "dana" } },
+  queries: { latest: { sql: `SELECT ${columns} FROM rows WHERE collection = 'entries'` } },
+});
+const PAGES = { "assets/app.js": "1", "assets/style.css": "1", "index.html": "1" };
+const COMMIT = "4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812";
+
+const AGENT = M("agent");
+/** What each release sends, and the app before it. */
+type Release = Pick<ReleaseView, "before" | "hostnames"> & {
+  readonly features?: ActiveConfig;
+  /** Everyone may open the app. */
+  readonly open?: true;
+  readonly manifest: Omit<ReleaseView["manifest"], "key" | "commit">;
+};
+const live = (all: Readonly<Record<string, string>>) => ({ files: files(all), serves: SERVES_NOTHING });
+const RELEASES: Readonly<Record<string, Release>> = {
+  "ask-release-files": {
+    before: live({
+      ...PAGES,
+      "about.html": "1",
+      "team.html": "1",
+      "old-prices.html": "1",
+      "de/index.html": "1",
+    }),
+    hostnames: ["report.example.com"],
+    features: { collections: { notes: {}, votes: {} } },
+    manifest: {
+      files: files({
+        "about.html": "2",
+        "assets/app.js": "2",
+        "assets/charts.js": "1",
+        "assets/style.css": "2",
+        "de/index.html": "2",
+        "index.html": "2",
+        "prices.html": "1",
+        "sources.html": "1",
+        "team.html": "1",
+      }),
+    },
+  },
+  "ask-release-shares": {
+    before: live(PAGES),
+    hostnames: ["report.example.com"],
+    features: {
+      collections: { entries: { rules: control } },
+      uploads: { enabled: true, read: "control", create: "use", delete: "control" },
+    },
+    manifest: {
+      files: files({ ...PAGES, "index.html": "2" }),
+      active: {
+        collections: { entries: { rules: view } },
+        uploads: { enabled: true, read: "view", create: "use", delete: "control" },
+      },
+    },
+  },
+  "ask-release-one": {
+    before: live(PAGES),
+    hostnames: ["trip.example.com"],
+    features: trip(control),
+    manifest: { files: files(PAGES), active: trip(view) },
+  },
+  "ask-release-open": {
+    before: live(PAGES),
+    hostnames: ["guests.example.com"],
+    features: guests("data_json"),
+    open: true,
+    manifest: {
+      files: files(PAGES),
+      active: guests("data_json, created_by", {
+        turnstile: { secretStore: { storeId: "guest-book" as CardId, key: "TURNSTILE" } },
+      }),
+    },
+  },
+  "ask-move-to-site": {
+    before: null,
+    hostnames: ["blog.example.com"],
+    manifest: {
+      files: files(PAGES),
+      active: {
+        collections: {
+          comments: { rules: { read: "view", create: "use", update: "author", delete: "author" } },
+        },
+        hooks: {
+          newsletter: {
+            target: { kind: "card", cardId: "api" as CardId, path: "/subscribe" },
+            turnstile: { secretStore: { storeId: "blog-prod" as CardId, key: "TOKEN" } },
+          },
+        },
+      },
+    },
+  },
+};
+const named = (id: string, name: string, roomId: string) => ({ ...card(id, roomId), name });
+const graph = buildGraph(
+  world([wire("owner", onRoom("kitshn"), "alice", { level: "control" })], {
+    rooms: [
+      { ...room("home-lab"), name: "Home lab" },
+      { ...room("sites"), name: "Sites" },
+    ],
+    cards: [
+      named("report", "Report", "home-lab"),
+      named("trip-planner", "Trip planner", "home-lab"),
+      named("guest-book", "Guest book", "home-lab"),
+      named("blog-prod", "blog", "sites"),
+      named("api", "api", "sites"),
+      { ...card("place-edge", "private", { place: true }), name: "Cloudflare edge" },
+    ],
+  }),
+);
+
+const releases = [
+  ...demoReleaseAsks(Date.UTC(2026, 11, 21, 12)),
+  ...demoDeployAsks(Date.UTC(2026, 11, 21, 12)).filter(({ op }) => op === "release.deploy"),
+];
+describe("the demo releases", () => {
+  it("covers each release", () => {
+    expect(releases.map(({ id }) => id)).toEqual(Object.keys(RELEASES));
+  });
+
+  it.each(releases)("$id says what the Worker says", (ask) => {
+    const { features = {}, before, hostnames, manifest, open = false } = RELEASES[ask.id]!;
+    const transition = ask.deploy?.transition;
+    const cardId = (transition?.cardId ?? ask.card!.id) as string;
+    const release: ReleaseView = {
+      cardId,
+      machine: null,
+      moves: transition != null,
+      before,
+      hostnamesBefore: hostnames,
+      hostnames,
+      serves: SERVES_NOTHING,
+      manifest: { key: "site", commit: COMMIT, ...manifest },
+      artifactDigest: "9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
+    };
+    const need = (op: string) => ({ ...onCard(cardId), level: "control", op });
+    const spec = {
+      op: "release.deploy",
+      requirements: [
+        need("release.deploy"),
+        ...configureNeeds({ cardId: cardId as CardId, active: manifest.active ?? {} })
+          .slice(manifest.active === undefined ? 1 : 0)
+          .map((each) => ({ op: "site.configure", ...each })),
+        ...(transition
+          ? [need("cf-app.teardown"), { ...onRoom("sites"), level: "control", op: "release.deploy" }]
+          : []),
+      ],
+      ...(transition ? { deploy: { transition } } : {}),
+    } as unknown as AskSpec;
+    const says: AskNames = {
+      ...names,
+      card: (id) => said`${graph.cards.get(id as never)?.name ?? id}`,
+      features: () => features,
+      caller: () => AGENT,
+      member: (id) => said`${id === AGENT ? ask.caller.name : id}`,
+      open: () => open,
+    };
+    const lines = [...proposedEffects(graph, spec, 1).lines, ...releaseLines(release, says)];
+    const { undo, access } = ask.decision;
+    const label = labelOf(graph.cards.get(cardId as never)!.name, cardId);
+    const command = releaseTitle(release, label);
+    expect({ command: ask.command, spots: ask.spots ?? [], decision: ask.decision }).toEqual({
+      command,
+      spots: [{ at: command.indexOf(label), length: label.length, is: "card" }],
+      decision: decisionOf(classified(lines, { undo, access }) as never),
     });
   });
 });

@@ -23,10 +23,14 @@ import {
   type Said,
   type Target,
 } from "@kitshn/core";
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
+import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { restorePoints } from "./backup.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
+import { actionsOf } from "./exec.ts";
+import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
@@ -151,9 +155,25 @@ export function askNames(
         : named(member.name, id, graph.members.values());
     },
     author: () => authorOf(graph, caller),
+    caller: () => caller,
+    storedActions<A extends object>(cardId: string, actions: Readonly<Record<string, A>>) {
+      const card = graph.cards.get(cardId as CardId);
+      if (card === undefined) return actions;
+      const after = stampActions(
+        actions as Readonly<Record<string, RecipeAction>>,
+        caller,
+        actionsOf(card),
+        definerHolds(graph, card, now),
+      );
+      return after as Readonly<Record<string, A>>;
+    },
     open(id) {
       const card = graph.cards.get(id as CardId);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
+    },
+    features(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return (card && activeConfigOf(card)) ?? {};
     },
     config(cardId, capability) {
       const card = graph.cards.get(cardId as CardId);

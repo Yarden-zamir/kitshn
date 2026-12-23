@@ -277,11 +277,14 @@ export class TestKitshnV3 extends KitshnV3 {
   /** Runs inside each daemon call of a deploy op, as another op that lands while the call waits. */
   duringMachineCall: (() => void) | null = null;
 
+  /** The Pass that a machine answers to a deploy. null: the real bridge, which has no daemon here. */
+  sessionGrant: Awaited<ReturnType<NonNullable<DeployPluginConfig["bridge"]>["sessionOp"]>> | null = null;
   protected override deployBridge(): DeployPluginConfig["bridge"] {
     const real = super.deployBridge();
     return {
       sendJob: (...args) => real!.sendJob(...args),
-      sessionOp: (...args) => real!.sessionOp(...args),
+      sessionOp: (...args) =>
+        this.sessionGrant ? Promise.resolve(this.sessionGrant) : real!.sessionOp(...args),
       machineCall: async (placeId, cardId, op, _memberId, input) => {
         this.machineCalls.push(`${placeId} ${cardId} ${op} ${JSON.stringify(input)}`);
         this.duringMachineCall?.();
@@ -489,12 +492,16 @@ export class TestKitshnV3 extends KitshnV3 {
         },
         cards,
         scriptOwners: sqlWorkerScriptOwners(sql),
+        validateHostnames: (cardId, hostnames, claimant) =>
+          this.validateDeployHostnames(cardId, hostnames, claimant),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       }),
     ];
   }
 
   offlineZones = false;
+  /** The DNS zone of machines. null: only a daemon exposure gives a machine an address. */
+  tunnelZone: string | null = null;
   protected override createConnect() {
     return this.offlineZones
       ? {
@@ -517,7 +524,7 @@ export class TestKitshnV3 extends KitshnV3 {
         placeMachines(loadGraph(this.ctx.storage.sql)).get(placeId)?.tunnelId ??
         null,
       teamName: "team",
-      zone: null,
+      zone: this.tunnelZone,
       reservedHosts: new Set(),
     };
   }

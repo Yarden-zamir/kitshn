@@ -125,6 +125,23 @@ describe.each([
   });
 });
 
+it("leaves out the file lists of the releases, and the return still knows each release", async () => {
+  const copy = await filled(true, async ({ sql }) => {
+    sql.exec("UPDATE site_releases SET files = ?", JSON.stringify([{ path: "a-long-list.html" }]));
+    return copyOf(sql);
+  });
+  expect(textOf(copy)).not.toContain("a-long-list");
+  await inEmpty(async (storage) => {
+    await returnInto(storage, copy);
+    expect(
+      storage.sql.exec("SELECT revision, files FROM site_releases ORDER BY revision").toArray(),
+    ).toContainEqual({
+      revision: "r-site",
+      files: null,
+    });
+  });
+});
+
 it("says for each table and each entry of a full installation whether it moves", () =>
   filled(true, ({ sql }) => {
     expect(tablesOf(sql).filter((name) => !Object.hasOwn(TABLE_FATES, name))).toEqual([]);

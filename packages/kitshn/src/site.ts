@@ -62,7 +62,9 @@ export interface Presence {
 }
 export type Change =
   | Presence
-  | { type: "connected" | "reset" | "unavailable" }
+  | { type: "connected" | "unavailable" }
+  /** The session, the level or the person changed. `samePerson`: only the session or the level did. */
+  | { type: "reset"; samePerson?: true }
   | { type: "row"; collection: string; id?: string }
   | { type: "kv"; key: string; scope: string }
   | { type: "hook"; delivery?: { id: string } }
@@ -291,6 +293,11 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   // undefined before the first check, null after an identity loss. A subsequent login needs a new socket.
   let identity: string | null | undefined;
   let generation = 0;
+  // The last person who was signed in, also through the time without a session: the same person may go on.
+  let person: string | undefined;
+  let signedIn = false;
+  // Counts how often somebody else took the place of that person.
+  let people = 0;
   let verified = false;
   let stop: (() => void) | undefined;
   let connection = 0;
@@ -327,16 +334,20 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
         emit({ type: "unavailable" });
       });
   }
-  function identify(next: string | null) {
+  function identify(next: string | null, principal: string | null) {
     if (identity === next) return;
     const changed = identity !== undefined;
+    const replaced = principal !== null && person !== undefined && person !== principal;
+    if (replaced) people++;
+    person = principal ?? person;
+    signedIn = principal !== null;
     identity = next;
     if (changed) {
       generation++;
       connect();
       // With no listener, keep the reset for the next watcher: it may hold data cached under the old account.
       if (!listeners.size) missedReset = true;
-      emit({ type: "reset" });
+      emit(signedIn && !replaced ? { type: "reset", samePerson: true } : { type: "reset" });
     }
   }
   let missedReset = false;
@@ -369,13 +380,15 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
         verified = listeners.size > 0;
         identify(
           JSON.stringify([value.principalId, value.leafId, value.signedIn, value.level, value.passkey]),
+          value.signedIn ? value.principalId : null,
         );
         answer.resolve(value);
       } catch (error) {
         if (signal.aborted) return;
         verified = false;
         // Only a refusal or a sign-in answer means the visitor is gone. 408, 429, other 4xx and 5xx are transient.
-        if (error instanceof SiteError && (error.status === 401 || error.status === 403)) identify(null);
+        if (error instanceof SiteError && (error.status === 401 || error.status === 403))
+          identify(null, null);
         answer.reject(error);
       }
     }
@@ -443,12 +456,16 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
         if (!verified || checking) await me(signal);
         if (opening) await opening;
         signal?.throwIfAborted();
-        const before = generation;
+        const who = people;
         try {
-          const value = await get(signal);
-          signal?.throwIfAborted();
-          if (before !== generation) throw new DOMException("Account changed", "AbortError");
-          return value;
+          for (;;) {
+            const before = generation;
+            const value = await get(signal);
+            signal?.throwIfAborted();
+            if (before === generation) return value;
+            if (who !== people) throw new DOMException("Account changed", "AbortError");
+            // The same person with another session or level: read what they may see now.
+          }
         } catch (error) {
           if (error instanceof SiteError && (error.status === 401 || error.status === 403)) await me();
           throw error;
@@ -500,11 +517,16 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     },
   };
   async function write<T>(send: (client: Sdk) => Promise<T>, event?: Change) {
-    const before = generation;
-    const [client] = await Promise.all([sdk(), me()]);
-    if (before !== generation) throw new Error("Account changed. Review the action before sending.");
+    const who = people;
+    const author = signedIn;
+    // The first load of the SDK can take long, so the check of the person comes last and nothing waits after it.
+    const client = await sdk();
+    await me();
+    if (who !== people) throw new Error("Account changed. Review the action before sending.");
+    // The session ended after the start of this write, so it would go out without its author.
+    if (author && !signedIn) throw visitorLost();
     const result = await send(client);
-    if (before !== generation) throw new Error("Account changed. Check the result before retrying.");
+    if (who !== people) throw new Error("Account changed. Check the result before retrying.");
     if (event) emit(event);
     return result;
   }
