@@ -39,7 +39,8 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { decisionDetails, answersAsk, askState, askTarget, decodeSpec, ownRequest } from "./asks.ts";
+import { decisionDetails, answersAsk, askTarget, decodeSpec, ownRequest } from "./asks.ts";
+import { askState } from "./ask-state.ts";
 import {
   decodePatch,
   hasDependents,
@@ -540,7 +541,7 @@ function askItems(
       const text = mine?.text ?? spec.text;
       const callerName = nameOf(graph, ask.caller);
       const approverName = mine?.approver ?? nameOf(graph, ask.approver);
-      const state = askState(ask, now);
+      const state = ask.state === "pending" ? askState(sql, graph, ask, now) : ask.state;
       const canceled = state === "denied" && spec.answer === null;
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,

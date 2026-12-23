@@ -143,7 +143,17 @@ const CALLS = [
   "ask-release-one",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
-const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];
+const ANSWERED = [
+  "ask-run-starts",
+  "ask-run-waits",
+  "ask-run-failed",
+  "ask-run-by-hand",
+  "ask-app-exists",
+  "ask-changed",
+  "ask-changed-new",
+  "ask-changed-run",
+  "ask-changed-approved",
+];
 const REQUESTS = ["request-share", "request-verify"];
 
 /** Opens the card panel of `title`, as capture.ts does. */

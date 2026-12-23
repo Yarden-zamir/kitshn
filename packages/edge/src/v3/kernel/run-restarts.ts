@@ -155,12 +155,16 @@ async function tryRestart(
 const withoutRuns = ({ runs: _runs, ...rest }: Restart): Restart => rest;
 const withoutAttempt = ({ attempt: _attempt, ...rest }: Restart): Restart => rest;
 
-/** What the page of an approval says about the run that waits for it. null: nothing waits. */
-export function runView(ask: store.Ask, spec: AskSpec, now: number) {
+/**
+ * What the page of a request says about the run that waits for it. null: nothing waits. `changed`: the request ended, and
+ * only the run can make a new one.
+ */
+export function runView(ask: store.Ask, spec: AskSpec, now: number, changed: boolean) {
   const { repoRun, restart } = spec;
-  if (!repoRun || (!spec.exists && (restart?.succeeded || !awaitsCall(ask, spec, now)))) return null;
+  const waits = changed || awaitsCall(ask, spec, now);
+  if (!repoRun || (!spec.exists && (restart?.succeeded || !waits))) return null;
   const url = `https://github.com/${repoRun.repo}/actions/runs/${encodeURIComponent(repoRun.runId)}`;
-  // The app came from another request, so nothing starts the run of this one.
+  // Without an approval of its own nothing starts the run.
   const state = !restart
     ? "byHand"
     : restart.started

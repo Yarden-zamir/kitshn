@@ -13,6 +13,7 @@ import {
   execOps,
   type OpError,
 } from "@kitshn/core";
+import { replacedBy } from "./ask-state.ts";
 import { getAsk, getMember, identityEnabled } from "../db/store.ts";
 import {
   currentIdentity,
@@ -198,9 +199,16 @@ export class Command {
     return { result: { ok: true, data: JSON.parse(row.result) as unknown }, events: [] };
   }
 
-  // A changed gate, a new direct grant or a different approval cannot resume this request.
+  /**
+   * A changed gate, a new direct grant or a different approval cannot resume this request. A request that ended before
+   * anybody approved it goes on as the one that took its place.
+   */
   requireExactAsk(id: string | undefined) {
-    if (this.linkedAsk !== undefined && this.linkedAsk !== id)
+    if (
+      this.linkedAsk !== undefined &&
+      this.linkedAsk !== id &&
+      !(id !== undefined && replacedBy(this.sql, this.linkedAsk, id))
+    )
       throw new CommandError(
         "refused",
         "This request already has an Ask. Read it before taking further action.",
@@ -225,7 +233,7 @@ export class Command {
   // Called inside createAsk's transaction, including when the gate reuses a pending Ask.
   associate(id: string): true | undefined {
     this.requireExactAsk(id);
-    if (this.linkedAsk !== undefined || this.askRecovery !== "eligible") return;
+    if (this.linkedAsk === id || this.askRecovery !== "eligible") return;
     // Reserve by Ask primary key. Reusing the same request never spends another slot.
     const reserved = this.sql.exec(
       `UPDATE asks SET spec=json_set(spec, '$.requestReferences', coalesce(json_extract(spec,'$.requestReferences'),0)+1)
@@ -234,7 +242,15 @@ export class Command {
       MAX_ASK_REFERENCES,
     );
     if (!reserved.rowsWritten) return;
-    this.writeReceipt(askScope(this.scope), id, "unknown", null);
+    if (this.linkedAsk === undefined) this.writeReceipt(askScope(this.scope), id, "unknown", null);
+    else
+      this.sql.exec(
+        "UPDATE command_receipts SET id=?, accepted_at=? WHERE scope=?",
+        id,
+        this.now,
+        askScope(this.scope),
+      );
+    this.linkedAsk = id;
     return true;
   }
 

@@ -583,7 +583,7 @@ describe("recovering a command", () => {
       await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks WHERE state='pending'").one().n),
     ).toBe(1);
   });
-  for (const decision of ["denied", "expired", "timed", "drifted"])
+  for (const decision of ["denied", "expired", "timed"])
     it("stops at the original Ask when " + decision, async () => {
       const object = await seed();
       const { askId } = await submit(object);
@@ -591,8 +591,6 @@ describe("recovering a command", () => {
         expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
       if (decision === "expired") await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=0"));
       if (decision === "timed") expect((await answer(object, askId, "1h")).ok).toBe(true);
-      if (decision === "drifted")
-        expect((await op(object, "ana", "card.set_data", { ...input, notes: "changed" })).body.ok).toBe(true);
       expect((await submit(object)).error?.code).toBe("refused");
       expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
       expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
@@ -1033,7 +1031,7 @@ describe("Asks", () => {
     expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
-      "effects changed",
+      "decides on changed",
     );
     const fresh = (await op(object, "agent", "member.set", input)).body.askId;
     expect(fresh).not.toBe(askId);
@@ -1091,7 +1089,7 @@ describe("Asks", () => {
       putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),
     );
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
-      "effects changed",
+      "decides on changed",
     );
     const fresh = (await op(object, "agent", "card.move", input)).body.askId;
     expect(fresh).toBeTruthy();
@@ -5408,7 +5406,8 @@ describe("parity routes", () => {
         "INSERT INTO changes (at, member, summary, patch) VALUES (3000, 'ana', 'release.deploy_old', '[]')",
       );
       sql.exec(
-        "UPDATE asks SET created_at = 3000, spec = json_set(spec, '$.op', 'deploy.start') WHERE id = ?",
+        // Without its review, because that belongs to the operation that this row had.
+        "UPDATE asks SET created_at = 3000, spec = json_remove(json_set(spec, '$.op', 'deploy.start'), '$.review') WHERE id = ?",
         askId,
       );
     });
@@ -5499,9 +5498,9 @@ describe("parity routes", () => {
     const expired = await ask("e");
     const approve = { answer: "approve", targetScope: "card", opScope: "op" };
     await op(object, "ana", "ask.answer", { ...approve, askId: once, duration: "once" });
-    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
     await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
     await op(object, "agent", "ask.cancel", { askId: canceled });
+    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
     await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
     const items = (await historyOf(object, "ana")).items;
     expect(items.some((item) => item.key === `ask:${timed}`)).toBe(false);
@@ -11282,7 +11281,7 @@ describe("external app consent", () => {
       ),
     ).toBe("https://kit.example.com/");
   });
-  it("rejects stale requests, lost links and denied consent without creating a Member", async () => {
+  it("rejects stale requests and lost links without creating a Member", async () => {
     const { object, propose, grant, review, table, ref, plugin } = await setup("bob");
     await propose();
     expect(await plugin("client.status", ref, "a", Date.now() + HOUR)).toMatchObject({
@@ -11292,8 +11291,9 @@ describe("external app consent", () => {
     const askId = (await review())?.askId;
     await inDb(object, (sql) => deleteWire(sql, "link"));
     expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
-    expect((await review())?.state).toBe("denied");
+    // The link that let the client ask is gone, so the request ended and nobody answers it.
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(false);
+    expect((await review())?.state).toBe("expired");
     expect(await table("a")).toEqual([]);
     expect(
       await inDb(object, (sql) => findLeaf(loadGraph(sql), "place", "a/studio:client/" + ref.connectionId)),

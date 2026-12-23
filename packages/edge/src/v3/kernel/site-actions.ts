@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import type { MemberId } from "@kitshn/core";
 import type { ButtonProgress } from "@kitshn/core/active-site";
 import { getAsk, getJob } from "../db/store.ts";
-import { askState, askUrl, decodeSpec } from "./asks.ts";
+import { askUrl, decodeSpec } from "./asks.ts";
+import { askState } from "./ask-state.ts";
+import { loadGraph } from "./graph.ts";
 
 type RecordState = {
   status: "checking" | "ask" | "started" | "completed" | "failed" | "unknown";
@@ -54,7 +56,7 @@ export class SiteAction {
     if (record.status === "ask" && askId) {
       const ask = getAsk(this.sql, askId);
       if (!ask || ask.caller !== this.caller) return { status: "unknown" };
-      const state = askState(ask, Date.now());
+      const state = askState(this.sql, loadGraph(this.sql), ask, Date.now());
       if (state === "pending") return { status: "pending", askId, url: askUrl(this.host, askId) };
       if (state !== "approved") return { status: state, askId };
       const spec = decodeSpec(ask.spec);

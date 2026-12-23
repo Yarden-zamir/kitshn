@@ -90,18 +90,21 @@ describe("read-only Wire preview", () => {
   });
 
   it.each(["wire.set", "wire.delete"] as const)(
-    "binds %s approval to nested Cards, Site rules and grants",
+    "binds %s approval to nested Cards and the Wire that it replaces, and to nothing else of them (#786)",
     (op) => {
       const review = (cards: ReturnType<typeof card>[], extra: Wire[] = []) =>
         reviewKey(
           buildGraph(world([owner, ...extra], { cards })),
           { argsHash: "test", caller: "bob", approver: "alice" },
-          { ...spec, op, requirements: [{ ...onRoom("work"), level: "control", op }] },
+          { ...spec, op, wire: "old", requirements: [{ ...onRoom("work"), level: "control", op }] },
           100,
         );
+      const old = wire("old", onCard("app"), "bob");
       expect(review([])).not.toBe(review([card("new", "proj")]));
-      expect(review([card("site", "work")])).not.toBe(review([journal("site")]));
-      expect(review([])).not.toBe(review([], [wire("new", onCard("app"), "bob")]));
+      expect(review([], [old])).not.toBe(review([], [{ ...old, level: "control" }]));
+      expect(review([], [old])).not.toBe(review([]));
+      expect(review([card("site", "work")])).toBe(review([journal("site")]));
+      expect(review([])).toBe(review([], [wire("new", onCard("app"), "bob")]));
       expect(review([])).toBe(review([card("outside", "home")]));
     },
   );
