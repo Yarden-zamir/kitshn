@@ -177,6 +177,7 @@ import {
   visibleConnection,
   canCheckRoute,
   type CardWaits,
+  evaluateRule,
   type MachineConnection,
 } from "@kitshn/core";
 import { openJobs, updateWait } from "./waits.ts";
@@ -4510,6 +4511,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     cards: readonly Card[],
   ): CardWaits {
     const shown = new Set<string>(cards.map((card) => card.id));
+    const mayUndo = (cardId: CardId) => {
+      const requirements = [{ ...cardTarget(cardId), level: "control", op: "site.undo_go_back" } as const];
+      return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
+    };
     return {
       runs: this.events().waitingRuns(
         sql,
@@ -4519,7 +4524,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (id) => this.machineStatus(id).online,
         (id) => shown.has(id),
       ),
-      closed: Object.fromEntries(this.goBacks.waiting(now).filter(([id]) => shown.has(id))),
+      closed: Object.fromEntries(
+        this.goBacks
+          .waiting(now)
+          .filter(([id]) => shown.has(id))
+          .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
+      ),
     };
   }
 

@@ -809,8 +809,8 @@ export class SessionServer {
     this.#updating = false;
   }
 
-  /** Wait without denying new work. Shutdown cancels the wait before it closes any Sessions. */
-  waitForIdle(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  /** Wait without denying new work. null: no limit. Shutdown cancels the wait before it closes any Sessions. */
+  waitForIdle(timeoutMs: number | null, signal?: AbortSignal): Promise<boolean> {
     if (this.#stopped || signal?.aborted) return Promise.resolve(false);
     if (this.size === 0) return Promise.resolve(true);
     return new Promise((resolve) => {
@@ -820,7 +820,7 @@ export class SessionServer {
         signal?.removeEventListener("abort", finish);
         resolve(!this.#stopped && !signal?.aborted && this.size === 0);
       };
-      const timer = setTimeout(finish, timeoutMs);
+      const timer = timeoutMs === null ? undefined : setTimeout(finish, timeoutMs);
       this.#idle.add(finish);
       signal?.addEventListener("abort", finish, { once: true });
     });

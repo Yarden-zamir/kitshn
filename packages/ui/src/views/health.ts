@@ -64,7 +64,7 @@ import { cardFace } from "../rooms/face.ts";
 import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import { RESTART_TUNNEL, runsFor, runsText } from "../rooms/waits.ts";
+import { canUpdate, RESTART_TUNNEL, runsFor, runsText } from "../rooms/waits.ts";
 
 /** An address that a Worker outside kitshn holds, and that an owner may give to the card. */
 export interface Takeover {
@@ -276,7 +276,7 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
     const ran = diagnostics?.plugins.machines.find((each) => each.placeId === machine.id)?.version ?? null;
     const current = diagnostics?.plugins.runtime.version ?? null;
     const old = ran !== null && current !== null && ran !== current;
-    const runs = runsFor(input, machine.id);
+    const runs = runsFor(input, machine.id).filter((each) => each.machines.includes(machine.id));
     // No entry of its own: the machine is on the list already, and this says why it matters.
     const waiting = runs.length === 0 ? null : runsText(runs);
     return [
@@ -331,7 +331,7 @@ function waitIssues(input: HealthInput): Issue[] {
     if (agent !== "connected" || !isMachineCard(card)) return [];
     const base = { icon: "machine", name: cardFace(card).title, cardId: card.id, when: "later" } as const;
     return [
-      ...(update?.why === "open" && update.open.length > 0 && long(update.since, UPDATE_WAITS_MS)
+      ...(canUpdate(update) && long(update.since, UPDATE_WAITS_MS)
         ? [
             issue({
               ...base,
@@ -361,7 +361,7 @@ function waitIssues(input: HealthInput): Issue[] {
   });
   const closed = Object.entries(input.waits?.closed ?? {}).flatMap(([id, wait]): Issue[] => {
     const card = graph.cards.get(id as CardId);
-    if (card === undefined || !long(wait.since, SITE_CLOSED_MS)) return [];
+    if (card === undefined || !wait.stuck || !long(wait.since, SITE_CLOSED_MS)) return [];
     return [
       issue({
         id: `closed:${card.id}`,
@@ -371,7 +371,7 @@ function waitIssues(input: HealthInput): Issue[] {
         name: cardFace(card).title,
         text: "Closed, because the earlier data that it goes back to does not open.",
         since: wait.since,
-        detail: "kitshn tries again every minute. Undo on its card opens it with the data from before.",
+        detail: `kitshn tries again every minute.${wait.undo !== null ? " Undo on its card opens it with the data from before." : ""}`,
         cardId: card.id,
         fix: { kind: "card", cardId: card.id },
       }),

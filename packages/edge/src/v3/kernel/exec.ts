@@ -98,7 +98,7 @@ import {
 } from "./passes.ts";
 import { parsePublicKey } from "./ssh.ts";
 import { seesCard } from "./stats.ts";
-import { openJobs, openWork, type MachineUpdate } from "./waits.ts";
+import { openJobs, openWork, seesJob, type MachineUpdate } from "./waits.ts";
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
 export const PORT_KIND = "port";
@@ -322,9 +322,9 @@ export function clearJobStop(sql: SqlStorage, jobId: string) {
 }
 
 /**
- * The end of the process of a Job, as its row keeps it: `succeeded` for exit code 0, `canceled` when a caller stopped
- * it, else `failed`; `lost` when its daemon lost it. Only an active row changes, so a late report cannot rewrite an
- * end. Returns the new row, or null when nothing changed.
+ * The end of the process of a Job, as its row keeps it: `succeeded` for exit code 0, `canceled` when somebody stopped
+ * it, however it ended, else `failed`; `lost` when its daemon lost it. Only an active row changes, so a late report
+ * cannot rewrite an end. Returns the new row, or null when nothing changed.
  */
 export function endJob(
   sql: SqlStorage,
@@ -334,24 +334,15 @@ export function endJob(
 ): store.Job | null {
   const job = store.getJob(sql, jobId);
   if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state)) return null;
-  const stopped = isRecord(job.progress) && job.progress["stopped"] === true;
+  const unfinished = jobExecution(job).state === "stopping" ? "canceled" : "failed";
   const next: store.Job =
     end === "lost"
       ? { ...job, state: "lost", endedAt: now }
       : "error" in end
-        ? { ...job, state: "failed", summary: end.error.slice(0, 2000), endedAt: now }
+        ? { ...job, state: unfinished, summary: end.error.slice(0, 2000), endedAt: now }
         : {
             ...job,
-            state:
-              end.code === 0
-                ? "succeeded"
-                : stopped &&
-                    (end.signal === "SIGTERM" ||
-                      end.signal === "SIGKILL" ||
-                      end.signal === "TERM" ||
-                      end.signal === "KILL")
-                  ? "canceled"
-                  : "failed",
+            state: end.code === 0 ? "succeeded" : unfinished,
             exitCode: end.code,
             signal: end.signal,
             endedAt: now,
@@ -692,25 +683,29 @@ function planOf(
       const requirements = [need(card.id, def.level, op)];
       // Only what the machine itself calls open now: the caller names no other Job, and closes nothing that they did
       // not read about. What ended meanwhile needs no close.
-      const closing = () => {
-        const waits = runtime.update(card.id);
-        return waits === null
-          ? null
-          : openJobs(sql, card.id, waits.open).filter(({ jobId }) => input.jobIds.includes(jobId as JobId));
-      };
-      const work = (closing() ?? []).map(({ jobId, job, follows }) => ({
-        jobId,
-        what: job === null ? null : openWork(job, follows),
-        who: null,
-      }));
-      let sent: ReturnType<typeof openJobs> = [];
+      const closing = () =>
+        openJobs(sql, card.id, runtime.update(card.id)?.open ?? []).filter(({ jobId }) =>
+          input.jobIds.includes(jobId as JobId),
+        );
+      const work = closing();
+      // No name of a person: whoever approves may not see their work. What the caller cannot see only counts.
+      const named = work.flatMap(({ jobId, job, follows }) =>
+        job !== null && seesJob(graph, caller.memberId, job, now)
+          ? [{ jobId, what: openWork(job, follows), who: null }]
+          : [],
+      );
+      const said =
+        work.length === 0
+          ? "what is open"
+          : named.length === work.length
+            ? openText({ count: named.length, open: named })
+            : `${work.length} open ${work.length === 1 ? "thing" : "things"}`;
+      let jobIds: JobId[] = [];
+      let marked: JobId[] = [];
       return {
         op,
         requirements,
-        // No name of a person: whoever approves may not see their work.
-        text: textOf(input, card, requirements, {
-          work: work.length === 0 ? "what is open" : openText({ count: work.length, open: work }),
-        }),
+        text: textOf(input, card, requirements, { work: said }),
         bound: input,
         read: false,
         lowersAccess: false,
@@ -718,17 +713,21 @@ function planOf(
         session: null,
         check: () => {
           if (!runtime.connected(card.id)) throw offline(card.id);
-          if (closing() === null) throw invalid("No update waits on this machine.");
+          const why = runtime.update(card.id)?.why;
+          if (why === "unsaid") throw invalid("This machine is too old to say what its update waits for.");
+          if (why === undefined || why === "failed") throw invalid("No update waits on this machine.");
         },
         write: () => {
-          sent = closing() ?? [];
-          // A command that this ends was stopped. It did not fail.
-          for (const { jobId, follows } of sent) if (!follows) requestJobStop(sql, jobId);
+          const sent = closing();
+          jobIds = sent.map(({ jobId }) => jobId as JobId);
+          // A command that this ends was stopped. It did not fail. Only a Job of this machine gets that mark.
+          marked = sent.flatMap(({ job, follows }) =>
+            job !== null && !follows && requestJobStop(sql, job.id) ? [job.id as JobId] : [],
+          );
         },
         finish: async () => {
-          const jobIds = sent.map(({ jobId }) => jobId as JobId);
           if (jobIds.length > 0 && !runtime.closeForUpdate(card.id, jobIds)) {
-            for (const jobId of jobIds) clearJobStop(sql, jobId);
+            for (const jobId of marked) clearJobStop(sql, jobId);
             throw offline(card.id);
           }
           return { closed: jobIds.length };

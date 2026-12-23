@@ -20,7 +20,7 @@ import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { UpdateHub, UPDATE_WAIT_MS } from "./update.ts";
+import { UpdateHub } from "./update.ts";
 import { recoveryFiles } from "./connect.ts";
 import { selfCommand } from "./self.ts";
 import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
@@ -579,6 +579,46 @@ describe("the session endpoint", () => {
     await until(() => hub.waits() === null, "the update ran");
   });
 
+  it("still waits after 25 hours, and runs once what is open closes for the update", async () => {
+    const { server, jobs, port } = endpoint(() => ({
+      jobId: J("shell"),
+      spec: { kind: "forward", ports: [80] },
+    }));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const logs: string[] = [];
+    const hub = new UpdateHub(files, (line) => logs.push(line), server);
+    const shell = await client(port);
+    await shell.ready();
+    const day = 24 * 60 * 60_000;
+    // A timer of a day or more ends at once, so 25 hours pass here.
+    const later = globalThis.setTimeout;
+    const clock = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((run: () => void, ms?: number) =>
+        later(run, (ms ?? 0) >= day ? 0 : ms)) as typeof setTimeout);
+    let installs = 0;
+    const runner = {
+      run: async () => {
+        installs++;
+        return { ok: false, output: "The download failed." };
+      },
+    };
+    hub.enqueue(runner, 1, { kind: "update", version: "aaaaaaaaaaaa" });
+    clock.mockRestore();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(hub.waits(Date.now() + 25 * 60 * 60_000)).toMatchObject({ count: 1, open: [{ jobId: "shell" }] });
+    expect(installs).toBe(0);
+
+    execPort(jobs, server, { home: "/" }).closeSessions([J("shell")], UPDATE_REASON);
+    await shell.ended;
+    await until(() => installs === 1, "the update ran");
+    // It failed for another reason, so nothing waits any more, also while something is open again.
+    await until(() => hub.waits() === null, "the end of the attempt");
+    const next = await client(port);
+    await next.ready();
+    expect(hub.waits()).toBeNull();
+  });
+
   it("a superseded download cannot reserve the idle server or erase its replacement", async () => {
     const { server } = endpoint(() => new Error("unused"));
     const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
@@ -637,7 +677,7 @@ describe("the session endpoint", () => {
     );
     expect(await server.waitForIdle(1)).toBe(false);
     expect(server.size).toBe(1);
-    const waiting = server.waitForIdle(UPDATE_WAIT_MS);
+    const waiting = server.waitForIdle(null);
     server.stop();
     expect(await waiting).toBe(false);
     await c.ended;

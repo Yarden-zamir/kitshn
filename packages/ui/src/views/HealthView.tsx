@@ -19,6 +19,7 @@ import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
+import { canUpdate } from "../rooms/waits.ts";
 import { accountsOf, httpAccounts, type AccountSlot } from "../viewers/AccountsPanel.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { kindLabel, rulesHiding, type Fix, type Issue, type Takeover } from "./health.ts";
@@ -320,8 +321,8 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
   // It asks what it closes, and runs the operation there.
   if (fix.kind === "update") {
     const update = snapshot.connections?.[card.id]?.update;
-    return update === undefined
-      ? null
+    return !canUpdate(update) || updateGate(graph, snapshot, card, now, gateOptions).kind === "deny"
+      ? open("Open card", () => nav.onOpenCard?.(card.id))
       : open(FIX_OP.update[1], () => props.onOpen({ kind: "update", card, update }));
   }
   const slot =

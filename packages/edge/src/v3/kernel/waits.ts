@@ -49,7 +49,7 @@ export const openJobs = (sql: SqlStorage, placeId: CardId, open: MachineUpdate["
   });
 
 /** Whether a viewer may see the work of a Job: it is their own, or `jobs.list` shows it to them. */
-const seesJob = (graph: Graph, viewer: MemberId, job: store.Job, now: number) =>
+export const seesJob = (graph: Graph, viewer: MemberId, job: store.Job, now: number) =>
   job.caller === viewer ||
   (job.cardId !== null &&
     evaluateRule(

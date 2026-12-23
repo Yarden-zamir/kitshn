@@ -22,7 +22,7 @@ export type WaitAction =
   | { readonly kind: "copy"; readonly command: string };
 
 export interface Wait {
-  readonly id: "update" | "runs" | "closed" | "tunnel";
+  readonly id: "update" | "closed" | "tunnel" | `runs:${string}`;
   readonly text: string;
   readonly action: WaitAction | null;
 }
@@ -58,32 +58,30 @@ export const runsText = (waits: readonly RunsWait[]) => {
   return waits.some((each) => each.more) ? `${count} or more runs` : plural(count, "run");
 };
 
-/** The runs that wait for a machine, while it is offline. This tab hears of its return before the next read. */
-export const runsFor = ({ waits, connections }: WaitFacts, placeId: CardId): readonly RunsWait[] =>
-  connections?.[placeId]?.agent === "disconnected"
-    ? (waits?.runs ?? []).filter((each) => each.machines.includes(placeId))
-    : [];
+/**
+ * The runs of an app, or for a machine, that still wait: any machine that may take one ends its wait. This tab hears that
+ * a machine is back before the next read.
+ */
+export const runsFor = ({ waits, connections }: WaitFacts, id: CardId): readonly RunsWait[] =>
+  (waits?.runs ?? []).filter(
+    (each) =>
+      (each.cardId === id || each.machines.includes(id)) &&
+      each.machines.every((machine) => connections?.[machine]?.agent === "disconnected"),
+  );
 
+/** One line for each set of machines, because "or" is true only within one. */
 function runsWait(graph: Graph, facts: WaitFacts, card: Card, now: number): Wait[] {
-  const machine = isMachineCard(card);
-  const runs = machine
-    ? runsFor(facts, card.id)
-    : (facts.waits?.runs ?? []).filter(
-        (each) =>
-          each.cardId === card.id &&
-          each.machines.every((id) => facts.connections?.[id]?.agent === "disconnected"),
-      );
-  if (runs.length === 0) return [];
-  const since = clock(Math.min(...runs.map((each) => each.since)), now);
-  const ids = [...new Set(runs.flatMap((each) => each.machines))];
-  const one = runs.length === 1 && runs[0]!.count === 1;
-  return [
-    {
-      id: "runs",
-      text: `${runsText(runs)} ${one ? "waits" : "wait"} until ${machineNames(graph, ids, machine ? card.id : null)} is back, ${one ? "" : "the oldest "}since ${since}. Turn it on, and ${one ? "it starts" : "they start"}.`,
-      action: machine || ids.length !== 1 ? null : { kind: "open", cardId: ids[0]! },
-    },
-  ];
+  const sets = Map.groupBy(runsFor(facts, card.id), (each) => each.machines.toSorted().join(" "));
+  return [...sets].map(([key, runs]) => {
+    const ids = runs[0]!.machines;
+    const since = clock(Math.min(...runs.map((each) => each.since)), now);
+    const one = runs.length === 1 && runs[0]!.count === 1;
+    return {
+      id: `runs:${key}`,
+      text: `${runsText(runs)} ${one ? "waits" : "wait"} until ${machineNames(graph, ids, card.id)} is back, ${one ? "" : "the oldest "}since ${since}. Turn ${ids.length === 1 ? "it" : "one of them"} on, and ${one ? "it starts" : "they start"}.`,
+      action: ids.length !== 1 || ids[0] === card.id ? null : { kind: "open", cardId: ids[0]! },
+    };
+  });
 }
 
 export function updateText({ why, since, count, open }: UpdateWait, now: number): string {
@@ -96,9 +94,13 @@ export function updateText({ why, since, count, open }: UpdateWait, now: number)
     case "unsaid":
       return `The update waits${from}.`;
     case "failed":
-      return "The last update did not work, so this machine keeps its version. The next version tries again by itself.";
+      return "The last update did not work, so this machine keeps its version. kitshn tries again by itself, at the latest with the next version.";
   }
 }
+
+/** Whether "Update now" helps: something is open, and it has a name. Without one, nothing could close it. */
+export const canUpdate = (update: UpdateWait | undefined): update is UpdateWait =>
+  update?.why === "open" && update.open.length > 0;
 
 /** The label of "Update now": it says what it closes. */
 export const updateLabel = (update: UpdateWait) => `Update now, this closes ${closesText(update)}`;
@@ -111,8 +113,7 @@ export function waitsOf(graph: Graph, facts: WaitFacts, card: Card, now: number)
     waits.push({
       id: "update",
       text: updateText(update, now),
-      // Without a name for anything that is open, there is nothing that it could close.
-      action: update.why === "open" && update.open.length > 0 ? { kind: "update", update } : null,
+      action: canUpdate(update) ? { kind: "update", update } : null,
     });
   const single = connection?.agent === "connected" ? connection.tunnel?.singleSince : undefined;
   if (single !== undefined)

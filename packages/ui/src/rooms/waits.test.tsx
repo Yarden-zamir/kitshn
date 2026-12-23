@@ -77,6 +77,41 @@ describe("the lines of a card", () => {
     for (const id of ["pi", "trek-site"]) expect(texts(runs("connected"), id)).toEqual([]);
   });
 
+  it("says nothing of runs that another machine takes, and one line for each set of machines", () => {
+    const wait = (machines: string[], count: number) => ({
+      cardId: C("trek-site"),
+      machines: machines.map(C),
+      count,
+      since: NOW - HOUR,
+    });
+    const facts = (back: string | null, ...runs: ReturnType<typeof wait>[]): WaitFacts => ({
+      connections: Object.fromEntries(
+        ["pi", "studio"].map((id) => [
+          id,
+          { ...connected, agent: id === back ? "connected" : "disconnected" } as const,
+        ]),
+      ),
+      waits: { runs, closed: {} },
+    });
+    const either = wait(["pi", "studio"], 2);
+    expect(texts(facts(null, either), "trek-site")).toEqual([
+      "2 runs wait until pi or studio is back, the oldest since 14:00. Turn one of them on, and they start.",
+    ]);
+    // `studio` is back, so it takes them, and nobody needs to turn on `pi`.
+    for (const id of ["trek-site", "pi", "studio"]) expect(texts(facts("studio", either), id)).toEqual([]);
+
+    const each = facts(null, wait(["pi"], 1), wait(["studio"], 3));
+    expect(texts(each, "trek-site")).toEqual([
+      "1 run waits until pi is back, since 14:00. Turn it on, and it starts.",
+      "3 runs wait until studio is back, the oldest since 14:00. Turn it on, and they start.",
+    ]);
+    expect(waitsOf(graph, each, machine("trek-site"), NOW).map(({ action }) => action)).toEqual([
+      { kind: "open", cardId: "pi" },
+      { kind: "open", cardId: "studio" },
+    ]);
+    expect(texts(each, "pi")).toHaveLength(1);
+  });
+
   it("offers Undo of an app that does not open, and nothing while its data still comes back", () => {
     const wait = (facts: WaitFacts) => waitsOf(graph, facts, machine("trek-site"), NOW)[0]!;
     expect(wait(closed(NOW - HOUR)).action).toEqual({ kind: "undo", change: 7, at: NOW - HOUR });
@@ -116,6 +151,8 @@ describe("Health", () => {
       single(NOW - 59 * MINUTE),
       closed(NOW - 4 * MINUTE),
       closed(NOW - MINUTE, false),
+      // Its data still comes back.
+      closed(NOW - HOUR, false),
     ])
       expect(added(facts)).toEqual([]);
     // The row of an offline machine is there already. It gets a reason and no second row.
@@ -132,6 +169,15 @@ describe("Health", () => {
     // Nobody can do anything about these.
     for (const why of ["starting", "unsaid", "failed"] as const)
       expect(added(studio(update({ why, since: NOW - 25 * HOUR, count: 0, open: [] })))).toEqual([]);
+  });
+
+  it("speaks of Undo only to somebody who may undo", () => {
+    const facts = closed(NOW - HOUR);
+    const app = facts.waits!.closed["trek-site"]!;
+    const without = { waits: { runs: [], closed: { "trek-site": { ...app, undo: null } } } };
+    const detail = (each: WaitFacts) => issues(each).find(({ kind }) => kind === "site_closed")!.detail;
+    expect(detail(facts)).toContain("Undo");
+    expect(detail(without)).toBe("kitshn tries again every minute.");
   });
 
   it("says on the row of an offline machine that runs wait for it", () => {

@@ -567,6 +567,28 @@ function evidence(a: Attachment): MachineConnection {
 
 const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as Attachment | null;
 
+/**
+ * Keeps what a daemon reported with its socket, and returns what was kept. Structured-clone overhead can still pass the
+ * 16 KiB on an edge-case shape. Then first the names of the open Jobs go, so only their number stays, and then the drop
+ * accepts.
+ */
+function keep(socket: WebSocket, report: Attachment): Attachment {
+  const { update, plugins } = report;
+  const unnamed = update ? { ...report, update: { ...update, open: [] } } : report;
+  const smaller = [unnamed, { ...unnamed, plugins: stripAccepts(plugins) }];
+  for (let next = report; ;) {
+    try {
+      socket.serializeAttachment(next);
+      return next;
+    } catch (error) {
+      const less = smaller.shift();
+      if (less === undefined) throw error;
+      console.warn("The report of a machine passes the socket attachment budget; storing less of it", error);
+      next = less;
+    }
+  }
+}
+
 const AnswerMessage = Schema.Struct({
   type: Schema.Literal("answer"),
   signature: Schema.String,
@@ -818,18 +840,21 @@ export class ConnectBridge {
     };
   }
 
-  /**
-   * Why a connected machine still runs an older version, or null. It reads one row, and none for a machine that is up
-   * to date.
-   */
+  /** Why a connected machine still runs an older version, or null. It reads no row for a machine that is up to date. */
   update(placeId: CardId, now: number): MachineUpdate | null {
     const { release } = this.config;
+    if (this.config.upgradeLegacy === false || !isRelease(release)) return null;
+    const older = (attachment: Attachment | null | undefined) =>
+      attachment != null && ![null, "dev", release].includes(attachment.version);
+    // `socketOf` reads rows, so the version comes first.
+    if (!this.ctx.getWebSockets(placeTag(placeId)).some((socket) => older(attachmentOf(socket)))) return null;
     const attachment = this.socketOf(placeId)?.attachment;
-    if (!attachment || this.config.upgradeLegacy === false || !isRelease(release)) return null;
-    const { version, update } = attachment;
-    if (version === null || version === "dev" || version === release) return null;
+    if (!attachment || !older(attachment)) return null;
+    const { update, updateSent } = attachment;
     if (update) return { why: update.count > 0 ? "open" : "starting", ...update };
     const sent = readUpdateAttempt(this.ctx.storage.sql, placeId);
+    // The daemon said that the update failed, which takes the attempt away (`updateResult`).
+    if (sent === null && updateSent === release) return { why: "failed", since: null, count: 0, open: [] };
     // The daemon says each minute what it does, and a download takes a moment.
     if (sent?.release !== release || now - sent.id < UPDATE_STARTS_MS) return null;
     return update === null
@@ -839,13 +864,17 @@ export class ConnectBridge {
 
   /**
    * "Update now": closes these Jobs, so that the update that waits for them starts. The map learns it at once, not with
-   * the next report. False: the machine went offline.
+   * the next report. False: the machine is offline, so nothing closed.
    */
   closeForUpdate(placeId: CardId, jobIds: readonly JobId[]): boolean {
     const found = this.socketOf(placeId);
     if (found === null) return false;
     const { socket, attachment } = found;
-    send(socket, { type: "sessions-close", jobIds, reason: UPDATE_REASON });
+    try {
+      send(socket, { type: "sessions-close", jobIds, reason: UPDATE_REASON });
+    } catch {
+      return false;
+    }
     if (attachment.update) {
       const open = attachment.update.open.filter(({ jobId }) => !jobIds.includes(jobId));
       const count = attachment.update.count - (attachment.update.open.length - open.length);
@@ -1144,7 +1173,7 @@ export class ConnectBridge {
         if (this.socketOf(attachment.placeId)?.socket !== socket || !attachment.generation) return;
         const now = Date.now();
         // The accepted socket orders frames even when the daemon clock steps back.
-        let next: Attachment = {
+        const next = keep(socket, {
           ...attachment,
           lastSeen: now,
           ...this.heardBy(),
@@ -1156,15 +1185,7 @@ export class ConnectBridge {
           ...(message.update === undefined
             ? {}
             : { update: message.update && waitingSince(message.update, now) }),
-        };
-        try {
-          socket.serializeAttachment(next);
-        } catch (error) {
-          // A long report of plugins can leave no room for the names of the Jobs. Then only their number stays.
-          if (!next.update?.open.length) throw error;
-          next = { ...next, update: { ...next.update, open: [] } };
-          socket.serializeAttachment(next);
-        }
+        });
         this.publishConnection(next);
         return;
       }
@@ -1183,19 +1204,7 @@ export class ConnectBridge {
           ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
         };
-        const plugins = fitAttachment(message.plugins);
-        try {
-          socket.serializeAttachment({ ...nextBase, plugins });
-        } catch (error) {
-          // Structured-clone overhead can still exceed 16 KiB on an edge-case shape; retry without accepts so
-          // `booted` and `updateV3` still run.
-          if (!plugins.some((plugin) => plugin.accepts !== undefined)) throw error;
-          console.warn(
-            "serializeAttachment threw with drop accepts; storing the report without accepts",
-            error,
-          );
-          socket.serializeAttachment({ ...nextBase, plugins: stripAccepts(plugins) });
-        }
+        keep(socket, { ...nextBase, plugins: fitAttachment(message.plugins) });
         this.booted(attachment.placeId, message.bootId, message.installation);
         // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
         const facts = { os: message.os, ...message.facts };
