@@ -1362,6 +1362,7 @@ describe("the list after Resume", () => {
           connection: () => ({ agent: "disconnected", generation: null, lastSeen: null, tunnel: null }),
           machinePlugin: () => null,
           pushGrants: async () => {},
+          update: () => null,
           heardSince: (id: string) => (placeId === null || id === placeId ? { sshAgain } : null),
         }),
       });
