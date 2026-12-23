@@ -275,26 +275,23 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     allow(actor && (!login || live(s, login.sessionRef, actor.leaf)), { reason: "signed-out" });
     return { source, actor };
   }
+  /** Throws why this person cannot give this answer now. */
   function inspect<T>(
     response: RequestResponse,
     visit: (review: Review, row: Row, plan: Plan, actor: Actor) => T,
-  ) {
+  ): T {
     const { actor } = context();
-    return requests.inspect(response, actor, s.now(), (review, row) =>
+    const result = requests.inspect(response, actor, s.now(), (review, row) =>
       visit(review, row, authority.plan(review), actor),
     );
+    if ("refusal" in result) throw new Refused(result.refusal);
+    return result.value;
   }
-  /** As `inspect`, but says why the person cannot answer now. */
-  function must<T>(
-    response: RequestResponse,
-    visit: (review: Review, row: Row, plan: Plan, actor: Actor) => T,
-  ): T {
-    const refusal = requests.refusal(response, context().actor, s.now());
-    if (refusal !== null) throw new Refused(refusal);
-    const result = inspect(response, visit);
-    steady(result !== null);
-    return result;
-  }
+  /** Whether the login in use started this request, or is the one that verifies it. */
+  const current = (review: Review) =>
+    login !== null &&
+    (review.attempt?.sessionRef === login.sessionRef ||
+      review.startedBy?.login === s.starter(login.sessionRef).login);
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
       steady(!continuation);
@@ -343,7 +340,13 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             now,
           );
         steady(kernel.reserve(locator) === undefined);
-        requests.create({ ...plan.ask, expiresAt: now + ASK_TTL_MS }, plan.requirements, login, now);
+        const startedBy = login ? { startedBy: s.starter(login.sessionRef) } : {};
+        requests.create(
+          { ...plan.ask, ...startedBy, expiresAt: now + ASK_TTL_MS },
+          plan.requirements,
+          login,
+          now,
+        );
       }
       let answered = false;
       let result = requests.retry(id, origin, login, now, (review, rows) => {
@@ -362,7 +365,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
               actor,
               { evidenceRef: proof.id, validUntil: proof.expires },
               now,
-            ),
+            ) === true,
           );
           answered = true;
         }
@@ -392,7 +395,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     return { proofs, ready: result.verdict !== "refuse" };
   }
   function binding(response: RequestResponse, requirement?: string) {
-    return must(response, (review, row, plan, actor) => {
+    return inspect(response, (review, row, plan, actor) => {
       allow(login, { reason: "signed-out" });
       if (row.kind === "verification") {
         const rule = plan.rows.get(row.id);
@@ -436,24 +439,24 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           : { ...evidence, verifierSession: login.sessionRef };
     await prove(s, a, nonce, checked, (id) => {
       if (response.action !== "verify")
-        return (
-          inspect(response, (review, row, plan, actor) => {
-            const { proofs } = approval(response.action, review, row, plan, actor);
-            return proofs.proofs.has(id);
-          }) === true
-        );
+        return inspect(response, (review, row, plan, actor) => {
+          const { proofs } = approval(response.action, review, row, plan, actor);
+          return proofs.proofs.has(id);
+        });
       const current = binding(response, requirement);
       if (canonicalJson(current) !== canonicalJson(a)) return false;
-      return requests.answer(
+      const answered = requests.answer(
         response,
         context().actor,
         { evidenceRef: id, validUntil: checkProof(s, a, id).expires },
         s.now(),
       );
+      if (answered !== true) throw new Refused(answered);
+      return true;
     });
   }
   function signed(response: RequestResponse, providerId: string) {
-    return must(response, (review, row, plan, actor) => {
+    return inspect(response, (review, row, plan, actor) => {
       const c = challenge(review, row, plan);
       const provider = plan.providers(c.row).find((p) => p.id === providerId && p.leaf === actor.leaf);
       allow(provider, { reason: "not-an-approver" });
@@ -474,7 +477,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             context().actor,
             { evidenceRef: id, validUntil: result.validUntil },
             s.now(),
-          ),
+          ) === true,
       );
       return true;
     });
@@ -490,25 +493,31 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       const actor = authority.source().actor(identity.memberId);
       return actor ? requests.read(id, actor, s.now()) : null;
     },
-    read(id: string) {
-      const { actor } = context();
-      const view = requests.read(id, actor, s.now());
-      const ref = view && requests.startedBy(id, actor, s.now());
-      return view && ref && live(s, ref, actor.leaf)
-        ? { ...view, login: { since: s.live(ref).issued, current: ref === login?.sessionRef } }
-        : view;
-    },
-    /** The person did not start this request: close it and end the login that did. */
-    disown(id: string) {
-      const { actor } = context();
-      return s.store.transactionSync(() => {
-        const ref = requests.startedBy(id, actor, s.now());
-        allow(ref === null || ref !== login?.sessionRef, { reason: "this-login" });
-        const session = requests.disown(id, actor, s.now());
-        if (typeof session !== "string") throw new Refused(session);
-        return s.end(session);
-      });
-    },
+    read: (id: string) =>
+      requests.read(id, context().actor, s.now(), (review) => {
+        if (!login || !review.startedBy) return {};
+        const mine = current(review);
+        const other = mine ? null : s.liveLogin(review.startedBy.login);
+        return {
+          login: {
+            since: review.startedBy.since,
+            current: mine,
+            shared: other !== null && other.digest === s.live(login.sessionRef).digest,
+          },
+        };
+      }),
+    /** The person did not start this request: close it, and end the login that did if it still lives. */
+    disown: (id: string) =>
+      s.store.transactionSync(() => {
+        const result = requests.disown(id, context().actor, s.now(), (review) =>
+          current(review) ? { reason: "this-login" } : null,
+        );
+        if ("refusal" in result) throw new Refused(result.refusal);
+        const other = result.value && s.liveLogin(result.value.login);
+        const here = other !== null && login !== null && other.digest === s.live(login.sessionRef).digest;
+        if (other) s.end(other);
+        return { name: result.value?.name ?? "The other login", ended: other !== null, here };
+      }),
     cancel: (call: Call, id: string) =>
       requests.cancel(
         id,
@@ -516,7 +525,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         s.now(),
       ),
     answerRequirements: (response: RequestResponse) =>
-      must(response, (...args) => {
+      inspect(response, (...args) => {
         const { proofs, ready } = approval(response.action, ...args);
         return ready
           ? []
@@ -528,9 +537,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       }),
     answer(response: RequestResponse) {
       const { actor } = context();
-      const refusal = requests.refusal(response, actor, s.now());
-      if (refusal !== null) throw new Refused(refusal);
-      return requests.answer(
+      const answered = requests.answer(
         response,
         actor,
         (review, row) => {
@@ -540,6 +547,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         },
         s.now(),
       );
+      if (answered !== true) throw new Refused(answered);
+      return true;
     },
   };
 }

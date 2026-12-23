@@ -1,11 +1,18 @@
 // Private, installation-local authority state. Exclude every table from export and restore.
 // The migration owner installs these only after the compatible reader release.
+/** What a login calls itself. An activation adds it, and `ADDITIONS` gives it to a kitshn that activated before. */
+export const LOGIN_NAME = {
+  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_sessions'
+    AND NOT EXISTS (SELECT 1 FROM pragma_table_info('auth_sessions') WHERE name='name')`,
+  run: ["ALTER TABLE auth_sessions ADD COLUMN name TEXT NOT NULL DEFAULT 'Unknown device'"],
+} as const;
+
 export const identitySchema = [
   `CREATE TABLE auth_sessions (
     id TEXT PRIMARY KEY, handle_hash TEXT NOT NULL, digest TEXT NOT NULL,
     member TEXT NOT NULL, email TEXT NOT NULL, authority TEXT NOT NULL,
     issued INTEGER NOT NULL, expires INTEGER NOT NULL, device TEXT,
-    active INTEGER NOT NULL CHECK(active IN (0,1)), name TEXT NOT NULL, UNIQUE(handle_hash,digest)
+    active INTEGER NOT NULL CHECK(active IN (0,1)), UNIQUE(handle_hash,digest)
   )`,
   "CREATE UNIQUE INDEX current_login ON auth_sessions(handle_hash) WHERE active=1",
   "CREATE TABLE auth_signouts (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
@@ -27,4 +34,5 @@ export const identitySchema = [
   ...["auth_sessions", "auth_signouts", "verification_challenges", "verification_proofs"].map(
     (table) => `CREATE INDEX ${table}_expiry ON ${table}(expires)`,
   ),
+  ...LOGIN_NAME.run,
 ] as const;

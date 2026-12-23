@@ -20,6 +20,26 @@ const about = <F extends { readonly who: MemberId }>(text: (name: string, facts:
 });
 const says = (message: string, next: string | null) => own(() => ({ message, next }));
 
+/** What this share accepts, and what would let the person verify. */
+interface CannotVerify {
+  readonly who: MemberId;
+  /** Devices that the share accepts and the person can add. */
+  readonly devices: readonly ("trusted device" | "browser passkey")[];
+  /** What to change so that their Cloudflare passkey counts. null: they have none. */
+  readonly passkey: { readonly allow: boolean; readonly longer: boolean } | null;
+}
+/** Each sentence alone leads to a share that kitshn saves. */
+function verifyAdvice({ devices, passkey }: CannotVerify): string {
+  const change = passkey && [
+    ...(passkey.allow ? ["allow the Cloudflare passkey"] : []),
+    ...(passkey.longer ? ["choose ten minutes or more"] : []),
+  ];
+  const add = devices.length ? `They add a ${devices.join(" or a ")} first.` : null;
+  const edit = change?.length ? `${change.join(" and ")}.` : null;
+  if (add && edit) return `${add} Or ${edit}`;
+  return add ?? (edit ? edit[0]!.toUpperCase() + edit.slice(1) : "Choose another way to verify.");
+}
+
 type Closed = "denied" | "cancelled" | "stale" | "expired" | "consumed";
 const CLOSED: Record<Closed, string> = {
   denied: "Somebody denied this request.",
@@ -177,11 +197,9 @@ const REASONS = {
     message: `Only a person can verify, and ${name} is not one person.`,
     next: "Remove the verification, or ask for an approval instead.",
   })),
-  "cannot-verify": about<{ readonly who: MemberId; readonly short: boolean }>((name, { short }) => ({
+  "cannot-verify": about<CannotVerify>((name, facts) => ({
     message: `${name} can't do this verification yet.`,
-    next: short
-      ? "They add a trusted device or a browser passkey first. Or choose ten minutes or more, so that the Cloudflare passkey counts."
-      : "They add a trusted device or a browser passkey first. Or allow the Cloudflare passkey too.",
+    next: verifyAdvice(facts),
   })),
   "nobody-can-approve": {
     names: ({ approvers }) => approvers,
@@ -199,6 +217,9 @@ type Facts<R extends RefusalReason> = (typeof REASONS)[R] extends Reason<infer F
 export type Refusal = {
   [R in RefusalReason]: { readonly reason: R } & Facts<R>;
 }[RefusalReason];
+
+/** Whom `refusal` names. */
+export const refusalNames = (refusal: Refusal) => (REASONS[refusal.reason] as Reason<Refusal>).names(refusal);
 
 /** What `refusal` says to a reader. `name` gives null for a Member whom the reader cannot see. */
 export function refusalText(refusal: Refusal, name: (id: MemberId) => string | null) {

@@ -9,6 +9,7 @@ import type {
   FrozenAsk,
   Origin,
   RequestAuthority,
+  StartedBy,
   Requirement,
   Review,
   Row,
@@ -54,6 +55,9 @@ function exactOrigin({ installation, caller, principal, identity, argsHash, refe
         : { kind: reference.kind, binding: reference.binding },
   };
 }
+
+type Looked<T> = { readonly value: T } | { readonly refusal: Refusal };
+const GONE = { refusal: { reason: "request-gone" } } as const;
 
 function check(ok: boolean): asserts ok {
   if (ok !== true) throw new Error("Request unavailable");
@@ -140,7 +144,19 @@ export class Requests {
       }));
       const attempt = login && rows.some(verifies) ? this.attempt(login) : null;
       // Project explicitly. Kernel calls and credentials often carry additional private fields.
-      const { id, target, expiresAt, op, text, effects, decision, scopeDigest, paths, completion } = ask;
+      const {
+        id,
+        target,
+        expiresAt,
+        op,
+        text,
+        effects,
+        decision,
+        scopeDigest,
+        paths,
+        completion,
+        startedBy,
+      } = ask;
       const frozen: FrozenAsk = {
         id,
         target,
@@ -152,6 +168,7 @@ export class Requests {
         scopeDigest,
         paths,
         completion,
+        ...(startedBy ? { startedBy } : {}),
         origin: exactOrigin(origin),
       };
       const review: Review = { ...frozen, rows, attempt, now };
@@ -338,17 +355,25 @@ export class Requests {
     return this.authority.eligible(review, row, actor, action) === true;
   }
 
-  read(id: string, actor: Actor, now: number): RequestView | null {
+  /** `own`: what only the person who started it reads about its login. */
+  read(
+    id: string,
+    actor: Actor,
+    now: number,
+    own?: (review: Review) => Pick<RequestView, "login">,
+  ): RequestView | null {
     return this.storage.transactionSync(() => {
       const snapshot = this.refresh(this.load(id, now));
       const { review, closed } = snapshot;
       if (this.authority.visible(review, actor) !== true) return null;
       const actions: RequestAction[] = ["approve", "deny", "verify", "attest"];
+      const mine = actor.leaf === review.origin.caller;
       return {
         id,
         installation: review.origin.installation,
         caller: review.origin.caller,
-        originDevice: actor.leaf === review.origin.caller ? (review.attempt?.device ?? null) : null,
+        originDevice: mine ? (review.startedBy?.name ?? review.attempt?.device ?? null) : null,
+        ...(mine && own?.(review)),
         op: review.op,
         target: review.target,
         text: review.text,
@@ -372,87 +397,76 @@ export class Requests {
     });
   }
 
-  /** Why this person cannot give this answer now, or null. It names nobody. */
-  refusal(response: RequestResponse, actor: Actor, now: number): Refusal | null {
+  /** One look at a request, for a person and what they want to do with it: what `visit` makes of it, or why not. */
+  private look<T>(id: string, actor: Actor, now: number, visit: (review: Review) => Looked<T>): Looked<T> {
     return this.storage.transactionSync(() => {
-      const gone = { reason: "request-gone" } as const;
-      if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", response.requestId).toArray().length)
-        return gone;
-      const { review, closed } = this.refresh(this.load(response.requestId, now));
-      if (this.authority.visible(review, actor) !== true) return gone;
-      if (closed) return { reason: "request-closed", state: closed };
-      const row = review.rows.find((r) => r.id === response.rowId);
-      if (row && complete(row)) return { reason: "already-answered" };
-      if (!row || row.nonce !== response.nonce) return { reason: "request-changed" };
-      if (verifies(row) && response.action === "verify" && !canVerify(review))
-        return { reason: "approvals-first" };
-      return this.allowed(review, row, actor, response.action) ? null : { reason: "not-an-approver" };
+      if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
+      const { review, closed } = this.refresh(this.load(id, now));
+      if (this.authority.visible(review, actor) !== true) return GONE;
+      return closed ? { refusal: { reason: "request-closed", state: closed } } : visit(review);
     });
   }
 
-  /** Recheck the displayed action in the same transaction as private evidence preparation. */
+  /** Recheck the displayed action in the same transaction as private evidence preparation. A refusal names nobody. */
   inspect<T>(
     response: RequestResponse,
     actor: Actor,
     now: number,
     visit: (review: Review, row: Row) => T,
-  ): T | null {
-    return this.storage.transactionSync(() => {
-      const { review, closed } = this.refresh(this.load(response.requestId, now));
+  ): Looked<T> {
+    const no = (reason: "already-answered" | "request-changed" | "approvals-first" | "not-an-approver") => ({
+      refusal: { reason },
+    });
+    return this.look(response.requestId, actor, now, (review) => {
       const row = review.rows.find((r) => r.id === response.rowId);
-      if (
-        closed ||
-        !row ||
-        row.nonce !== response.nonce ||
-        this.authority.visible(review, actor) !== true ||
-        !this.allowed(review, row, actor, response.action)
-      )
-        return null;
-      return visit(review, row);
+      if (row && complete(row)) return no("already-answered");
+      if (!row || row.nonce !== response.nonce) return no("request-changed");
+      if (verifies(row) && response.action === "verify" && !canVerify(review)) return no("approvals-first");
+      if (!this.allowed(review, row, actor, response.action)) return no("not-an-approver");
+      return { value: visit(review, row) };
     });
   }
 
+  /** true once it is recorded, else why not. */
   answer(
     response: RequestResponse,
     actor: Actor,
-    evidence: Proof | ((review: Review, row: Row) => Proof | null),
+    evidence: Proof | ((review: Review, row: Row) => Proof),
     now: number,
-  ): boolean {
-    if (!actor.principal || !actor.leaf) return false;
-    return (
-      this.inspect(response, actor, now, (review, row) => {
-        const { requestId, rowId, action } = response;
-        const proof = typeof evidence === "function" ? evidence(review, row) : evidence;
-        if (!proof) return false;
-        const answer: Answer = {
-          leaf: actor.leaf,
-          principal: actor.principal,
-          action,
-          evidenceRef: proof.evidenceRef,
-          validUntil: Math.min(review.expiresAt, proof.validUntil),
-        };
-        if (
-          !(answer.validUntil > now) ||
-          (row.kind !== "approval" && !answer.evidenceRef) ||
-          this.authority.valid(review, row, answer) !== true
-        )
-          return false;
-        this.sql.exec(
-          "INSERT INTO request_answers(parent,row_id,principal,decision) VALUES(?,?,?,?)",
-          requestId,
-          rowId,
-          row.kind === "approval" ? actor.principal : null,
-          JSON.stringify(answer),
-        );
-        const next = this.load(requestId, now);
-        if (action === "deny") this.close(next.review, "denied");
-        else if (state(next) === "ready" && !needsRetry(review)) {
-          const current = this.refresh(next);
-          if (state(current) === "ready") this.consume(current.review);
-        } else this.changed(review, next.review, [rowId]);
-        return true;
-      }) === true
-    );
+  ): true | Refusal {
+    const result = this.inspect(response, actor, now, (review, row) => {
+      const { requestId, rowId, action } = response;
+      const proof = typeof evidence === "function" ? evidence(review, row) : evidence;
+      const answer: Answer = {
+        leaf: actor.leaf,
+        principal: actor.principal,
+        action,
+        evidenceRef: proof.evidenceRef,
+        validUntil: Math.min(review.expiresAt, proof.validUntil),
+      };
+      if (
+        !(answer.validUntil > now) ||
+        (row.kind !== "approval" && !answer.evidenceRef) ||
+        this.authority.valid(review, row, answer) !== true
+      )
+        return false;
+      this.sql.exec(
+        "INSERT INTO request_answers(parent,row_id,principal,decision) VALUES(?,?,?,?)",
+        requestId,
+        rowId,
+        row.kind === "approval" ? actor.principal : null,
+        JSON.stringify(answer),
+      );
+      const next = this.load(requestId, now);
+      if (action === "deny") this.close(next.review, "denied");
+      else if (state(next) === "ready" && !needsRetry(review)) {
+        const current = this.refresh(next);
+        if (state(current) === "ready") this.consume(current.review);
+      } else this.changed(review, next.review, [rowId]);
+      return true;
+    });
+    if ("refusal" in result) return result.refusal;
+    return result.value || { reason: "request-changed" };
   }
 
   private consume(review: Review): RequestReceipt {
@@ -524,27 +538,15 @@ export class Requests {
     });
   }
 
-  /** Closes a request for the person who started it, or whose login did. The login that did it, or why not. */
-  disown(id: string, actor: Actor, now: number): string | Refusal {
-    return this.storage.transactionSync(() => {
-      if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length)
-        return { reason: "request-gone" };
-      const { review, closed } = this.refresh(this.load(id, now));
-      if (actor.leaf !== review.origin.caller) return { reason: "request-gone" };
-      if (closed) return { reason: "request-closed", state: closed };
-      if (review.attempt === null) return { reason: "session-gone" };
-      const { sessionRef } = review.attempt;
+  /** Closes an open request for the person whose login started it. `refuse` can still say no. */
+  disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
+    return this.look<StartedBy | null>(id, actor, now, (review) => {
+      if (actor.leaf !== review.origin.caller) return GONE;
+      const refusal = refuse(review);
+      if (refusal) return { refusal };
       this.close(review, "cancelled");
-      return sessionRef;
+      return { value: review.startedBy ?? null };
     });
-  }
-
-  /** The login behind an open request, for the person whose login it is. */
-  startedBy(id: string, actor: Actor, now: number): string | null {
-    const { review, closed } = this.load(id, now);
-    return closed === null && actor.leaf === review.origin.caller
-      ? (review.attempt?.sessionRef ?? null)
-      : null;
   }
 
   /** Called by the owning reconciler after it observes the effect of the persisted intent. */

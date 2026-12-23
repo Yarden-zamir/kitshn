@@ -6,7 +6,7 @@ import {
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { check, type Identity, reasonIn, Refusal } from "../ask/identity.ts";
+import { check, type Identity, reasonIn, Refusal, SignedOut } from "../ask/identity.ts";
 import {
   matchesSource,
   type IdentityReview,
@@ -223,21 +223,31 @@ export class SharingClient {
       if (state === "stale" && reason !== null) throw new Refusal(reason);
       return state;
     } catch (error) {
-      if (error instanceof Refusal) throw error;
+      // A signed out login says nothing about what arrived before it.
+      if (error instanceof Refusal && !(error instanceof SignedOut)) {
+        this.end(id, "stale");
+        throw error;
+      }
       this.update({ id, state: "unknown" });
+      if (error instanceof SignedOut) throw error;
       return "pending";
+    }
+  }
+
+  /** The write is over, so nothing recovers it later. */
+  private end(id: string, state: "committed" | "stale") {
+    this.update({ id, state });
+    try {
+      localStorage.removeItem(this.prefix + id);
+    } catch {
+      /* A cleanup failure cannot undo a receipt. */
     }
   }
 
   private async apply(id: string, result: Record<string, unknown>): Promise<Outcome> {
     const { state, parent } = result;
     if (state === "committed" || state === "stale") {
-      this.update({ id, state });
-      try {
-        localStorage.removeItem(this.prefix + id);
-      } catch {
-        /* A cleanup failure cannot undo a receipt. */
-      }
+      this.end(id, state);
       this.changed();
       return state;
     }

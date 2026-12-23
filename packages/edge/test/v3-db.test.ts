@@ -3000,9 +3000,23 @@ describe("Identity reader and activation", () => {
       expect(memberGeneration(sql, "ana")).not.toBe(restored);
     }));
 
+  it("gives the logins of an earlier activation a name on the next start", () =>
+    withDb((sql, storage) => {
+      migrateV3(storage, "activate-identity");
+      const columns = () => sql.exec("SELECT name FROM pragma_table_info('auth_sessions')").toArray();
+      const now = columns();
+      expect(now).toContainEqual({ name: "name" });
+      sql.exec("ALTER TABLE auth_sessions DROP COLUMN name");
+      sql.exec("INSERT INTO auth_sessions VALUES ('old','hash','digest','ana','email','server',1,2,NULL,1)");
+      sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
+      migrateV3(storage);
+      expect(columns()).toEqual(now);
+      expect(sql.exec("SELECT name FROM auth_sessions").one().name).toBe("Unknown device");
+    }));
+
   function privateRows(sql: SqlStorage) {
     sql.exec(
-      "INSERT INTO auth_sessions VALUES ('private-session','hash','digest','ana','email','server',1,2,NULL,1)",
+      "INSERT INTO auth_sessions VALUES ('private-session','hash','digest','ana','email','server',1,2,NULL,1,'Chrome on a Mac')",
     );
     sql.exec("INSERT INTO auth_signouts VALUES ('private-digest',2)");
     sql.exec("INSERT INTO verification_keys VALUES ('private-key','ana','server','native','material',0,0)");

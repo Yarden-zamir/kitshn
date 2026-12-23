@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { M, onCard, wire, world } from "../../../core/src/testkit.ts";
-import { Identity } from "../ask/identity.ts";
+import { Identity, Refusal, SignedOut } from "../ask/identity.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { SharingClient, RecoveryUnavailable } from "./sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
@@ -198,4 +198,19 @@ it("says why kitshn did not save a change, and forgets it", async () => {
   await expect(ui.commit(review)).rejects.toThrow("kitshn is paused. Resume it.");
   expect(client.list()[0]?.state).toBe("stale");
   expect(localStorage.length).toBe(0);
+});
+
+it("ends a write that kitshn refused, and keeps one whose result is unknown", async () => {
+  const { editor, send, client } = setup();
+  const ui = await editor();
+  send.mockRejectedValueOnce(new Refusal("Too many requests are open."));
+  await expect(ui.commit(review)).rejects.toThrow("Too many requests are open.");
+  expect([client.list()[0]?.state, localStorage.length]).toEqual(["stale", 0]);
+  for (const unknown of [new Error("offline"), new SignedOut("Your login ended. Sign in again.")]) {
+    const next = { ...review, proposal: { ...proposal, requestId: crypto.randomUUID() } };
+    send.mockRejectedValueOnce(unknown);
+    await ui.commit(next).catch(() => {});
+    expect(client.list().find((r) => r.id === next.proposal.requestId)?.state).toBe("unknown");
+  }
+  expect(localStorage.length).toBe(2);
 });

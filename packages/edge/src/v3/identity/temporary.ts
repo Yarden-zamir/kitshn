@@ -39,7 +39,7 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
     .toArray();
   if (history.length < 2) return [];
   const rows = identitySnapshot(s.sql);
-  wellFormed(rows.revision === snapshot.revision);
+  steady(rows.revision === snapshot.revision);
   const source = index(
     {
       input: { ...graphEntities(rows), wires: snapshot.wires },
@@ -175,6 +175,7 @@ export async function temporary(
       suggestions: suggested.map(({ id, count, label, expiresAt }) => ({ id, count, label, expiresAt })),
     };
   wellFormed(uuid(requestId) && typeof id === "string");
+  allow(snapshot.blocked === null, { reason: snapshot.blocked! });
   allow(snapshot.extendedWrites, { reason: "needs-control" });
   allow(revision === snapshot.revision, { reason: "changed" });
   const offer = suggested.find((item) => item.id === id);

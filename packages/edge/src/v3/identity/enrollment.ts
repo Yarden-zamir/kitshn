@@ -1,6 +1,6 @@
 import { base64url } from "jose";
 import { pending, take, type Attempt } from "./challenge.ts";
-import { digest, type Sessions, allow, wellFormed } from "./session.ts";
+import { allow, decoded, digest, type Sessions, wellFormed } from "./session.ts";
 
 export interface BrowserCeremony {
   readonly origin: string;
@@ -34,23 +34,21 @@ export async function verifyNative(key: NativeKey, nonce: string, signature: str
   const algorithm = ec
     ? { name: "ECDSA", namedCurve: "P-256" }
     : { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-  const publicKey = await crypto.subtle.importKey("spki", base64url.decode(key.spki), algorithm, true, [
-    "verify",
-  ]);
+  const [spki, proof, signed] = decoded(() =>
+    [key.spki, signature, nonce].map((text) => base64url.decode(text)),
+  ) as [Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>];
+  const publicKey = await crypto.subtle
+    .importKey("spki", spki, algorithm, true, ["verify"])
+    .catch(() => null);
+  wellFormed(publicKey);
   wellFormed(
     base64url.encode(new Uint8Array((await crypto.subtle.exportKey("spki", publicKey)) as ArrayBuffer)) ===
       key.spki,
   );
   if (!ec) wellFormed((publicKey.algorithm as { modulusLength: number }).modulusLength >= 2048);
-  allow(
-    await crypto.subtle.verify(
-      { name: algorithm.name, hash: "SHA-256" },
-      publicKey,
-      base64url.decode(signature),
-      base64url.decode(nonce),
-    ),
-    { reason: "wrong-key" },
-  );
+  allow(await crypto.subtle.verify({ name: algorithm.name, hash: "SHA-256" }, publicKey, proof, signed), {
+    reason: "wrong-key",
+  });
 }
 
 type Enrollment = {

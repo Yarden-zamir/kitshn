@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { ASK_BINDING_KEY_BYTES, canonicalJson, RECEIPT_TTL, type MemberId, type Refusal } from "@kitshn/core";
 import { changeIdentity, identitySnapshot } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
-import { allow, type Sessions, Refused, steady, wellFormed } from "../identity/session.ts";
+import { allow, decoded, type Sessions, Refused, steady, wellFormed } from "../identity/session.ts";
 import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
@@ -42,7 +42,7 @@ function enabled(s: Sessions, h: SharingHooks) {
   return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
 /** Why this kitshn takes no change of sharing now, or null. */
-function blocked(s: Sessions, h: SharingHooks, now: number) {
+function blocked(s: Sessions, h: SharingHooks, now: number): "switched-off" | "starting" | "paused" | null {
   if (!enabled(s, h) || h.extendedWrites() !== true) return "switched-off";
   if (!projectionReady(s.sql, now)) return "starting";
   return pauseModeOf(s.sql) === "off" ? null : "paused";
@@ -273,13 +273,15 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       wires: map.sources,
       methods: state.source.settings.methods(member),
       extendedWrites: (manageTrust || map.canEdit) && blocked(s, h, now) === null,
+      /** Why nobody can change sharing now, or null. */
+      blocked: blocked(s, h, now),
       manageTrust,
       signedChecks: h.signedChecks !== false,
     };
   }
   async function review(input: unknown) {
     const session = authenticate();
-    const proposal = decodeProposal(structuredClone(input));
+    const proposal = decoded(() => decodeProposal(structuredClone(input)));
     allow(proposal.viewer === member, { reason: "another-account" });
     await checkKeys(proposal);
     authenticate();
@@ -316,7 +318,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
   function commit(input: unknown): Result {
     const session = authenticate();
     wellFormed(input && typeof input === "object" && "proposal" in input);
-    const proposal = decodeProposal(input.proposal);
+    const proposal = decoded(() => decodeProposal(input.proposal));
     allow(proposal.viewer === member, { reason: "another-account" });
     const ticket: Ticket = { proposal, session };
     return s.store.transactionSync(() => {

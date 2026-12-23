@@ -330,7 +330,7 @@ function identity(storage: DurableObjectStorage) {
     { extendedWrites: true, supported: () => true, authorize: () => true },
   );
   sql.exec(
-    "INSERT INTO auth_sessions VALUES (?, 'hash', 'digest', 'ana', 'email', 'server', 1, 2, NULL, 1)",
+    "INSERT INTO auth_sessions VALUES (?, 'hash', 'digest', 'ana', 'email', 'server', 1, 2, NULL, 1, 'Chrome on a Mac')",
     LEAK,
   );
   sql.exec("INSERT INTO auth_signouts VALUES (?, 2)", LEAK);

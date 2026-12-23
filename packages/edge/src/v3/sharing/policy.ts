@@ -134,7 +134,16 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
             {
               reason: "cannot-verify",
               who,
-              short: (row.maxAgeMs ?? settings.defaultAgeMs) < ACCESS_WINDOW_MS,
+              devices: [
+                ...(row.methods.includes(methods.native) ? (["trusted device"] as const) : []),
+                ...(row.methods.includes(methods.browser) && h.browser ? (["browser passkey"] as const) : []),
+              ],
+              passkey: settings.methods(who).some((m) => m.id === methods.access)
+                ? {
+                    allow: !row.methods.includes(methods.access),
+                    longer: (row.maxAgeMs ?? settings.defaultAgeMs) < ACCESS_WINDOW_MS,
+                  }
+                : null,
             },
           );
         }
@@ -337,8 +346,9 @@ export function prepare(
         [wire.who, ...approvers].every((id) => known.has(id)),
         { reason: "member-gone" },
       );
-      // The same answer for a hidden target, so it confirms nothing.
-      const targets = wire.targetKind === "card" ? map.visible.cards : map.visible.rooms;
+      // The same answer for a hidden target, so it confirms nothing. An owner may name any target.
+      const entities = owner ? input : map.visible;
+      const targets = wire.targetKind === "card" ? entities.cards : entities.rooms;
       allow(
         targets.some(({ id }) => id === wire.targetId),
         { reason: "target-gone" },

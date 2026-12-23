@@ -22,7 +22,7 @@ export interface RequestSource extends Account {
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
   readonly verify: (response: RequestResponse) => Promise<void>;
-  /** The person did not start this request: close it and sign its login out. Gives the name of that login. */
+  /** The person did not start this request: close it and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
   readonly reconnect: () => Promise<void>;
 }
@@ -189,12 +189,9 @@ function Inbox({ source, opened, children }: Props) {
 
   async function disown(request: RequestView) {
     try {
-      const ended = await source.disown(request.id);
+      const message = await source.disown(request.id);
       select(undefined);
-      setNotice(
-        ended +
-          " is signed out, and the request is closed. If you don't know that login, change your password too.",
-      );
+      setNotice(message + " If you don't know that login, change your password too.");
     } catch (error) {
       setNotice(reasonFor(error, "Could not sign that login out. Check your connection and try again."));
     }

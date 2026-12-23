@@ -18,6 +18,15 @@ export function allow(condition: unknown, refusal: Refusal): asserts condition {
 export function wellFormed(condition: unknown): asserts condition {
   allow(condition, { reason: "malformed" });
 }
+/** Runs a decoder of a body. Whatever it throws means a malformed body, and nothing else does. */
+export function decoded<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Refused) throw error;
+    throw new Refused({ reason: "malformed" });
+  }
+}
 /** For what cannot fail unless something changed between two steps of kitshn itself. */
 export function steady(condition: unknown): asserts condition {
   allow(condition, { reason: "interrupted" });
@@ -283,16 +292,22 @@ export class Sessions {
         );
     });
   }
-  /** Ends another login of the same person, and keeps its Access assertion from starting a new one. */
-  end(id: string) {
-    const login = this.live(id);
-    this.sql.exec(
-      "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
-      login.digest,
-      login.expires,
-    );
+  /** The login behind `id`, for a request that keeps it. A renewed assertion stays the same login. */
+  starter(id: string) {
+    const { handle_hash, name, issued } = this.live(id);
+    return { login: handle_hash, name, since: issued };
+  }
+  /** The live session of a login that `starter` named, or null when it ended. */
+  liveLogin(login: string) {
+    const row = this.sql
+      .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", login)
+      .toArray()[0];
+    return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
+  }
+  /** Ends a login, and keeps its Access assertion from starting a new one. */
+  end({ id, digest, expires }: Login) {
+    this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
     this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", id);
-    return login;
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

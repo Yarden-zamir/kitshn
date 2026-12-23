@@ -322,6 +322,7 @@ async fn act(
     }
     let inbox = l.snapshot().await?;
     let fingerprint = l.key.as_ref().map(Device::fingerprint);
+    let mut notice = None;
     if inbox.bound.is_some() && inbox.bound != fingerprint {
         return Err(RECONNECT.into());
     }
@@ -334,6 +335,7 @@ async fn act(
             return Ok(Some(Snapshot {
                 account: l.account(id),
                 inbox,
+                notice: None,
             }));
         }
         Action::Prepare if l.key.is_none() => {
@@ -394,7 +396,12 @@ async fn act(
             if !inbox.requests.iter().any(|r| r.id == request) {
                 return Err(INVALID.into());
             }
-            l.call::<Value>("disown", json!({"requestId":request})).await?;
+            #[derive(Deserialize)]
+            struct Done {
+                message: String,
+            }
+            let done: Done = l.call("disown", json!({"requestId":request})).await?;
+            notice = Some(done.message);
         }
         Action::Respond { reviewed, response } => {
             review(&inbox, &reviewed, &response)?;
@@ -446,7 +453,13 @@ async fn act(
     }
     Ok(Some(Snapshot {
         account: l.account(id),
-        inbox: l.snapshot().await?,
+        inbox: match (l.snapshot().await, notice.clone()) {
+            (Ok(inbox), _) => inbox,
+            // It worked and ended this login too, so its own words say more than "signed out".
+            (Err(_), Some(done)) => return Err(done.into()),
+            (Err(error), None) => return Err(error),
+        },
+        notice,
     }))
 }
 

@@ -52,7 +52,10 @@ function request(value: unknown, installation: string): value is RequestView {
     typeof value.caller === "string" &&
     (value.originDevice === null || typeof value.originDevice === "string") &&
     (value.login === undefined ||
-      (isRecord(value.login) && time(value.login.since) && typeof value.login.current === "boolean")) &&
+      (isRecord(value.login) &&
+        time(value.login.since) &&
+        typeof value.login.current === "boolean" &&
+        typeof value.login.shared === "boolean")) &&
     string(value.op) &&
     typeof value.target === "string" &&
     typeof value.text === "string" &&
@@ -99,11 +102,14 @@ const api = "/api/identity/";
 const protectedApi = "/op/passkey/identity/";
 /** kitshn said no and why, and changed nothing. Views show the message as it is. */
 export class Refusal extends Error {}
-/** The login itself no longer counts. */
-class Refused extends Refusal {}
+/** The login itself no longer counts, so whether an earlier send arrived stays open. */
+export class SignedOut extends Refusal {}
 /** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
-export const reasonFor = (error: unknown, unknown: string) =>
-  error instanceof Refusal && error.message !== "" ? error.message : unknown;
+export function reasonFor(error: unknown, unknown: string) {
+  // The native side of Kitshn Desktop throws its text for a person as it is.
+  const text = error instanceof Refusal ? error.message : typeof error === "string" ? error : "";
+  return text === "" ? unknown : text;
+}
 
 /** The reason that kitshn sent, in one text, or null. */
 export function reasonIn(data: unknown) {
@@ -130,7 +136,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   noteServerIdentity(result.headers.get("Kitshn-Identity"));
   if ([401, 403, 409].includes(result.status)) {
     const reason = reasonIn(await result.json().catch(() => null));
-    if (result.status !== 409) throw new Refused(reason ?? "");
+    if (result.status !== 409) throw new SignedOut(reason ?? "");
     if (reason !== null) throw new Refusal(reason);
   }
   check(result.ok && !result.redirected);
@@ -174,7 +180,7 @@ export class Identity {
     try {
       login = await post(api + "refresh", {}, signal);
     } catch (error) {
-      if (!(error instanceof Refused)) throw error;
+      if (!(error instanceof SignedOut)) throw error;
       login = await post(api + "capabilities", { version: 1 }, signal);
     }
     const account = person(login.person);
@@ -243,7 +249,7 @@ export class Identity {
     try {
       return await holdWhile(post((protectedRoute ? protectedApi : api) + route, body, active));
     } catch (error) {
-      if (error instanceof Refused && !protectedRoute && (route === "refresh" || route === "inbox"))
+      if (error instanceof SignedOut && !protectedRoute && (route === "refresh" || route === "inbox"))
         this.expire();
       throw error;
     }

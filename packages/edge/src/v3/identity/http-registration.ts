@@ -21,6 +21,7 @@ export function registrationChallenge(s: Sessions, actor: Session, purpose: stri
     wellFormed(input === undefined);
     return issue(s, registration(actor, purpose), purpose);
   }
+  wellFormed(input !== null && typeof input === "object");
   const { algorithm, spki } = input as NativeKey;
   wellFormed(
     (algorithm === "ES256" || algorithm === "RS256") && typeof spki === "string" && spki.length <= 2048,
@@ -115,9 +116,9 @@ export async function desktop(runtime: Transport, token: string, review: string,
       <button>Trust matching key</button><p role="status"></p>
       <script nonce="${nonce}">document.querySelector('button').onclick=async function(){
         this.disabled=true;
-        let accepted=false;
-        try {const r=await fetch(location.pathname,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({review:'${review}'})});accepted=r.ok&&(await r.json()).accepted===true}catch{}
-        document.querySelector('[role=status]').textContent=accepted?'Device enrolled. Return to Desktop.':'Could not confirm enrollment. Check Desktop before retrying.';
+        let says='Could not confirm enrollment. Check Desktop before retrying.';
+        try {const r=await fetch(location.pathname,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({review:'${review}'})});const a=await r.json();if(r.ok&&a.accepted===true)says='Device enrolled. Return to Desktop.';else if(a.error&&a.error.message)says=a.error.message+(a.error.next?' '+a.error.next:'')}catch{}
+        document.querySelector('[role=status]').textContent=says;
       }</script>`,
       nonce,
     );

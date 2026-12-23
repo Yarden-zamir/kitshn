@@ -52,7 +52,7 @@ const seeded = (now: number): RequestView[] => [
     installation: "home",
     caller: "you@example.com",
     originDevice: "Chrome on a Mac",
-    login: { since: now - 90 * MINUTE, current: false },
+    login: { since: now - 90 * MINUTE, current: false, shared: false },
     op: "release.deploy",
     target: "Trek planning",
     text: 'release a new version of "Trek planning" (trek-planning) at https://trek.example.com',
@@ -91,7 +91,7 @@ export function demoRequests(): RequestSource {
     verify: answer,
     disown: async (id) => {
       requests = requests.filter((request) => request.id !== id);
-      return "Chrome on a Mac";
+      return "Chrome on a Mac is signed out, and the request is closed.";
     },
     reconnect: async () => {},
   };

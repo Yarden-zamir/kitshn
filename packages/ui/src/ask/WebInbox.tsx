@@ -250,10 +250,10 @@ function Connected({
         await client.refresh(signal);
       },
       disown: async (requestId) => {
-        const { ended } = await client.send("disown", { requestId }, signal);
-        check(typeof ended === "string");
+        const { message: done } = await client.send("disown", { requestId }, signal);
+        check(typeof done === "string");
         client.invalidate();
-        return ended;
+        return done;
       },
       verify: async (response) => {
         try {

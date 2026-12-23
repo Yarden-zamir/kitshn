@@ -53,7 +53,7 @@ function fixture() {
     load,
     respond: vi.fn(async () => {}),
     verify: vi.fn(async () => {}),
-    disown: vi.fn(async () => "Chrome on a Mac"),
+    disown: vi.fn(async () => "Chrome on a Mac is signed out, and the request is closed."),
     reconnect: vi.fn(async () => {}),
     subscribe: (fn: () => void) => {
       invalidate = fn;
@@ -243,7 +243,7 @@ it("signs out the other login behind a request that the person did not start, af
   const show = async (current: boolean) => {
     source.load.mockResolvedValue({
       ...account,
-      requests: [{ ...mine, login: { since: Date.now() - 60_000, current } }],
+      requests: [{ ...mine, login: { since: Date.now() - 60_000, current, shared: false } }],
     });
     const view = render(<RequestInbox source={source} opened="one" />);
     await enabled("Verify");
@@ -263,6 +263,27 @@ it("signs out the other login behind a request that the person did not start, af
   click("Sign it out");
   await screen.findByText(/Chrome on a Mac is signed out/);
   expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
+});
+
+it("offers it while others still have to answer, and says when it signs out this browser too", async () => {
+  const { source } = fixture();
+  const waiting = { ...approval, actions: [], nonce: null };
+  source.load.mockResolvedValue({
+    ...account,
+    requests: [
+      {
+        ...request,
+        originDevice: "Chrome on a Mac",
+        login: { since: Date.now() - 60_000, current: false, shared: true },
+        rows: [waiting, { ...waiting, id: "two", kind: "verification" }],
+      },
+    ],
+  });
+  render(<RequestInbox source={source} opened="one" />);
+  fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "This signs you out here too",
+  );
 });
 
 it("shows the reason of kitshn for a refused answer", async () => {

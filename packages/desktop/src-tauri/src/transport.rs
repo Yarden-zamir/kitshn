@@ -211,6 +211,8 @@ pub struct Inbox {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub account: Account,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     #[serde(flatten)]
     pub inbox: Inbox,
 }

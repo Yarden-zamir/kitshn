@@ -11,6 +11,7 @@ import { NO_ASK_HINT, runOp, type Caller, type PluginRun, type OpOutcome } from 
 import { operationKernel, type OperationRequest } from "../src/v3/kernel/operation-requests.ts";
 
 import { createRegistry } from "../src/v3/plugins/registry.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
@@ -147,7 +148,24 @@ async function setup(storage: DurableObjectStorage) {
   };
   const room = () => store.getRoom(sql, "garden")!.name;
   const count = (table: string) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
-  return { sql, hooks, allow, login, token, run, action, approve, room, count, state, grant };
+  /** The rows that one answer reads, against one reading of everything that decides about access. */
+  const answerCost = (id: string) => {
+    const measured = (work: (sessions: Sessions) => unknown) => {
+      const tracked = trackSql(sql);
+      const store = { sql: tracked.sql, transactionSync: <T>(run: () => T) => storage.transactionSync(run) };
+      work(new Sessions(store, s.auth, s.now));
+      return tracked.cost().rowsRead;
+    };
+    const { response } = action("owner", id, "approve");
+    const once = measured((sessions) => operationKernel({ ...hooks, sessions }).source());
+    const auth = { identity: caller("owner"), login: null };
+    const rows = measured((sessions) => {
+      const api = requestAdapter(sessions, operationKernel({ ...hooks, sessions }), auth);
+      expect(api.answer(response)).toBe(true);
+    });
+    return { once, rows };
+  };
+  return { answerCost, sql, hooks, allow, login, token, run, action, approve, room, count, state, grant };
 }
 function test(name: string, body: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   it(name, async () => {
@@ -209,6 +227,21 @@ test("real approval and signed verification wait for origin retry and atomically
   expect(count("request_receipts")).toBe(1);
   sql.exec("DELETE FROM request_parents");
   expect(count("request_operation_refs")).toBe(0);
+});
+
+test("one answer looks at the request once before it records, and once after", async ({
+  allow,
+  run,
+  sql,
+  answerCost,
+}) => {
+  allow("sam", approval);
+  for (let i = 0; i < 200; i++)
+    store.putRoom(sql, { id: "room-" + i, name: "Room " + i, parentRoomId: null });
+  const { once, rows } = answerCost(pending(await run("sam")));
+  expect(once).toBeGreaterThan(200);
+  // Who answers, what the request is about now, and what is left of it.
+  expect(rows).toBeLessThan(3.5 * once);
 });
 
 for (const who of ["svc", "repo"])

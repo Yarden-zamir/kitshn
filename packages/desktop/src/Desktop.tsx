@@ -12,6 +12,8 @@ import type { RequestPromptProps } from "../../ui/src/ask/RequestPrompt.tsx";
 type Prompt = ComponentType<RequestPromptProps>;
 const message = (e: unknown) =>
   typeof e === "string" ? e : "Kitshn could not confirm the result. Refresh to check.";
+const ENROLLING =
+  "Compare the fingerprint in the browser and confirm with your Access passkey. Return here to check enrollment.";
 const until = (end: number) =>
   new Date(end).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -56,22 +58,23 @@ function Connection({
   const [busy, setBusy] = useState(false);
   const settings = useRef<HTMLDialogElement>(null);
   const initialLoad = useRef(true);
-  const running = useRef(false);
+  const running = useRef<Promise<void> | null>(null);
   const queued = useRef(false);
   const removed = useRef(false);
   const account = snapshot?.account ?? current.current;
   const run = useCallback(
     async function perform(action: Action): Promise<void> {
       if (removed.current) return;
-      if (running.current) {
+      // A tap waits for its turn. The answer of kitshn tells whether what it was about has changed meanwhile.
+      while (running.current) {
         if (action.type === "refresh") {
           queued.current = true;
           return;
         }
-        if (action.type === "respond") throw new Error("Refresh in progress");
-        return;
+        await running.current;
       }
-      running.current = true;
+      const turn = Promise.withResolvers<void>();
+      running.current = turn.promise;
       setBusy(true);
       setError("");
       if (action.type !== "refresh") setNotice("");
@@ -94,11 +97,9 @@ function Connection({
             ? old
             : first,
         );
-        if (result.bound) setNotice("");
-        if (action.type === "enroll")
-          setNotice(
-            "Compare the fingerprint in the browser and confirm with your Access passkey. Return here to check enrollment.",
-          );
+        if (result.bound) setNotice((old) => (old === ENROLLING ? "" : old));
+        if (result.notice) setNotice(result.notice);
+        if (action.type === "enroll") setNotice(ENROLLING);
         if (alerts.current.update(result, Date.now()))
           void invoke("notify").catch(() =>
             setNotice("System notifications are unavailable. Check this inbox for requests."),
@@ -109,9 +110,10 @@ function Connection({
         settings.current?.close();
         setFallback(action.type === "respond" ? action.reviewed.id : undefined);
         setError(message(e));
-        if (action.type === "respond") throw e;
+        if (action.type === "respond" || action.type === "disown") throw e;
       } finally {
-        running.current = false;
+        running.current = null;
+        turn.resolve();
         setBusy(false);
         if (queued.current) {
           queued.current = false;

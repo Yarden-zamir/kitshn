@@ -114,7 +114,7 @@ export function runtimeRequests(
       const id = addChange(s.sql, {
         at: s.now(),
         member,
-        summary: trust ? "Updated verification settings" : "Updated sharing",
+        summary: trust ? "identity.trust" : "sharing.update",
         patch: encodePatch(sharingPatch(before, after)),
         undoes: null,
         undoBlocked: "Review the current access before changing it again.",

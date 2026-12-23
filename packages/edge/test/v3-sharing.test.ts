@@ -225,7 +225,9 @@ test("checks recipient capability again and reports lost external routes", async
   const review = await api.review(p);
   expect(review.effects.join(" ")).toContain("freshness");
   state.capable = false;
-  await expect(api.review(p)).rejects.toMatchObject(because("cannot-verify", { who: "bob", short: false }));
+  await expect(api.review(p)).rejects.toMatchObject(
+    because("cannot-verify", { who: "bob", devices: [], passkey: null }),
+  );
   expect(api.commit(review).state).toBe("stale");
   expect(count()).toBe(0);
 });

@@ -1,4 +1,4 @@
-import { reasonFor } from "./identity.ts";
+import { reasonFor, reasonIn, Refusal, SignedOut } from "./identity.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -173,6 +173,7 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
     setReview(undefined);
     setPending(true);
     message("");
+    let reason: string | null = null;
     try {
       const saved = JSON.stringify({ change, binding });
       valid(retry ? localStorage.getItem(key) === saved : !localStorage.getItem(key));
@@ -185,13 +186,17 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
             localStorage.getItem(key) === saved,
         );
       } else localStorage.setItem(key, saved);
-      await call("commit", { ...change, binding });
-    } catch {
-      message("Change unconfirmed. Checking the receipt.");
+      reason = reasonIn(await call("commit", { ...change, binding }));
+    } catch (error) {
+      reason = reasonFor(error, "") || null;
+      if (error instanceof Refusal && !(error instanceof SignedOut)) localStorage.removeItem(key);
+      if (reason === null) message("Change unconfirmed. Checking the receipt.");
     } finally {
       committing.current = false;
       changed();
       await refresh();
+      // The receipt says only that nothing changed. The reason of kitshn says why.
+      if (reason !== null) message(reason);
     }
   }
   return (

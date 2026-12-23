@@ -5,8 +5,8 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
-import { allow, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
-import { distinctName, refusalText, type MemberId, type Refusal } from "@kitshn/core";
+import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
+import { distinctName, refusalNames, refusalText, type MemberId, type Refusal } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
@@ -29,7 +29,7 @@ async function payload(request: Request): Promise<Body> {
   );
   const bytes = await readLimited(request.body, 65536);
   wellFormed(bytes);
-  const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
+  const body: unknown = decoded(() => JSON.parse(new TextDecoder().decode(bytes)));
   wellFormed(body && typeof body === "object" && !Array.isArray(body));
   return body as Body;
 }
@@ -192,7 +192,7 @@ async function answer(
 ) {
   const { requests, sessions: s } = runtime;
   wellFormed(requests);
-  const response = decodeResponse(body.response);
+  const response = decoded(() => decodeResponse(body.response));
   const actions = requests.actions(actor);
   const challenge = path === "challenge";
   if (path === "requirements") {
@@ -252,7 +252,8 @@ async function answer(
 
 /** The refusal in words, with only the names that this reader can see. */
 function explain(s: Sessions, reader: Session | undefined, refusal: Refusal) {
-  if (reader === undefined) return refusalText(refusal, () => null);
+  // Most reasons name nobody, and then nobody pays for the map.
+  if (reader === undefined || refusalNames(refusal).length === 0) return refusalText(refusal, () => null);
   const { visible } = policyMap(identitySnapshot(s.sql), reader.member as MemberId, s.now());
   const seen = { members: new Map(visible.members.map((member) => [member.id, member])) };
   return refusalText(refusal, (id) => (seen.members.has(id) ? distinctName(seen, id) : null));
@@ -370,20 +371,20 @@ export async function identityHttp(
       allow(requests, { reason: "switched-off" });
       const actions = requests.actions(actor);
       const id = string(body.requestId);
-      const ended = s.store.transactionSync(() => {
-        const login = actions.disown(id);
+      const message = s.store.transactionSync(() => {
+        const { name, ended, here } = actions.disown(id);
+        if (!ended) return `The request is closed. ${name} was signed out already.`;
         addChange(s.sql, {
           at: s.now(),
-          member: login.member as MemberId,
-          summary: `Signed out ${login.name}, because it sent a request that they did not start`,
+          member: actor.member as MemberId,
+          summary: "login.end " + name,
           patch: encodePatch([]),
           undoes: null,
           undoBlocked: "Sign in there again instead.",
         });
-        return login.name;
+        return `${name} is signed out, and the request is closed.${here ? " You are signed out here too." : ""}`;
       });
-      changed();
-      return json({ ended });
+      return json({ message });
     }
     let reply: Response;
     if (path === "respond" || (!passkey && (path === "challenge" || path === "requirements")))
@@ -410,10 +411,10 @@ export async function identityHttp(
     return reply;
   } catch (error) {
     if (dailyLimit(error)) throw error;
-    // A body that no client of this version sends fails in its decoder.
-    const refusal: Refusal = error instanceof Refused ? error.refusal : { reason: "malformed" };
-    if (!(error instanceof Refused) && !["SchemaError", "SyntaxError"].includes((error as Error).name))
-      console.error("v3 identity request failed", path, error);
-    return json({ error: { code: "refused", ...explain(s, reader, refusal) } }, status);
+    if (error instanceof Refused)
+      return json({ error: { code: "refused", ...explain(s, reader, error.refusal) } }, status);
+    // Nobody knows how far it came, so this is no refusal and clients keep the change for a later check.
+    console.error("v3 identity request failed", path, error);
+    return json({ error: "unavailable" }, 500);
   }
 }

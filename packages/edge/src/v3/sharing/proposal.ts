@@ -67,8 +67,8 @@ function pin(p: unknown): asserts p is Pin {
 // the owner's permission to trust this particular public key and claim.
 export async function checkKeys(proposal: Proposal) {
   for (const p of proposal.trust?.providers ?? []) {
-    const key = await importJWK(p.publicKey, p.algorithm);
-    wellFormed(!(key instanceof Uint8Array) && key.type === "public" && key.usages.includes("verify"));
+    const key = await importJWK(p.publicKey, p.algorithm).catch(() => null);
+    wellFormed(key && !(key instanceof Uint8Array) && key.type === "public" && key.usages.includes("verify"));
   }
 }
 

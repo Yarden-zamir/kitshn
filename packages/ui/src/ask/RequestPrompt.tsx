@@ -98,10 +98,13 @@ function since(at: number) {
 /** Asks once, and names the login, because it can be the person's own browser. */
 function Disown({
   device,
+  shared,
   act,
   onKeep,
 }: {
   readonly device: string;
+  /** Both logins use one Cloudflare sign-in. */
+  readonly shared: boolean;
   readonly act: () => Promise<void>;
   readonly onKeep: () => void;
 }) {
@@ -110,6 +113,7 @@ function Disown({
     <div role="group" aria-label="This wasn’t me">
       <p>
         Close this request and sign out <RequestText value={device} />?
+        {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
       <div className="request-actions">
         <Button size="sm" disabled={busy} onClick={onKeep}>
@@ -187,6 +191,8 @@ function Review(props: RequestPromptProps) {
   }));
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
+  // An open request that another login of this person started, whoever has to answer it.
+  const foreign = !ended && onDisown !== undefined && request.login?.current === false;
   const text = ended ?? (submission === "sent" ? "Response sent. Waiting for an update." : null);
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>
@@ -326,18 +332,25 @@ function Review(props: RequestPromptProps) {
         </>
       }
     >
-      {verifies && !disowning && (
+      {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
-          Only verify a request that you started.
-          {onDisown && request.login?.current === false && (
+          {verifies
+            ? "Only verify a request that you started."
+            : "Another login of yours started this request."}
+          {foreign && (
             <Button size="sm" onClick={() => disown(true)}>
               This wasn’t me
             </Button>
           )}
         </p>
       )}
-      {disowning && !ended && onDisown && (
-        <Disown device={request.originDevice ?? "that login"} act={onDisown} onKeep={() => disown(false)} />
+      {disowning && foreign && (
+        <Disown
+          device={request.originDevice ?? "that login"}
+          shared={request.login?.shared === true}
+          act={onDisown}
+          onKeep={() => disown(false)}
+        />
       )}
     </Decision>
   );
