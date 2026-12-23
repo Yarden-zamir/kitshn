@@ -73,6 +73,12 @@ To keep a person after their shares end, an owner makes them a full Member. They
 kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
 
+## Put a new version on a Card
+
+Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.
+
+If you may only ask, one request covers exactly these files. Select **Check approval** after somebody approves it. To go back to an earlier version, publish its files again.
+
 ## Continue an interrupted Site drop
 
 Open **Activity → Problems** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
@@ -82,7 +88,7 @@ Open **Activity → Problems** or the Site Card with the same login. Kitshn keep
 - A Site without a link finishes at activation. **Routing unconfirmed** means the revision switched and Kitshn is checking the address. The map offers the link once the route is confirmed. Use **Check routing** to retry after an interruption. If cleanup is pending, retry cleanup before another deployment.
 - **Cancel deployment** stops a pending drop. The Card and staged files remain. The Card accepts only releases. A new drop creates another Card. After activation, check the active revision before making another change.
 
-This recovery path covers new static Sites on edge storage. Check an existing mutable file or visitor-choice Site before repeating its upload. Resume a repository deployment in its workflow. A machine Site may need its entire bundle again.
+This recovery path covers every new page and file from the map. A **new version** of an existing Card goes on in the Card itself: open it and choose the same files again. Kitshn finds the version that you started and sends only what is missing. Visitors see the version before until then. If somebody published a newer version meanwhile, Kitshn says so and replaces nothing. Resume a repository deployment in its workflow. A machine Site may need its entire bundle again.
 
 ## Review a request for a new Wire
 

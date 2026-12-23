@@ -1,10 +1,7 @@
 // @vitest-environment node
-import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
+import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { jsonBody, routeFetch, stateBody } from "../lib/kernel-fixture.ts";
-import { deployFiles, httpDropOps } from "./drop/deploy.ts";
-import { droppedFile } from "./drop/normalize.ts";
-import type { DropOps } from "./drop/types.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { httpRoomsSource, isLiveEvent } from "./source.ts";
 
@@ -48,62 +45,31 @@ describe("httpRoomsSource", () => {
     const partial = await httpRoomsSource.stores.checkMany(ids);
     expect(partial.map((check) => check.cardId)).toEqual(ids.slice(500));
   });
-  it.each([
-    ["hello.md", "", "text/markdown; charset=utf-8"],
-    ["hello.md", "text/plain", "text/markdown; charset=utf-8"],
-    ["lunch.html", "", "text/html; charset=utf-8"],
-    ["hello.custom", "text/plain", "text/plain"],
-    ["hello.custom", "", "application/octet-stream"],
-  ])(
-    "publishes %s with browser type '%s' identically on drop and replacement",
-    async (name, type, contentType) => {
-      const file = new File(["hello"], name, { type });
-      const cardId = "lunch" as CardId;
-      const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: {} }));
-      vi.stubGlobal("fetch", send);
-      const kernel = (async () => ({ ok: true, data: { cardId } })) as DropOps["kernel"];
-      await deployFiles(
-        [droppedFile(name, file)],
-        { title: name, roomId: "team" as RoomId, machineId: null, hostname: null, port: null },
-        httpDropOps(kernel),
-      );
-      await httpRoomsSource.upload(cardId, file, null);
-      expect(send).toHaveBeenCalledTimes(2);
-      for (const [url, init] of send.mock.calls) {
-        expect(url).toBe("/op/files.publish");
-        expect(init.body).toBe(file);
-        const headers = new Headers(init.headers);
-        expect(headers.get("content-type")).toBe("application/octet-stream");
-        expect(JSON.parse(headers.get("x-kitshn-input")!)).toEqual({ cardId, path: null, contentType });
-      }
-    },
-  );
-
-  it("publishes the Site front page as HTML regardless of the selected file type", async () => {
-    const file = new File(["<h1>Lunch 🍝</h1>"], "lunch.txt", { type: "text/plain" });
-    const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: {} }));
-    vi.stubGlobal("fetch", send);
-    await httpRoomsSource.upload("lunch" as CardId, file, "index.html");
-    expect(send).toHaveBeenCalledTimes(1);
-    const [url, init] = send.mock.calls[0]!;
-    expect(url).toBe("/op/files.publish");
-    expect(init.body).toBe(file);
-    expect(JSON.parse(new Headers(init.headers).get("x-kitshn-input")!)).toEqual({
-      cardId: "lunch",
-      path: "index.html",
-      contentType: "text/html; charset=utf-8",
+  it("sends a new version as a release over the live one, and keeps its refusal", async () => {
+    const calls: string[] = [];
+    const version = { cardId: "lunch", revision: "v2" };
+    const replies: Record<string, unknown> = {
+      "release.deploy": { ...version, state: "staging" },
+      "release.missing": { count: 1, files: [{ path: "a.bin" }] },
+      "release.upload": {},
+      "release.activate": { ...version, state: "confirmed" },
+    };
+    const send = vi.fn(async (url: string, _init: RequestInit) => {
+      const name = url.slice("/op/".length);
+      calls.push(name);
+      return Response.json({ ok: true, data: replies[name] });
     });
-  });
-  it("preserves the unbound upload refusal without retrying", async () => {
-    const message = "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
-    const send = vi.fn(async () =>
-      Response.json({ ok: false, error: { code: "refused", message } }, { status: 403 }),
-    );
     vi.stubGlobal("fetch", send);
-    await expect(
-      httpRoomsSource.upload("lunch" as CardId, new File(["test"], "a.bin"), null),
-    ).rejects.toThrow(message);
-    expect(send).toHaveBeenCalledTimes(1);
+    const data = new Blob(["test"]);
+    const pages = [{ path: "a.bin", type: "application/octet-stream", data }];
+    const upload = () => httpRoomsSource.upload("lunch" as CardId, "v1", pages);
+    await expect(upload()).resolves.toMatchObject({ cardIds: ["lunch"], releaseState: "confirmed" });
+    expect(calls).toEqual(Object.keys(replies));
+    expect(send.mock.calls[2]![1].body).toBe(data);
+    send.mockImplementation(async () =>
+      Response.json({ ok: false, error: { code: "refused", message: "No access" } }, { status: 403 }),
+    );
+    await expect(upload()).rejects.toThrow("No access");
   });
 
   it("reads GET /api/state into a snapshot whose accounts and sets hold only the members that the viewer sees", async () => {

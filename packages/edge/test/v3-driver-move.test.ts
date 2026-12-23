@@ -2039,7 +2039,7 @@ it("keeps cancellation available during Pause and retains only the empty head", 
   expect((await op(object, ana, "pause.set", { paused: true })).body.ok).toBe(true);
   expect((await op(object, ana, "release.cancel", { requestId })).body.ok).toBe(true);
   const state = await (await call(object, ana, "/api/state")).json();
-  expect(state).toMatchObject({ reservedSites: expect.arrayContaining([cardId]) });
+  expect(state).toMatchObject({ emptySites: expect.arrayContaining([cardId]) });
 });
 
 it("requires domain access before creating a Card and reports a later address conflict", async () => {

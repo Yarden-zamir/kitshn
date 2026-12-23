@@ -1180,8 +1180,8 @@ const LibraryBody = Schema.Struct({
 });
 
 /**
- * The `site` cards that the viewer reaches. Known limit: `files.publish` does not record a size yet, so
- * `size` is null unless the card body has one. Revisit when the files plugin writes the size of a publish.
+ * The `site` cards that the viewer reaches. Known limit: a release records no size on the card, so `size` is null
+ * unless the card body has one.
  */
 function library(context: ParityContext): Response {
   const items = reachableCards(context)

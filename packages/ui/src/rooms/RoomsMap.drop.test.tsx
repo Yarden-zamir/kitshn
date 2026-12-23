@@ -451,7 +451,8 @@ describe("drops from outside the page", () => {
       await userEvent.click(await screen.findByRole("button", { name: "Deploy Site" }));
     const link = await screen.findByRole("link", { name: /Open the request/ });
     expect(link.getAttribute("href")).toBe("/ask/upload%201");
-    expect(link.parentElement?.textContent).toContain("Continue in Activity");
+    expect(link.parentElement?.textContent).toContain("later in Activity");
+    expect(screen.getByRole("button", { name: "Check approval" })).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining("release.deploy"), expect.anything());
   });

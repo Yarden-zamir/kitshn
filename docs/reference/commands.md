@@ -124,7 +124,6 @@ kitshn ready wire.delete <wire-id> [--json]
 **Examples**
 
 ~~~text
-kitshn ready files.publish menu index.html
 kitshn ready exec.run kitchen
 kitshn ready wire.set menu sam --level use --until 2099-01-01T12:00Z
 kitshn ready release.activate menu r1 --json
@@ -725,7 +724,7 @@ kitshn op <name> [<json input> | --input <file|->] [--body <file>] [--json]
 ~~~text
 kitshn op state.read
 kitshn op card.move '{"cardId":"a","toRoomId":"r"}'
-kitshn op files.publish --input in.json --body site.zip
+kitshn op site.upload_add --input in.json --body cat.png
 ~~~
 
 ### `tool` (npm and daemon)

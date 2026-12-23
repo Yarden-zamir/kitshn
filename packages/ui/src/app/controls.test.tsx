@@ -317,7 +317,8 @@ describe("App card tabs", () => {
   it.each([
     "editable",
     "staging",
-    "reserved",
+    "recipe",
+    "recipe release",
     "empty",
     "empty view only",
     "routing",
@@ -343,28 +344,52 @@ describe("App card tabs", () => {
       ...(["view only", "empty view only", "nested set"].includes(mode)
         ? { admin: false, viewer: snapshot.graph.members.find((m) => m.id === "dana")!.id }
         : {}),
-      emptySites: ["reserved", "empty", "empty view only"].includes(mode) ? ["trek-site"] : [],
-      reservedSites: mode === "reserved" ? ["trek-site"] : [],
+      ...(mode === "recipe"
+        ? {
+            graph: {
+              ...snapshot.graph,
+              cards: snapshot.graph.cards.map((card) =>
+                card.id === "trek-site"
+                  ? {
+                      ...card,
+                      capabilities: {
+                        ...card.capabilities,
+                        workload: {
+                          ...card.capabilities.workload!,
+                          config: { ...(card.capabilities.workload!.config as object), appKey: "trek" },
+                        },
+                      },
+                    }
+                  : card,
+              ),
+            },
+          }
+        : {}),
+      emptySites: ["recipe", "empty", "empty view only"].includes(mode) ? ["trek-site"] : [],
       siteReleases:
         mode === "routing"
-          ? { "trek-site": { revision: "next", active: "next", state: "routing" } }
+          ? { "trek-site": { revision: "next", active: "next", state: "routing", page: true } }
           : mode === "staging"
-            ? { "trek-site": { revision: "next", active: null, state: "staging" } }
-            : {},
+            ? { "trek-site": { revision: "next", active: null, state: "staging", page: true } }
+            : mode === "recipe release"
+              ? { "trek-site": { revision: "next", active: "next", state: "confirmed", page: false } }
+              : {},
     });
     render(<App demo source={source} />);
     await room("Sites");
     fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
     await screen.findByRole("tab", { name: "Overview" });
-    expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(
-      ["editable", "nested set", "empty"].includes(mode),
+    expect(Boolean(screen.queryByRole("region", { name: "New version" }))).toBe(
+      ["editable", "nested set", "empty", "routing", "staging"].includes(mode),
     );
-    if (mode === "reserved" || mode === "empty")
+    if (mode === "empty")
       expect(
         screen.getByText(/^No file has arrived yet\. Publish one with: kitshn publish .* --to /),
       ).toBeTruthy();
+    if (mode === "recipe")
+      expect(screen.getByText("No file has arrived yet. Deploy it from its project.")).toBeTruthy();
     if (mode === "empty view only") expect(screen.getByText("No file has arrived yet.")).toBeTruthy();
-    if (mode === "staging") expect(screen.getByText(/This site uses releases/)).toBeTruthy();
+    if (mode === "recipe release") expect(screen.getByText(/A recipe deploys this site/)).toBeTruthy();
   });
   it("opens the Active Site tab of a site card, and saves its config through the site source", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });

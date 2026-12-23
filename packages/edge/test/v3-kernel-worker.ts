@@ -1,6 +1,5 @@
-import { libraryUpload } from "../src/v3/kernel/library.ts";
-import { siteFileWrites } from "../src/v3/kernel/site-file.ts";
-import { uploadRevision } from "../src/v3/kernel/release-store.ts";
+import { forgetPublished } from "../src/v3/kernel/site-file.ts";
+import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
@@ -459,13 +458,10 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
-        publications: this.publications,
-        library: (id) => libraryUpload(sql, id, "files.example.com"),
-        siteFile: (id) => siteFileWrites(sql, id),
         bucket: this.bucket,
         cards,
-        revision: (id) => uploadRevision(sql, id),
-        arrived: (id) => this.fileArrived(id),
+        revision: (id) => activeSiteRevision(sql, id),
+        deleted: (id) => forgetPublished(sql, id),
       }),
       cfAppPlugin({
         accountId: "acct",

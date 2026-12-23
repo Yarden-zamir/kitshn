@@ -3,6 +3,7 @@
 import {
   approvalDecision,
   SITE_DROP_LIMIT,
+  VERSION_REQUEST,
   type SiteDrop,
   ASK_RECOVERY_LIMIT,
   externalCapability,
@@ -10,19 +11,31 @@ import {
   type JsonObject,
   type RoomId,
 } from "@kitshn/core/client";
-import { prepareSite, sendSite, PendingSite, resumeSite, inspect } from "./static-site.ts";
+import {
+  inspect,
+  lostAnswer,
+  PendingSite,
+  prepareSite,
+  resumeSite,
+  sendPage,
+  sendSite,
+  sha256,
+  type SendFrom,
+  type SiteOps,
+} from "./static-site.ts";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isRelativePath } from "@kitshn/core/paths";
-import { isPublished } from "@kitshn/core/publish";
+import { filesPage, isPublished, markdownPage, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
-import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
-import { callPluginOp, pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
+import { type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
+import { callPluginOp, pluginData, PluginOpRefused } from "../../lib/plugin-op.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
+import { MAX_DROP_FILES } from "./normalize.ts";
 import { tarGzip, type TarEntry } from "./tar.ts";
-import type { DropInput, DropOps, DropResult, DroppedFile } from "./types.ts";
+import type { DropInput, DropOps, DropResult, DroppedFile, DroppedPayload } from "./types.ts";
 
-/** A site drop publishes at most this many files, one object per path; a bigger site needs `kitshn deploy`. */
+/** A page takes at most this many files; a bigger site needs `kitshn deploy`. */
 export const MAX_SITE_FILES = SITE_DROP_LIMIT;
 
 /** The text for people of a refusal or an Ask of a kernel op. */
@@ -39,6 +52,26 @@ export class DropFailed extends Error {
     super(message, { cause });
     this.leftCardIds = [...leftCardIds];
     if (leftFolderId !== undefined) this.leftFolderId = leftFolderId;
+  }
+}
+
+/** Preserve the review link even when continuation is no longer available. */
+class DropReview extends DropFailed {
+  readonly askId: string;
+  constructor(message: string, cards: readonly CardId[], askId: string) {
+    super(message, cards);
+    this.askId = askId;
+  }
+}
+
+/** A drop that can go on: after its request `askId` is approved, or after a lost answer. */
+export class DropPaused extends DropFailed {
+  readonly check: () => Promise<DropResult>;
+  readonly askId: string | undefined;
+  constructor(message: string, cards: readonly CardId[], check: () => Promise<DropResult>, askId?: string) {
+    super(message, cards);
+    this.check = check;
+    this.askId = askId;
   }
 }
 
@@ -108,7 +141,7 @@ async function createFolder(ops: DropOps, made: Made, parentRoomId: RoomId, name
 }
 
 const call = async (ops: DropOps, name: PluginOpName, input: unknown, bytes: Blob | null = null) =>
-  (name === "files.publish" ? publishData : pluginData)(await ops.plugin(name, input, bytes));
+  pluginData(await ops.plugin(name, input, bytes));
 
 const needs = <T>(value: T | null, what: string): T => {
   if (value === null) throw new Error(`Pick ${what} first.`);
@@ -118,35 +151,10 @@ const needs = <T>(value: T | null, what: string): T => {
 /** The type of a file by its extension, so text gets `charset=utf-8`; the browser's guess only for one it lacks. */
 const typeOf = (file: DroppedFile) => contentType(file.path, file.file.type);
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-/** The `name` of a `file` card: one object name of up to 200 characters (`FilesData` of the `files` plugin). */
-const objectName = (path: string) => baseName(path).slice(0, 200);
 /** The `hostnames` of a `cf-app` body or deploy: none at all, never an empty list (`DeployInput` takes 1 to 5). */
 const hostnamesOf = (input: DropInput) => (input.hostname === null ? {} : { hostnames: [input.hostname] });
 
 // ── files ──────────────────────────────────────────────────────────────────
-
-/** One `file` card per file, each with its bytes (`files.publish` with no path). */
-export async function deployFiles(
-  files: readonly DroppedFile[],
-  input: DropInput,
-  ops: DropOps,
-  folderName: string | null = null,
-): Promise<DropResult> {
-  if (files.length === 0) throw new Error("The drop has no files.");
-  return undoOnFailure(ops, async (made) => {
-    const roomId =
-      folderName === null ? input.roomId : await createFolder(ops, made, input.roomId, folderName);
-    for (const [index, file] of files.entries()) {
-      ops.progress?.(`Uploading ${index + 1} of ${files.length}: ${file.path}`);
-      const title = files.length === 1 ? input.title : file.path;
-      const cardId = await createCard(ops, made, roomId, title, null, {
-        workload: { driver: "site", hostname: input.hostname, file: objectName(file.path) },
-      });
-      await call(ops, "files.publish", { cardId, path: null, contentType: typeOf(file) }, file.file);
-    }
-    return folderName === null ? { cardIds: made.cards } : { cardIds: made.cards, folderId: roomId };
-  });
-}
 
 export interface SitePage {
   readonly path: string;
@@ -154,91 +162,202 @@ export interface SitePage {
   readonly type: string;
 }
 
-/** Static drops stage an immutable revision. Visitor choices keep the dedicated Active Site configuration flow. */
+/** Runs `attempt`, and offers it again after a request or a lost answer. Every step of a release repeats safely. */
+async function resumable(
+  attempt: (from: SendFrom) => Promise<DropResult>,
+  hint = "",
+  from: SendFrom = {},
+): Promise<DropResult> {
+  try {
+    return await attempt(from);
+  } catch (error) {
+    if (!(error instanceof PendingSite)) throw error;
+    const { message, cards, askId: next } = error;
+    throw new DropPaused(
+      message + hint,
+      cards,
+      () => resumable(attempt, hint, { again: true, askId: next }),
+      next,
+    );
+  }
+}
+
+/** One page: `card.create` with its files, then its release. A continuation starts with what kitshn has of it. */
 export async function deploySite(
   pages: readonly SitePage[],
   input: DropInput,
   ops: DropOps,
-  visitorChoices = false,
   source: SiteDrop["source"] = "html",
 ): Promise<DropResult> {
-  if (pages.length === 0) throw new Error("The folder has no files to publish.");
-  if (pages.length > MAX_SITE_FILES)
-    throw new Error(`A site drop publishes at most ${MAX_SITE_FILES} files; run kitshn deploy for this one.`);
-  const bad = pages.find((page) => !isRelativePath(page.path));
-  if (bad !== undefined) throw new Error(`${JSON.stringify(bad.path)} cannot be a path of a site.`);
-  if (!visitorChoices) {
-    ops.progress?.("Checking files");
-    const name = input.title.slice(0, 120);
-    const siteDrop = await prepareSite(pages, source, input.hostname);
-    const draft = {
-      name,
-      roomId: input.roomId,
-      placeId: null,
-      capabilities: { workload: { driver: "site", hostname: null, name } },
-      siteDrop,
-    };
-    const bytes = new Map(pages.map((page) => [page.path, page.data]));
-    let saved: CardId[] = [];
-    async function run(first: boolean): Promise<DropResult> {
-      try {
-        if (first) return await sendSite(ops, draft, bytes);
-        const [row] = await inspect(ops, { requestId: siteDrop.requestId });
-        if (!row) throw new DropFailed("Check Activity before trying again.", []);
-        if (row.cardId) saved = [row.cardId];
-        return await resumeSite(ops, row, bytes);
-      } catch (error) {
-        if (!(error instanceof PendingSite)) {
-          if (!first)
-            throw new DropFailed(
-              error instanceof Error ? error.message : "Check the deployment in Activity.",
-              saved,
-            );
-          throw error;
-        }
-        saved = error.cards;
-        const message = error.message + " Continue in Activity → Problems.";
-        if (error.askId) throw new DropApproval(message, error.cards, error.askId, () => run(false));
-        throw new DropFailed(message, error.cards);
-      }
+  checkPages(pages);
+  ops.progress?.("Checking files");
+  const name = input.title.slice(0, 120);
+  const siteDrop = await prepareSite(pages, source, input.hostname);
+  const draft = {
+    name,
+    roomId: input.roomId,
+    placeId: null,
+    capabilities: { workload: { driver: "site", hostname: null, name } },
+    siteDrop,
+  };
+  const bytes = bytesOf(pages);
+  let started = false;
+  let made: CardId[] = [];
+  return resumable(async () => {
+    if (!started) {
+      started = true;
+      return sendSite(ops, draft, bytes);
     }
-    return run(true);
-  }
+    try {
+      const [row] = await inspect(ops, { requestId: siteDrop.requestId });
+      // No row: the first call never arrived, so the same request makes the page now.
+      if (!row) return await sendSite(ops, draft, bytes);
+      if (row.cardId) made = [row.cardId];
+      return await resumeSite(ops, row, bytes);
+    } catch (error) {
+      if (error instanceof PendingSite) throw error;
+      const lost = lostAnswer(error);
+      if (lost !== null) throw new PendingSite(lost, made);
+      const message = error instanceof Error ? error.message : "Check the deployment in Activity.";
+      // This request cannot go on, so nothing here may start another one.
+      throw new DropFailed(message, made);
+    }
+  }, " Continue here, or later in Activity → Problems.");
+}
+
+/** Visitor choices need the configuration of an Active Site first, so nobody opens the page without it. */
+export async function deployActiveSite(
+  pages: readonly SitePage[],
+  input: DropInput,
+  ops: DropOps,
+): Promise<DropResult> {
+  checkPages(pages);
+  const { files, requestId } = await prepareSite(pages, "html", null);
   const capabilities = {
     workload: { driver: "site", hostname: input.hostname, name: input.title.slice(0, 200) },
   };
-  const publish = async (cardId: CardId) => {
-    for (const [index, page] of pages.entries()) {
-      ops.progress?.(`Uploading ${index + 1} of ${pages.length}: ${page.path}`);
-      const result = await ops
-        .plugin("files.publish", { cardId, path: page.path, contentType: page.type }, page.data)
-        .catch((error: unknown) => {
-          if (error instanceof PluginOpRefused) throw error;
-          throw new DropFailed(
-            "Upload unconfirmed. Check the Site before trying again.",
-            [cardId],
-            undefined,
-            error,
-          );
-        });
-      if (!result.ok && "error" in result && result.error.unconfirmed)
-        throw new DropFailed(result.error.message, [cardId]);
-      publishData(result);
-    }
-    return { cardIds: [cardId] };
-  };
-  return undoOnFailure(ops, async (made) => {
-    return deployCard(ops, made, input, null, capabilities, (cardId) =>
+  return undoOnFailure(ops, (made) =>
+    deployCard(ops, made, input, null, capabilities, (cardId) =>
       step(
         ops,
         made,
         "site.configure",
         () => ops.plugin("site.configure", { cardId, active: { visitorChoices: true } }),
-        () => publish(cardId),
+        () => resumable((from) => sendPage(ops, { cardId, requestId, files }, bytesOf(pages), from)),
       ),
-    );
+    ),
+  );
+}
+
+/**
+ * One page for each file. The pages that are online stay when a later one stops, and the same drop goes on with it.
+ */
+export async function deployFiles(
+  files: readonly DroppedFile[],
+  input: DropInput,
+  ops: DropOps,
+  folderName: string | null = null,
+): Promise<DropResult> {
+  if (files.length === 0) throw new Error("The drop has no files.");
+  const cardIds: CardId[] = [];
+  return undoOnFailure(ops, async (made) => {
+    const roomId =
+      folderName === null ? input.roomId : await createFolder(ops, made, input.roomId, folderName);
+    const upload = (file: DroppedFile) => {
+      const place = { ...input, roomId, title: files.length === 1 ? input.title : file.path };
+      return deploySite([filePage(file)], place, ops, "folder");
+    };
+    let next: (() => Promise<DropResult>) | null = null;
+    const run = async (first = false): Promise<DropResult> => {
+      while (cardIds.length < files.length) {
+        const file = files[cardIds.length]!;
+        ops.progress?.(`Uploading ${cardIds.length + 1} of ${files.length}: ${file.path}`);
+        try {
+          const page: DropResult = await (next ?? (() => upload(file)))();
+          next = null;
+          cardIds.push(page.cardIds[0]!);
+        } catch (error) {
+          // Without a page, a drop that cannot go on takes its Folder back.
+          if (first && !cardIds.length && !(error instanceof DropFailed)) throw error;
+          const paused = error instanceof DropPaused ? error : null;
+          next = paused && paused.check;
+          const left = error instanceof DropFailed ? error.leftCardIds : [];
+          const text = error instanceof Error ? error.message : String(error);
+          const message = `${cardIds.length} of ${files.length} files are online. ${file.path}: ${text}`;
+          // A page that exists and cannot go on: another try would make a second one.
+          if (left.length && !paused) throw new DropFailed(message, [...cardIds, ...left], undefined, error);
+          throw new DropPaused(message, [...cardIds, ...left], () => run(), paused?.askId);
+        }
+      }
+      return folderName === null ? { cardIds } : { cardIds, folderId: roomId };
+    };
+    return run(true);
   });
 }
+
+/** What the files that somebody chose for a page become. Markdown stays as it is on a card that is named like a file. */
+export async function versionPages(payload: DroppedPayload, title: string): Promise<SitePage[]> {
+  const [first] = payload.files;
+  if (!payload.isFolder && payload.files.length === 1 && first) {
+    const markdown = /\.(md|markdown)$/i;
+    if (markdown.test(first.path) && !markdown.test(title)) {
+      const page = markdownPage(title, await first.file.text());
+      return [{ path: "index.html", data: new Blob([page]), type: "text/html; charset=utf-8" }];
+    }
+    return [filePage(first)];
+  }
+  const has = (path: string) => payload.isFolder && payload.files.some((file) => file.path === path);
+  // The rest would replace the whole page.
+  if (payload.truncated)
+    throw new Error(
+      `This folder has more than ${MAX_DROP_FILES.toLocaleString("en")} files, and kitshn did not read all of them. Choose the folder of the built page, for example dist.`,
+    );
+  const pages = sitePages(payload.files, !has("index.html") && has("dist/index.html") ? "dist/" : "");
+  checkPages(pages);
+  return withStartPage(title, pages);
+}
+
+/** How many requests for the same files on the same version may have ended before. */
+const MAX_REQUESTS = 5;
+
+/**
+ * A new version of the page `cardId`: exactly these files, at the addresses that it has. `live` is the version that the
+ * person saw when they chose the files, and kitshn refuses to replace another one. The request names the page, that
+ * version and the files, so the same choice goes on after a lost answer, also in another tab.
+ */
+export async function deployVersion(
+  cardId: CardId,
+  live: string | null,
+  pages: readonly SitePage[],
+  ops: SiteOps,
+): Promise<DropResult> {
+  checkPages(pages);
+  ops.progress?.("Checking files");
+  const { files } = await prepareSite(pages, "folder", null);
+  const id = (await sha256(new Blob([JSON.stringify([cardId, live, files])]))).slice(0, 40);
+  let number = 1;
+  return resumable(async (from) => {
+    for (;;)
+      try {
+        const requestId = VERSION_REQUEST + id + "-" + number;
+        return await sendPage(ops, { cardId, requestId, files, live }, bytesOf(pages), from);
+      } catch (error) {
+        // An earlier request for these files ended, or the page changed since. A new one shows the current state.
+        if (!(error instanceof PendingSite) || error.message !== RELEASE_CHANGED || number >= MAX_REQUESTS)
+          throw error;
+        number += 1;
+      }
+  });
+}
+
+function checkPages(pages: readonly SitePage[]) {
+  if (pages.length === 0) throw new Error("There are no files to publish.");
+  if (pages.length > MAX_SITE_FILES)
+    throw new Error(`A page takes at most ${MAX_SITE_FILES} files; run kitshn deploy for this one.`);
+  const bad = pages.find((page) => !isRelativePath(page.path));
+  if (bad !== undefined) throw new Error(`${JSON.stringify(bad.path)} cannot be a path of a site.`);
+}
+const bytesOf = (pages: readonly SitePage[]) => new Map(pages.map((page) => [page.path, page.data]));
 
 /** The files under `root` (such as `dist/`) as site pages, at their paths below it. K-805: never a dot file. */
 export const sitePages = (files: readonly DroppedFile[], root = ""): SitePage[] =>
@@ -247,6 +366,24 @@ export const sitePages = (files: readonly DroppedFile[], root = ""): SitePage[] 
     .map((file) => ({ file, path: file.path.slice(root.length) }))
     .filter(({ path }) => isPublished(path))
     .map(({ file, path }) => ({ path, data: file.file, type: typeOf(file) }));
+
+/** Several files without an `index.html` get one that links to them. A page of one file shows that file. */
+export const withStartPage = (title: string, pages: readonly SitePage[]): SitePage[] =>
+  pages.length < 2 || pages.some(({ path }) => path === "index.html")
+    ? [...pages]
+    : [
+        {
+          path: "index.html",
+          data: new Blob([
+            filesPage(
+              title,
+              pages.map(({ path }) => path),
+            ),
+          ]),
+          type: "text/html; charset=utf-8",
+        },
+        ...pages,
+      ];
 
 /** A single file as a page with one file. A path takes no `?`, `#`, `%` or `\`. */
 export const filePage = (file: DroppedFile): SitePage => ({
@@ -325,24 +462,6 @@ export async function deployWorker(moduleCode: string, input: DropInput, ops: Dr
 
 // ── machine shares ─────────────────────────────────────────────────────────
 
-/** Preserve the review link even when continuation is no longer available. */
-export class DropReview extends DropFailed {
-  readonly askId: string;
-  constructor(message: string, cards: readonly CardId[], askId: string) {
-    super(message, cards);
-    this.askId = askId;
-  }
-}
-
-/** Keep the original arguments in the dialog. Closing it discards the continuation. */
-export class DropApproval extends DropReview {
-  readonly check: () => Promise<DropResult>;
-  constructor(message: string, cards: readonly CardId[], askId: string, check: () => Promise<DropResult>) {
-    super(message, cards, askId);
-    this.check = check;
-  }
-}
-
 /** Only a definitive refusal allows rollback. A missing answer may follow a committed write. */
 async function step<T>(
   ops: DropOps,
@@ -373,12 +492,11 @@ async function step<T>(
   }
   const { askId } = result;
   const limit = result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "";
-  const pending = (message: string): DropApproval => {
+  const pending = (message: string): DropPaused => {
     let checking = false;
-    return new DropApproval(
+    return new DropPaused(
       `${message}${kept}${limit} Keep this dialog open to continue.`,
       made.cards,
-      askId,
       async () => {
         if (checking) throw new DropFailed("This approval was already checked.", made.cards);
         checking = true;
@@ -401,6 +519,7 @@ async function step<T>(
           made,
         );
       },
+      askId,
     );
   };
   throw pending(`${name} needs approval.`);

@@ -31,7 +31,7 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 | Docker on a machine | `compose()` reads `compose.yaml` or `compose.yml` |
 | A process without Docker | `service({ source: true, command: ["bun", "server.ts"] })` on a machine |
 | [Commands or HTTPS checks](actions.md) on an existing card | `cardActions({ card, actions })` |
-| One file | `file({ path: "report.pdf" })` |
+| One file | `file({ card: "report", path: "report.pdf" })` makes a new version of the Site card `report` |
 | A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
 | A custom deployment | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy` |
 

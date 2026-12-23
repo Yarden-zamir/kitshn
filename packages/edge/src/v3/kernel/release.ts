@@ -65,7 +65,7 @@ import {
   type ReleaseAccount,
   type RetiredWorker,
 } from "../plugins/cf-app.ts";
-import { RELEASE_CHANGED } from "@kitshn/core/publish";
+import { RELEASE_CHANGED, VERSION_REPLACED } from "@kitshn/core/publish";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import {
   SERVES_NOTHING,
@@ -84,7 +84,15 @@ import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
-import { audienceOf, loginOfMember, pageAddresses, pageAsk, pageConsent, pageText } from "./page.ts";
+import {
+  audienceOf,
+  loginOfMember,
+  pageAddresses,
+  pageAsk,
+  pageFiles,
+  pageConsent,
+  pageText,
+} from "./page.ts";
 import { libraryAddress } from "./library.ts";
 import {
   askableVerdict,
@@ -600,7 +608,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     if (planOf(row).mapDrop && activeSiteRevision(sql, row.card_id) !== "") changed();
     return row;
   }
-  async function deploy(caller: PluginCaller, cardId: CardId, id: string | undefined, manifest: Manifest) {
+  async function deploy(
+    caller: PluginCaller,
+    cardId: CardId,
+    id: string | undefined,
+    manifest: Manifest,
+    /** The version that the caller means to replace, or null for none. */
+    seen?: string | null,
+  ) {
     validateFiles(manifest.files);
     const fallback = siteFallback(manifest.spa);
     if (fallback && !manifest.files.some((file) => file.path === fallback))
@@ -704,6 +719,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
+    const current = activeSiteRevision(sql, cardId);
+    // The map knows no version for a head without its row, which Undo of an older kitshn left.
+    const known = seen === null && !!current && !findRow(cardId, current) ? null : current || null;
+    if (seen !== undefined && seen !== known) throw new PluginError("refused", VERSION_REPLACED);
     const beforeDigest = await jobSpecHash(before);
     // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
     // revision before asking the daemon for a new predecessor.
@@ -889,7 +908,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             text: page ? pageText(card.name, addresses, !!head) : text,
             bind: { plan, digest, requestId: id ?? null },
             ...(page
-              ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) }
+              ? {
+                  askable,
+                  page: pageAsk(graph, caller.memberId, pageRequest, Date.now()),
+                  inputs: () => pageFiles(manifest.files),
+                }
               : {
                   spots,
                   inputs: (approver: MemberId) =>
@@ -1435,9 +1458,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           cardId: CardIdSchema,
           requestId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
           manifest: Manifest,
+          live: Schema.optionalKey(Schema.NullOr(releaseRevision)).annotate({
+            description:
+              "The version that this one replaces, or null for none. kitshn refuses when another one is live.",
+          }),
         }),
         output: Schema.Unknown,
-        run: ({ caller }, input) => deploy(caller, input.cardId, input.requestId, input.manifest),
+        run: ({ caller }, input) => deploy(caller, input.cardId, input.requestId, input.manifest, input.live),
       }),
       upload: callOp({
         description: "Upload one approved file into an unpublished edge revision.",

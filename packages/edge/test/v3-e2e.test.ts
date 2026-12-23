@@ -3108,9 +3108,7 @@ describe("hosts of the production Worker", () => {
     );
     expect(deployVersion.status).toBe(200);
     expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
-    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe(
-      "state.access,state.file_destination,state.readiness",
-    );
+    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe("state.access,state.readiness");
     expect(await deployVersion.text()).toBe("abc123def456\n");
 
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);

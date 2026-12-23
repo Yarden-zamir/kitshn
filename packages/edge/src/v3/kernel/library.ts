@@ -1,5 +1,5 @@
 import { storageKey } from "../db/cost.ts";
-import { hasTable, putMeta } from "../db/store.ts";
+import { hasTable } from "../db/store.ts";
 import { publishedKey } from "./site-file.ts";
 /** A page or a file in R2 (sections 10 and 11). The card on the map is the resource with the same id. */
 export interface LibraryItem {
@@ -50,92 +50,6 @@ export function singleFileKey(sql: SqlStorage, id: string, fileName: string) {
 
 export const isLibraryCard = (sql: SqlStorage, id: string) =>
   hasLibrary(sql) && sql.exec("SELECT 1 FROM library WHERE id=?", id).toArray().length > 0;
-
-export function libraryAliases(sql: SqlStorage, id: string) {
-  return sql
-    .exec<{ name: string }>(
-      "SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY rowid",
-      id,
-    )
-    .toArray()
-    .map((row) => row.name);
-}
-
-/** K-1117. Reserve the inactive slot in the caller until the stream finishes, then switch in one write. */
-export function libraryUpload(sql: SqlStorage, id: string, host: string | null) {
-  // An import can add the optional tables after a preview. Revalidate absence on a
-  // write path without repeating the catalog scan for every content request.
-  const key = storageKey(sql);
-  if (libraries.get(key) === false && sql.exec("PRAGMA table_info(library)").toArray().length)
-    libraries.delete(key);
-  const item = libraryFile(sql, id);
-  if (!item) return null;
-  // Legacy files start at revision zero. A preview must not change the optional imported schema.
-  const hasRevision = () =>
-    sql
-      .exec("PRAGMA table_info(library)")
-      .toArray()
-      .some((column) => column["name"] === "file_revision");
-  const predecessor = () =>
-    sql
-      .exec<{ revision: number }>(
-        `SELECT ${hasRevision() ? "file_revision" : "0"} AS revision FROM library
-         WHERE id=? AND kind='file' AND file_name=? AND current_slot=?`,
-        id,
-        item.fileName,
-        item.slot,
-      )
-      .toArray()[0]?.revision;
-  const revision = predecessor();
-  if (
-    revision === undefined ||
-    !Number.isSafeInteger(revision) ||
-    revision < 0 ||
-    revision >= Number.MAX_SAFE_INTEGER
-  )
-    throw new Error("Invalid library file revision.");
-  const next = item.slot === 0 ? 1 : 0;
-  // K-1120. A rename reinserted even a reclaimed alias with the newest rowid.
-  const alias =
-    sql
-      .exec<{ name: string }>(
-        "SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY rowid DESC LIMIT 1",
-        id,
-      )
-      .toArray()[0]?.name ?? id;
-  return {
-    revision,
-    isCurrent: () => predecessor() === revision,
-    fileName: item.fileName,
-    key: slotKey(item, next),
-    ...(host
-      ? { address: `https://${host}/${encodeURIComponent(alias)}/${encodeURIComponent(item.fileName)}` }
-      : {}),
-    activate(size: number, contentType: string) {
-      if (!hasRevision())
-        sql.exec(
-          "ALTER TABLE library ADD COLUMN file_revision INTEGER NOT NULL DEFAULT 0 CHECK (file_revision >= 0)",
-        );
-      // The optional library predates the page triggers. A custom hostname must
-      // follow its active slot in the same commit, also after a lost reply.
-      putMeta(sql, "pages_dirty", "1");
-      // rowsWritten includes the library_previous index as well as the matching primary key.
-      return (
-        sql.exec(
-          `UPDATE library SET file_revision=file_revision+1, previous_size=size, previous_type=content_type, current_slot=?, content_type=?, size=?
-           WHERE id=? AND kind='file' AND file_name=? AND current_slot=? AND file_revision=?`,
-          next,
-          contentType,
-          size,
-          id,
-          item.fileName,
-          item.slot,
-          revision,
-        ).rowsWritten > 0
-      );
-    },
-  };
-}
 
 /** The address that an imported page or file keeps on the library host of its kind. */
 export function libraryAddress(sql: SqlStorage, id: string, zone: string | null) {

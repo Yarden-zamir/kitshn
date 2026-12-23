@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
@@ -1404,6 +1405,81 @@ export default defineApps({
     ).toEqual(calls);
   });
 
+  it("publishes a file app as a page of one file, and asks like every page", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ menu: file({ card: "menu", path: "out/menu.pdf" }) }`),
+      "out/menu.pdf": "lunch",
+      "out/draft.pdf": "private",
+    });
+    const sha256 = createHash("sha256").update("lunch").digest("hex");
+    const release = { revision: "rev-1", placeId: "place-edge", hostnames: ["menu.example.com"] };
+    const deploy = (approved: boolean) =>
+      cli(["deploy"], (call) =>
+        call.path === "/op/release.deploy"
+          ? approved
+            ? run({ ...release, state: "staging" })
+            : ask("ask-file")
+          : call.path === "/op/release.activate"
+            ? run({ ...release, state: "confirmed" })
+            : answer(call),
+      );
+    expect(await deploy(false), err.join("\n")).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("/ask/ask-file");
+    expect(op("release.upload")).toBeUndefined();
+    await server.close();
+    expect(await deploy(true)).toBe(EXIT.ok);
+    expect(op("release.deploy")?.input).toMatchObject({
+      cardId: "menu",
+      manifest: {
+        key: "site",
+        move: false,
+        files: [{ path: "menu.pdf", contentType: "application/pdf", sha256 }],
+      },
+    });
+    expect(op("release.upload")?.input).toEqual({ cardId: "menu", revision: "rev-1", path: "menu.pdf" });
+    expect(op("release.upload")?.body.toString()).toBe("lunch");
+    expect(op("files.publish")).toBeUndefined();
+    expect(out.join("\n")).toContain("https://menu.example.com");
+  });
+
+  it("sends a file app to a machine without the other files of its folder", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ menu: file({ card: "menu", path: "out/-menu.pdf" }) }`),
+      "out/-menu.pdf": "lunch",
+      "out/private.pdf": "private",
+      "out/notes/more.txt": "private",
+    });
+    const open = vi
+      .spyOn(remote, "openSession")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
+    const sent: string[] = [];
+    const runSession = vi.spyOn(remote, "runJobSession").mockImplementation(async (_io, _session, stdin) => {
+      if (typeof stdin === "boolean") throw new Error("expected the bundle");
+      const chunks = [];
+      for await (const chunk of stdin) chunks.push(chunk);
+      const input = Buffer.concat(chunks.slice(1));
+      sent.push(...execFileSync("tar", ["-tzf", "-"], { input, encoding: "utf8" }).trim().split("\n"));
+      return 0;
+    });
+    try {
+      const release = { revision: "rev-1", placeId: "box", hostnames: ["menu.example.com"] };
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/release.deploy"
+          ? run({ ...release, state: "staging" })
+          : call.path === "/op/release.bundle"
+            ? run({ kind: "session", jobId: "j", placeId: "box", pass: "p", direct: "d", relay: "r" })
+            : call.path === "/op/release.activate"
+              ? run({ ...release, state: "confirmed" })
+              : answer(call),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(sent).toEqual(["./-menu.pdf"]);
+    } finally {
+      open.mockRestore();
+      runSession.mockRestore();
+    }
+  });
+
   it("asks for the first deploy of an app without card", async () => {
     files(repo);
     const code = await cli(["deploy"], (call) =>
@@ -2200,7 +2276,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     ).toBe(EXIT.ok);
     expect(out.join("\n")).toContain("skipped (app-web-1-prod still runs a cf-worker app)");
     expect(op("deploy.preview_ensure")).toBeUndefined();
-    expect(op("files.publish")).toBeUndefined();
+    expect(op("release.deploy")).toBeUndefined();
 
     // 3. Its close removes a preview that the old recipe made, with the ops of the Worker it still runs.
     writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 8 } }));
@@ -2440,26 +2516,17 @@ describe("kitshn share", () => {
 });
 
 describe("kitshn op", () => {
-  it.each([
-    [null, "kitshn publish <file or folder> --to clip"],
-    ["index.html", "kitshn publish <file or folder> --to clip"],
-  ])(
-    "keeps the card ID and next step in the last line after a refused raw upload to %s",
-    async (path, next) => {
-      files({ "data.bin": "data" });
-      const payload = { cardId: "clip", path, contentType: "application/octet-stream" };
-      expect(
-        await cli(["op", "files.publish", JSON.stringify(payload), "--body", "data.bin"], () =>
-          refuse("A one-time approval cannot verify the uploaded bytes. This upload needs direct access."),
-        ),
-      ).toBe(EXIT.failed);
-      expect(server.calls).toHaveLength(1);
-      const last = err.join("\n").trim().split("\n").at(-1);
-      expect(last).toContain("clip");
-      expect(last).toContain(next);
-      expect(last).toContain("refused");
-    },
-  );
+  it("shows an older command that kitshn retired what to run now", async () => {
+    files({ "data.bin": "data" });
+    const payload = { cardId: "clip", path: null, contentType: "application/octet-stream" };
+    const gone =
+      "files.publish is gone. Update kitshn, then run: kitshn publish <file or folder> --to <card>";
+    expect(
+      await cli(["op", "files.publish", JSON.stringify(payload), "--body", "data.bin"], () => refuse(gone)),
+    ).toBe(EXIT.failed);
+    expect(server.calls).toHaveLength(1);
+    expect(err.join("\n")).toContain("kitshn publish <file or folder> --to");
+  });
 
   it.each(["wire.set", "member.set"])("warns before overlapping access approvals for %s", async (name) => {
     expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
@@ -2520,7 +2587,7 @@ describe("kitshn op", () => {
   it("refuses --input with a JSON argument, with --body - on stdin, with no stdin, and with a missing file", async () => {
     const refused: Array<[string[], string]> = [
       [["op", "card.move", "{}", "--input", "-"], "not both"],
-      [["op", "files.publish", "--input", "-", "--body", "-"], "--body - cannot"],
+      [["op", "release.upload", "--input", "-", "--body", "-"], "--body - cannot"],
       [["op", "card.move", "--input", "missing.json"], "does not exist"],
     ];
     for (const [argv, message] of refused) {

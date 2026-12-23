@@ -33,6 +33,8 @@ export interface SiteReleaseStatus {
   readonly revision: string;
   readonly state: SiteReleaseState;
   readonly active: string | null;
+  /** Files that somebody put there, not a recipe. */
+  readonly page?: boolean;
 }
 
 export interface KernelState {
@@ -40,7 +42,6 @@ export interface KernelState {
   /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
   readonly canSwitchIdentity?: boolean;
   readonly emptySites?: readonly string[];
-  readonly reservedSites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
   readonly rooms: readonly Room[];

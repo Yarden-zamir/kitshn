@@ -1004,22 +1004,6 @@ export type AdapterOperations = {
     };
     readonly body: "bytes";
   };
-  readonly "files.publish": {
-    readonly input:
-      | { readonly cardId: string; readonly path: string | null; readonly contentType: string }
-      | {
-          readonly cardId: string;
-          readonly contentType: string;
-          readonly replacement: {
-            readonly expectedRevision: number;
-            readonly binding: string;
-            readonly size: number;
-            readonly sha256: string;
-          };
-        };
-    readonly output: { readonly key: string; readonly address?: string; readonly revision?: number };
-    readonly body: "bytes";
-  };
   readonly "github.delete_run_logs": {
     readonly input: { readonly cardId: string; readonly runId: number };
     readonly output: { readonly repo: string; readonly runId: number; readonly changeId: string };
@@ -1690,6 +1674,7 @@ export type AdapterOperations = {
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };
+      readonly live?: string | null;
     };
     readonly output: unknown;
   };
@@ -3277,26 +3262,6 @@ export type AdapterOperations = {
         };
     readonly passive: true;
   };
-  readonly "state.file_destination": {
-    readonly input: { readonly cardId: string; readonly _passive: true };
-    readonly output:
-      | {
-          readonly kind: "ordinary";
-          readonly cardId: string;
-          readonly revision?: number;
-          readonly binding?: string;
-          readonly address?: string;
-        }
-      | { readonly kind: "unsupported"; readonly cardId: string; readonly reason: string }
-      | {
-          readonly kind: "imported";
-          readonly cardId: string;
-          readonly address: string;
-          readonly revision: number;
-          readonly binding: string;
-        };
-    readonly passive: true;
-  };
   readonly "state.read": {
     readonly input: { readonly _passive?: true };
     readonly output: {
@@ -3542,14 +3507,6 @@ export type AdapterOperations = {
             readonly input: { readonly wireId: string };
             readonly impactId?: string;
           }
-        | {
-            readonly op: "files.publish";
-            readonly input: {
-              readonly cardId: string;
-              readonly path?: string;
-              readonly contentType?: string;
-            };
-          }
         | { readonly op: "exec.run"; readonly input: { readonly cardId: string } }
         | { readonly op: "exec.forward"; readonly input: { readonly cardId: string; readonly port?: number } }
         | {
@@ -3584,12 +3541,7 @@ export type AdapterOperations = {
         | "caller-proof"
         | "approval"
         | "direct"
-        | "direct-upload"
         | "storage"
-        | "destination"
-        | "path"
-        | "contentType"
-        | "upload"
         | "machine"
         | "port"
         | "disconnected"
@@ -3611,8 +3563,6 @@ export type AdapterOperations = {
       readonly action:
         | "review-wire"
         | "review-access"
-        | "choose-path"
-        | "choose-type"
         | "choose-port"
         | "choose-revision"
         | "review-storage"
@@ -3620,19 +3570,16 @@ export type AdapterOperations = {
         | "check-route"
         | "continue-release"
         | "check-release"
-        | "review-upload"
         | "wait"
         | "stop";
       readonly routeScope?: { readonly viewer: string; readonly generation: string };
       readonly approverId?: string;
       readonly approverName?: string;
-      readonly requirements: globalThis.ReadonlyArray<
-        "control" | "direct-control" | "agent-connected" | "release-owner" | "storage-bound"
-      >;
+      readonly requirements: globalThis.ReadonlyArray<"control" | "agent-connected" | "release-owner">;
       readonly checkedAt: number;
       readonly observedAt: number | null;
       readonly unconfirmed: globalThis.ReadonlyArray<
-        "access" | "upload" | "session" | "activation" | "routing" | "cleanup"
+        "access" | "session" | "activation" | "routing" | "cleanup"
       >;
     };
     readonly passive: true;

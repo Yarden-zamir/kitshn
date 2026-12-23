@@ -54,6 +54,5 @@ The installer cannot bring a copy back yet. [#759](https://github.com/Yarden-zam
 
 ## Recover a single-file Site
 
-After the first verified upload to a new file Card, the active file needs both its R2 object and the matching publication record in the Durable Object. A copy of kitshn includes that record, but not the file itself. It leaves out an upload that was still being verified.
+Some file Cards from before releases keep their file under a private key in R2. Only a record in the Durable Object names that key. A copy of kitshn includes the record, but not the file itself. The next version of such a Card is a release and no longer needs the record.
 
-Avoid rolling back past this feature. An older Worker cannot see these files. Deleting or replacing one through that Worker can leave the previous version visible when you upgrade again. If a rollback already happened, pause file changes, reconcile the intended version and its access on a compatible Worker, then check each affected address and compare its bytes with the original.

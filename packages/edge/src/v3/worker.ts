@@ -13,8 +13,8 @@ import { staticRules } from "./static-rules.ts";
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
 // that it replaced in place.
-import { contentSecurityPolicy, libraryUpload } from "./kernel/library.ts";
-import { siteFileWrites, siteFilePrefix } from "./kernel/site-file.ts";
+import { contentSecurityPolicy } from "./kernel/library.ts";
+import { forgetPublished, siteFilePrefix } from "./kernel/site-file.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import { holdsMembers } from "./db/store.ts";
@@ -60,7 +60,7 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { uploadRevision } from "./kernel/release-store.ts";
+import { activeSiteRevision } from "./kernel/release-store.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
@@ -488,14 +488,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
         ? filesPlugin({
-            publications: this.publications,
-            library: (id) =>
-              libraryUpload(sql, id, env.KITSHN_ZONE ? libraryHost("file", env.KITSHN_ZONE) : null),
-            siteFile: (id) => siteFileWrites(sql, id),
             bucket: r2Bucket(env.BUCKET),
             cards,
-            revision: (id) => uploadRevision(sql, id),
-            arrived: (id) => this.fileArrived(id),
+            revision: (id) => activeSiteRevision(sql, id),
+            deleted: (id) => forgetPublished(sql, id),
             drops: this.dropQueue(sql),
           })
         : off("files", "The R2 binding BUCKET"),

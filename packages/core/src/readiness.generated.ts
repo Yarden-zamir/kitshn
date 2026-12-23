@@ -2,7 +2,6 @@
 export const readinessOperations = [
   "wire.set",
   "wire.delete",
-  "files.publish",
   "exec.run",
   "exec.forward",
   "release.activate",

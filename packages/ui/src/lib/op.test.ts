@@ -284,7 +284,7 @@ describe("login prompts", () => {
     const { open } = popupWindow("kitshn:passkey-ready");
     open.mockReturnValueOnce(null as never);
     const fetch = redirectingFetch(1);
-    const upload = callPluginOp("files.publish", { path: "one" }, new Blob(["bytes"]), {
+    const upload = callPluginOp("release.upload", { path: "one" }, new Blob(["bytes"]), {
       passkey: true,
       intent: "Publish one",
     });
@@ -549,7 +549,7 @@ describe("raw body input", () => {
   it("sends non-ASCII paths in x-kitshn-input as \\u escapes that parse back to the same input", async () => {
     const fetch = mockFetch({ ok: true, data: {} });
     for (const path of ["日本語.html", "café.png"]) {
-      await callPluginOp("files.publish", { cardId: "site", path }, new Blob(["x"]));
+      await callPluginOp("release.upload", { cardId: "site", path }, new Blob(["x"]));
       const header = new Headers(fetch.mock.calls.at(-1)![1].headers).get("x-kitshn-input")!;
       expect([...header].every((char) => char < "\u007f")).toBe(true);
       expect(JSON.parse(header)).toEqual({ cardId: "site", path });

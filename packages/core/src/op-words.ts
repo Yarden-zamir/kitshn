@@ -94,7 +94,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   session: CONNECT,
   "beam.send": SEND,
   "files.drop_offline": SEND,
-  "files.publish": ["upload a file to", "uploaded a file to"],
   "files.delete": FILES,
   "ssh-agent.identities": ["read the SSH keys of", "read the SSH keys of"],
   "ssh-agent.sign": ["sign with an SSH key of", "signed with an SSH key of"],

@@ -47,7 +47,6 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "exec.ssh",
   "files.delete",
   "files.drop_offline",
-  "files.publish",
   "github.delete_run_logs",
   "github.dispatch",
   "github.link_repo",

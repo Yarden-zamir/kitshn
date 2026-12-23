@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { type CardId, type ReleaseProgress, RECEIPT_TTL } from "@kitshn/core/client";
+import { type CardId, type ReleaseProgress, RECEIPT_TTL, VERSION_REQUEST } from "@kitshn/core/client";
 import { callOp, isPasskeyRefusal } from "../lib/op.ts";
 import { messageOf, useLoad } from "../panels/load.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -169,8 +169,8 @@ function ReleaseRow({
   const ops = { ...props, progress: setProgress };
   const [review, setReview] = useState<Awaited<ReturnType<typeof selectedPages>>>();
   useHold(busy || review !== undefined);
-  const folder = source === "folder" || source === "dist";
-  const map = folder || source === "html" || source === "markdown";
+  const map = ["folder", "dist", "html", "markdown"].includes(source);
+  const folder = (source === "folder" || source === "dist") && row.total !== 1;
   const stopped = state === "denied" || state === "changed" || state === "expired" || state === "superseded";
   const waiting = !revision && askId && !stopped;
   const needFiles = !!left || (map && state === "deploy" && !waiting);
@@ -211,6 +211,12 @@ function ReleaseRow({
       return [
         state === "activating" ? "Activation unconfirmed" : "Check machine bundle",
         "Continue in the original machine client. It may need the entire bundle again.",
+        "",
+      ];
+    if (source === "client" && requestId.startsWith(VERSION_REQUEST))
+      return [
+        "New version not finished",
+        "Open the page and choose the same files again. Kitshn goes on where it stopped. Visitors still see the version before.",
         "",
       ];
     if (source === "client")

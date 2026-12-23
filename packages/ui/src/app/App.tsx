@@ -111,9 +111,10 @@ import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
+import { asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type Arranged, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
+import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
@@ -200,8 +201,11 @@ interface FilePick {
 interface DropChoice {
   readonly formats: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
+  readonly candidatesIn?: (roomId: RoomId) => Promise<readonly DropCandidate[]>;
   readonly roomId: RoomId;
   readonly ops: DropOps;
+  /** The one choice ran at once and stopped on the way; the dialog goes on with it. */
+  readonly paused?: DropPaused;
   /** Missing: a drop on the map. */
   readonly heading?: string;
 }
@@ -934,6 +938,9 @@ export function App({
     const context = {
       ...drop.matchContextOf(graphNow, roomId, listed, window.location.hostname),
       storageMissing: listed === null && snapshot?.siteStorageBound === false,
+      asks: (room: RoomId) =>
+        snapshot !== null &&
+        asksToPublish(graphNow, snapshot.viewer, room, now, { complete: snapshot.admin, pauseMode }),
     };
     const plan = await drop
       .planDrop(taken, context, !demo && !picker, picker?.title)
@@ -954,6 +961,7 @@ export function App({
       setDropChoice({
         candidates: plan.candidates,
         formats: plan.formats,
+        candidatesIn: plan.candidatesIn,
         roomId,
         ops,
         ...(picker && { heading: picker.heading }),
@@ -967,9 +975,14 @@ export function App({
       (text) => store.setNotice(`${choice.label}: ${text}`),
       snapshot?.viewer,
     );
-    const result = await choice
-      .run(drop.defaultInput(choice, roomId), ops)
-      .catch(failed(`Could not make ${choice.label}`, drop.leftCardsOf));
+    const stopped = failed(`Could not make ${choice.label}`, drop.leftCardsOf);
+    const result = await choice.run(drop.defaultInput(choice, roomId), ops).catch((error: unknown) => {
+      const paused = drop.pausedOf(error);
+      if (!paused) return stopped(error);
+      store.setNotice(null);
+      setDropChoice({ candidates: [choice], formats: [], roomId, ops, paused });
+      return null;
+    });
     if (result !== null) dropDone(result, choice);
   };
 
@@ -1672,7 +1685,9 @@ export function App({
               storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
+              {...(dropChoice.candidatesIn && { candidatesIn: dropChoice.candidatesIn })}
               {...(dropChoice.heading && { heading: dropChoice.heading })}
+              {...(dropChoice.paused && { paused: dropChoice.paused })}
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready)}
               publicRooms={publicRoomIds(ready, now)}
@@ -2235,18 +2250,22 @@ function CardPanel({
   const app = appKindOf(card) !== null;
   const machine = isMachineCard(card);
   const driver = workloadDriver(card);
-  // A site of many files has the Active Site tab; a site in single-file mode (an older file card) has none.
+  // A site of many files has the Active Site tab; an older card of one file has none until its next version.
   const site = driver === "site" && siteFile(card) === null;
   const mayPublish =
     driver === "site" &&
     card.placeId === PLACE_EDGE_ID &&
     snapshot.pauseMode === "off" &&
-    cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now, {
+    cardOpGate(graph, snapshot.viewer, card, "control", "release.deploy", now, {
       ...gateOpts,
       requireVisibleWire: true,
     }).kind !== "deny";
   const empty = snapshot.emptySites?.includes(card.id) === true;
-  const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
+  const release = snapshot.siteReleases[card.id];
+  const recipeSite = release
+    ? !release.page
+    : empty && Object.hasOwn(card.capabilities.workload?.config ?? {}, "appKey");
+  const routing = site && release?.state === "routing";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
@@ -2562,14 +2581,14 @@ function CardPanel({
           />
         )}
         {mayPublish &&
-          !snapshot.reservedSites?.includes(card.id) &&
-          (site && snapshot.siteReleases[card.id] ? (
-            <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
+          (recipeSite ? (
+            !empty && <p className="muted">A recipe deploys this site. Change its files in its project.</p>
           ) : (
             <FileViewer
               key={card.id}
-              frontPage={site}
-              onUpload={(file) => source.upload(card.id, file, site ? "index.html" : null)}
+              title={face.title}
+              live={release?.active ?? null}
+              onUpload={(pages, live) => source.upload(card.id, live, pages)}
             />
           ))}
       </div>
