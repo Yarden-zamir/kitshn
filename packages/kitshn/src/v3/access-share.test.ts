@@ -220,6 +220,40 @@ describe("access grant with an address", () => {
     expect(r.text).toContain("Sign in with dana@example.com.");
   });
 
+  it("sends the same share again when its request ended after a change", async () => {
+    const next = ok({
+      askId: "ask-2",
+      op: "wire.share",
+      state: "approved",
+      job: null,
+      used: false,
+      expiresAt: Date.now() + 60_000,
+      answer: { duration: "once" },
+      nextAction: { kind: "retryExact" },
+    });
+    const ended = ok({
+      askId: "ask-1",
+      op: "wire.share",
+      state: "expired",
+      job: null,
+      used: false,
+      answer: null,
+      nextAction: { kind: "resubmit", reason: "changed" },
+    });
+    const r = await cli("menu dana@example.com --level view --until 3d --wait-for-approval 60", [
+      ...reads,
+      asked,
+      ended,
+      { ...asked, askId: "ask-2" },
+      next,
+      ok(shared),
+    ]);
+    expect(r.code, r.error).toBe(0);
+    expect(r.error).toContain("https://kit.example.com/ask/ask-2");
+    expect(r.shares).toEqual([r.shares[0], r.shares[0], r.shares[0]]);
+    expect(new Set(r.requestIds).size).toBe(3);
+  });
+
   it("gives the Ask and the exact end when nobody approves in time", async () => {
     const start = Date.now();
     const late = {

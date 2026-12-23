@@ -90,7 +90,7 @@ describe("who gets the question", () => {
     expect(now.effects[1]).toBe("acme/shop already has shop here, under the same GitHub number 777.");
     // An answer to the page as it was does not count.
     expect(await respond(object, admin, { review: old.review })).toMatchObject(
-      refused("The effects changed"),
+      refused("shows something else by now"),
     );
     expect(await respond(object, admin, { review: now.review })).toMatchObject({ ok: true });
     // Each answered request keeps what its owner read.

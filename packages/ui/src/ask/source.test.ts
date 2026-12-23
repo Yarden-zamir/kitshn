@@ -118,6 +118,18 @@ describe("toAskView", () => {
       newer: "ask-2",
     });
     const run = { state: "byHand", why: null, url: "https://github.com/a/b/actions/runs/1" } as const;
+    const ended = { ...askBody({ state: "expired" }), changed: true };
+    expect(view({ ...ended, newer: "ask-2", run }).state).toEqual({
+      status: "outdated",
+      by: null,
+      newer: "ask-2",
+      run,
+    });
+    expect(view({ ...ended, answeredBy: "ana", answeredByName: "Ana" }).state).toEqual({
+      status: "outdated",
+      by: "Ana",
+      newer: null,
+    });
     expect(view({ ...askBody({ state: "expired" }), exists: true, run }).state).toEqual({
       status: "exists",
       run,

@@ -982,6 +982,13 @@ const domain = `substr(${app},instr(${app},':')+1)`;
 export const ACCESS_HOST = `CASE WHEN instr(${app},':')>1 THEN lower(substr(${domain},1,instr(${domain}||'/','/')-1)) END`;
 export const HAS_AUDIENCE = `kind IN ('access_app','${ACCESS_KIND}') AND json_type(applied,'$.aud')='text' AND json_extract(applied,'$.aud')!=''`;
 
+/** An approval that its call can still use, or that made a page which waits for its first files (kernel/ask-keep.ts). */
+export const WAITING_APPROVALS =
+  "state='approved' AND (json_extract(spec,'$.usedAt') IS NULL OR json_extract(spec,'$.publish') IS NOT NULL)";
+/** An approval of new versions of a page for a day. */
+export const APPROVED_UNTIL = "json_extract(spec,'$.answer.until')";
+export const VERSION_APPROVALS = `${APPROVED_UNTIL} IS NOT NULL`;
+
 const BUDGET_INDEXES = [
   "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
@@ -1001,6 +1008,8 @@ const BUDGET_INDEXES = [
   // and the restarts that wait (kernel/run-restarts.ts).
   "asks_app ON asks(json_extract(spec,'$.app'),created_at) WHERE json_extract(spec,'$.app') IS NOT NULL",
   "asks_run ON asks(json_extract(spec,'$.repoRun.runId')) WHERE json_extract(spec,'$.repoRun.runId') IS NOT NULL",
+  `asks_waiting ON asks(expires_at) WHERE ${WAITING_APPROVALS}`,
+  `asks_versions ON asks(${APPROVED_UNTIL}) WHERE ${VERSION_APPROVALS}`,
   "asks_restart_due ON asks(json_extract(spec,'$.restart.due')) WHERE json_extract(spec,'$.restart.due') IS NOT NULL",
 ].map((index) => "CREATE INDEX IF NOT EXISTS " + index);
 

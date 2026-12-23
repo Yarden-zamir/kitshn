@@ -5,6 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
   type Card,
+  cardTarget,
   effectiveAudience,
   roomTarget,
   type CardId,
@@ -18,6 +19,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import { OpFailure, type Caller } from "./op.ts";
 import { fingerprint } from "./asks.ts";
+import { replacedBy } from "./ask-state.ts";
 import * as store from "../db/store.ts";
 import { pruneAt, reserveSite } from "./release-store.ts";
 
@@ -43,20 +45,34 @@ export function releasePrincipal(graph: Graph, member: MemberId, binding: string
   return fingerprint(binding, [leaf.verifier, leaf.externalId]);
 }
 
-export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, room: RoomId, now: number) {
+/** Who can open the Room of a drop, or the Card that it made there. */
+export function dropAudience(
+  key: Uint8Array,
+  graph: Graph,
+  member: MemberId,
+  room: RoomId,
+  now: number,
+  card: CardId | null = null,
+) {
   const leaf = graph.members.get(member);
   if (leaf?.kind !== "leaf" || !callerLeaves(graph, member).size || member === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Sign in to publish a page.");
   if (!graph.rooms.has(room)) throw new OpFailure("refused", "Choose an available Room for the page.");
   const audience = {
     identity: leaf.externalId,
-    grants: effectiveAudience(graph, roomTarget(room), now).grants,
+    grants: effectiveAudience(graph, card ? cardTarget(card) : roomTarget(room), now).grants,
   };
   // Keep the original site.drop binding synchronous across authorization and commit.
   return createHmac("sha256", key)
     .update("site.drop\n" + canonicalJson(audience))
     .digest("hex");
 }
+
+/** The same page for the same caller, whatever the request ID: `publish` sends a new one with each request. */
+export const sameDrop = (key: Uint8Array, { name, roomId, siteDrop }: Draft) =>
+  createHmac("sha256", key)
+    .update("site.same\n" + canonicalJson({ name, roomId, siteDrop: { ...siteDrop, requestId: null } }))
+    .digest("hex");
 
 export function findDrop(sql: SqlStorage, member: MemberId, id: string) {
   return sql
@@ -95,7 +111,11 @@ export function bindDrop(
   )
     throw new OpFailure("refused", "This drop changed or was already accepted. Check Activity.");
   return (card: CardId | null, ask: string | null) => {
-    if (previous && previous.ask_id !== ask)
+    if (
+      previous &&
+      previous.ask_id !== ask &&
+      !(previous.ask_id !== null && ask !== null && replacedBy(sql, previous.ask_id, ask))
+    )
       throw new OpFailure("refused", "Check the original approval in Activity.");
     sql.exec(
       `INSERT INTO site_drops(caller,request_id,room,audience,binding,draft,created,card_id,ask_id,principal)
@@ -138,14 +158,7 @@ export function fileProblem(files: Draft["siteDrop"]["files"]) {
   return null;
 }
 
-export function dropMatches(
-  sql: SqlStorage,
-  graph: Graph,
-  drop: DropRow,
-  draft: Draft,
-  key: Uint8Array,
-  card?: Card | null,
-) {
+export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint8Array, card?: Card | null) {
   if (!graph.rooms.has(drop.room)) return false;
   if (
     drop.card_id &&
@@ -155,9 +168,8 @@ export function dropMatches(
       card.roomId !== drop.room ||
       canonicalJson(card.capabilities.workload?.config ?? null) !==
         canonicalJson(draft.capabilities.workload) ||
-      card.capabilities.data ||
-      store.wireCount(sql, "card", card.id) > 0)
+      card.capabilities.data)
   )
     return false;
-  return dropAudience(key, graph, drop.caller, drop.room, Date.now()) === drop.audience;
+  return dropAudience(key, graph, drop.caller, drop.room, Date.now(), drop.card_id) === drop.audience;
 }

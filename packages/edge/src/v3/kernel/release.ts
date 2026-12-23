@@ -16,7 +16,6 @@ import {
   canonicalJson,
   capabilityConfig,
   cardTarget,
-  effectiveAudience,
   evaluateAnswer,
   evaluateRule,
   externalCapability,
@@ -27,6 +26,7 @@ import {
   previewLink,
   previewOf,
   roomTarget,
+  showValue,
   siteFile,
   workloadDriver,
   type AskId,
@@ -78,10 +78,11 @@ import {
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
-import { askNames } from "./ask-names.ts";
+import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
+import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -101,6 +102,7 @@ import {
   gateDeployEnsure,
   PAUSED_MESSAGE,
   pauseModeOf,
+  approvalLapsed,
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
@@ -438,7 +440,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       workload: card.capabilities.workload,
       data: card.capabilities.data,
       prior: activeSiteRevision(sql, card.id),
-      audience: effectiveAudience(graph, cardTarget(card.id), Date.now()),
       namespaces: workloadDriver(card) === "cf-worker" ? workerNamespaces(sql, card.id) : [],
       previews:
         workloadDriver(card) === "site"
@@ -498,6 +499,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
         spec.revoked ||
         spec.superseded ||
+        // What the approval says about the app, such as who can open it, is no part of `before`.
+        (!row.current && spec.usedAt === null && approvalLapsed(graph, ask, spec, now)) ||
         (verdict.verdict === "ask" &&
           verdict.pending.some((p) => !p.approvers.includes(ask.approver as MemberId))) ||
         evaluateAnswer(
@@ -687,7 +690,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const draft = JSON.parse(drop.draft) as Draft;
       if (
         canonicalJson(dropManifest(draft.siteDrop)) !== canonicalJson(manifest) ||
-        !dropMatches(sql, graph, drop, draft, await config.askKey(), card)
+        !dropMatches(graph, drop, draft, await config.askKey(), card)
       )
         changed();
     }
@@ -818,13 +821,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       hostnames,
       retire:
         retire.kind === "compose"
-          ? `Compose project ${retire.project} (${retire.release})`
-          : `Worker script ${retire.script} (${retire.deployment})`,
+          ? `Compose project ${showValue(retire.project)} (${retire.release})`
+          : `Worker script ${showValue(retire.script)} (${retire.deployment})`,
       deletes:
         retire.kind === "compose"
           ? []
           : [
-              ...retire.namespaces.map((ns) => `KV namespace ${ns.name} (${ns.namespaceId})`),
+              ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
               "any Durable Object data of the Worker",
             ],
     };
@@ -891,22 +894,27 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                       reference,
                       ask,
                     );
+                    if (!drop) return;
+                    const now = findDrop(sql, caller.memberId, drop.request_id);
                     if (
-                      drop &&
-                      !sql.exec(
-                        "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=? AND draft IS NOT NULL AND (ask_id IS NULL OR ask_id=?)",
-                        ask,
-                        caller.memberId,
-                        drop.request_id,
-                        ask,
-                      ).rowsWritten
+                      !now?.draft ||
+                      (now.ask_id && now.ask_id !== ask && !replacedBy(sql, now.ask_id, ask))
                     )
                       changed();
+                    sql.exec(
+                      "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=?",
+                      ask,
+                      caller.memberId,
+                      drop.request_id,
+                    );
                   },
                 }
               : {}),
             text: page ? pageText(card.name, addresses, !!head) : text,
             bind: { plan, digest, requestId: id ?? null },
+            release: { cardId, live: head },
+            // `plan` holds the state before the release, so the same call later has another binding.
+            sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
             ...(page
               ? {
                   askable,
@@ -915,8 +923,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                 }
               : {
                   spots,
-                  inputs: (approver: MemberId) =>
-                    releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId)),
+                  inputs: (approver: MemberId, _titled: boolean, asked?: Asked) =>
+                    releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId, asked)),
                 }),
             ...(repoRun ? { repoRun } : {}),
             ...(caller.noAsk ? { noAsk: true } : {}),
@@ -1302,12 +1310,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       );
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
         throw new PluginError("passkey", "Confirm with your passkey.");
-      if (verdict.verdict === "refuse" || !dropMatches(sql, graph, drop, draft, key!, card)) changed();
+      if (verdict.verdict === "refuse" || !dropMatches(graph, drop, draft, key!, card)) changed();
       config.validateHostnames?.(card.id, hostnames, undefined, undefined, caller.memberId);
       validateFiles(replacement.files);
     }
     const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;
-    const pending = ask?.state === "pending" && ask.expiresAt > Date.now();
+    // The page of a request that ended leads to the next one, so it is not answered here.
+    const pending =
+      ask !== null && ask.state === "pending" && askState(sql, graph, ask, Date.now()) === "pending";
     storage.transactionSync(() => {
       if (pending) store.decideAsk(sql, ask.id, "denied");
       else if (ask?.state === "approved" && decodeSpec(ask.spec).usedAt === null)

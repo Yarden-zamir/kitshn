@@ -89,6 +89,16 @@ export type AskState =
   | { readonly status: "expired" }
   /** A newer request for the same app took its place. `newer`: its id, when the viewer may read it. */
   | { readonly status: "replaced"; readonly newer: AskId | null }
+  /**
+   * Something that it decides on changed, so nobody can approve it, or use its approval, any more. `by`: who had approved
+   * it. `newer`: the new request of the same call. `run`: the workflow run that would have to send one.
+   */
+  | {
+      readonly status: "outdated";
+      readonly by: string | null;
+      readonly newer: AskId | null;
+      readonly run?: WaitingRun;
+    }
   /** The app came to exist while the request was open. `run`: the one that asked, whose build nobody deployed. */
   | { readonly status: "exists"; readonly run?: WaitingRun };
 

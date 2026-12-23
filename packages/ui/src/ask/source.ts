@@ -77,6 +77,7 @@ type Review = KernelAsk & {
   readonly scopes?: Pick<Choice, "targetScope" | "opScope">;
   readonly grants?: Grants;
   readonly replaced?: boolean;
+  readonly changed?: boolean;
   readonly newer?: AskId | null;
   readonly exists?: boolean;
   readonly run?: WaitingRun | null;
@@ -93,6 +94,13 @@ function stateOf(
     case "pending":
       return { status: ask.state };
     case "expired":
+      if (ask.changed === true)
+        return {
+          status: "outdated",
+          by: ask.answeredBy === null ? null : by,
+          newer: ask.newer ?? null,
+          ...(ask.run && { run: ask.run }),
+        };
       if (ask.exists === true) return { status: "exists", ...(ask.run && { run: ask.run }) };
       return ask.replaced === true ? { status: "replaced", newer: ask.newer ?? null } : { status: ask.state };
     case "denied":

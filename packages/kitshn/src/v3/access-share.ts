@@ -113,9 +113,8 @@ export async function shareAccess(
   try {
     answer = await client.call("wire.share", input, { requestId });
     if (!answer.ok && "askId" in answer && !answer.identityRequest) {
-      const { askId } = answer;
-      const link = askLink(client.server, askId);
-      const open = () => {
+      const open = (askId: string) => {
+        const link = askLink(client.server, askId);
         json({ kind: "asked", askId, link });
         io.err("One approval covers the people and their access. Nothing is shared yet.");
         const hint = repeatHint(flags.until, input.endsAt);
@@ -123,17 +122,25 @@ export async function shareAccess(
       };
       const waitMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
       if (waitMs > 0) {
-        io.err(`Waiting for approval: ${link}`);
+        let last = answer.askId;
         try {
-          await waitForApproval("wire.share", askId, waitMs);
+          answer = await waitForApproval("wire.share", answer, {
+            ms: waitMs,
+            waiting: (askId) => {
+              last = askId;
+              io.err(`Waiting for approval: ${askLink(client.server, askId)}`);
+            },
+            send: () => {
+              // A call of its own, so its receipt tells what became of the share and not of the Ask.
+              requestId = crypto.randomUUID();
+              return client.call("wire.share", input, { requestId });
+            },
+          });
         } catch (error) {
-          if (error instanceof AskedError) open();
+          if (error instanceof AskedError) open(last);
           throw error;
         }
-        // A call of its own, so its receipt tells what became of the share and not of the Ask.
-        requestId = crypto.randomUUID();
-        answer = await client.call("wire.share", input, { requestId });
-      } else open();
+      } else open(answer.askId);
     }
   } catch (error) {
     if (!(error instanceof UnconfirmedCommandError)) throw error;

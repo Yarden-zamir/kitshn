@@ -8,6 +8,7 @@ import {
   type PolicyWire,
   parseWireRequirements,
   type BuiltinOutput,
+  type OpOutput,
   type CardId,
   type Wire,
 } from "@kitshn/core/client";
@@ -21,7 +22,8 @@ import {
   type AccessMutation,
   type AccessReview,
 } from "./access.ts";
-import { askLink, type OpClient } from "./client.ts";
+import type { runApproved } from "./approval.ts";
+import { askLink, type OpAnswer, type OpClient } from "./client.ts";
 import { shareAccess } from "./access-share.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
 import { repeatHint } from "./until.ts";
@@ -202,7 +204,11 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
 type PersonalClient = ReturnType<typeof identityClient>;
 type AccessOptions = AccessFlags & { json?: boolean; intent?: string; "wait-for-approval"?: string };
 /** Waits until the exact call of an Ask is approved. Any other end throws. */
-export type WaitForApproval = (name: string, askId: string, ms: number) => Promise<void>;
+export type WaitForApproval = <T>(
+  name: string,
+  answer: OpAnswer<T>,
+  options: Parameters<typeof runApproved<T>>[3],
+) => Promise<OpAnswer<T>>;
 
 async function personalAccess(
   identity: PersonalClient,
@@ -437,12 +443,14 @@ export async function access(
   let { answer } = result;
   const approvalMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
   if (!answer.ok && "askId" in answer && !answer.identityRequest && approvalMs > 0) {
-    io.err(`Waiting for approval: ${askLink(client.server, answer.askId)}`);
-    await waitForApproval(mutation.op, answer.askId, approvalMs);
-    const before = mutation.before;
-    answer = await client.call(mutation.op, {
-      reviewedWire: { viewerId: state.viewerId, expectedWire: before },
-      input: mutation.input,
+    answer = await waitForApproval<OpOutput<typeof mutation.op>>(mutation.op, answer, {
+      ms: approvalMs,
+      waiting: (askId) => io.err(`Waiting for approval: ${askLink(client.server, askId)}`),
+      send: () =>
+        client.call(mutation.op, {
+          reviewedWire: { viewerId: state.viewerId, expectedWire: mutation.before },
+          input: mutation.input,
+        }),
     });
   }
   if (!answer.ok) {
