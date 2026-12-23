@@ -50,6 +50,7 @@ On Linux, check `loginctl show-user "$USER" -p Linger`. To start the services wi
 
 - Allow DNS lookups. Allow outbound HTTPS on port 443 to your kitshn server, GitHub and its release download hosts. The daemon keeps a secure WebSocket open to `/connect`. Clients need HTTPS and WebSockets to the session and app hostnames they use.
 - Allow outbound Cloudflare Tunnel traffic to `region1.v2.argotunnel.com` and `region2.v2.argotunnel.com` on port 7844. The tunnel uses TCP for HTTP/2 or UDP for QUIC. The daemon also uses TCP for regional checks and pinned connections. See [Cloudflare’s firewall requirements](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/).
+- kitshn writes all addresses of its tunnel, so an address that you add in the dashboard of Cloudflare goes away with the next change.
 - The tunnel needs no public inbound port. The mesh listens on loopback port 4783 by default. Sessions, the app gate and tunnel metrics use separate local ports. [LAN access](places.md) and public game ports are separate choices. LAN mode keeps the machine’s Session tunnel.
 
 ## Choose what to allow

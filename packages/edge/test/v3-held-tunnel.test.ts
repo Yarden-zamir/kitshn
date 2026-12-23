@@ -1,16 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  deleteCard,
-  deleteCfObject,
-  deleteMeta,
-  getCfObject,
-  putCard,
-  putPluginKv,
-} from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
-import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { exposureScopeKey } from "../src/v3/kernel/hosts.ts";
-import type { CloudflaredRule } from "../src/v3/reconcile/plan.ts";
+import { deleteCard, deleteCfObject, getCfObject } from "../src/v3/db/store.ts";
 import type { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { HOST, onMachine, START } from "./tunnel-machine.ts";
 
@@ -129,140 +118,77 @@ describe("an app that never started (#783)", () => {
     });
   });
 
-  it("keeps an address that a person added to the tunnel, also in the later runs", async () => {
-    await onMachine(async ({ cf, card, report, run, edit, live, port }) => {
+  it("drops every rule that no card names and no machine reports, whoever made it", async () => {
+    await onMachine(async ({ sql, card, report, run, edit, forget, live }) => {
+      card("app");
+      card("old");
+      card("t3", { body: {}, kind: "t3-app" });
+      report({ app: 8080, old: 8081 });
+      report({ t3: 3773 }, { plugin: "t3" });
+      await run();
+      expect(live()).toHaveLength(3);
+      card("never");
+      // An app that kitshn forgot and then removed, an address of kitshn 2, two of a person, and one that its plugin
+      // gives up.
+      forget("old");
+      deleteCard(sql, "old");
+      const v2 = { hostname: HOST("v2"), service: "http://localhost:1" };
+      sql.exec("CREATE TABLE tunnel_objects (machine_id TEXT PRIMARY KEY, applied TEXT)");
+      sql.exec("INSERT INTO tunnel_objects VALUES ('mac', ?)", JSON.stringify({ config: { ingress: [v2] } }));
+      edit((rules) => [
+        { hostname: "*.example.com", service: "http://localhost:2" },
+        { hostname: HOST("app"), path: "^/hand", service: "http://localhost:3" },
+        v2,
+        ...rules,
+      ]);
+      report({}, { plugin: "t3" });
+      await run();
+      expect(live().map((rule) => [rule.hostname, rule.path])).toEqual([[HOST("app"), undefined]]);
+      for (const gone of ["old", "t3"]) expect(getCfObject(sql, "dns", HOST(gone))).toBeNull();
+    });
+  });
+
+  it("closes the address of the last running app when its card goes", async () => {
+    await onMachine(async ({ sql, card, report, run, live }) => {
       card("app");
       card("never");
       report({ app: 8080 });
       await run();
-      const byHand: CloudflaredRule[] = [
-        { hostname: "*.example.com", service: "http://localhost:3" },
-        { hostname: HOST("app"), path: "^/hand", service: "http://localhost:4" },
-        { hostname: HOST("hand"), service: "https://localhost:5", originRequest: { noTLSVerify: true } },
-      ];
-      edit((rules) => [...byHand, ...rules]);
-      const kept = [
-        [HOST("app"), "^/hand"],
-        [HOST("app"), undefined],
-        [HOST("hand"), undefined],
-        ["*.example.com", undefined],
-      ];
-      report({ app: 9090 });
-      await run();
-      // The wildcard comes last: in front it would take the requests of every app.
-      expect(live().map((rule) => [rule.hostname, rule.path])).toEqual(kept);
-      for (const rule of byHand) expect(live()).toContainEqual(rule);
-      report({ app: 9191, never: 7000 });
-      cf.tunnelReads.length = 0;
-      await run();
-      expect(cf.tunnelReads).toEqual([]);
-      expect([port("app"), port("never")]).toEqual(["http://localhost:9191", "http://localhost:7000"]);
-      for (const rule of byHand) expect(live()).toContainEqual(rule);
+      deleteCard(sql, "app");
+      report({});
+      const result = await run();
+      expect(live()).toEqual([]);
+      expect(getCfObject(sql, "dns", HOST("app"))).toBeNull();
+      expect([...result.heldCards]).toEqual([["never", "Waiting for the machine to report the hostname."]]);
+      expect(result).toMatchObject({ settled: true, nextRetryAt: null });
     });
   });
 
-  it("still writes a tunnel with an address of another domain that a person added", async () => {
+  it("writes a tunnel again after its last address went, also with attached domains only", async () => {
     await onMachine(
-      async ({ card, report, run, edit, live, port }) => {
-        card("app");
+      async ({ card, report, run, port }) => {
         card("never");
-        report({ app: 8080 });
         await run();
-        const other = { hostname: "app.elsewhere.org", service: "http://localhost:5" };
-        edit((rules) => [other, ...rules]);
-        for (const next of [9090, 9191]) {
+        card("app");
+        for (const next of [8080, 9090]) {
           report({ app: next });
-          await run();
+          expect([...(await run()).heldCards.keys()]).toEqual(["never"]);
           expect(port("app")).toBe(`http://localhost:${next}`);
-          expect(live()).toContainEqual(other);
         }
       },
       { zoneId: "", zone: null, extraZones: [{ id: "zone-1", name: "example.com" }] },
     );
   });
 
-  it("keeps the rules of a plugin that did not connect yet, also of an address that no card names", async () => {
-    await onMachine(async ({ card, report, run, port }) => {
-      card("app");
-      card("t3", {}, "t3-app");
-      card("two", undefined, "t3-app");
-      report({ app: 8080 });
-      report({ t3: 3773, two: 3774, "two.more": 3775 }, "t3");
-      const ports = () => ["t3", "two", "more"].map(port);
-      await run();
-      const before = ports();
-      expect(before).toEqual(["http://localhost:3773", "http://localhost:3774", "http://localhost:3775"]);
-      card("never");
-      report({}, "t3");
-      report({ app: 9090 });
-      await run();
-      expect(port("app")).toBe("http://localhost:9090");
-      expect(ports()).toEqual(before);
-    });
-  });
-
-  it("gives a new tunnel the rules of the old one, and does not read it, for nothing is in it", async () => {
-    await onMachine(async ({ sql, cf, card, report, run, edit, live, connectAgain }) => {
-      card("app");
-      card("old");
-      card("two", {}, "t3-app");
-      card("never");
-      report({ app: 8080, old: 8081 });
-      report({ "two.more": 3775 }, "t3");
-      await run();
-      edit((rules) => [{ hostname: HOST("hand"), service: "http://localhost:5" }, ...rules]);
-      await run();
-      cf.tunnelReads.length = 0;
-      // The new computer runs only `app`, on another port, and `old` is gone from the map.
-      connectAgain("tun-new");
-      deleteCard(sql, "old");
-      report({ app: 9090 });
-      report({}, "t3");
-      cf.readStatus = 404;
-      await run();
-      expect(cf.tunnelReads).toEqual([]);
-      expect(live("tun-new").map((rule) => [rule.hostname, rule.service])).toEqual([
-        [HOST("app"), "http://localhost:9090"],
-        [HOST("hand"), "http://localhost:5"],
-        [HOST("more"), "http://localhost:3775"],
-      ]);
-    });
-  });
-
   it("writes nothing for a tunnel that it cannot read, goes on with the others, and tries again", async () => {
-    await onMachine(async ({ sql, cf, card, report, run, port, live }) => {
+    await onMachine(async ({ cf, place, card, report, run, port, live }) => {
       card("app");
       report({ app: 8080 });
       await run();
       card("never");
-      putCard(
-        sql,
-        legacyCard({
-          id: "box",
-          kind: "place",
-          placeId: null,
-          roomId: "team",
-          body: { name: "box", machine: { clientId: "box.access", tunnelId: "tun-box" } },
-        }),
-      );
-      putCard(
-        sql,
-        legacyCard({
-          id: "far",
-          kind: "compose-app",
-          placeId: "box",
-          roomId: "team",
-          body: { hostname: HOST("far") },
-        }),
-      );
-      putPluginKv(
-        sql,
-        DAEMON_EXPOSURES_KIND,
-        exposureScopeKey("box" as never, "compose"),
-        new TextEncoder().encode(
-          JSON.stringify([{ cardId: "far", hostname: HOST("far"), service: { kind: "port", port: 6000 } }]),
-        ).buffer as ArrayBuffer,
-      );
+      place("box");
+      card("far", { on: "box" });
+      report({ far: 6000 }, { on: "box" });
       report({ app: 9090 });
       cf.take();
       cf.readStatus = 500;
@@ -273,18 +199,63 @@ describe("an app that never started (#783)", () => {
       expect([...failed.heldCards.keys()].sort()).toEqual(["app", "never"]);
       expect(failed.nextRetryAt).toBe(START + 60_000);
 
-      // A refusal, or an answer of another shape, comes again until a person changes something.
+      // A refusal comes again until a person changes something, and so does an answer that is cut off.
       cf.readStatus = 403;
       expect((await run()).nextRetryAt).toBe(START + 60 * 60_000);
       cf.readStatus = null;
       const good = cf.liveTunnels.get("tun-mac");
-      cf.liveTunnels.set("tun-mac", { config: { ingress: [{ hostname: HOST("app") }] } });
+      cf.liveTunnels.set("tun-mac", { source: "cloudflare", config: { ingress: live() } });
       expect((await run()).nextRetryAt).toBe(START + 60 * 60_000);
       expect(tunnelWrites(cf)).toEqual([]);
 
       cf.liveTunnels.set("tun-mac", good);
       expect(await run(START + 60_000)).toMatchObject({ settled: true, nextRetryAt: null });
       expect(port("app")).toBe("http://localhost:9090");
+    });
+  });
+
+  it("tries a held tunnel again when its read says so, not when an earlier write failed", async () => {
+    await onMachine(async ({ cf, card, report, run, port }) => {
+      card("app");
+      card("never");
+      report({ app: 8080 });
+      await run();
+      cf.fail((call) => call.op === "put" && call.kind === "tunnel_ingress", 500);
+      report({ app: 9090 });
+      expect((await run()).nextRetryAt).toBe(START + 60_000);
+      cf.heal();
+      cf.readStatus = 403;
+      for (const at of [START + 60_000, START + 61_000])
+        expect((await run(at)).nextRetryAt).toBe(at + 60 * 60_000);
+      cf.readStatus = null;
+      await run(START + 62_000);
+      expect(port("app")).toBe("http://localhost:9090");
+    });
+  });
+
+  it("reads at most ten tunnels in a run, and the others a minute later", async () => {
+    await onMachine(async ({ cf, place, card, report, run, live }) => {
+      const machines = Array.from({ length: 12 }, (_, n) => `m${n}`);
+      for (const on of machines) {
+        place(on);
+        card(`app-${on}`, { on });
+        card(`never-${on}`, { on });
+        report({ [`app-${on}`]: 8080 }, { on });
+      }
+      const waiting = () => machines.filter((on) => live(`tun-${on}`).length === 0).length;
+      /** Runs again for as long as the calls of one run are not enough for the writes. */
+      const minute = async (at: number) => {
+        for (let next: number | null = at; next === at;) {
+          cf.tunnelReads.length = 0;
+          next = (await run(at)).nextRetryAt;
+          expect(cf.tunnelReads).toHaveLength(10);
+          if (next !== at) return next;
+        }
+      };
+      expect(await minute(START)).toBe(START + 60_000);
+      expect(waiting()).toBe(2);
+      await minute(START + 60_000);
+      expect(waiting()).toBe(0);
     });
   });
 
@@ -304,19 +275,14 @@ describe("an app that never started (#783)", () => {
     });
   });
 
-  it("never empties the tunnel of a machine that holds cards, nor writes without the Access applications", async () => {
-    await onMachine(async ({ sql, cf, card, run, report, port }) => {
+  it("neither reads nor writes a tunnel without the Access applications", async () => {
+    await onMachine(async ({ cf, card, run, report, port }) => {
       card("never");
-      const alone = await run();
-      expect(tunnelWrites(cf)).toEqual([]);
-      expect([...alone.heldCards]).toEqual([["never", "Waiting for the machine to report the hostname."]]);
       card("app");
       report({ app: 8080 });
-      cf.tunnelReads.length = 0;
       const list = cf.listAccessApps.bind(cf);
       cf.listAccessApps = () => Promise.reject(new Error("down"));
-      deleteMeta(sql, "v3_cf_access_apps");
-      await run();
+      expect((await run()).nextRetryAt).toBe(START + 60_000);
       expect([cf.tunnelReads, tunnelWrites(cf)]).toEqual([[], []]);
       cf.listAccessApps = list;
       await run();

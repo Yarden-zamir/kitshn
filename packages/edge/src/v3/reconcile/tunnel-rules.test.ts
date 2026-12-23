@@ -30,21 +30,26 @@ describe("liveRules (#783)", () => {
   });
 
   it.each([{}, { config: null }, { config: {} }, answer([]), answer([end])])(
-    "reads %j as a tunnel that serves nothing",
+    "reads %j as a tunnel that serves no hostname",
     (empty) => expect(liveRules(empty)).toEqual([]),
   );
+
+  it("takes no part in where the rules without a hostname lead, because kitshn writes its own", () =>
+    expect(
+      liveRules(answer([{ path: "/x", ...end }, app, { hostname: "", service: "http://localhost:80" }])),
+    ).toEqual([app]));
 
   it.each([
     ["no answer", undefined],
     ["a list", answer({})],
-    ["a rule with no service", answer([{ hostname: "app.example.com" }])],
-    ["a check of another shape", answer([{ ...app, originRequest: { access: { required: true } } }])],
+    ["a last rule for one hostname", answer([app])],
+    ["a last rule for one path", answer([app, { path: "/x", ...end }])],
+    ["a rule with no service", answer([{ hostname: "app.example.com" }, end])],
+    ["a check of another shape", answer([{ ...app, originRequest: { access: { required: true } } }, end])],
     [
       "a check for every audience",
-      answer([{ ...app, originRequest: { access: { required: true, teamName: "team", audTag: [] } } }]),
+      answer([{ ...app, originRequest: { access: { required: true, teamName: "team", audTag: [] } } }, end]),
     ],
     ["a file on the machine", { source: "local", ...answer([app, end]) }],
-    ["a service for every address", answer([app, { service: "http://localhost:80" }])],
-    ["a path of every address", answer([app, { hostname: "*", path: "/x", ...end }, end])],
   ])("uses no answer with %s", (_, odd) => expect(liveRules(odd)).toBeNull());
 });

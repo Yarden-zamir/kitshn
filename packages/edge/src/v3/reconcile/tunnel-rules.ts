@@ -5,7 +5,7 @@ import type { CloudflaredRule } from "./plan.ts";
 const RuleFields = {
   path: Schema.optionalKey(Schema.String),
   service: Schema.String,
-  // Every other setting of cloudflared stays in the value, so a rule that kitshn did not make keeps working.
+  // Every other setting of cloudflared stays in the value, so a kept rule loses none.
   originRequest: Schema.optionalKey(
     Schema.StructWithRest(
       Schema.Struct({
@@ -47,19 +47,19 @@ const decodeTunnel = Schema.decodeUnknownOption(
 );
 
 /**
- * The rules that a tunnel serves now. null: kitshn cannot write them back as they are, because a file on the machine
- * holds them, one serves every hostname, or the answer is not what Cloudflare documents.
+ * The rules of the hostnames that a tunnel serves now. null: a file on the machine holds them, or the answer is not
+ * what Cloudflare documents.
  */
 export function liveRules(answer: unknown): CloudflaredRule[] | null {
   const tunnel = Option.getOrNull(decodeTunnel(answer));
   if (tunnel === null || tunnel.source === "local") return null;
+  const ingress = tunnel.config?.ingress ?? [];
+  // Cloudflare stores no list without a last rule for every request, so another list is cut off.
+  const last = ingress.at(-1);
+  if (last !== undefined && (last.hostname || last.path)) return null;
   const rules: CloudflaredRule[] = [];
-  for (const { hostname = "", path, service, originRequest } of tunnel.config?.ingress ?? []) {
-    if (hostname === "" || hostname === "*") {
-      // The client writes its own catch-all, which serves nothing either.
-      if (path || !service.startsWith("http_status:")) return null;
-      continue;
-    }
+  for (const { hostname, path, service, originRequest } of ingress) {
+    if (!hostname) continue;
     // A write drops the settings of the whole tunnel, so each rule takes them along.
     const origin = { ...tunnel.config?.originRequest, ...originRequest };
     // No audience means every visitor of the team, which a kept check cannot say.

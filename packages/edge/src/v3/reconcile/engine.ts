@@ -52,9 +52,7 @@ export type ResolvedAppBody = Omit<Extract<DesiredCfObject, { kind: "access_app"
   readonly policies: ReadonlyArray<{ readonly id: string; readonly precedence: number }>;
 };
 /** The ingress as cloudflared takes it, with the AUD of each check in place of its application key. */
-export type ResolvedIngressBody = Pick<IngressBody, "tunnelId" | "found"> & {
-  readonly ingress: readonly CloudflaredRule[];
-};
+export type ResolvedIngressBody = { readonly tunnelId: string; readonly ingress: readonly CloudflaredRule[] };
 /**
  * What the engine sends: the plan's body, with the Cloudflare ids of an app's policies in place of their keys, and
  * ingress checks with the AUDs that Cloudflare holds.
@@ -602,8 +600,7 @@ export async function reconcile({
       };
       return Object.keys(originRequest).length > 0 ? { ...rule, originRequest } : rule;
     });
-    const { tunnelId, found } = body;
-    return { body: { tunnelId, ingress, ...(found === undefined ? {} : { found }) }, pending };
+    return { body: { tunnelId: body.tunnelId, ingress }, pending };
   };
   /** The body that Cloudflare must hold for a desired object, or null while it cannot be built. */
   const requestOf = (object: DesiredCfObject): CfRequest | null => {
@@ -892,7 +889,8 @@ export async function reconcile({
   const pendingHosts = new Set<string>();
   let sharedReady = !outOfCalls;
   for (const row of rows.values()) {
-    if (row.retryAt !== null)
+    // A held row waits for what holds it, and the caller knows when to look again.
+    if (row.retryAt !== null && !row.held)
       nextRetryAt = nextRetryAt === null ? row.retryAt : Math.min(nextRetryAt, row.retryAt);
     const body = row.desired === null ? null : (requestOf(row.desired)?.body ?? null);
     if (

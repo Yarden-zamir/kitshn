@@ -170,15 +170,9 @@ function sessionsObjects(sessions: SessionsAccess): DesiredCfObject[] {
 export interface PlacedTunnel {
   readonly placed: ReadonlyMap<string, CardId>;
   readonly applied: readonly CloudflaredRule[] | null;
-  /** `applied` holds every rule that the tunnel serves now, so an address with no rule has nothing to lose. */
+  /** kitshn read `applied` from the tunnel for this run, so an address with no rule has nothing to lose. */
   readonly live?: boolean;
-  /** `ruleKey` of the rules that kitshn found in the tunnel and never made. They stay until kitshn plans the same rule. */
-  readonly found?: ReadonlySet<string>;
 }
-
-/** Tells the rules of one tunnel apart. */
-export const ruleKey = ({ hostname, path }: Pick<CloudflaredRule, "hostname" | "path">) =>
-  `${hostname.toLowerCase()}${path === undefined ? "" : ` ${path}`}`;
 
 /** K-1623: one Access application as Cloudflare lists it, with the fields that the path rules read. */
 export interface AccessAppListing {
@@ -226,7 +220,7 @@ export type CloudflaredRule = {
   readonly hostname: string;
   readonly path?: string;
   readonly service: string;
-  /** A rule that kitshn did not make can hold any other setting of cloudflared too, such as `noTLSVerify`. */
+  /** A live rule can hold any other setting of cloudflared too, such as `noTLSVerify`. */
   readonly originRequest?: {
     readonly [setting: string]: Json;
     readonly access?: {
@@ -250,8 +244,6 @@ export type IngressBody = {
   readonly tunnelId: string;
   readonly teamName: string | null;
   readonly ingress: readonly IngressRule[];
-  /** `PlacedTunnel.found` for the next run. Only `cf_objects` keeps it. */
-  readonly found?: readonly string[];
 };
 export type RouteBody = { readonly zoneId: string; readonly pattern: string; readonly script: string };
 
@@ -645,7 +637,7 @@ const exposedHosts = (
 
 /**
  * #348: per tunnel, the hostnames of placed cards that no exposure reports and for which kitshn knows no rule. The run
- * reads the live rules of exactly these tunnels before it plans. The plan holds those that are still in here.
+ * reads the live rules of these tunnels before it plans. The plan holds those that are still in here.
  */
 export function unknownHostnames({
   graph,
@@ -666,14 +658,6 @@ export function unknownHostnames({
   }
   return unknown;
 }
-
-const WAITING = "Waiting for the machine to report the hostname.";
-
-/** cloudflared takes the first rule that matches, so a wildcard that a person made comes after every exact hostname. */
-const byHostname = (a: IngressRule, b: IngressRule) => {
-  const wild = (rule: IngressRule) => Number(rule.hostname.startsWith("*"));
-  return wild(a) - wild(b) || (wild(a) ? 0 : byText(a.hostname, b.hostname));
-};
 
 export function planDesired({ exposures, ...config }: PlanInput): Plan {
   return cloudflareRouting.plan(config, exposures);
@@ -902,7 +886,7 @@ function planCloudflare(
         continue;
       }
       placedClaims.add(hostname);
-      heldCards.set(cardId, WAITING);
+      heldCards.set(cardId, "Waiting for the machine to report the hostname.");
       keptHostnames.add(hostname);
       keptAccess.set(hostname, guard(cardId, hostname));
     }
@@ -950,56 +934,27 @@ function planCloudflare(
     );
     // K-1623: cloudflared takes the first rule that matches, so the paths of other applications come first, each with
     // its own check; the host keeps kitshn's. The sort is stable, so each host keeps its paths in front.
-    const own = hostRules.flatMap((rule) => [
-      ...foreignPaths(accessApps, rule.hostname).map((item): IngressRule => ({
-        ...rule,
-        path: ingressPath(item.path),
-        check: item.aud === null ? null : { aud: item.aud },
-      })),
-      rule,
-    ]);
-    const planned = new Set(own.map(ruleKey));
-    const placedHosts = new Set(missing.map(([hostname]) => hostname));
-    const ownHosts = new Set(hostRules.map((rule) => rule.hostname.toLowerCase()));
-    /** A rule that kitshn did not make stays: only a person knows what it serves. */
-    const carried = (applied ?? []).filter((rule) => {
-      const hostname = rule.hostname.toLowerCase();
-      if (!placedTunnel?.found?.has(ruleKey(rule)) || planned.has(ruleKey(rule))) return false;
-      if (placedHosts.has(hostname) || lanHosts.has(hostname)) return false;
-      return !exposed.has(hostname) || (rule.path !== undefined && ownHosts.has(hostname));
-    });
-    for (const { hostname } of carried)
-      if (!exposed.has(hostname.toLowerCase())) keptHostnames.add(hostname.toLowerCase());
     const rules = [
-      ...own.flatMap((rule) => [
-        ...(rule.path === undefined
-          ? carried.filter((each) => each.hostname.toLowerCase() === rule.hostname.toLowerCase()).map(keep)
-          : []),
+      ...hostRules.flatMap((rule) => [
+        ...foreignPaths(accessApps, rule.hostname).map((item): IngressRule => ({
+          ...rule,
+          path: ingressPath(item.path),
+          check: item.aud === null ? null : { aud: item.aud },
+        })),
         rule,
       ]),
       ...kept,
-      ...carried.filter((rule) => !ownHosts.has(rule.hostname.toLowerCase())).map(keep),
-    ].sort(byHostname);
-    // #348: the circuit breaker. A place that still holds cards never loses every route of its tunnel, even when no
-    // card body names the hostnames (a plugin that has not reconnected yet), and even when `applied` says the tunnel
-    // has none. Known limit: when a person removes the last hostname but keeps the cards, the stale rules stay until
-    // the last card leaves. Revisit if a machine needs a tunnel with no route while it holds cards.
-    if (rules.length === 0 && placedTunnel !== undefined) {
+    ].sort((a, b) => byText(a.hostname, b.hostname));
+    // #348: the circuit breaker. Without a read, a place that still holds cards never loses every route of its tunnel,
+    // even when no card body names the hostnames (a plugin that has not reconnected yet), and even when `applied` says
+    // the tunnel has none. Known limit: when a person removes the last hostname but keeps the cards, the stale rules
+    // stay until the last card leaves. Revisit if a machine needs a tunnel with no route while it holds cards.
+    if (rules.length === 0 && placedTunnel !== undefined && !placedTunnel.live) {
       hold("the plan has no route for the tunnel while its place still holds cards");
-      for (const [, cardId] of missing) heldCards.set(cardId, WAITING);
       continue;
     }
-    if (rules.length > 0)
-      objects.push({
-        kind: "tunnel_ingress",
-        key: tunnelId,
-        body: {
-          tunnelId,
-          teamName,
-          ingress: rules,
-          ...(carried.length === 0 ? {} : { found: carried.map(ruleKey) }),
-        },
-      });
+    if (rules.length > 0 || placedTunnel?.live)
+      objects.push({ kind: "tunnel_ingress", key: tunnelId, body: { tunnelId, teamName, ingress: rules } });
   }
 
   objects.sort((a, b) => PHASE[a.kind] - PHASE[b.kind] || byText(a.key, b.key));

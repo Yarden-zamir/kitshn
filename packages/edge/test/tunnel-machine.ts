@@ -12,7 +12,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
-import { carryIngress, type CloudflareConfig, reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { type CloudflareConfig, reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { exposureScopeKey } from "../src/v3/kernel/hosts.ts";
@@ -27,16 +27,16 @@ export const START = 1_800_000_000_000;
 export interface Machine {
   readonly sql: SqlStorage;
   readonly cf: FakeCloudflare;
-  card(id: string, body?: object, kind?: string): void;
+  /** Another machine beside `mac`, with the tunnel `tun-<id>`. */
+  place(id: string): void;
+  card(id: string, more?: { body?: object; kind?: string; on?: string }): void;
   /** What the daemon reports: the port of each address. */
-  report(ports: Record<string, number>, plugin?: string): void;
+  report(ports: Record<string, number>, more?: { plugin?: string; on?: string }): void;
   run(at?: number): Promise<Awaited<ReturnType<typeof reconcileCloudflare>> & { rowsRead: number }>;
   /** The rules that Cloudflare serves, without the catch-all. */
   live(tunnel?: string): CloudflaredRule[];
   edit(change: (rules: CloudflaredRule[]) => CloudflaredRule[], tunnel?: string): void;
   port(name: string): string | undefined;
-  /** Another computer takes over the machine, with a tunnel of its own. */
-  connectAgain(tunnelId: string): void;
   /** Takes the rules of one app out of what kitshn stored, but not out of the tunnel. */
   forget(name: string): void;
 }
@@ -67,7 +67,7 @@ export async function onMachine(
       body: { name: "ana" },
     });
     putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID }));
-    const place = (id: string, tunnelId = `tun-${id}`) =>
+    const place = (id: string) =>
       putCard(
         sql,
         legacyCard({
@@ -75,7 +75,7 @@ export async function onMachine(
           kind: "place",
           placeId: null,
           roomId: "team",
-          body: { name: id, machine: { clientId: `${id}.access`, tunnelId } },
+          body: { name: id, machine: { clientId: `${id}.access`, tunnelId: `tun-${id}` } },
         }),
       );
     place("mac");
@@ -87,13 +87,14 @@ export async function onMachine(
       sql,
       cf,
       live,
-      card: (id, body = { hostname: HOST(id) }, kind = "compose-app") =>
-        putCard(sql, legacyCard({ id, kind, placeId: "mac", roomId: "team", body })),
-      report: (ports, plugin = "compose") =>
+      place,
+      card: (id, { body = { hostname: HOST(id) }, kind = "compose-app", on = "mac" } = {}) =>
+        putCard(sql, legacyCard({ id, kind, placeId: on, roomId: "team", body })),
+      report: (ports, { plugin = "compose", on = "mac" } = {}) =>
         putPluginKv(
           sql,
           DAEMON_EXPOSURES_KIND,
-          exposureScopeKey("mac" as never, plugin),
+          exposureScopeKey(on as never, plugin),
           new TextEncoder().encode(
             JSON.stringify(
               Object.entries(ports).map(([name, port]) => ({
@@ -121,10 +122,6 @@ export async function onMachine(
           source: "cloudflare",
           config: { ingress: [...change(live(tunnel)), { service: "http_status:404" }] },
         }),
-      connectAgain: (tunnelId) => {
-        carryIngress(sql, "tun-mac", tunnelId);
-        place("mac", tunnelId);
-      },
       port: (name) => live().find((rule) => rule.hostname === HOST(name) && !rule.path)?.service,
       forget: (name) => {
         const row = getCfObject(sql, "tunnel_ingress", "tun-mac")!;
