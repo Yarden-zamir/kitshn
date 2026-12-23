@@ -163,9 +163,9 @@ export function demoDeployAsks(now: number): AskView[] {
         headline: null,
         lines: [
           line.change('cf-worker → site on "Cloudflare edge". Keep the Room and its Wires.'),
-          line.final('Retire "Worker script kitshn-blog"'),
-          line.final('Permanently delete "KV namespace CACHE"'),
-          line.final('Permanently delete "any Durable Object data of the Worker"'),
+          line.final("Retire Worker script kitshn-blog"),
+          line.final("Permanently delete KV namespace CACHE"),
+          line.final("Permanently delete any Durable Object data of the Worker"),
           line.detail("control on blog · release.deploy"),
           line.detail("control on blog · site.configure"),
           line.detail("use on api · site.configure"),

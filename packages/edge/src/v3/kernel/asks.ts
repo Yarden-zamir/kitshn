@@ -1382,8 +1382,8 @@ export function proposedEffects(
       `${move.from} → site on ${showValue(placeTitle(graph, move.toPlaceId))}. Keep the Room and its Wires.`,
     );
     lines.push(
-      line.final(`Retire ${showValue(move.retire)}`),
-      ...move.deletes.map((item) => line.final(`Permanently delete ${showValue(item)}`)),
+      line.final(`Retire ${move.retire}`),
+      ...move.deletes.map((item) => line.final(`Permanently delete ${item}`)),
     );
     if (move.from === "compose") add("Keep the volumes.");
   } else if (spec.deploy) {

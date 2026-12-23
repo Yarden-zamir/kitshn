@@ -462,7 +462,7 @@ describe("moving a card to a site (release.deploy)", () => {
     });
     const says = (kind: string) =>
       view.decision.lines.filter((line) => line.kind === kind).map(({ text }) => text);
-    expect(says("final")).toContain('Permanently delete "KV namespace CACHE (ns-cache)"');
+    expect(says("final")).toContain("Permanently delete KV namespace CACHE (ns-cache)");
     expect(says("decides")).toEqual([
       "Hook submit: Whoever may use the app can make it send a POST to api at the path /submit. It checks visitors with Turnstile, with the key TOKEN of Storefront",
       "Publishes 1 file.",

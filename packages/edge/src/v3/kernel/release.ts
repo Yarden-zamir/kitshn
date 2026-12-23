@@ -26,6 +26,7 @@ import {
   previewLink,
   previewOf,
   roomTarget,
+  showValue,
   siteFile,
   workloadDriver,
   type AskId,
@@ -788,13 +789,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       hostnames,
       retire:
         retire.kind === "compose"
-          ? `Compose project ${retire.project} (${retire.release})`
-          : `Worker script ${retire.script} (${retire.deployment})`,
+          ? `Compose project ${showValue(retire.project)} (${retire.release})`
+          : `Worker script ${showValue(retire.script)} (${retire.deployment})`,
       deletes:
         retire.kind === "compose"
           ? []
           : [
-              ...retire.namespaces.map((ns) => `KV namespace ${ns.name} (${ns.namespaceId})`),
+              ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
               "any Durable Object data of the Worker",
             ],
     };
