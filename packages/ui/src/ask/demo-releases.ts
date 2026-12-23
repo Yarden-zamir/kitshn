@@ -130,7 +130,7 @@ const RELEASES: readonly Call[] = [
           'After this: Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TURNSTILE of "Guest book"',
         ),
         line.detail(
-          "After this: Button announce: Whoever may use the app and has the access for it can run events.publish on api",
+          "After this: Button announce: Whoever may use the app and has the access for it can run site.kv_set on api",
         ),
         line.detail(
           "After this: Query latest: Whoever may open the app can run it and read what it finds. SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\"",

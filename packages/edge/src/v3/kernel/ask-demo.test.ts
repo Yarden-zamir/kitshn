@@ -206,7 +206,7 @@ const guests = (columns: string, more: object = {}): ActiveConfig => ({
       ...more,
     },
   },
-  ops: { announce: { cardId: "api" as CardId, op: "events.publish", grantedBy: "dana" } },
+  ops: { announce: { cardId: "api" as CardId, op: "site.kv_set", grantedBy: "dana" } },
   queries: { latest: { sql: `SELECT ${columns} FROM rows WHERE collection = 'entries'` } },
 });
 const PAGES = { "assets/app.js": "1", "assets/style.css": "1", "index.html": "1" };
