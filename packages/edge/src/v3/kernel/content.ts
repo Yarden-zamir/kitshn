@@ -120,6 +120,9 @@ export const SIGNED_OUT_KEY = "signed_out_at";
 
 /** K-110: the last "Sign out everywhere", in ms; 0 when there was none. */
 export const signedOutAt = (sql: SqlStorage) => Number(store.getMeta(sql, SIGNED_OUT_KEY) ?? 0);
+/** Ends every login from before `now`. In whole seconds, as a login says when it began. */
+export const signOutEverybody = (sql: SqlStorage, now: number) =>
+  store.putMeta(sql, SIGNED_OUT_KEY, String(Math.floor(now / 1000) * 1000));
 
 /** Who asks for content: the person that the Worker verified from an Access token, or null for an anonymous visitor. */
 export interface ContentViewer {

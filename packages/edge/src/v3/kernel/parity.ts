@@ -35,8 +35,8 @@ import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks, askAudience, askTarget, decodeSpec } from "./asks.ts";
-import { SIGNED_OUT_KEY } from "./content.ts";
-import { cardTitle, nameOf } from "./graph.ts";
+import { signOutEverybody } from "./content.ts";
+import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
 import { placeMachines } from "./connect.ts";
@@ -1018,7 +1018,8 @@ export function ownersPush(
   did: string,
   now: number,
 ): PushBatch {
-  const top = checkK105(graph, now);
+  // With every stored Wire: an owner whose Wire asks for more than a passkey must hear of it too.
+  const top = checkK105(reviewGraph(graph), now);
   const id = `owner:${crypto.randomUUID()}`;
   return {
     targets: devicesOf(sql, top.ok ? top.owners : []),
@@ -1109,7 +1110,7 @@ export async function signOutAll(
   signedOut: () => void,
 ): Promise<Response> {
   // Whole seconds, as Access writes `iat`, so a login in the same second as the sign-out stays (as in v2).
-  store.putMeta(sql, SIGNED_OUT_KEY, String(Math.floor(now / 1000) * 1000));
+  signOutEverybody(sql, now);
   signedOut();
   if (client === null) return ok({ revoked: [], left: [] });
   // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler

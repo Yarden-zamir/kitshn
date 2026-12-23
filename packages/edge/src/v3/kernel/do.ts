@@ -626,7 +626,12 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
   }
 };
 
-const answer = (outcome: OpOutcome) => Response.json(outcome.result, { status: statusOf(outcome.result) });
+/** No cache keeps an answer: one can hold a secret or the recovery key. */
+const answer = (outcome: OpOutcome) =>
+  Response.json(outcome.result, {
+    status: statusOf(outcome.result),
+    headers: { "cache-control": "no-store" },
+  });
 
 /**
  * The answer of an op that a visitor with no login called on `/public/op` as `everyone`. A refusal names no Room,

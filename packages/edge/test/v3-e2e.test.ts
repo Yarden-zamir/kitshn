@@ -2297,6 +2297,8 @@ describe("CLI passkey login", () => {
     expect(html).toContain(handoff.userCode);
     expect(html).toContain("owner@example.com");
     expect(html).toContain("Approve only if you ran");
+    // Whoever asked: the approval gives the same, so the page says all of it.
+    expect(html).toContain("export this kitshn and read the recovery key");
     expect(html).toContain(`action="/op/passkey/cli?code=${encodeURIComponent(handoff.id)}"`);
 
     const approved = await approve(handoff.id, csrfOf(html));

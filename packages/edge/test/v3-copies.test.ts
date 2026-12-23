@@ -1,11 +1,15 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID, REQUEST_HEADER } from "@kitshn/core";
+import type { WireRequirement } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { COPIES_PREFIX, COPY_WAIT_MS } from "../src/v3/kernel/copies.ts";
 import { openCopy, type Copy } from "../src/v3/kernel/copy.ts";
-import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { ownersPush, VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import { inDb, publishSeed, stub, testEnv, wire } from "./kernel.ts";
@@ -139,6 +143,18 @@ function hanging() {
   };
 }
 
+/** One device of `id` that takes notifications. */
+const giveDevice = (sql: SqlStorage, id: string) =>
+  writeDevices(sql, id, [
+    {
+      id,
+      endpoint: `https://push.example/${id}`,
+      keys: { p256dh: "k", auth: "a" },
+      label: id,
+      createdAt: 1,
+    } as never,
+  ]);
+
 const OPS = [
   ["copies.list", {}],
   ["copies.make", {}],
@@ -190,23 +206,13 @@ describe("who gets a copy or the key", () => {
       store.putMeta(sql, VAPID_META_KEY, jwk);
       // A mute of every kind stops no such push.
       store.putMeta(sql, "notify_mutes:olga", JSON.stringify({ ask: null, job: null, machine: null }));
-      for (const id of ["ana", "olga", "bob"])
-        writeDevices(sql, id, [
-          {
-            id,
-            endpoint: `https://push.example/${id}`,
-            keys: { p256dh: "k", auth: "a" },
-            label: id,
-            createdAt: 1,
-          } as never,
-        ]);
+      for (const id of ["ana", "olga", "bob"]) giveDevice(sql, id);
     });
     expect(await settings(object)).toMatchObject({ keySeen: false });
     const { data } = await op(object, "ana", "copies.make");
-    expect(await op(object, "ana", "copies.recovery_key")).toEqual({
-      ok: true,
-      data: { key: TEST_MASTER_KEY },
-    });
+    const shown = await call(object, "ana", "copies.recovery_key");
+    expect(shown.headers.get("cache-control")).toBe("no-store");
+    expect(await shown.json()).toEqual({ ok: true, data: { key: TEST_MASTER_KEY } });
     const file = await call(object, "ana", "copies.read", { name: data!["name"] });
     await file.arrayBuffer();
     expect(await settings(object)).toMatchObject({ keySeen: true });
@@ -231,6 +237,32 @@ describe("who gets a copy or the key", () => {
       // No row at all keeps the key.
       for (const table of ["command_receipts", "changes", "meta"])
         expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain(TEST_MASTER_KEY);
+    });
+  });
+
+  it("tells an owner whose Wire asks for more than a passkey too, and nobody who needs an approval", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const { sql } = storage;
+      migrateV3(storage, "activate-identity");
+      const owns = (who: string, requirements: readonly WireRequirement[]) => {
+        const { asks: _asks, needsPasskey: _passkey, ...own } = wire(`w-${who}-top`, { who });
+        return { ...own, requirements } as never;
+      };
+      changeIdentity(
+        storage,
+        {
+          revision: identitySnapshot(sql).revision,
+          wires: [
+            owns("bob", [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 }]),
+            owns("eve", [{ kind: "approval", memberId: "ana" as never }]),
+          ],
+        },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+      for (const id of ["ana", "bob", "eve"]) giveDevice(sql, id);
+      const { targets } = ownersPush(sql, loadGraph(sql), "ana" as never, "did this", Date.now());
+      expect(targets.map(({ device }) => device.id).sort()).toEqual(["ana", "bob"]);
     });
   });
 

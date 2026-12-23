@@ -25,6 +25,7 @@ import {
   V3_VERSION_KEY,
 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import { signedOutAt, signOutEverybody } from "./content.ts";
 import { loadGraph } from "./graph.ts";
 import { syncSchedules } from "./schedules.ts";
 import { copySealKey } from "./secrets.ts";
@@ -98,6 +99,16 @@ const WHERE: Partial<Record<CopiedTable, string>> = {
 type Row = Record<string, SqlStorageValue>;
 
 /**
+ * The Actions of a card without the random part of the token that starts each of them from outside. With it, a copy and
+ * the recovery key would be enough to run them on a machine. After a return, an owner makes a new token for each.
+ */
+function withoutTokens(config: string): string {
+  const actions = JSON.parse(config) as Record<string, Record<string, unknown>>;
+  for (const action of Object.values(actions)) delete action["webhookNonce"];
+  return JSON.stringify(actions);
+}
+
+/**
  * The rows of each table that a copy holds. It leaves out what may never come back: a Member that stands for an app
  * connection or a proxy token, and each Wire that it holds or approves. So an old copy cannot open again what somebody
  * disconnected.
@@ -143,8 +154,11 @@ function reader(sql: SqlStorage, unknown: string[]) {
       }
       case "wire_requirements":
         return combined.has(row["wire_id"]!) ? row : null;
-      case "card_capabilities":
-        return isDelegated(row["granted_by"]) ? { ...row, granted_by: null } : row;
+      case "card_capabilities": {
+        const config =
+          row["capability"] === "actions" ? withoutTokens(row["config"] as string) : row["config"]!;
+        return { ...row, config, granted_by: isDelegated(row["granted_by"]) ? null : row["granted_by"]! };
+      }
       case "event_subscriptions":
         return isDelegated(row["owner"]) ? null : row;
       case "site_file_publications":
@@ -462,6 +476,8 @@ function makeAgain(sql: SqlStorage, now: number): void {
     // No reconciler applies anything for the built-in edge itself.
     if (row.card_id !== PLACE_EDGE_ID && rulesOf(row.capability).externalSync)
       store.markCapabilityDesired(sql, row.card_id, row.capability, row.version);
+  // Nobody knows which logins ended after the copy was made, so everybody signs in again.
+  signOutEverybody(sql, Math.max(now, signedOutAt(sql)));
   // Rows came in without the triggers that tell the caches of a change.
   sql.exec("UPDATE meta SET value = hex(randomblob(16)) WHERE key IN ('graph_revision', 'policy_epoch')");
   // It throws on a map that this code would refuse, and then nothing of the copy stays.

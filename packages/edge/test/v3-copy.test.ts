@@ -14,6 +14,7 @@ import {
   sealFits,
   type Copy,
 } from "../src/v3/kernel/copy.ts";
+import { signedOutAt } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
@@ -73,7 +74,9 @@ describe.each([
       // kitshn counts these up or draws them anew, on purpose.
       const own = ({ meta, trust_settings, ...rest }: typeof rows) => ({
         ...rest,
-        meta: meta.filter(({ key }) => !(key as string).startsWith("machine-policy:")),
+        meta: meta.filter(
+          ({ key }) => key !== "signed_out_at" && !(key as string).startsWith("machine-policy:"),
+        ),
         trust: trust_settings?.map(({ default_age_ms, providers }) => ({ default_age_ms, providers })),
       });
       expect(own(rows)).toEqual(own(before.rows));
@@ -185,12 +188,15 @@ it("makes again what a copy leaves out", async () => {
       store.pendingCapabilitySync(sql).map(({ cardId, capability }) => `${cardId} ${capability}`),
     ).toEqual(expect.arrayContaining(["box place", "page workload", "shop actions", "shop workload"]));
     expect(sql.exec("SELECT card_id, action_name FROM action_schedules").toArray()).toEqual([
+      { card_id: "shop", action_name: "hook" },
       { card_id: "shop", action_name: "nightly" },
     ]);
     expect(sql.exec("SELECT member FROM member_generations ORDER BY member").toArray()).toEqual(
       ["ana", "bob", "eve", "guest"].map((member) => ({ member })),
     );
     expect(store.getMeta(sql, "pages_dirty")).toBe("1");
+    // A login can have ended after the copy, and nothing in the copy says so.
+    expect(signedOutAt(sql)).toBe(COPIED_AT);
     // The additions of the schema ran again after the rows.
     expect(
       sql.exec("SELECT scope_key FROM plugin_kv WHERE plugin_kind = 'site-prune'").toArray(),
