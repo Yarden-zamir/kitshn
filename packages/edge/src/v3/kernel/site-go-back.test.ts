@@ -1,8 +1,8 @@
 import type { CardId, MemberId } from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
+import { ADMISSION_MS } from "../shared/site-closed.ts";
 import {
-  ADMISSION_MS,
   GO_BACK_STATES,
   HISTORY_MS,
   SiteGoBacks,

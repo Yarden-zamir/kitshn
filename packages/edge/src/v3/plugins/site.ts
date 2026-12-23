@@ -25,6 +25,7 @@ import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-con
 import { Upload, siteFileOps } from "./site-files.ts";
 import { rowFields, siteFeatures, siteValue } from "./site-shows.ts";
 import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
+import { siteVisitorOps, type SiteBlocks } from "./site-visitors.ts";
 import type { UploadBucket } from "../shared/site-router.ts";
 import {
   ActiveConfigSchema,
@@ -83,6 +84,8 @@ export interface SiteConfig {
   readonly graph: () => Graph;
   /** Going back to an earlier time (`kernel/site-go-back.ts`). */
   readonly time: SiteTime;
+  /** Whom an owner blocked (`kernel/visitors.ts`). */
+  readonly blocks: SiteBlocks;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (
     cardId: CardId,
@@ -169,7 +172,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
   }
 
   /** The backend of a site card, or null for a plain static site, which then gets no object. */
-  function activeBackend(cardId: CardId): ActiveSiteBackend | null {
+  function activeBackend(cardId: CardId): EdgeSiteBackend | null {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
     return hasActiveFeatures(activeConfigOf(card)) ? backendOf(cardId) : null;
   }
@@ -272,6 +275,18 @@ export function sitePlugin(config: SiteConfig): Plugin {
     ops: {
       ...siteTimeOps(config),
       ...siteFileOps({ ...config, activeOf, backendOf }),
+      ...siteVisitorOps({
+        blocks: config.blocks,
+        backend: activeBackend,
+        onEdge(cardId) {
+          const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+          if (card.placeId !== PLACE_EDGE_ID)
+            throw new PluginError(
+              "invalid",
+              `The site ${cardId} runs on a machine: only its Members sign in.`,
+            );
+        },
+      }),
       configure: callOp({
         description:
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",

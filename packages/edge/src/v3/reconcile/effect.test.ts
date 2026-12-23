@@ -100,6 +100,18 @@ describe("access", () => {
     expect(effectOf("access_app")).toBe("exposed");
   });
 
+  it("lets nobody in more while the reason of a closed sign-in is missing", async () => {
+    const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id);
+    const site = { kind: "site", body: { hostname: HOST, active: { state: true } } };
+    const { cloudflare, effectOf, run } = setup();
+    const objects = (signedInOpen: boolean) =>
+      plan(world([anyone], { site }), [r2], T0, "off", { signedInOpen }).objects;
+    await run(objects(true));
+    cloudflare.fail(isPut("access_app"), 500);
+    await run(objects(false));
+    expect(effectOf("access_app")).toBe("stale");
+  });
+
   it("is exposed while a person who lost access can still get in", async () => {
     const { cloudflare, effectOf, run } = setup();
     await run(shared("alice", "bob"));

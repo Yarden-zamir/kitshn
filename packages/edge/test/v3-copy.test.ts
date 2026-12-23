@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { createHash } from "node:crypto";
+import type { CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, TABLE_FATES } from "../src/v3/db/moves.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
@@ -17,6 +18,7 @@ import {
 } from "../src/v3/kernel/copy.ts";
 import { signedOutAt } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { block, blockedVisitors, isBlocked } from "../src/v3/kernel/visitors.ts";
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
 import { fillInstallation, LEAK, OLD, rights, SECRET, tablesOf } from "./installation.ts";
@@ -179,10 +181,25 @@ it("never copies what lets somebody in or signs for kitshn, whatever else change
     "verification_keys",
   ] as const)
     expect(TABLE_FATES[table], table).toBe("never");
-  for (const key of ["push_vapid_jwk", "site_visitor_key", "ask_binding_seed", "site-hook-client:app"])
+  for (const key of ["push_vapid_jwk", "ask_binding_seed", "site-hook-client:app"])
     expect(fateOfMeta(key), key).toBe("never");
   for (const kind of ["join", "device-invites", "push", "address-takeover"])
     expect(fateOfKind(kind), kind).toBe("never");
+});
+
+it("keeps each blocked visitor out after a return, because the key of their IDs comes along", async () => {
+  const visitor = `visitor-${"a".repeat(40)}`;
+  const copy = await filled(false, ({ sql }) => {
+    store.putMeta(sql, "site_visitor_key", "the-key-of-the-ids");
+    block(sql, "shop" as CardId, visitor, 7);
+    return copyOf(sql);
+  });
+  await inEmpty(async (storage) => {
+    await returnInto(storage, copy);
+    expect(store.getMeta(storage.sql, "site_visitor_key")).toBe("the-key-of-the-ids");
+    expect(isBlocked(storage.sql, "shop" as CardId, visitor)).toBe(true);
+    expect(blockedVisitors(storage.sql, "shop" as CardId)).toEqual([{ id: visitor, at: 7 }]);
+  });
 });
 
 it("opens the secrets with the recovery key, and with no other", async () => {

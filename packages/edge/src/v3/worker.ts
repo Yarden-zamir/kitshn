@@ -518,6 +518,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 ),
               graph: () => loadGraph(sql),
               time: this.siteTime(),
+              blocks: this.siteBlocks(),
               configure: (cardId, active, memberId, authorize) =>
                 this.configureSite(cardId, active, memberId, authorize),
             }))(env.SITE_DO),
@@ -690,6 +691,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const sites = this.env.SITE_DO;
     if (sites === undefined) return Promise.resolve();
     return sites.getByName(cardId).closeSockets(onlyAnonymous);
+  }
+
+  protected override async closeSiteVisitor(cardId: CardId, visitorId: string, blocked: boolean) {
+    const sites = this.env.SITE_DO;
+    if (sites !== undefined) await sites.getByName(cardId).closeVisitor(visitorId, blocked);
   }
 
   protected override async purgeSite(cardId: CardId): Promise<void> {

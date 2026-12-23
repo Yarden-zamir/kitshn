@@ -94,6 +94,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "clipboard.read": ITSELF,
   "site.releases": ITSELF,
   "site.time": ITSELF,
+  "site.visitors": ITSELF,
   "site.upload_read": ITSELF,
   "site.uploads_stats": ITSELF,
   "site.deliveries": ITSELF,
@@ -186,6 +187,9 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "site.remove": withVersion(SITE),
   "site.go_back": SITE,
   "site.undo_go_back": SITE,
+  // The ID holds for one Site, whatever its settings are now.
+  "site.block_visitor": ITSELF,
+  "site.unblock_visitor": ITSELF,
   "site.configure": SITE,
   "site.replay": DATA,
   "site.upload_add": DATA,

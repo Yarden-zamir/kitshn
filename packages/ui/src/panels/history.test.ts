@@ -177,6 +177,8 @@ describe("CHANGE_WORDS", () => {
       "card.remove_capability": "card.remove_capability riffle workload",
       "card.set_tags": "card.set_tags riffle tools",
       "site.configure": "site.configure riffle",
+      "site.block_visitor": `site.block_visitor riffle visitor-${"0".repeat(40)}`,
+      "site.unblock_visitor": `site.unblock_visitor riffle visitor-${"0".repeat(40)}`,
       "site.go_back": "site.go_back riffle 2026-01-31T10:05:00.000Z",
       "site.undo_go_back": "site.undo_go_back riffle 2026-01-31T10:15:00.000Z",
       "site.went_back": "site.went_back riffle 2026-01-31T10:05:00.000Z",

@@ -1,0 +1,153 @@
+// The Visitors section of a Site for anyone who signs in.
+import {
+  KERNEL_SETS,
+  buildGraph,
+  type CardId,
+  type GraphInput,
+  type MemberId,
+  type WireId,
+} from "@kitshn/core/client";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import { withStrangers } from "../rooms/demo-visitors.ts";
+import { ActiveSitePanel } from "./ActiveSitePanel.tsx";
+
+const SITE = "trek-site" as CardId;
+afterEach(() => window.history.replaceState(null, "", "/"));
+
+/** trek-site, open to anyone who signs in unless `input` says otherwise. */
+function show(input: GraphInput = withStrangers(demoGraph(Date.now()), "some"), viewer = "you") {
+  const { sites } = demoRoomsSource({ latencyMs: 0, live: false });
+  const calls = {
+    visitors: vi.spyOn(sites, "visitors"),
+    block: vi.spyOn(sites, "blockVisitor"),
+    unblock: vi.spyOn(sites, "unblockVisitor"),
+    configure: vi.spyOn(sites, "configure"),
+    notice: vi.fn(),
+  };
+  const graph = buildGraph(input);
+  render(
+    <ActiveSitePanel
+      card={graph.cards.get(SITE)!}
+      graph={graph}
+      viewer={viewer as MemberId}
+      now={Date.now()}
+      sites={sites}
+      gateOptions={{ complete: true, pauseMode: "off" }}
+      onNotice={calls.notice}
+    />,
+  );
+  return calls;
+}
+const tab = () =>
+  within(screen.getByRole("group", { name: "Active Site section" })).queryByRole("button", {
+    name: "Visitors",
+  });
+const items = (name: string) => within(screen.getByRole("list", { name })).getAllByRole("listitem");
+const open = async () => {
+  await userEvent.click(tab()!);
+  await screen.findByRole("list", { name: "Visitors" });
+};
+
+describe("the visitors of a Site", () => {
+  it("show only to control, and only while anyone who signs in gets in", () => {
+    const { visitors } = show(demoGraph(Date.now()));
+    expect(tab()).toBeNull();
+    document.body.replaceChildren();
+    // dana views the Room of the Site.
+    show(undefined, "dana");
+    expect(tab()).toBeNull();
+    // Nobody asked for the list before the section opened: it reads every row of the Site.
+    expect(visitors).not.toHaveBeenCalled();
+  });
+
+  it("have an ID and a number of rows, and Block and Unblock move one between the lists", async () => {
+    const { block, unblock, notice } = show();
+    await open();
+    expect(items("Visitors").map((item) => item.querySelector(".muted")?.textContent)).toEqual([
+      "184 rows · 12 files · 200 changes today",
+      "9 rows · 1 file · 3 changes today",
+      "0 rows · 1 change today",
+    ]);
+    expect(items("Blocked visitors")[0]?.textContent).toContain("blocked");
+    expect(screen.getByRole("region", { name: "Visitors" }).textContent).toContain(
+      "A blocked person can come back with another email address.",
+    );
+
+    const busiest = items("Visitors")[0]!.querySelector(".mono")!.textContent;
+    await userEvent.click(screen.getByRole("button", { name: `Block ${busiest}` }));
+    expect(block).toHaveBeenCalledWith(SITE, busiest);
+    const back = await screen.findByRole("button", { name: `Unblock ${busiest}` });
+    expect([items("Visitors").length, items("Blocked visitors").length]).toEqual([2, 2]);
+    expect(notice).toHaveBeenLastCalledWith("Blocked. The Site is closed for this visitor.");
+    await userEvent.click(back);
+    expect(unblock).toHaveBeenCalledWith(SITE, busiest);
+    await screen.findByRole("button", { name: `Block ${busiest}` });
+  });
+
+  it("say when a page of a blocked visitor may still be connected, and keep Block there", async () => {
+    window.history.replaceState(null, "", "/?visitors=lost");
+    const { notice } = show();
+    await open();
+    const block = screen.getAllByRole("button", { name: /^Block visitor-/ })[0]!;
+    await userEvent.click(block);
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(expect.stringContaining("Press Block again")));
+    expect(document.contains(block)).toBe(true);
+  });
+
+  it("say so when nobody left anything", async () => {
+    window.history.replaceState(null, "", "/?visitors=none");
+    show();
+    await userEvent.click(tab()!);
+    expect(await screen.findByText(/No visitor left anything yet/)).toBeTruthy();
+  });
+});
+
+describe("the contact for a closed sign-in", () => {
+  it("shows what a stranger reads, takes only an address, and goes with the whole config", async () => {
+    const { configure } = show();
+    await open();
+    const region = screen.getByRole("region", { name: "When sign-in is closed" });
+    const says = () => region.querySelector(".as-quote")?.textContent;
+    const reason = "This Site takes no new people at the moment. If you were here before, try again later.";
+    // Nothing is filled in by itself.
+    expect(within(region).getByRole("textbox")).toHaveProperty("value", "");
+    expect(says()).toBe(reason);
+    const save = within(region).getByRole("button", { name: "Save contact" });
+    await userEvent.type(within(region).getByRole("textbox"), "call me");
+    expect(save).toHaveProperty("disabled", true);
+    expect(says()).toBe(reason);
+    await userEvent.clear(within(region).getByRole("textbox"));
+    await userEvent.type(within(region).getByRole("textbox"), "ask@example.com");
+    expect(says()).toBe(`${reason} Contact: ask@example.com`);
+    await userEvent.click(save);
+    const [, sent] = configure.mock.calls[0]!;
+    expect(sent).toMatchObject({ contact: "ask@example.com", state: true });
+  });
+
+  it("stays when the owner turns every feature off", async () => {
+    const input = withStrangers(demoGraph(Date.now()), "some");
+    const cards = input.cards.map((card) =>
+      card.id === SITE
+        ? {
+            ...card,
+            capabilities: {
+              ...card.capabilities,
+              data: { version: 1, config: { state: true, contact: "ask@example.com" }, grantedBy: null },
+            },
+          }
+        : card,
+    );
+    const { configure } = show({ ...input, cards });
+    await userEvent.click(screen.getByRole("button", { name: "Turn off Active Site" }));
+    await userEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    expect(configure).toHaveBeenCalledWith(SITE, { contact: "ask@example.com" });
+  });
+});
+
+it("holds the Wire that the demo adds to the set of anyone who signs in", () => {
+  const [wire] = withStrangers(demoGraph(0), "some").wires.slice(-1);
+  expect(wire).toMatchObject({ id: "w-trek-signed-in" as WireId, who: KERNEL_SETS.signedIn.id });
+});

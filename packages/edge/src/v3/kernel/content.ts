@@ -50,6 +50,7 @@ import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { ACCESS_KIND } from "./kinds.ts";
+import { isBlocked } from "./visitors.ts";
 
 export type ContentRequest =
   /** A hostname that a card can own, with the raw URL path. */
@@ -165,7 +166,8 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
         entry.verifier === "person" &&
         entry.externalId === login.email.toLowerCase() &&
         (!entry.needsPasskey || login.passkey),
-    ) || access.anyLogin
+    ) ||
+      (access.anyLogin && !blockedLogin(sql, graph, id, login))
       ? "private"
       : false;
   }
@@ -184,7 +186,9 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
       grant.asks === null &&
       (!grant.needsPasskey || login.passkey),
   );
-  return holds || signedInLevel(graph, id, viewer.now) !== null ? "private" : false;
+  return holds || (signedInLevel(graph, id, viewer.now) !== null && !blockedLogin(sql, graph, id, login))
+    ? "private"
+    : false;
 }
 
 /**
@@ -612,6 +616,11 @@ function visitorPrincipal(sql: SqlStorage, cardId: CardId, email: string): Membe
   return `visitor-${hash.slice(0, 40)}` as MemberId;
 }
 
+/** Whether this login is a visitor whom the owner blocked here. A Member never is: their Wires decide. */
+const blockedLogin = (sql: SqlStorage, graph: Graph, cardId: CardId, { email }: ContentLogin): boolean =>
+  findLeaf(graph, "person", email.toLowerCase()) === null &&
+  isBlocked(sql, cardId, visitorPrincipal(sql, cardId, email.toLowerCase()));
+
 /**
  * The Active Site of a host and who calls it. A login whose email has no person leaf counts as anonymous: Access
  * proved an email, but no Member stands behind it. A Wire to `Anyone who signs in` makes such a
@@ -666,6 +675,8 @@ export function resolveActiveSite(
     signedIn !== null && login !== null && leafId === null
       ? visitorPrincipal(sql, cardId, login.email.toLowerCase())
       : null;
+  // A blocked visitor keeps their ID and holds nothing, also not what everybody holds: every route asks for a level.
+  const visitorLevel = readClosed || (visitor !== null && isBlocked(sql, cardId, visitor)) ? null : signedIn;
   const caller: SiteCaller =
     visitor !== null
       ? {
@@ -675,9 +686,9 @@ export function resolveActiveSite(
           name: null,
           kind: "visitor",
           sets: [],
-          level: readClosed ? null : signedIn,
+          level: visitorLevel,
           passkey: false,
-          passkeyLevel: readClosed ? null : signedIn,
+          passkeyLevel: visitorLevel,
         }
       : leafId === null
         ? {

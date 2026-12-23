@@ -43,6 +43,8 @@ export type {
 };
 /** `site.time`: whether the app can go back in time, and its last change. */
 export type SiteTimeView = BuiltinOutput<"site.time">;
+/** `site.visitors`: who left something in a Site for anyone who signs in, and who is blocked. */
+export type SiteVisitors = BuiltinOutput<"site.visitors">;
 export type SiteChange = NonNullable<SiteTimeView["last"]>;
 export type HookConfig = NonNullable<ActiveConfig["hooks"]>[string];
 export type CollectionConfig = NonNullable<ActiveConfig["collections"]>[string];
@@ -107,6 +109,10 @@ export interface SitesSource {
   readonly uploadStats: (cardId: CardId, call?: ReadCall) => Promise<UploadStats>;
   readonly deliveries: (cardId: CardId, call?: ReadCall) => Promise<readonly HookDelivery[]>;
   readonly replay: (cardId: CardId, deliveryId: string) => Promise<HookDelivery>;
+  readonly visitors: (cardId: CardId, call?: ReadCall) => Promise<SiteVisitors>;
+  /** Whether the Site also closed the live connections that this visitor had open. */
+  readonly blockVisitor: (cardId: CardId, visitorId: string) => Promise<boolean>;
+  readonly unblockVisitor: (cardId: CardId, visitorId: string) => Promise<void>;
   readonly time: (cardId: CardId, call?: ReadCall) => Promise<SiteTimeView>;
   /** `site.go_back`: starts and answers at once. `time` shows how it goes. `to` is a time in milliseconds. */
   readonly goBack: (cardId: CardId, to: number) => Promise<void>;
@@ -205,6 +211,20 @@ export const httpSites: SitesSource = {
     const data = await call("site.replay", { cardId, deliveryId });
     if (!isDelivery(data)) return fail("site.replay");
     return data;
+  },
+  async visitors(cardId, opts) {
+    const data = await call("site.visitors", { cardId }, opts);
+    if (!isRecord(data) || !Array.isArray(data.visitors) || !Array.isArray(data.blocked))
+      return fail("site.visitors");
+    return data as unknown as SiteVisitors;
+  },
+  async blockVisitor(cardId, visitorId) {
+    const data = await call("site.block_visitor", { cardId, visitorId });
+    if (!isRecord(data) || typeof data.connectionsClosed !== "boolean") return fail("site.block_visitor");
+    return data.connectionsClosed;
+  },
+  async unblockVisitor(cardId, visitorId) {
+    await call("site.unblock_visitor", { cardId, visitorId });
   },
   async time(cardId, opts) {
     const data = await call("site.time", { cardId }, opts);

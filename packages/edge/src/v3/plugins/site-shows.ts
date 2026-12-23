@@ -507,6 +507,19 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
     said`Choices: ${WHO.view} can share a choice with the others on a page.`,
     said`Visitors cannot share a choice with each other.`,
   ),
+  contact: (before, after) =>
+    before === after
+      ? { lines: [], same: after === undefined ? [] : [said`the contact`] }
+      : {
+          lines: [
+            deciding(
+              after === undefined
+                ? said`Strangers read no contact when sign-in is closed.`
+                : said`Strangers read this contact when sign-in is closed: ${after}`,
+            ),
+          ],
+          same: [],
+        },
 };
 
 /** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call. */

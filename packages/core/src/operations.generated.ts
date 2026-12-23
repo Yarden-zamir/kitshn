@@ -1496,6 +1496,7 @@ export type AdapterOperations = {
               readonly payload?: Schema.Json;
             };
           };
+          readonly contact?: string;
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1629,6 +1630,7 @@ export type AdapterOperations = {
               readonly payload?: Schema.Json;
             };
           };
+          readonly contact?: string;
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1762,6 +1764,7 @@ export type AdapterOperations = {
               readonly payload?: Schema.Json;
             };
           };
+          readonly contact?: string;
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1942,6 +1945,10 @@ export type AdapterOperations = {
       };
     };
   };
+  readonly "site.block_visitor": {
+    readonly input: { readonly cardId: string; readonly visitorId: string };
+    readonly output: { readonly changeId: string; readonly connectionsClosed: boolean };
+  };
   readonly "site.configure": {
     readonly input: {
       readonly cardId: string;
@@ -2053,6 +2060,7 @@ export type AdapterOperations = {
             readonly payload?: Schema.Json;
           };
         };
+        readonly contact?: string;
       };
     };
     readonly output: { readonly changeId: string };
@@ -2313,6 +2321,10 @@ export type AdapterOperations = {
       } | null;
     };
   };
+  readonly "site.unblock_visitor": {
+    readonly input: { readonly cardId: string; readonly visitorId: string };
+    readonly output: { readonly changeId: string };
+  };
   readonly "site.undo_go_back": {
     readonly input: { readonly cardId: string; readonly change: number };
     readonly output: { readonly change: number };
@@ -2346,6 +2358,25 @@ export type AdapterOperations = {
   readonly "site.uploads_stats": {
     readonly input: { readonly cardId: string };
     readonly output: { readonly count: number; readonly totalBytes: number };
+  };
+  readonly "site.visitors": {
+    readonly input: { readonly cardId: string };
+    readonly output: {
+      readonly visitors: globalThis.ReadonlyArray<{
+        readonly id: string;
+        readonly rows: number;
+        readonly files: number;
+        readonly today: number;
+      }>;
+      readonly blocked: globalThis.ReadonlyArray<{
+        readonly id: string;
+        readonly rows: number;
+        readonly files: number;
+        readonly today: number;
+        readonly at: number;
+      }>;
+      readonly more: boolean;
+    };
   };
   readonly "ssh-agent.identities": {
     readonly input: { readonly cardId: string };

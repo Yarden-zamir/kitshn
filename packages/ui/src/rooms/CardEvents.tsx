@@ -22,12 +22,14 @@ import {
   uploadOf,
   type EventsSource,
 } from "./events.ts";
+import { strangersStart } from "./UploadStarts.tsx";
 import "./events.css";
 
 export interface CardEventsProps {
   readonly card: Card;
   readonly graph: Graph;
   readonly viewer: MemberId;
+  readonly now: number;
   readonly source: EventsSource;
   /** Changes when the map changes (a subscription made or deleted elsewhere), so the section loads again. */
   readonly refreshKey: string;
@@ -91,6 +93,7 @@ export function CardEvents(props: CardEventsProps) {
           <SubscriptionRow
             key={subscription.id}
             graph={graph}
+            starts={strangersStart(graph, card, subscription, props.now)}
             subscription={subscription}
             busy={busy === subscription.id}
             onDelete={() => setDeleting(subscription)}
@@ -163,6 +166,8 @@ export function CardEvents(props: CardEventsProps) {
 
 function SubscriptionRow(props: {
   readonly graph: Graph;
+  /** Who else can start it. */
+  readonly starts: string | null;
   readonly subscription: SubscriptionView;
   readonly busy: boolean;
   readonly onDelete: () => void;
@@ -185,6 +190,11 @@ function SubscriptionRow(props: {
         </span>
         <span className="ops-meta mono card-ops-wrap">{handlerText(subscription)}</span>
         <span className="muted ops-meta">{`on ${runOnText(graph, subscription)} · by ${owner}`}</span>
+        {props.starts !== null && (
+          <p className="everyone-danger" role="note">
+            {props.starts}
+          </p>
+        )}
       </div>
       <Button size="sm" variant="danger" disabled={props.busy} onClick={props.onDelete}>
         Delete
