@@ -218,6 +218,9 @@ describe("Session admission during routine updates", () => {
       releaseUpdate: () => {
         reserved = false;
       },
+      installed: () => {
+        throw new Error("The swap failed, so a restart still needs the waiting update.");
+      },
     };
     const update = selfUpdater(
       {

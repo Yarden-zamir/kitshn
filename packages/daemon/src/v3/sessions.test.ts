@@ -664,6 +664,37 @@ describe("the session endpoint", () => {
     ]);
   });
 
+  it("waits until the last update is confirmed, while other jobs run, and takes only the newest release", async () => {
+    const { server } = endpoint(() => new Error("unused"));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const confirmed = Promise.withResolvers<void>();
+    const hub = new UpdateHub(files, () => {}, server, confirmed.promise);
+    const { sent, connection } = listener();
+    hub.attach(connection);
+    const ran: string[] = [];
+    const run = async (command: JobCommand) => {
+      ran.push(command.kind === "update" ? command.version : command.kind);
+      return { ok: true, output: "" };
+    };
+    hub.enqueue({ run }, 1, { kind: "update", version: "aaaaaaaaaaaa" });
+    hub.enqueue({ run }, 2, { kind: "backup" } as unknown as JobCommand);
+    await until(() => ran.length === 1, "another job");
+    hub.enqueue({ run }, 3, { kind: "update", version: "bbbbbbbbbbbb" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ran).toEqual(["backup"]);
+    expect(hub.waits()).toMatchObject({ count: 0 });
+    confirmed.resolve();
+    await until(() => hub.waits() === null, "the newest update");
+    expect(ran).toEqual(["backup", "bbbbbbbbbbbb"]);
+    expect(sent).toMatchObject([
+      { type: "jobProgress", id: 1 },
+      { type: "jobResult", id: 2, result: { ok: true } },
+      { type: "jobProgress", id: 3 },
+      { type: "jobResult", id: 1, result: { ok: false } },
+      { type: "jobResult", id: 3, result: { ok: true } },
+    ]);
+  });
+
   it("says at once that it has an update, and again on each new connection until the update ends", async () => {
     const { server, port } = endpoint(() => ({ jobId: J("open"), spec: { kind: "forward", ports: [80] } }));
     const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
@@ -711,8 +742,14 @@ describe("the session endpoint", () => {
     hub.enqueue(
       {
         run: async () => {
-          expect(JSON.parse(readFileSync(join(files.folder, "waiting-update.json"), "utf8")).id).toBe(2);
-          reserved.push(hub.admission().reserveUpdate());
+          const waiting = () =>
+            JSON.parse(readFileSync(join(files.folder, "waiting-update.json"), "utf8")).id;
+          expect(waiting()).toBe(2);
+          const gate = hub.admission();
+          reserved.push(gate.reserveUpdate());
+          // Until the way back is there, a restart has to find it, else kitshn never sends it again.
+          expect(waiting()).toBe(2);
+          gate.installed();
           return { ok: true, output: "installed" };
         },
       },

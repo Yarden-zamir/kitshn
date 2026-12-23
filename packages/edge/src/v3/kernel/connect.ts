@@ -1619,7 +1619,7 @@ export class ConnectBridge {
     const id = Date.now();
     if (!speaksUpdateReceipt(attachment.protocol ?? "")) this.updateReceived(placeId, release, id);
     const { updateFailed: _failed, ...rest } = attachment;
-    socket.serializeAttachment({ ...rest, updateSent: release });
+    keep(socket, { ...rest, updateSent: release });
     send(socket, { type: "job", id, command: { kind: "update", version: release } });
   }
 
@@ -1645,7 +1645,9 @@ export class ConnectBridge {
     );
     if (result.ok) return;
     store.deleteMeta(this.ctx.storage.sql, installedKey(attachment.placeId));
-    socket.serializeAttachment({ ...attachment, updateFailed: release });
+    // Nothing waits any more, so from here on nobody closes their work for it.
+    const { update: _ended, ...rest } = attachment;
+    this.publishConnection(keep(socket, { ...rest, updateFailed: release }));
     this.updateV3(socket);
   }
 

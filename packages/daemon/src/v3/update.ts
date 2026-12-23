@@ -54,7 +54,10 @@ export interface UpdateTarget {
   readonly arch: string;
 }
 
-export type UpdateSessions = Pick<SessionServer, "reserveUpdate" | "releaseUpdate">;
+export interface UpdateSessions extends Pick<SessionServer, "reserveUpdate" | "releaseUpdate"> {
+  /** The way back is on disk. From here on a restart reads that, and no longer the waiting update. */
+  readonly installed: () => void;
+}
 
 function waiting(version: string, count: number) {
   return `Update to edge-${version} waiting for ${count} active Session(s) to finish. Will retry when idle.`;
@@ -82,10 +85,12 @@ export class UpdateHub extends JobHub {
   /** The last connection that heard which update this machine has. */
   #told: Connection | undefined;
 
+  /** `confirmed`: resolves once the last update of this daemon counts, so the next one does not replace its way back. */
   constructor(
     files: ReturnType<typeof recoveryFiles>,
     private readonly report: (line: string) => void,
     private readonly sessions: SessionServer,
+    private readonly confirmed: Promise<void> = Promise.resolve(),
   ) {
     super(files, report);
     this.#file = join(files.folder, "waiting-update.json");
@@ -141,32 +146,26 @@ export class UpdateHub extends JobHub {
     return {
       reserveUpdate: () => {
         if (attempt.stop.signal.aborted) return false;
-        if (!sessions.reserveUpdate()) {
-          attempt.opened = sessions.size > 0;
-          return false;
-        }
-        try {
-          rmSync(this.#file, { force: true });
-          this.#receipt = undefined;
-          return true;
-        } catch (error) {
-          sessions.releaseUpdate();
-          throw error;
-        }
+        if (sessions.reserveUpdate()) return true;
+        attempt.opened = sessions.size > 0;
+        return false;
       },
       releaseUpdate: () => sessions.releaseUpdate(),
+      installed: () => this.#forget(),
     };
   }
 
   override acknowledge(id: number) {
     super.acknowledge(id);
-    if (this.#receipt === id) {
-      try {
-        rmSync(this.#file, { force: true });
-        this.#receipt = undefined;
-      } catch {
-        this.report("Cannot remove the waiting update receipt.");
-      }
+    if (this.#receipt === id) this.#forget();
+  }
+
+  #forget() {
+    try {
+      rmSync(this.#file, { force: true });
+      this.#receipt = undefined;
+    } catch {
+      this.report("Cannot remove the waiting update receipt.");
     }
   }
 
@@ -198,33 +197,38 @@ export class UpdateHub extends JobHub {
     this.#whenIdle(jobs, attempt);
   }
 
-  /** Runs the update once nothing is open. Only a newer release or the end of the daemon stops the wait. */
+  /**
+   * Runs the update once the last one is confirmed and nothing is open. Only a newer release or the end of the daemon
+   * stops the wait.
+   */
   #whenIdle(jobs: JobRunner, attempt: Attempt) {
     const { id, version, stop } = attempt;
     attempt.opened = false;
     if (this.sessions.size) this.report(waiting(version, this.sessions.size));
-    void this.sessions.waitForIdle(stop.signal).then((idle) => {
-      if (stop.signal.aborted)
-        return this.#fail(id, version, "A newer update superseded the waiting release.");
-      if (!idle) {
-        this.#waiting = undefined;
-        return this.#fail(id, version, "The daemon stopped while waiting for Sessions.");
-      }
-      super.enqueue(
-        {
-          run: async (cmd, progress) =>
-            stop.signal.aborted ? { ok: false, output: "Update superseded." } : jobs.run(cmd, progress),
-        },
-        id,
-        { kind: "update", version },
-        () => {
-          const again = attempt.opened && !stop.signal.aborted;
-          if (again) this.#whenIdle(jobs, attempt);
-          else if (this.#waiting === attempt) this.#waiting = undefined;
-          return again;
-        },
-      );
-    });
+    void this.confirmed
+      .then(() => this.sessions.waitForIdle(stop.signal))
+      .then((idle) => {
+        if (stop.signal.aborted)
+          return this.#fail(id, version, "A newer update superseded the waiting release.");
+        if (!idle) {
+          this.#waiting = undefined;
+          return this.#fail(id, version, "The daemon stopped while waiting for Sessions.");
+        }
+        super.enqueue(
+          {
+            run: async (cmd, progress) =>
+              stop.signal.aborted ? { ok: false, output: "Update superseded." } : jobs.run(cmd, progress),
+          },
+          id,
+          { kind: "update", version },
+          () => {
+            const again = attempt.opened && !stop.signal.aborted;
+            if (again) this.#whenIdle(jobs, attempt);
+            else if (this.#waiting === attempt) this.#waiting = undefined;
+            return again;
+          },
+        );
+      });
   }
 }
 
@@ -278,6 +282,7 @@ export function selfUpdater(
       providers: [],
     });
     if (refused !== null) return failed(refused);
+    sessions?.installed();
     io.log(`updated ${target.version} to ${version}; restarting`);
     io.restart();
     return {
@@ -330,6 +335,9 @@ export interface WatchIo {
 export class UpdateWatch {
   #marker: UpdateMarker | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #confirmed = Promise.withResolvers<void>();
+  /** Resolves once no new daemon waits for its confirmation. One that goes back ends before that. */
+  readonly confirmed = this.#confirmed.promise;
 
   constructor(
     private readonly io: WatchIo,
@@ -345,12 +353,12 @@ export class UpdateWatch {
   start() {
     const marker = this.io.read();
     const step = runStep(marker, this.version);
-    if (step.kind === "none" || marker === null) return;
+    if (step.kind === "none" || marker === null) return this.#confirmed.resolve();
     if (step.kind === "report") {
       // Known limit: the v3 Worker takes no late job result, so the reason goes to the log only.
       this.io.log(`the update to edge-${marker.to} failed: ${step.reason}`);
       this.io.remove();
-      return;
+      return this.#confirmed.resolve();
     }
     this.#marker = marker;
     this.#deadline(marker);
@@ -393,6 +401,7 @@ export class UpdateWatch {
     if (marker === null) return;
     this.#marker = null;
     this.io.remove();
+    this.#confirmed.resolve();
     this.io.log(`edge-${marker.to} stayed connected; edge-${marker.from} stays at ${marker.previous}`);
   }
 
@@ -406,6 +415,7 @@ export class UpdateWatch {
       // This daemon keeps running, so the marker goes and the next update can run.
       this.io.log(`the previous daemon could not come back: ${errorText(error)}`);
       this.io.remove();
+      this.#confirmed.resolve();
       return;
     }
     // After the swap, as in `runGate`.

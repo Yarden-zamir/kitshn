@@ -218,13 +218,14 @@ describe("why the update of a machine waits", () => {
     const result = { ok: false, output: "The download failed." };
     daemon.socket.send(JSON.stringify({ type: "jobResult", id: sent!["id"], result, updateVersion: NEW }));
     await daemon.until("result-ack");
-    // Something is still open there. The daemon says that no update waits for it.
-    await report({ update: null });
+    // Something is still open there. Nobody closes it for this update, also before the next report.
     expect((await shown("wait-e")).update).toEqual({ why: "failed", since: null, count: 0, open: [] });
     expect((await op("place.update", { cardId: "wait-e", jobIds: ["wait-e-ssh"] })).error?.message).toBe(
       "No update waits on this machine.",
     );
     expect(await stopped("wait-e-ssh")).toBe(false);
+    await report({ update: null });
+    expect((await shown("wait-e")).update).toMatchObject({ why: "failed" });
     daemon.socket.close();
   });
 
