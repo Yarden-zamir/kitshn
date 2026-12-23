@@ -60,6 +60,10 @@ Each approver of a share has the choice **May approve their own requests**. It s
 - **On:** a person can approve what they, or an agent or token of theirs, asked for. They do it from a login of their own. A token can never approve a request of its own person.
 - **Off:** somebody else has to approve. If nobody else can, kitshn refuses to save the share and says so.
 
+Who may not approve a request gets no message about it, no count in the Inbox and no **Approve** button. They can still open it and deny it, and the page says who has to approve.
+
+The choice stays when you turn combined approvals off again: access shows it as "never for their own request". A new Room that somebody makes through such a share keeps it. If you give the same share again, kitshn keeps the one that exists, with its choice.
+
 An agent that is a Member of its own counts as somebody else. With several approvers, each of them needs a different person, whatever this choice says. The logins and tokens of one identity count as one person.
 
 Who passes a share on can turn the choice off, but not on.
