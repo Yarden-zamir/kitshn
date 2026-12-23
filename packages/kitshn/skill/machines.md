@@ -92,6 +92,18 @@ Open the connection page to remove one destination or withdraw the whole connect
 
 Route results stay in the current tab or CLI process. After 60 seconds, a reconnect or a network change, check again. A successful check through the browser relay says nothing about a terminal’s direct route, local agent link, CI relay or an application URL. Use the original identity and route. If the route is unreachable, check the tunnel service. If access was refused, review that identity’s access before retrying. The tunnel report and route check require access to machine metrics without approval or a passkey. If the browser asks you to sign in, use the same account. If the relay itself needs Access, ask the owner to check its settings.
 
+## See what a machine waits for
+
+A machine updates itself, but only while nothing is open there. Until then its card says what it waits for, such as "The update waits for 1 open terminal of Alex, since 09:12". It names a person only to somebody who may see their work.
+
+- **Update now** closes what the card names, and the update starts. It asks once. You need `control` of the machine. Commands and terminals that it closes stop. Apps keep running, and so do detached commands that somebody only watches. What somebody opens after you read the question stays open.
+- An agent reads the same in `connection.update` of `state.read` and calls `place.update` with the `jobIds` that it found there.
+- A machine with an older version can only say that its update waits.
+- While a machine is offline, its card says how many runs of [events](events.md) wait for it. Turn it on, and they start.
+- **1 connection instead of 4** means that the tunnel hangs on its last connection to Cloudflare. When that one breaks, the public pages of the machine close. Check its network and run `kitshn service restart --tunnel` on it. Its pages and open terminals are away for a moment.
+
+A short wait is no news. Health names an update after 24 hours and the one connection after an hour.
+
 ## If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.

@@ -15,12 +15,14 @@ const samples = {
   "jobs.output": { cardId: "box", jobId: "j1" },
   "jobs.attach": { cardId: "box", jobId: "j1", key },
   "jobs.stop": { cardId: "box", jobId: "j1" },
+  "place.update": { cardId: "box", jobIds: ["j1"] },
 } satisfies { [K in ExecOpName]: ExecOpRequest<K> };
 
 /** What the Worker fills besides the input: the card, for `exec.ssh` the daemon's user, for an Action its name and argv. */
 const context = (name: ExecOpName): Record<string, string> => ({
   card: '"Pi" (box)',
   ...(name === "exec.ssh" ? { user: "kitshn" } : {}),
+  ...(name === "place.update" ? { work: "1 open terminal" } : {}),
   ...(name === "action.run" ? { action: "restart", argv: "docker compose restart web" } : {}),
 });
 

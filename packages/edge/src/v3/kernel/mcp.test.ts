@@ -80,6 +80,7 @@ describe("exec tools", () => {
       "jobs.get",
       "jobs.output",
       "jobs.stop",
+      "place.update",
     ]);
     expect(mcpTools(null).map((tool) => tool.name)).toEqual([
       ...opNames,

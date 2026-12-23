@@ -33,6 +33,7 @@ import {
   type SessionGrant,
   invitationText,
   normalAddress,
+  type MachineConnection,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -67,6 +68,8 @@ import {
 } from "./demo-exec.ts";
 import { demoEvents } from "./demo-events.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
+import { demoWaits } from "./demo-waits.ts";
+import type { JobsSource } from "./jobs.ts";
 import {
   DEMO_ENV_CARDS,
   DEMO_PLAIN_CARDS,
@@ -929,6 +932,7 @@ export function demoRoomsSource({
     ...map,
     ...back?.snapshot,
   };
+  snapshot = demoWaits().in(snapshot);
   const setReturned = (left: RoomsSnapshot["returned"]) => {
     const { returned: _, ...rest } = snapshot;
     snapshot = left === undefined ? rest : { ...rest, returned: left };
@@ -1235,7 +1239,20 @@ export function demoRoomsSource({
   // A new demo map starts a new Ask queue, which `/ask/<askId>?demo=1` shares (demo-queue.ts).
   resetDemoQueue();
   const askSource = { ...demoSource({ moves: withMoves }), requests: demoRequests() };
-  const jobs = demoJobs(wait);
+  const jobs = {
+    ...demoJobs(wait),
+    async update(...[placeId, jobIds]: Parameters<JobsSource["update"]>): ReturnType<JobsSource["update"]> {
+      await wait();
+      const connection = snapshot.connections![placeId]!;
+      const next: MachineConnection = {
+        ...connection,
+        update: { why: "starting", since: connection.update!.since, count: 0, open: [] },
+      };
+      snapshot = { ...snapshot, connections: { ...snapshot.connections, [placeId]: next } };
+      emit({ type: "place.connection", placeId, connection: next });
+      return { ok: true, data: { closed: jobIds.length } };
+    },
+  };
   /** What an approved Ask of this map runs, as the caller retries it once the Ask is approved. */
   const onApproved = new Map<string, () => void>();
   /** The Asks of the queue whose answer this map has acted on. */

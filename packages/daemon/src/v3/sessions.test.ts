@@ -19,15 +19,15 @@ import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testki
 import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
-import { UpdateHub, UPDATE_WAIT_MS } from "./update.ts";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { UpdateHub } from "./update.ts";
 import { recoveryFiles } from "./connect.ts";
 import { selfCommand } from "./self.ts";
-import { type JobEvent, Jobs } from "./jobs.ts";
+import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
-import type { JobSpec, Redeemed } from "./protocol.ts";
-import { type RedeemRequest, Session, SessionServer, processOf } from "./sessions.ts";
+import { type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
+import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
 
 const PASS = "p".repeat(43);
@@ -540,6 +540,85 @@ describe("the session endpoint", () => {
     expect((await probe()).status).toBe(426);
   });
 
+  it("says what an update waits for, and since when, also after a newer release took its place", async () => {
+    let spec: JobSpec = { kind: "forward", ports: [80] };
+    let id = "shell";
+    const { server, jobs, port } = endpoint(() => ({ jobId: J(id), spec }));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, () => {}, server);
+    const shell = await client(port);
+    await shell.ready();
+    // Something is open, and no update waits for it.
+    expect(hub.waits()).toBeNull();
+    const runner = { run: async () => ({ ok: true, output: "" }) };
+    const asked = Date.now();
+    hub.enqueue(runner, 1, { kind: "update", version: "aaaaaaaaaaaa" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    hub.enqueue(runner, 2, { kind: "update", version: "bbbbbbbbbbbb" });
+    const first = hub.waits(asked + 60_000)!;
+    expect(first).toMatchObject({ count: 1, open: [{ jobId: "shell" }] });
+    expect(first.waitedMs).toBeGreaterThan(60_000 - 15);
+
+    // A Session that only follows a Job says so. The Job goes on without it.
+    id = "train";
+    spec = { kind: "attach", jobId: J("train") };
+    const handle = { attach: () => {}, detach: () => {}, running: true } as unknown as JobHandle;
+    vi.spyOn(jobs, "get").mockReturnValue(handle);
+    const viewer = await client(port);
+    await viewer.ready();
+    expect(hub.waits()).toMatchObject({
+      count: 2,
+      open: [{ jobId: "shell" }, { jobId: "train", follows: true }],
+    });
+
+    const exec = execPort(jobs, server, { home: "/" });
+    exec.closeSessions([J("shell")], UPDATE_REASON);
+    expect(await shell.ended).toEqual({ code: SESSION_CLOSE.update, reason: UPDATE_REASON });
+    exec.closeSessions([J("train")], "revoked");
+    expect((await viewer.ended).code).toBe(SESSION_CLOSE.revoked);
+    await until(() => hub.waits() === null, "the update ran");
+  });
+
+  it("still waits after 25 hours, and runs once what is open closes for the update", async () => {
+    const { server, jobs, port } = endpoint(() => ({
+      jobId: J("shell"),
+      spec: { kind: "forward", ports: [80] },
+    }));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const logs: string[] = [];
+    const hub = new UpdateHub(files, (line) => logs.push(line), server);
+    const shell = await client(port);
+    await shell.ready();
+    const day = 24 * 60 * 60_000;
+    // A timer of a day or more ends at once, so 25 hours pass here.
+    const later = globalThis.setTimeout;
+    const clock = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((run: () => void, ms?: number) =>
+        later(run, (ms ?? 0) >= day ? 0 : ms)) as typeof setTimeout);
+    let installs = 0;
+    const runner = {
+      run: async () => {
+        installs++;
+        return { ok: false, output: "The download failed." };
+      },
+    };
+    hub.enqueue(runner, 1, { kind: "update", version: "aaaaaaaaaaaa" });
+    clock.mockRestore();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(hub.waits(Date.now() + 25 * 60 * 60_000)).toMatchObject({ count: 1, open: [{ jobId: "shell" }] });
+    expect(installs).toBe(0);
+
+    execPort(jobs, server, { home: "/" }).closeSessions([J("shell")], UPDATE_REASON);
+    await shell.ended;
+    await until(() => installs === 1, "the update ran");
+    // It failed for another reason, so nothing waits any more, also while something is open again.
+    await until(() => hub.waits() === null, "the end of the attempt");
+    const next = await client(port);
+    await next.ready();
+    expect(hub.waits()).toBeNull();
+  });
+
   it("a superseded download cannot reserve the idle server or erase its replacement", async () => {
     const { server } = endpoint(() => new Error("unused"));
     const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
@@ -598,7 +677,7 @@ describe("the session endpoint", () => {
     );
     expect(await server.waitForIdle(1)).toBe(false);
     expect(server.size).toBe(1);
-    const waiting = server.waitForIdle(UPDATE_WAIT_MS);
+    const waiting = server.waitForIdle(null);
     server.stop();
     expect(await waiting).toBe(false);
     await c.ended;

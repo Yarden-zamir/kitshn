@@ -420,7 +420,7 @@ async function nightlyRows(wait: () => Promise<unknown>, cardId: CardId) {
  */
 export function demoJobs(
   wait: () => Promise<unknown>,
-): JobsSource & { readonly run: RunAction; readonly runs: DemoRuns } {
+): Omit<JobsSource, "update"> & { readonly run: RunAction; readonly runs: DemoRuns } {
   const started: JobView[] = [];
   const runsByAction = new Map<string, { readonly jobId: string; readonly at: number }>();
   const stopped = new Set<string>();

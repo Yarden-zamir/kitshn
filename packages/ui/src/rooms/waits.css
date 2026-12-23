@@ -1,0 +1,42 @@
+.card-waits {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card-waits > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.card-waits p {
+  flex: 1 1 16rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.card-wait-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+/* The label names all that it closes, so it can take two lines on a phone. */
+.card-waits .btn.card-wait-update,
+.card-wait-close .btn {
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+.card-wait-close .panel-body {
+  display: grid;
+  gap: 8px;
+}

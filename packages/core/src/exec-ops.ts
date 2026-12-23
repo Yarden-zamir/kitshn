@@ -174,7 +174,7 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
    * The Ask text. Besides the input fields, the Worker fills `{card}` (the title and id of the target card), for
    * `exec.run` `{envNames}` (the variable names, never their values), and for an Action `{action}` and `{argv}` (the
    * argv that the Action builds). `exec.ssh` with no `user` gets the daemon's user in its input before the Ask, so
-   * the text shows it and the approval binds it.
+   * the text shows it and the approval binds it. `place.update` gets `{work}`: what it closes, with no name of a person.
    */
   readonly ask?: AskTemplate;
   /** Where each input stands on the page of the request. */
@@ -412,6 +412,30 @@ export const execOps = {
     after: lost("A stopped Job does not go on. It can only start again."),
     lowersAccess: true,
     jobCaller: true,
+  }),
+  "place.update": defineExecOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      jobIds: Schema.Array(JobId).check(Schema.isMinLength(1), Schema.isMaxLength(20), Schema.isUnique()),
+    }),
+    output: Schema.Struct({ closed: Schema.Int }),
+    level: "control",
+    target: "place",
+    description:
+      "Start the waiting update of a machine now: close the open Jobs that connection.update of state.read names. What opened since then stays, and the update waits for it.",
+    ask: { text: "close {work} on {card}, so that its update starts now" },
+    shows: {
+      cardId: TARGET,
+      jobIds: saidAs(
+        "work",
+        decides.line((ids: readonly string[]) =>
+          ids.length === 1
+            ? said`Closes one thing that is open there`
+            : said`Closes ${ids.length} things that are open there`,
+        ),
+      ),
+    },
+    after: lost("What runs in a closed terminal or command stops."),
   }),
 };
 

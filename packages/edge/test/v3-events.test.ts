@@ -14,6 +14,7 @@ import {
   type MemberId,
   type SubscriptionSpec,
 } from "@kitshn/core";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card as fixture } from "../src/v3/db/testkit.ts";
@@ -29,6 +30,7 @@ import {
   edgeOpOf,
   specProblem,
   subscriberProblem,
+  WAITING_READ,
   triggerUntil,
   waitsForMachine,
 } from "../src/v3/kernel/pubsub.ts";
@@ -1283,6 +1285,85 @@ describe("a run about one item waits for its machine", () => {
       );
       expect(world.engine.tick(NOW + 1, () => loadGraph(world.sql)).orphaned).toBe(2);
       expect(world.rows().map((each) => each["state"])).toEqual(["dead", "dead"]);
+    }));
+
+  const waiting = (world: World, now: number, viewer = ANA, hidden: readonly CardId[] = []) =>
+    world.engine.waitingRuns(
+      world.sql,
+      loadGraph(world.sql),
+      viewer,
+      now,
+      world.isOnline,
+      (id) => !hidden.includes(id),
+    );
+
+  it("tells the map which runs wait for which machines, and nothing once one is back", () =>
+    withWorld((world) => {
+      world.subscribe(items({ runOn: ["mac", "pi"] }), "any");
+      world.publish(row("held"));
+      // `mac` takes the run and gives it back for later, so that one waits for `mac` alone.
+      world.engine.complete(MAC, leaseOf(claim(world, MAC)!), { _tag: "snooze", delay: 10_000 }, NOW);
+      world.subscribe(items({ runOn: "pi" }), "pi-only");
+      world.online.delete(PI);
+      world.publish(row("b"), NOW + 5);
+      const app = "app" as CardId;
+      // `mac` may take the runs of the first subscription, so only those of the second one wait.
+      expect(waiting(world, NOW + 5)).toEqual([{ cardId: app, machines: [PI], count: 1, since: NOW + 5 }]);
+      world.online.clear();
+      expect(waiting(world, NOW + 20_000)).toEqual([
+        { cardId: app, machines: [MAC, PI], count: 1, since: NOW + 5 },
+        { cardId: app, machines: [MAC], count: 1, since: NOW },
+        { cardId: app, machines: [PI], count: 1, since: NOW + 5 },
+      ]);
+      world.online.add(MAC).add(PI);
+      expect(waiting(world, NOW + 20_000)).toEqual([]);
+    }));
+
+  it("tells nobody that something waits for a machine that they may not see, or of a run that is not theirs", () =>
+    withWorld((world) => {
+      world.subscribe(items({ runOn: ["mac", "pi"] }));
+      world.online.clear();
+      world.publish(row("a"));
+      expect(waiting(world, NOW)).toHaveLength(1);
+      expect(waiting(world, NOW, ANA, [PI])).toEqual([]);
+      expect(waiting(world, NOW, ANA, ["app" as CardId])).toEqual([]);
+      const leaf = { kind: "leaf", verifier: "person", body: {} } as const;
+      store.putMember(world.sql, { ...leaf, id: "bob", externalId: "bob@example.com" });
+      store.putWire(world.sql, {
+        id: "w-bob",
+        targetKind: "room",
+        targetId: "team",
+        who: "bob",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      expect(waiting(world, NOW, "bob" as MemberId)).toEqual([]);
+    }));
+
+  it("reads one row for the map while nothing waits, and at most a page of a long backlog", () =>
+    withWorld((world) => {
+      world.subscribe(items());
+      const cost = () => {
+        const read = trackSql(world.sql);
+        const found = world.engine.waitingRuns(
+          read.sql,
+          loadGraph(world.sql),
+          ANA,
+          NOW + 1,
+          world.isOnline,
+          () => true,
+        );
+        return { found, rows: read.cost().rowsRead };
+      };
+      expect(cost().rows).toBeLessThanOrEqual(1);
+      world.online.clear();
+      for (let i = 0; i < WAITING_READ + 20; i++) world.publish(row(`r${i}`));
+      const { found, rows } = cost();
+      expect(found).toMatchObject([{ count: WAITING_READ, more: true }]);
+      expect(rows).toBeLessThanOrEqual(2 * WAITING_READ + 5);
     }));
 
   it("says why a due run waits, unless the run has a reason of its own", () =>

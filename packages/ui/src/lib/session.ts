@@ -58,6 +58,7 @@ const CLOSE_TEXT: Record<CloseWhy, string> = {
   pass: "kitshn refused the Pass: it expired, it was used already, or the key proof failed.",
   revoked: "Access went away: a Wire that this Session needs was revoked, or kitshn locked down.",
   lease: "The machine lost its link to kitshn, so it closed the Session.",
+  update: "The machine closed it to update.",
   network: "The connection dropped.",
 };
 
