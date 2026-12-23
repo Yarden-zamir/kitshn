@@ -1150,7 +1150,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
     flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn ops", "kitshn ops --json"],
-    notes: IDENTITY_NOTES,
+    notes: ["An op that takes a file shows its command: kitshn op <name> --body <file>.", ...IDENTITY_NOTES],
   },
   // ── Daemon & setup ──
   {

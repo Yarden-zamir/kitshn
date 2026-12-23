@@ -322,8 +322,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "github.set_check_run.annotations",
     "github.set_check_run.summary",
     "github.set_check_run.text",
-    "service.apply.port",
-    "service.publish.port",
     "site.sql.params",
     "ssh-agent.sign.flags",
   ],
@@ -596,6 +594,27 @@ it.each(ROWS)("says on the first screen what %s does (%j)", (name, input, says) 
   const first = lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
   expect(first).toEqual(expect.arrayContaining([...says]));
   expect(JSON.stringify(lines)).not.toContain("s3cret");
+});
+
+it.each([
+  ["service.apply", { command: ["node"] }],
+  ["service.publish", { command: ["node"] }],
+  ["cf-app.deploy", { module: "export {}" }],
+])("says which addresses %s keeps when it names none", (name, input) => {
+  const says = (more: object) =>
+    inputLines(
+      { shows: all[name]!.shows! },
+      { cardId: "app", ...input, ...more },
+      { ...NAMES, hostnames: () => ["old.example.com"] },
+      false,
+    ).map(({ text }) => text);
+  const noPort = "Port of the machine: none, so no address reaches the app";
+  const service = name !== "cf-app.deploy";
+  expect(says({})).toEqual(
+    expect.arrayContaining(["Address: old.example.com", ...(service ? [noPort] : [])]),
+  );
+  expect(says({ hostnames: [] })).toContain("Address: (none)");
+  expect(says({ hostnames: [] })).not.toContain(noPort);
 });
 
 it("says what a preview does not get, whatever the call sends", () => {

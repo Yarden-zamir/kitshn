@@ -67,6 +67,7 @@ import {
   UNSTATED,
   afterOf,
   isRecord,
+  withHostnames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -165,6 +166,7 @@ import {
   exposureScopeKey,
   type DaemonTunnel,
 } from "./hosts.ts";
+import { claimRequirements, type Claimer } from "./zones.ts";
 import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { syncPlaceSets } from "./place-sets.ts";
@@ -208,6 +210,8 @@ export interface ConnectConfig {
   readonly listAccessApps?: () => Promise<readonly unknown[]>;
   /** K-414: the hook token client id of each card that a hook may call now (`KITSHN_HOOK_CLIENT_ID`). */
   readonly hookClientIds?: (graph: Graph, now: number) => ReadonlyMap<CardId, string>;
+  /** Throws why a card may not hold these hostnames, before a machine deploy that names them (`deploy.start` too). */
+  readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[], viewer: MemberId) => void;
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
@@ -577,6 +581,31 @@ const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
 const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
+/** The Compose deploy of a machine, which also writes the Actions of its recipe to the card. */
+const COMPOSE_DEPLOY_OP = "compose.deploy";
+const Address = Schema.String.check(Schema.isPattern(HOSTNAME));
+const decodeAddresses = Schema.decodeUnknownOption(
+  Schema.Struct({
+    hostname: Schema.optionalKey(Address),
+    hostnames: Schema.optionalKey(Schema.Array(Address).check(Schema.isMaxLength(5))),
+  }),
+);
+/** The ops of a daemon that deploy an app with the addresses in their input. */
+const ADDRESS_OPS: ReadonlySet<string> = new Set([COMPOSE_DEPLOY_OP, SERVICE_APPLY_OP, SERVICE_PUBLISH_OP]);
+/**
+ * The addresses that a machine deploy names, or null when it names none. `invalid`: the daemon would refuse them, or it
+ * would not read them, and then the card alone would change.
+ */
+function namedAddresses(name: string, rawInput: unknown): readonly string[] | "invalid" | null {
+  if (!ADDRESS_OPS.has(name)) return null;
+  const decoded = decodeAddresses(rawInput);
+  if (Option.isNone(decoded)) return "invalid";
+  const { hostname, hostnames } = decoded.value;
+  // The daemon reads only the list of a service, which may give up its last address. A Compose app needs `hostname`.
+  if (name !== COMPOSE_DEPLOY_OP) return hostname === undefined ? (hostnames ?? null) : "invalid";
+  if (hostname === undefined) return hostnames === undefined ? null : "invalid";
+  return hostnames?.length === 0 ? "invalid" : (hostnames ?? [hostname]);
+}
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -619,8 +648,6 @@ export interface SessionHooks {
   readonly sshCaPublicKey: () => Promise<string | null>;
 }
 
-/** The Compose deploy of a machine, which also writes the Actions of its recipe to the card. */
-const COMPOSE_DEPLOY_OP = "compose.deploy";
 /**
  * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
@@ -2222,9 +2249,16 @@ export class ConnectBridge {
    * built-in plugin the workload drivers or the `place` card that its `PluginReport` declares (so `exec.*` runs only on
    * a place card, at the level of that place), an external plugin the cards with its own `external:<plugin>`
    * capability. The same null for a missing card, a card that the plugin does not serve and an offline machine, so a
-   * refusal cannot tell whether a card exists.
+   * refusal cannot tell whether a card exists. A deploy that names an address which its card does not hold yet also
+   * needs what `caller` needs for it on the zone card (`claimRequirements`).
    */
-  machinePlugin(graph: Graph, name: string, rawInput: unknown, builtInOnly = false): Plugin | null {
+  machinePlugin(
+    graph: Graph,
+    name: string,
+    rawInput: unknown,
+    caller: Claimer,
+    builtInOnly = false,
+  ): Plugin | null {
     if (isOpName(name)) return null;
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
@@ -2253,6 +2287,35 @@ export class ConnectBridge {
         input: rawInput,
       };
     };
+    const addresses = plugin.external ? null : namedAddresses(name, rawInput);
+    const validateAddresses = (viewer: MemberId) => {
+      if (addresses === "invalid")
+        throw new PluginError(
+          "invalid",
+          name === COMPOSE_DEPLOY_OP
+            ? "Name the address of the app in hostname, or up to 5 in hostnames, such as app.example.com."
+            : "Name the addresses of a service in hostnames: up to 5, such as app.example.com.",
+        );
+      if (addresses) this.config.validateHostnames?.(cardId, addresses, viewer);
+    };
+    /** The card takes exactly these addresses as the call goes to the machine, checked again in the same turn. */
+    const takeAddresses = (viewer: MemberId) => {
+      validateAddresses(viewer);
+      // The machine can disconnect while kitshn gathers the values of the app. Then nothing goes out, and nothing changes.
+      if (addresses && addresses !== "invalid" && this.socketOf(placeId))
+        this.nameAddresses(cardId, addresses);
+    };
+    const zoneNeeds =
+      !addresses || addresses === "invalid"
+        ? []
+        : claimRequirements(
+            graph,
+            claimedHostnames(this.ctx.storage.sql, graph),
+            caller,
+            { cardId, hostnames: addresses, previewOf: previewOf(card) as CardId | null },
+            name,
+            Date.now(),
+          );
     // A service apply is a deploy Job, so the card stays busy until its outcome is known.
     const job = name === SERVICE_APPLY_OP ? "deploy" : jobOf(short);
     const base = {
@@ -2263,7 +2326,15 @@ export class ConnectBridge {
         ...(HOST_COMMAND_OPS.has(name)
           ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
           : []),
+        ...zoneNeeds.map((need) => {
+          const { op: _, ...target } = need;
+          return target;
+        }),
       ],
+      // No approval gives an address that the card may not hold, so such a call never asks.
+      ...(addresses === null
+        ? {}
+        : { beforeAsk: (_input: unknown, memberId: MemberId) => validateAddresses(memberId) }),
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
@@ -2319,6 +2390,8 @@ export class ConnectBridge {
                   "invalid",
                   `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
+              const { memberId } = context.caller;
+              validateAddresses(memberId);
               // The approval said which release starts, so the machine does not choose another one.
               const chosen = plugin.external ? {} : (context.chosenRelease ?? {});
               // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
@@ -2337,22 +2410,26 @@ export class ConnectBridge {
                   input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },
                 });
               }
-              return !plugin.external && name === COMPOSE_DEPLOY_OP
-                ? this.composeDeploy(
-                    placeId,
-                    cardId,
-                    rawInput,
-                    {
-                      memberId: context.caller.memberId,
-                      passkey: context.caller.passkey ?? false,
-                      preview: context.caller.preview,
-                    },
-                    (input) => this.call(placeId, { ...message(context.caller.memberId), input }),
-                  )
-                : this.call(placeId, {
-                    ...message(context.caller.memberId),
-                    ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
-                  });
+              if (!plugin.external && name === COMPOSE_DEPLOY_OP)
+                return this.composeDeploy(
+                  placeId,
+                  cardId,
+                  rawInput,
+                  {
+                    memberId: context.caller.memberId,
+                    passkey: context.caller.passkey ?? false,
+                    preview: context.caller.preview,
+                  },
+                  (input) => {
+                    takeAddresses(memberId);
+                    return this.call(placeId, { ...message(memberId), input });
+                  },
+                );
+              takeAddresses(memberId);
+              return this.call(placeId, {
+                ...message(memberId),
+                ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
+              });
             },
           })
         : callOp({
@@ -2380,12 +2457,15 @@ export class ConnectBridge {
                       ...(HOST_COMMAND_OPS.has(name)
                         ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
                         : []),
+                      ...zoneNeeds,
                     ],
                     spec: { kind: "op", ...message(context.caller.memberId) },
                     ...(context.caller.commandId === undefined
                       ? {}
                       : { commandId: context.caller.commandId }),
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
+                    // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
+                    withPass: () => takeAddresses(context.caller.memberId),
                   }),
           });
     return { kind, ops: { [short]: op } };
@@ -2414,6 +2494,8 @@ export class ConnectBridge {
       readonly commandId?: string;
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
+      /** Runs in the write that stores the Pass. A refusal here leaves no Job and no Pass. */
+      readonly withPass?: () => void;
     },
   ): Promise<import("@kitshn/core").SessionGrant> {
     const key =
@@ -2452,6 +2534,7 @@ export class ConnectBridge {
         throw new PluginError("refused", "The configured place changed. Retry the deploy.");
       const serviceRefusal = name === SERVICE_PUBLISH_OP ? serviceProblem(sql, cardId, placeId) : null;
       if (serviceRefusal) throw new PluginError("refused", serviceRefusal);
+      call.withPass?.();
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(
@@ -2611,6 +2694,17 @@ export class ConnectBridge {
     )
       this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return result;
+  }
+
+  /** The workload names exactly these addresses, so one that a deploy left out is free for another card. */
+  private nameAddresses(cardId: CardId, hostnames: readonly string[]): void {
+    const sql = this.ctx.storage.sql;
+    const workload = store.getCard(sql, cardId)?.capabilities.workload;
+    if (workload === undefined) return;
+    const config = withHostnames(workload.config, hostnames);
+    if (!writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy })) return;
+    this.mapChanged();
+    this.exposuresChanged();
   }
 
   serviceActions(placeId: CardId): boolean {

@@ -1273,7 +1273,15 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     "kitshn ops lists the MCP tools through the daemon selected with %s",
     async (flag) => {
       const m = await agentUser("missing", {
-        "/mcp": () => Response.json({ result: { tools: [{ name: "card.move" }] } }),
+        "/mcp": () =>
+          Response.json({
+            result: {
+              tools: [
+                { name: "card.move" },
+                { name: "site.upload_add", _meta: { "kitshn.com/raw-body": true } },
+              ],
+            },
+          }),
       });
       expect(
         await runMachineCommand(
@@ -1281,7 +1289,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
           m.io,
         ),
       ).toBe(0);
-      expect(m.out).toEqual(["card.move"]);
+      expect(m.out).toEqual(["card.move", "site.upload_add\tkitshn op site.upload_add --body <file>"]);
       expect(m.sent[0]).toMatchObject({ url: "https://kit.example/mcp", headers: m.asSubject });
     },
   );

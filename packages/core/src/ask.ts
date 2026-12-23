@@ -79,6 +79,11 @@ export const INTENT_HEADER = "x-kitshn-intent";
 export const INTENT_ARG = "_intent";
 export const INTENT_FLAG = "--intent";
 /**
+ * In `_meta` of `tools/list`: also list the ops with a raw body, which MCP cannot send. In `_meta` of a tool: it is such
+ * an op, so `kitshn op <name> --body <file>` calls it.
+ */
+export const RAW_BODY_META = "kitshn.com/raw-body";
+/**
  * An `/op` call that must never make an Ask: one that would is refused (`refused`) instead, and it never spends an
  * approval that waits for the real call. Tab completion sends it, so a background read never pages an approver.
  */

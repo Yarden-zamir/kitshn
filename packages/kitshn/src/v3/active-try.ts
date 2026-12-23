@@ -426,6 +426,9 @@ export async function startActiveTry(
   }
   mkdirSync(options.dataDir, { recursive: true });
   const db = new sqlite.DatabaseSync(join(options.dataDir, "site.sqlite"));
+  // A test may read this file while the Site writes. With the write-ahead log of a machine Site, a reader never stops a
+  // write, and a write waits for another writer.
+  db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL");
   const site = new ActiveTrySite(options, db, visit);
   const release = crypto.randomUUID();
   const upstream = new URL(options.upstream);

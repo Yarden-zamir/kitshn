@@ -118,11 +118,34 @@ export interface Claimer {
   readonly passkey: boolean;
 }
 
+const runs = (graph: Graph, claimer: Claimer, requirements: readonly Requirement[], now: number) =>
+  graph.members.has(claimer.memberId) &&
+  evaluateRule(graph, { caller: claimer.memberId, passkey: claimer.passkey, requirements }, now).verdict ===
+    "run";
+
+/**
+ * What this claimer needs for a claim. A preview's app (`claim.previewOf`) counts only for a claimer that controls that
+ * app card, so naming another card's id never borrows its zones.
+ */
+export function claimRequirements(
+  graph: Graph,
+  claimed: ReadonlyMap<string, CardId>,
+  claimer: Claimer,
+  claim: HostClaim,
+  op: string,
+  now: number,
+): Requirement[] {
+  const parent = claim.previewOf ?? null;
+  const controlsParent =
+    parent !== null &&
+    graph.cards.has(parent) &&
+    runs(graph, claimer, [{ ...cardTarget(parent), level: "control", op }], now);
+  return zoneRequirements(graph, claimed, controlsParent ? claim : { ...claim, previewOf: null }, op);
+}
+
 /**
  * Why none of `claimers` may claim these hostnames now, or null. For a path that cannot make an Ask: only a standing
- * Wire that runs the op at once counts, never one that asks. A Member that the graph no longer holds claims nothing. A
- * preview's app (`claim.previewOf`) counts only for a claimer that controls that app card, so naming another card's id
- * never borrows its zones.
+ * Wire that runs the op at once counts, never one that asks. A Member that the graph no longer holds claims nothing.
  */
 export function zoneClaimRefusal(
   graph: Graph,
@@ -132,19 +155,9 @@ export function zoneClaimRefusal(
   op: string,
   now: number,
 ): string | null {
-  const runs = (claimer: Claimer, requirements: readonly Requirement[]) =>
-    graph.members.has(claimer.memberId) &&
-    evaluateRule(graph, { caller: claimer.memberId, passkey: claimer.passkey, requirements }, now).verdict ===
-      "run";
-  const parent = claim.previewOf ?? null;
-  const controlsParent = (claimer: Claimer) =>
-    parent !== null &&
-    graph.cards.has(parent) &&
-    runs(claimer, [{ ...cardTarget(parent), level: "control", op }]);
   const allowed = (claimer: Claimer) => {
-    const own = controlsParent(claimer) ? claim : { ...claim, previewOf: null };
-    const requirements = zoneRequirements(graph, claimed, own, op);
-    return requirements.length === 0 || runs(claimer, requirements);
+    const requirements = claimRequirements(graph, claimed, claimer, claim, op, now);
+    return requirements.length === 0 || runs(graph, claimer, requirements, now);
   };
   const requirements = zoneRequirements(graph, claimed, { ...claim, previewOf: null }, op);
   if (requirements.length === 0 || claimers.some(allowed)) return null;
