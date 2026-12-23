@@ -1158,11 +1158,6 @@ export async function serveHost(
   const library = env.KITSHN_ZONE
     ? (LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null)
     : null;
-  // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
-  if (library !== null && url.protocol === "http:") {
-    url.protocol = "https:";
-    return Response.redirect(url.toString(), 308);
-  }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
   const restarts = cache.restarts();
   const lookup = () =>
@@ -1178,6 +1173,10 @@ export async function serveHost(
       },
       ctx,
     );
+  // K-1116: a page, a file and a Site open over HTTPS only. 308 keeps the method. An app on a machine, which is `none`
+  // here, may take HTTP from a device.
+  if (url.protocol === "http:" && (library !== null || (await lookup()).kind !== "none"))
+    return Response.redirect(request.url.replace(/^http:/, "https:"), 308);
   /** Null while public pages are stopped, which needs no read. A stop can also land while R2 reads the file. */
   const unlessStopped = async (read: () => Promise<Response>) => {
     if (await cache.stopped(env.BUCKET, ctx)) return null;

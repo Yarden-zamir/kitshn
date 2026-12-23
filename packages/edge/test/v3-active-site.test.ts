@@ -166,6 +166,51 @@ const siteObjectExists = async (cardId: string) => {
   return (await listDurableObjectIds(v3Env.SITE_DO!)).some((id) => id.equals(target));
 };
 
+describe("plain HTTP (K-1116)", () => {
+  const plain = (host: string, path: string, init: RequestInit = {}) =>
+    worker.fetch(new Request(`http://${host}${path}`, { redirect: "manual", ...init }), v3Env);
+
+  it("sends every request of a Site to HTTPS before anything else answers it (#806)", async () => {
+    const active = await board("plain-http", { state: true });
+    const files = (await board("plain-http-files", null)).host;
+    const hidden = "plain-http-private.example.com";
+    const body = { hostname: hidden };
+    await made("card.create", { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body }, "cardId");
+    for (const host of [active.host, files, hidden])
+      for (const [method, path] of [
+        ["GET", "/a%20b/%2Fc//d?x=1&y=a+b&z=%2F%3F"],
+        ["HEAD", "/?"],
+        ["POST", "/form"],
+        ["GET", "/_kitshn/me"],
+        ["GET", "/_kitshn/login?next=%2Fa"],
+        ["PUT", "/_kitshn/state"],
+      ] as const) {
+        const response = await plain(host, path, { method, ...(method === "PUT" ? { body: "1" } : {}) });
+        expect([response.status, response.headers.get("location")], method + path).toEqual([
+          308,
+          `https://${host}${path}`,
+        ]);
+        expect(response.headers.get("strict-transport-security")).toBeNull();
+        expect((await visit(host, path, null, { method: "GET", redirect: "manual" })).status).not.toBe(308);
+      }
+    expect((await json(await visit(active.host, "/_kitshn/state", null))).body).toMatchObject({
+      value: null,
+    });
+  });
+
+  it("leaves an app on a machine on HTTP, because a device may call it", async () => {
+    await dev("/api/state");
+    const origin = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("app"));
+    try {
+      const response = await plain("machine-app.example.com", "/hook?a=1", { method: "POST", body: "x" });
+      expect([response.status, await response.text()]).toEqual([200, "app"]);
+      expect((origin.mock.calls[0]![0] as Request).url).toBe("http://machine-app.example.com/hook?a=1");
+    } finally {
+      origin.mockRestore();
+    }
+  });
+});
+
 describe("a plain static site", () => {
   it("keeps a forwarded address restricted after a reviewed share, revocation and expiry", async () => {
     await dev("/api/state");
