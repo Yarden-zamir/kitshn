@@ -21,7 +21,8 @@ import {
   type StoredPolicyWire,
 } from "../db/store.ts";
 export { projectedSessionDuration } from "../reconcile/plan.ts";
-import { graphEntities, loadGraph } from "./graph.ts";
+import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
+import { graphEntities, loadGraph, wholeGraph } from "./graph.ts";
 
 /** Use the same snapshot for preview and compilation, including inside changeIdentity's review. */
 export function projectIdentity(snapshot: ReturnType<typeof identitySnapshot>) {
@@ -82,7 +83,11 @@ export function currentProjection(sql: SqlStorage, draining = false) {
   if (!draining && !identityEnabled(sql)) return;
   const prior = projections.get(storageKey(sql));
   if (prior && prior.revision === getMeta(sql, "graph_revision")) return prior;
-  const next = projectIdentity(identitySnapshot(sql));
+  const snapshot = identitySnapshot(sql);
+  const returned = awaitsResume(sql);
+  const next = projectIdentity(
+    returned === null ? snapshot : closedRows(snapshot, ownersLeft(returned, wholeGraph(sql), Date.now())),
+  );
   projections.set(storageKey(sql), next);
   return next;
 }

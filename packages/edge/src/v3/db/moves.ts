@@ -154,6 +154,9 @@ export const META_FATES = {
   storage_probe: "never",
   "event_rows:*": "never",
   installation_copy: "never",
+  /** What came back into this database, and which requests of the installer ended. */
+  returned_copy: "never",
+  copy_requests: "never",
 } as const satisfies Record<string, Fate>;
 
 /** The kinds of `plugin_kv`. */
@@ -182,6 +185,8 @@ export const KV_FATES = {
   "card-issue": "again",
   site_meta: "again",
   "site-prune": "again",
+  /** Files that a safety copy in the bucket of this kitshn needs. */
+  "site-kept": "never",
   join: "never",
   "device-invites": "never",
   push: "never",

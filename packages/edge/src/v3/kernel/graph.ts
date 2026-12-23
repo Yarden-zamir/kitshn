@@ -22,6 +22,7 @@ import { ACCESS_WINDOW_MS, type WireRequirement } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
+import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
 
 export const toRoom = (row: store.Room): Room => ({
   id: row.id as RoomId,
@@ -176,7 +177,7 @@ export function graphEntities({
 
 // Cache only validated facts. Policy checks still use the request's identity, proof and current time.
 // The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
-const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
+const snapshots = new WeakMap<SqlStorage, { revision: string; whole: Graph; shown: Graph }>();
 interface Recorded {
   readonly wires: readonly store.RecordedWire[];
   /** The combined requirements by Wire id. */
@@ -230,11 +231,35 @@ export function graphForProof(graph: Graph, provedAt: number, now: number): Grap
   });
 }
 
-export function loadGraph(sql: SqlStorage): Graph {
+/** The graph that decides. After a copy came back, it holds only the named owners until Resume (closed.ts). */
+export const loadGraph = (sql: SqlStorage): Graph => graphs(sql).shown;
+
+/**
+ * The stored graph, also before Resume. Only for a call that kitshn admitted as one of the named owners: to show them who
+ * comes back, to take access away, and to check that an owner stays.
+ */
+export const wholeGraph = (sql: SqlStorage): Graph => graphs(sql).whole;
+
+function graphs(sql: SqlStorage) {
   const revision = store.getMeta(sql, "graph_revision");
   const previous = snapshots.get(storageKey(sql));
-  if (previous && previous.revision === revision) return previous.graph;
+  if (previous && previous.revision === revision) return previous;
   const rows = sampleSql(sql, "graph.load", (sql) => graphRowsAt(sql, revision));
+  const whole = recordedGraph(rows);
+  const returned = awaitsResume(sql);
+  const shown =
+    returned === null
+      ? whole
+      : recordedGraph(
+          ((closed) => ({ ...closed, recorded: closed.wires }))(
+            closedRows(rows, ownersLeft(returned, whole, Date.now())),
+          ),
+        );
+  if (revision !== null) snapshots.set(storageKey(sql), { revision, whole, shown });
+  return { whole, shown };
+}
+
+function recordedGraph(rows: ReturnType<typeof store.graphRows>): Graph {
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
   recordings.set(graph, {
     wires: rows.recorded,
@@ -242,7 +267,6 @@ export function loadGraph(sql: SqlStorage): Graph {
       rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
     ),
   });
-  if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }
 

@@ -63,6 +63,8 @@ import {
   type Zone,
 } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
+import { putReturned, returnedCopy } from "./closed.ts";
+import { closeLeftovers } from "../reconcile/leftovers.ts";
 import { takeoversFor } from "./takeover.ts";
 import { pauseModeOf } from "./op.ts";
 
@@ -585,6 +587,36 @@ async function reconcileAdmin(
   return settled;
 }
 
+/** After a copy came back: closes what no card names. A run that wrote much leaves it to the next one. */
+async function reconcileLeftovers(
+  sql: SqlStorage,
+  { client, reservedHosts }: CloudflareConfig,
+  objects: readonly DesiredCfObject[],
+  calls: number,
+): Promise<boolean> {
+  const { leftovers } = returnedCopy(sql) ?? {};
+  if (leftovers === undefined || leftovers.done) return true;
+  if (calls > CALLS_PER_RUN / 2) return false;
+  const next = await closeLeftovers({
+    client,
+    reservedHosts,
+    closed: leftovers.closed,
+    owned: new Set(
+      store.cfObjectsOfKind(sql, "access_app").flatMap(({ applied }) => {
+        const id = fieldOf(applied, "id");
+        return typeof id === "string" ? [id] : [];
+      }),
+    ),
+    wanted: new Set(
+      objects.flatMap(({ kind, body }) => (kind === "access_app" ? [body.domain.toLowerCase()] : [])),
+    ),
+  });
+  const returned = returnedCopy(sql);
+  if (returned !== null && JSON.stringify(returned.leftovers) !== JSON.stringify(next))
+    putReturned(sql, { ...returned, leftovers: next });
+  return next.done;
+}
+
 /**
  * The Access service token id of each client id (K-402): a `token` leaf keeps it in its member body, a machine in its
  * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
@@ -902,6 +934,7 @@ export async function reconcileCloudflare(input: {
   checkSnapshot();
   const admin = await reconcileAdmin(sql, graph, config, now);
   checkSnapshot();
+  const closed = await reconcileLeftovers(sql, config, plan.objects, reads + result.calls);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
   if (
@@ -921,7 +954,7 @@ export async function reconcileCloudflare(input: {
   )
     input.onSiteConfirmed?.();
 
-  const done = freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0);
+  const done = freshPasskey && admin && closed && (accessApps !== null || plan.heldTunnels.length === 0);
   const retryAt = now + (done ? retryIn : BACKOFF_BASE_MS);
   if (retryAt === Infinity) return { ...result, heldCards };
   return {

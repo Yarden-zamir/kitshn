@@ -50,7 +50,85 @@ kitshn op copies.recovery_key '{}' --passkey
 
 The terminal gives the key only while [combined approvals](combined-approvals.md) are off.
 
-The installer cannot bring a copy back yet. [#759](https://github.com/Yarden-zamir/kitshn/issues/759) tracks that step.
+## Bring kitshn back from a copy
+
+Use this when the Worker, its data or the whole Cloudflare account is gone. You need three things:
+
+- **The copy.** Use your newest exported file. If the Cloudflare account still exists, look in its R2 bucket `kitshn` under `installation-copies/` for a newer one.
+- **The recovery key** of the kitshn that made the copy. It is in your password manager.
+- **A Cloudflare account** with a domain, a Zero Trust team and R2 turned on, and an API token for it. It can be another account.
+
+Apps on machines keep running the whole time.
+
+1. Download the newest installer:
+
+   ```sh
+   curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh
+   ```
+
+2. Run it with the copy. Name only owners whom you trust to look through what comes back:
+
+   ```sh
+   KITSHN_IMPORT=kitshn.json KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh kitshn-install.sh
+   ```
+
+   It asks for the API token and the recovery key, and shows neither. Paste each one whole.
+
+   If the installer stops, it says what to change. Run the same command again after that. Until the copy is back, kitshn stays shut and nobody gets in.
+
+   Did you install kitshn again before you found the copy? As long as nobody changed anything there, the same command works.
+
+3. Open the map and sign in as one of the owners that you named. A window says **kitshn came back from a copy**. kitshn is closed: only the owners that you named get in, public pages ask for a login, and no work starts. If you close the window, **Resume…** in the bar at the top opens it again.
+4. Look at who gets back in. The copy knows nothing that happened after it, so somebody whom you removed since then can be back. Before Resume you can only take access and people away.
+   - **Can control everything** comes first. **Others** come back with the access that they had. Choose **Show names** to see them.
+   - Choose **Take out…** for each one who must not come back, and confirm. They lose all access. Somebody whose approval others need, or a machine, can lose only full control now. Take away the rest after Resume.
+   - **Nobody could check this copy** means that it came back without its recovery key. Then resume only if you know everybody on the list.
+   - **Good to know** names the addresses in Cloudflare that the copy does not know. kitshn closes them.
+5. Choose **Resume kitshn** and confirm with your passkey. Now everybody else gets in again.
+6. Do what is left. The window now says **After the return** and lists it. Later, **Back from a copy** in Health opens it again. An entry goes away when it is done, and the list goes away with the last one:
+
+   | What it lists | What to do |
+   | --- | --- |
+   | A machine to connect again | Choose **Connect again…** and run its command on the machine. In another account [every machine needs this](machines.md#connect-a-machine-again). In the same account most machines connect by themselves. |
+   | SSH on a machine | Run the command that it shows, once and as an administrator. |
+   | A webhook without a token | Choose **New token** and give the address and the token to the service that calls the Action. The token shows only once. |
+   | A secret without a value | Open the card and type it again. `(preview)` stands behind a value for previews. |
+   | A Site without files | Publish it again. |
+   | Combined approvals are off | [Turn them on](combined-approvals.md) again. Until then, shares that need them give nothing. |
+
+7. This kitshn has a recovery key of its own. Save it under **Settings → Copies**, and [export a new copy](#keep-a-copy-of-kitshn). Keep the earlier key as long as you keep an earlier copy.
+
+Without the map, use a terminal. `copies.returned` shows the list, and the last two commands resume:
+
+```sh
+export KITSHN_SERVER=https://kitshn.example.com
+kitshn login
+kitshn op copies.returned '{}'
+kitshn login --passkey
+kitshn op pause.set '{"paused":false}' --passkey
+```
+
+If a machine of the same account does not connect within some minutes, connect it again too. Its credentials can have changed after the copy.
+
+kitshn closes an address in Cloudflare that the copy does not know, and keeps it closed after Resume. A card that gets this address opens it again.
+
+### Without the recovery key
+
+The installer stops, because it would lose something. If the key is gone for good, add `KITSHN_IMPORT_WITHOUT_KEY=1`. People, access, cards and settings come back. Every secret keeps its name and needs a new value. Nobody can tell whether somebody changed the file, so check each owner and each Action before Resume.
+
+### Take a running kitshn back to an older copy
+
+This replaces everything that changed after the copy. It takes only a copy from the same Cloudflare account. Download one under **Settings → Copies**. Then run the installer with it and one more setting:
+
+```sh
+KITSHN_IMPORT=kitshn.json KITSHN_IMPORT_REPLACE=1 KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh kitshn-install.sh
+```
+
+When it asks for the recovery key, press Enter if this kitshn made the copy. An earlier kitshn had another key.
+
+kitshn first keeps a copy of its present state. If that fails, nothing changes. Its name ends with `-return.json`, and the same command with that file takes you back again. As long as that copy is there, kitshn also keeps the files that the Sites had, also of Sites that the older copy does not know. Go on with step 3 above. Machines, SSH and the recovery key stay as they are now.
+
+To go back only for one app, use [Go back](active-sites.md#go-back-to-an-earlier-time) on its page.
 
 ## Recover a single-file Site
 

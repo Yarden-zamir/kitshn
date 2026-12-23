@@ -1,7 +1,7 @@
 // One copy of the whole installation: a JSON document with everything that `db/moves.ts` says moves, its seal, and the
 // way back into an empty database. Its secrets stay encrypted as they are stored. `copies.ts` decides when kitshn makes one.
 //
-//   {"form":1,"schema":19,"address":…,"account":…,"tables":{"rooms":{"columns":[…],"rows":[…]},…},"at":…,"seal":…}
+//   {"form":1,"schema":19,"combinedApprovals":false,"address":…,"account":…,"tables":{"rooms":{"columns":[…],"rows":[…]},…},"at":…,"seal":…}
 //
 // `at` comes after everything else, so two copies of the same state are equal up to there. The seal covers each byte
 // before it.
@@ -29,15 +29,40 @@ import { signedOutAt, signOutEverybody } from "./content.ts";
 import { loadGraph } from "./graph.ts";
 import { syncSchedules } from "./schedules.ts";
 import { copySealKey } from "./secrets.ts";
+import { open, seal, storeKey } from "../plugins/stores.ts";
+import { identitySwitchedOn } from "./identity-switch.ts";
 
 /** The form of the document. A change of it needs a new number here, and a stored copy of the old one in the tests. */
 export const COPY_FORM = 1;
 /** kitshn holds a copy in memory while it writes one. This stays far below the 128 MB of a Worker. */
 export const COPY_MAX_BYTES = 40_000_000;
 
+/** Why a copy does not come back, for the installer, which says it in words. The Worker logs the rest. */
+export type CopyRefusal =
+  | "storage"
+  | "no-storage"
+  | "no-key"
+  | "no-owner"
+  | "file-missing"
+  | "too-large"
+  | "not-a-copy"
+  | "newer"
+  | "seal"
+  | "not-empty"
+  | "other-account"
+  | "safety-copy"
+  | "interrupted"
+  | "failed";
+
 /** An expected refusal, in words for a person. */
 export class CopyError extends Error {
   override readonly name = "CopyError";
+  constructor(
+    message: string,
+    readonly code: CopyRefusal = "failed",
+  ) {
+    super(message);
+  }
 }
 
 /** Where a copy comes from. */
@@ -174,10 +199,13 @@ function reader(sql: SqlStorage, unknown: string[]) {
 
   return (table: CopiedTable) => {
     const cursor = select(table);
+    const { columnNames: columns } = cursor;
+    // SQLite drops no table while a query is open, and a return clears the database right after it read a copy of it.
+    const rows = table === "wire_requirements" ? (cursor.toArray(), requirements) : cursor;
     return {
-      columns: cursor.columnNames,
+      columns,
       *rows(): Generator<Row> {
-        for (const row of table === "wire_requirements" ? requirements : cursor) {
+        for (const row of rows) {
           const kept = keep(table, row);
           if (kept !== null) yield kept;
         }
@@ -248,7 +276,7 @@ const kindsOf = (sql: SqlStorage) =>
  */
 export function captureCopy(sql: SqlStorage, { address, account }: CopyOrigin): Captured {
   const text = new Chunks().add(
-    `{"form":${COPY_FORM},"schema":${Number(store.getMeta(sql, V3_VERSION_KEY))},"address":${JSON.stringify(address)},"account":${JSON.stringify(account)},"tables":{`,
+    `{"form":${COPY_FORM},"schema":${Number(store.getMeta(sql, V3_VERSION_KEY))},"combinedApprovals":${identitySwitchedOn(sql)},"address":${JSON.stringify(address)},"account":${JSON.stringify(account)},"tables":{`,
   );
   const unknown = store.hasTable(sql, "plugin_kv")
     ? kindsOf(sql).flatMap((kind) => (fateOfKind(kind) === null ? [`plugin_kv ${kind}`] : []))
@@ -300,12 +328,18 @@ export interface Copy extends CopyOrigin {
   readonly form: number;
   readonly schema: number;
   readonly at: string;
+  /** They come back off. An older copy does not say it. */
+  readonly combinedApprovals?: boolean;
   readonly tables: Readonly<
     Record<string, { readonly columns: readonly string[]; readonly rows: readonly (readonly Value[])[] }>
   >;
 }
 
-const NEWER = "This copy comes from a newer kitshn. Update this kitshn first, then bring the copy back.";
+const newer = () =>
+  new CopyError(
+    "This copy comes from a newer kitshn. Update this kitshn first, then bring the copy back.",
+    "newer",
+  );
 
 /** Whether the seal fits: this key made it, and no byte of the copy changed since. */
 export async function sealFits(bytes: Uint8Array, masterKey: string): Promise<boolean> {
@@ -316,19 +350,74 @@ export async function sealFits(bytes: Uint8Array, masterKey: string): Promise<bo
   return timingSafeEqual(encoder.encode(expected), encoder.encode(seal[1]!));
 }
 
+/** The form of a document, which a newer kitshn may write in another way after its first field. */
+function checkForm(bytes: Uint8Array): void {
+  const form = /^\{"form":(\d+),/.exec(new TextDecoder().decode(bytes.subarray(0, 40)));
+  if (form === null) throw new CopyError("This file is no copy of a kitshn.", "not-a-copy");
+  if (Number(form[1]) > COPY_FORM) throw newer();
+}
+
+function parseCopy(bytes: Uint8Array): Copy {
+  try {
+    const copy = JSON.parse(new TextDecoder().decode(bytes)) as Partial<Copy>;
+    if (
+      Number.isSafeInteger(copy.schema) &&
+      typeof copy.account === "string" &&
+      typeof copy.address === "string" &&
+      Number.isFinite(Date.parse(String(copy.at))) &&
+      typeof copy.tables === "object" &&
+      copy.tables !== null
+    )
+      return copy as Copy;
+  } catch {
+    // The same answer as for a document without these fields.
+  }
+  throw new CopyError("This file is no copy of a kitshn, or a part of it is missing.", "not-a-copy");
+}
+
 /**
  * Checks a copy and reads it. Everything that brings one back goes through here. A newer form is refused first, because
  * its seal can look different.
  */
 export async function openCopy(bytes: Uint8Array, masterKey: string): Promise<Copy> {
-  const form = /^\{"form":(\d+),/.exec(new TextDecoder().decode(bytes.subarray(0, 40)));
-  if (form === null) throw new CopyError("This file is no copy of a kitshn.");
-  if (Number(form[1]) > COPY_FORM) throw new CopyError(NEWER);
+  checkForm(bytes);
   if (!(await sealFits(bytes, masterKey)))
     throw new CopyError(
       "The seal of this copy does not fit. The file changed, or the recovery key belongs to another kitshn.",
+      "seal",
     );
-  return JSON.parse(new TextDecoder().decode(bytes)) as Copy;
+  return parseCopy(bytes);
+}
+
+/**
+ * The copy with its secrets under the key `to`, so that a kitshn never needs the key of another one. A secret that `from`
+ * does not open keeps its name and needs a new value, also when both keys are the same.
+ */
+export async function resealed(copy: Copy, from: string, to: string): Promise<Copy> {
+  const values = copy.tables["values"];
+  if (values === undefined) return copy;
+  const [old, own] = await Promise.all([storeKey(from), storeKey(to)]);
+  const at = (name: string) => values.columns.indexOf(name);
+  const [card, key, value, encrypted] = [at("card_id"), at("key"), at("value"), at("encrypted")];
+  const rows = await Promise.all(
+    values.rows.map(async (row) => {
+      const [cardId, name, sealed] = [row[card], row[key], row[value]];
+      if (row[encrypted] !== 1 || typeof cardId !== "string" || typeof name !== "string") return row;
+      if (typeof sealed !== "string" || sealed === "") return row;
+      const again = await open(old, cardId, name, sealed).then(
+        (plain) => seal(own, cardId, name, plain),
+        () => "",
+      );
+      return row.with(value, again);
+    }),
+  );
+  return { ...copy, tables: { ...copy.tables, values: { ...values, rows } } };
+}
+
+/** Reads a copy whose recovery key is lost. Nobody can say whether the file changed, and its secrets stay closed. */
+export function openUnchecked(bytes: Uint8Array): Copy {
+  checkForm(bytes);
+  return parseCopy(bytes);
 }
 
 const decodeValue = (value: Value) =>
@@ -358,8 +447,8 @@ export function bringBack(
 ): void {
   const { sql } = storage;
   if (store.hasTable(sql, "meta") && store.getMeta(sql, V3_VERSION_KEY) !== null)
-    throw new CopyError("A copy comes back only into an empty kitshn, and this one holds data.");
-  if (copy.schema > IDENTITY_SCHEMA_VERSION) throw new CopyError(NEWER);
+    throw new CopyError("A copy comes back only into an empty kitshn, and this one holds data.", "not-empty");
+  if (copy.schema > IDENTITY_SCHEMA_VERSION) throw newer();
   const sameAccount = copy.account === account;
   storage.transactionSync(() => {
     // Since the base version, `ADDITIONS` brings each compatible change, and all of them are safe to repeat after the rows.
@@ -397,7 +486,7 @@ function insertRows(
   if (Object.hasOwn(OLD_TABLE_FATES, table)) {
     // This code never made these tables, so they take the columns of the copy, also without a row: kitshn reads two of
     // them together.
-    if (!columns.every((column) => /^[a-z_]+$/.test(column))) throw new CopyError(NEWER);
+    if (!columns.every((column) => /^[a-z_]+$/.test(column))) throw newer();
     sql.exec(`CREATE TABLE "${table}" (${columns.map((column) => `"${column}"`).join(", ")})`);
   } else {
     const known = Object.hasOwn(TABLE_FATES, table)
@@ -408,28 +497,33 @@ function insertRows(
             .map(({ name }) => name),
         )
       : new Set<string>();
-    if (!columns.every((column) => known.has(column))) throw new CopyError(NEWER);
+    if (!columns.every((column) => known.has(column))) throw newer();
   }
   const insert = `INSERT INTO "${table}" (${columns.map((column) => `"${column}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
   const kind = columns.indexOf(table === "meta" ? "key" : "plugin_kind");
   for (const values of rows) {
     const fate = fateOf(table, values[kind] ?? null);
-    if (!isCopied(fate)) throw new CopyError(NEWER);
+    if (!isCopied(fate)) throw newer();
     if (fate === "account" && !sameAccount) continue;
     sql.exec(insert, ...values.map(decodeValue));
   }
 }
 
-/** Drops what named things of the old Cloudflare account and still stands inside rows that move. */
-function leaveAccount(sql: SqlStorage, now: number): void {
-  // A machine as after a cut off: its card, apps and access wait for "Connect again".
+/** A machine as after a cut off: its card, apps and access wait for "Connect again". Without `cardId`, every machine. */
+export function machineWaits(sql: SqlStorage, now: number, cardId: string | null = null): void {
   sql.exec(
     `UPDATE card_capabilities SET config = json_set(
        json_remove(config, '$.machine.clientId', '$.machine.serviceTokenId', '$.machine.tunnelId'),
-       '$.machine.key', json_object('kind', 'waiting', 'since', CAST(? AS INTEGER)))
-     WHERE capability = 'place' AND json_type(config, '$.machine') = 'object'`,
+       '$.machine.key', json_object('kind', 'waiting', 'since', CAST(?1 AS INTEGER)))
+     WHERE capability = 'place' AND json_type(config, '$.machine') = 'object' AND (?2 IS NULL OR card_id = ?2)`,
     now,
+    cardId,
   );
+}
+
+/** Drops what named things of the old Cloudflare account and still stands inside rows that move. */
+function leaveAccount(sql: SqlStorage, now: number): void {
+  machineWaits(sql, now);
   sql.exec("UPDATE members SET body = json_remove(body, '$.serviceTokenId') WHERE verifier = 'token'");
   // A Worker app ran in the old account, so nothing runs now.
   const worker = "capability = 'workload' AND json_extract(config, '$.driver') = 'cf-worker'";

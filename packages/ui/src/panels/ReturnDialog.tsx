@@ -472,6 +472,16 @@ function Work({
         <p>Nothing. Machines, webhooks, secrets and Sites are as they were in the copy.</p>
       )}
       <ul className="rows return-work">
+        {copy !== null && !copy.keySeen && (
+          <Row
+            icon="key"
+            tone={after ? "warning" : "stone"}
+            name="A new recovery key"
+            text="Copies from now on open only with it. Save it in your password manager."
+            now={props.now}
+            {...(after && { action: button("Open copies", "recovery key", props.onOpenCopies) })}
+          />
+        )}
         {again.length > 0 && (
           <Group
             {...group}

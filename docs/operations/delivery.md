@@ -113,8 +113,35 @@ An upload takes each secret that it does not bring from the last upload, not fro
 | 4 | The new version, although its check failed. Or it is not known, and the output says so. | Install a version with a fix. If the update could have gone back, you can also choose a version on the Deployments page of the Worker. The output links to it. |
 | 1 | The version from before this run, unless the installer said that it cannot go back. | Fix what the output names and run it again. |
 
-The installer says before the upload when it cannot go back: the first installation, an update from a version without this check or to one without it, data that the running version cannot read, changed Durable Object classes, or a new master key. Such an update still goes on, and a check that fails ends with status 4.
+The installer says before the upload when it cannot go back: the first installation, an update from a version without this check or to one without it, data that the running version cannot read, changed Durable Object classes, a new master key, or a copy that comes back. Such an update still goes on, and a check that fails ends with status 4.
 
 A release ends with a failed step of its own for 3 and 4. `edge` stays, and the retry workflow leaves that version alone. A later commit that still holds the fault is a new version, so it tries once and goes back too.
 
 If the installer itself is killed before it can check, run it again.
+
+## A copy that comes back
+
+`KITSHN_IMPORT` brings kitshn back from a copy. The [guide](../user/infrastructure.md#bring-kitshn-back-from-a-copy) has the steps for a person. The [decisions](../internals/logs-and-backups.md#copies-of-kitshn) have the reasons. A run stops with exit status 1 when the copy did not come back. Then this is the state, and another run goes on from there:
+
+| Where it stopped | An empty kitshn | A kitshn with data |
+| --- | --- | --- |
+| Before the upload of the Worker | Nothing changed. The file in the bucket goes within two days. | The same. |
+| Between the upload of the Worker and its address | It stays shut. The same command goes on. | It runs on with its data. The same command goes on. |
+| While the object reads the file | It stays shut. It tries again by itself only when the storage did not answer. | It runs on with its data, and this request never runs again. |
+| While it keeps the present state first | It stays shut and tries again by itself. | It runs on with its data. |
+| In the transaction | It stays shut and holds nothing. | It runs on with its data. |
+| While it deletes the file | The copy is back. The next start deletes the file. | The same. |
+| After the copy is back, before the last line of the installer | The copy is back and waits for Resume. The same command says so and changes nothing. | The same. |
+
+`https://<host>/join/import-status` answers with a state and a code:
+
+| State | Meaning |
+| --- | --- |
+| `empty` | Nobody did anything in this kitshn yet. No copy was asked for. |
+| `ready` | kitshn holds data. |
+| `waiting` | The storage or the new version does not answer yet. |
+| `failed` | An empty kitshn, shut until another run. The code says why. |
+| `refused` | kitshn kept its data. The code says why. |
+| `done` | The copy came back, and kitshn is closed until Resume. |
+
+No run changes the recovery key of a kitshn, whatever the state is. The log of the Worker has the details. To give up on a copy and start a new kitshn, run the installer with `KITSHN_IMPORT=none`. It works only while kitshn holds nothing.

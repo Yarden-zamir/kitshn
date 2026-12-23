@@ -175,6 +175,10 @@ export interface V3Env {
   readonly DEPLOY_PREVIEW_TRUST?: string;
   /** Comma-separated GitHub logins (or `owner/repo:login`) trusted for PR previews even in strict / `pull_request_target` mode. */
   readonly DEPLOY_TRUSTED_ACTORS?: string;
+  /** A copy of kitshn that comes back (kernel/return.ts). `public/install` writes it. */
+  readonly KITSHN_IMPORT?: string;
+  /** The recovery key of the kitshn that made that copy. It opens the copy and nothing else. */
+  readonly KITSHN_IMPORT_KEY?: string;
   /** Comma-separated emails. A fresh, empty store seeds them as the owners of the top Room `kitshn` (K-105). */
   readonly OWNER_EMAILS?: string;
   /** Local development only: the email to act as. Honoured only on localhost, and only while `ACCESS_TEAM_DOMAIN` is empty. */
@@ -523,6 +527,17 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override masterKey(): string | null {
     return this.env.KITSHN_STORES_KEY || null;
+  }
+  protected override copyKey(): string | null {
+    return this.env.KITSHN_IMPORT_KEY || null;
+  }
+
+  protected override importSetting() {
+    return this.env.KITSHN_IMPORT;
+  }
+
+  protected override namedOwners(): readonly string[] {
+    return ownerEmails(this.env.OWNER_EMAILS);
   }
 
   protected override installation() {
@@ -1776,6 +1791,28 @@ export default {
   },
 } satisfies ExportedHandler<V3Env>;
 
+/** What the installer waits for. It says no more than a state, because nobody can sign in yet. */
+const IMPORT_STATUS_PATH = "/join/import-status";
+/** The Workers whose copy came back, or never comes. Only a new version of the Worker asks for another one. */
+const imported = new WeakSet<V3Env>();
+
+/** The answer to everybody while an empty kitshn waits for its copy, or null. */
+async function waitsForCopy(
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<Response | null> {
+  if (!env.KITSHN_IMPORT || imported.has(env)) return null;
+  const { state } = await stub.importStatus(env.KITSHN_IMPORT);
+  if (state !== "waiting" && state !== "failed") {
+    imported.add(env);
+    return null;
+  }
+  const answer = text("This kitshn waits for its copy. The installer says what is missing.", 503);
+  answer.headers.set("cache-control", "no-store");
+  answer.headers.set("retry-after", "10");
+  return answer;
+}
+
 const routes = {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -1791,6 +1828,12 @@ const routes = {
     let verify = verifiers.get(env);
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
     const stub = env.KITSHN.getByName("kitshn");
+    if (adminHosts(env).includes(url.hostname) && url.pathname === IMPORT_STATUS_PATH)
+      return Response.json(await stub.importStatus(env.KITSHN_IMPORT), {
+        headers: { "cache-control": "no-store" },
+      });
+    const waits = await waitsForCopy(env, stub);
+    if (waits !== null) return waits;
     if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
       return serveHost(request, env, stub, ctx);
     // K-618: public release text. Never forward cookies, query parameters or an asset SPA fallback.

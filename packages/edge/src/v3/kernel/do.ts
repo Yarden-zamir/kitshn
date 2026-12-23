@@ -33,6 +33,15 @@ import {
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
 import { Copies, within } from "./copies.ts";
+import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
+import {
+  Returns,
+  returnState,
+  reviewReturn,
+  type Asked,
+  type ImportStatus,
+  type ReviewSource,
+} from "./return.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -69,6 +78,8 @@ import {
   type OpInput,
   type RouteOpName,
   type Verifier,
+  checkK105,
+  kernelOps,
   isPlaceCard,
   workloadDriver,
   workloadIngress,
@@ -140,7 +151,13 @@ import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
 import type { SiteBlocks } from "../plugins/site-visitors.ts";
 import { block, blockedVisitors, forgetBlocks, isBlocked, unblock } from "./visitors.ts";
 import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
-import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
+import {
+  claimSitePurge,
+  deletedSites,
+  forgetPurgedSite,
+  nextSitePurge,
+  releaseSites,
+} from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { isLibraryCard, singleFileKey } from "./library.ts";
@@ -347,7 +364,16 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, omittedWires, threadName } from "./graph.ts";
+import {
+  cardTitle,
+  daemonCaller,
+  findLeaf,
+  loadGraph,
+  nameOf,
+  omittedWires,
+  threadName,
+  wholeGraph,
+} from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import {
@@ -771,6 +797,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const installation = this.installation();
       return { address: installation?.host ?? "", account: installation?.account ?? "" };
     },
+    left: (names) =>
+      this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
     record: (memberId, did) => void this.recordChange(memberId, did),
     tellOwners: (memberId, did) =>
@@ -780,8 +808,43 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.deliverPush(targets, message, { urgency: "high", event: message.id });
       }),
   });
+  /** A copy of kitshn that comes back (return.ts). */
+  private readonly returns = new Returns({
+    storage: () => this.ctx.storage,
+    bucket: () => this.releaseBucket(),
+    masterKey: () => this.masterKey(),
+    copyKey: () => this.copyKey(),
+    account: () => this.installation()?.account ?? "",
+    copies: () => this.copies,
+    owners: () => this.namedOwners(),
+    background: (work) => this.ctx.waitUntil(work),
+  });
+  /** What came back and waits for Resume: until then only its owners get in. Only Resume and a start change it. */
+  private returned: Returned | null = null;
+  /** Work of the return can still be left. Else no read of the map looks for it. */
+  private returnOpen = false;
   protected installation(): Omit<Installation, "enabled"> | null {
     return null;
+  }
+  private reviewSource(): ReviewSource {
+    return {
+      sql: this.ctx.storage.sql,
+      now: Date.now(),
+      heard: (placeId, since) => this.bridge()?.heardSince(placeId, since) ?? null,
+      managesCloudflare: this.cloudflare() !== null,
+    };
+  }
+  /** The request of the installer to bring a copy back, `KITSHN_IMPORT`. */
+  protected importSetting(): string | undefined {
+    return undefined;
+  }
+  /** The recovery key of the kitshn that made that copy, `KITSHN_IMPORT_KEY`. */
+  protected copyKey(): string | null {
+    return null;
+  }
+  /** The owners that the installer names, `OWNER_EMAILS`. */
+  protected namedOwners(): readonly string[] {
+    return [];
   }
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
@@ -822,7 +885,49 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Each statement counts for the request that runs it (usage.ts); in memory only.
     meterStorageSql(ctx.storage);
-    // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
+    // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
+    // A copy comes back before anything else, because it needs an empty database.
+    const asked = this.returns.pending(this.importSetting());
+    // Else synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
+    const before = asked === null ? this.begin() : null;
+    // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
+    // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
+    void ctx.blockConcurrencyWhile(async () => {
+      await Promise.resolve();
+      if (asked === null) await this.arm(before!);
+      else await this.bringBack(asked);
+    });
+  }
+
+  /** The object takes no other event meanwhile. An empty kitshn whose copy did not come back stays shut. */
+  private async bringBack(asked: Asked | "unreadable"): Promise<void> {
+    await this.returns.run(asked);
+    if (this.returns.shut) return;
+    await this.arm(this.begin());
+    // Cloudflare still admits whom it admitted before.
+    if (this.returned !== null) await this.reconcileSoon();
+  }
+
+  /**
+   * RPC of the Worker for `GET /join/import-status`, and before every other request while the installer asks for a copy.
+   * `asked`: the request as the Worker has it.
+   */
+  async importStatus(asked: string | undefined): Promise<ImportStatus> {
+    const setting = this.importSetting();
+    // The object still runs the version of before, and knows nothing of this request.
+    if (setting !== asked) return { state: "waiting", code: null };
+    if (this.returns.retries)
+      await this.ctx.blockConcurrencyWhile(async () => {
+        const asked = this.returns.retries ? this.returns.pending(setting) : null;
+        if (asked !== null) await this.bringBack(asked);
+      });
+    return this.returns.status(setting);
+  }
+
+  /** Brings the stored data to the form of this version. Returns the changes of the database before it. */
+  private begin(): number {
+    const { ctx } = this;
     const before = store.totalChanges(ctx.storage.sql);
     // Startup work uses rows, but adds no billable request and must not schedule its own usage tick.
     this.usage.run(
@@ -836,23 +941,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           });
           (keepCopy as (() => void) | null)?.();
           recoverServiceCalls(sql, Date.now());
+          const returned = this.returns.started();
+          this.returned = returned?.resumedAt === null ? returned : null;
+          this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
         }),
       0,
     );
-    // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
-    // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
-    // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
-    void ctx.blockConcurrencyWhile(async () => {
-      await Promise.resolve();
-      this.tellTabs();
-      try {
-        await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
-      } catch (alarmError) {
-        console.error("v3 alarm not armed on start", alarmError);
-      }
-    });
+    return before;
+  }
+
+  private async arm(before: number): Promise<void> {
+    this.tellTabs();
+    try {
+      await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
+    } catch (alarmError) {
+      console.error("v3 alarm not armed on start", alarmError);
+    }
   }
 
   /**
@@ -2879,7 +2984,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       accounts,
       clipboard,
       actions,
-      this.copies.plugin(),
+      this.copies.plugin(() => reviewReturn(this.reviewSource())),
     ];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
@@ -4492,6 +4597,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return Response.json(checks, { headers: { "cache-control": "no-store" } });
   }
 
+  /** Only an owner can do what is left, so nobody else hears of it. */
+  private returnedFor(memberId: MemberId, now: number) {
+    const { sql } = this.ctx.storage;
+    if (this.returned !== null) return "waits";
+    if (!this.returnOpen) return undefined;
+    const owners = checkK105(loadGraph(sql), now);
+    if (!owners.ok || !owners.owners.includes(memberId)) return undefined;
+    const state = returnState(this.reviewSource());
+    this.returnOpen = state !== undefined || returnedCopy(sql)?.settled === false;
+    return state;
+  }
+
   private mapResponse(
     sql: SqlStorage,
     graph: Graph,
@@ -4514,6 +4631,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...((returned) => (returned === undefined ? {} : { returned }))(this.returnedFor(memberId, now)),
         ...(this.pageStop
           ? { pageStop: { ...this.pageStop, canRestart: holdsTopRoom(graph, memberId, "pause.set", now) } }
           : {}),
@@ -4580,7 +4698,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly checked = new Map<string, { changes: number; until: number; result: string }>();
 
   /** One request to the object: counted for its operation and card in memory (usage.ts), then served. */
-  override fetch(request: Request): Promise<Response> {
+  override async fetch(request: Request): Promise<Response> {
+    // The Worker says it before every request. Here nothing is stored that could answer one.
+    if (this.returns.shut) return error(503, "offline", "This kitshn waits for its copy.");
     const { pathname } = new URL(request.url);
     return this.usage.run(routeOp(pathname), null, async (tag) => {
       const response = await this.serve(request, tag);
@@ -4591,6 +4711,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Who gets in before Resume: the named owners, and a machine that connects. The closed graph gives a machine no right,
+   * and tells it that nobody else has one.
+   */
+  private getsIn(verifier: Verifier, externalId: string, path: string): boolean {
+    if (this.returned === null) return true;
+    if (verifier === "token") return path === CONNECT_PATH;
+    const leaf = verifier === "person" ? store.leafIdOf(this.ctx.storage.sql, verifier, externalId) : null;
+    return leaf !== null && this.named(leaf);
+  }
+  private named(memberId: string): boolean {
+    const owners = checkK105(loadGraph(this.ctx.storage.sql), Date.now());
+    return owners.ok && owners.owners.includes(memberId as MemberId);
+  }
+
   private async serve(request: Request, tag: UsageTag): Promise<Response> {
     const forwarded = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
       request.headers.get(CALLER_HEADER) ?? "",
@@ -4598,6 +4733,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
     const url = new URL(request.url);
+    if (!this.getsIn(forwarded.value.verifier, forwarded.value.externalId, url.pathname))
+      return error(403, "refused", CLOSED_MESSAGE);
     // Browser metadata only groups usage. It never grants access.
     tag.caller =
       forwarded.value.verifier === "everyone"
@@ -4932,7 +5069,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (parentId !== undefined && !uuid(parentId)))
     )
       return error(403, "refused", "Unsupported automated request.");
-    const graph = automated || machineEvent ? unattendedGraph(sql) : loadGraph(sql);
+    const graph =
+      automated || machineEvent
+        ? unattendedGraph(sql)
+        : // The named owners see who comes back. Nobody else came this far before Resume.
+          this.returned === null
+          ? loadGraph(sql)
+          : wholeGraph(sql);
     if (!automated && !machineEvent && forwardedCaller.verifier === "person") {
       const name = tool?.name ?? opName;
       // A person's map must not hide who else holds access.
@@ -5737,6 +5880,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     requestId?: string,
     identityRequest?: OperationRequest,
   ): Promise<OpOutcome> {
+    if (this.returned !== null) {
+      const refusal = this.named(caller.memberId)
+        ? waitsForResume(name, input, {
+            reads:
+              (isOpName(name) && kernelOps[name].read !== undefined) ||
+              isStatsOp(name) ||
+              this.registry().ops.get(name)?.op.read !== undefined,
+            passkey: caller.passkey,
+          })
+        : ({ code: "refused", message: CLOSED_MESSAGE } as const);
+      if (refusal !== null) return { result: { ok: false, error: refusal }, events: [] };
+    }
     if (!identityRequest && requestsPassive(input, name))
       return runOp(this.ctx.storage, caller, name, input, Date.now(), {
         passive: true,
@@ -5804,6 +5959,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge
     )
       this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
+    if (name === "pause.set") this.returned = awaitsResume(this.ctx.storage.sql);
     const impact = this.impactOf(outcome.events);
     this.publish(outcome.events, impact);
     if (name === "files.delete") this.startPages();
@@ -5969,7 +6125,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error(`v3 deleted site ${cardId} not purged; it runs again`, purgeError);
         continue;
       }
-      forgetDeletedSite(sql, cardId);
+      forgetPurgedSite(sql, cardId);
       this.goBacks.forget(cardId);
       forgetBlocks(sql, cardId as CardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
@@ -6420,6 +6576,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * never throws.
    */
   override async alarm(): Promise<void> {
+    if (this.returns.shut) return;
+    if (this.returnOpen) this.returns.goOn();
     const now = Date.now();
     let usageOnly = false;
     try {
@@ -6557,7 +6715,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 unused join codes not cleaned", joinError);
       }
       try {
-        await this.purgeDeletedSites(now);
+        // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
+        if (this.returned === null) await this.purgeDeletedSites(now);
       } catch (purgeError) {
         console.error("v3 deleted sites not purged", purgeError);
       }
@@ -6611,7 +6770,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       // Last: its calls of R2 hold up nothing that is due.
       try {
-        await this.pruneReleases(now);
+        if (this.returned === null) await this.pruneReleases(now);
       } catch (pruneError) {
         console.error("v3 older Site versions not removed", pruneError);
       }
