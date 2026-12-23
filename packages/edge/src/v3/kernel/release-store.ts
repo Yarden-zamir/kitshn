@@ -194,13 +194,13 @@ export function observeSiteRoutes(
 /** `''` in `site_heads` means that no file arrived yet. The first release ends it. */
 export const isEmptySite = (sql: SqlStorage, cardId: string) => activeSiteRevision(sql, cardId) === "";
 
-/** Each Site without a file. */
-export const emptySites = (sql: SqlStorage): ReadonlySet<string> =>
-  new Set(
+/** The live version of each Site, `''` for one without a file. A rollback on a machine changes nothing here. */
+export const siteHeads = (sql: SqlStorage): ReadonlyMap<string, string> =>
+  new Map(
     sql
-      .exec<{ card_id: string }>("SELECT card_id FROM site_heads WHERE revision=''")
+      .exec<{ card_id: string; revision: string }>("SELECT card_id,revision FROM site_heads")
       .toArray()
-      .map((row) => row.card_id),
+      .map((row) => [row.card_id, row.revision]),
   );
 
 // Reserve the address of a new Site without exposing legacy objects that share its card id.

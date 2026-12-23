@@ -348,6 +348,12 @@ describe("scoped Action discovery", () => {
     expect(seen.join("\n")).not.toContain("kitshn publish");
     expect(JSON.parse((await cli("show", "seen", "--json")).out[0]!)).toMatchObject({ empty: "view" });
   });
+  it("names the live version of a Site and when it was deployed", async () => {
+    const release = "20261223160652123-0f2c4d5e6f708192a3b4c5";
+    sites = [{ ...card, id: "app", name: "App", look: "site", release }];
+    expect((await cli("show", "app")).out).toContain(`  live version ${release} of 2026-12-23T16:06:52Z`);
+    expect(JSON.parse((await cli("show", "app", "--json")).out[0]!)).toMatchObject({ release });
+  });
   it("says that an app runs on a machine that you can't see, and nothing for an app that runs nowhere", async () => {
     sites = [
       { ...card, id: "app", name: "App", look: "compose", placeId: "attic-box" },
