@@ -109,7 +109,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
-import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";
+import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,

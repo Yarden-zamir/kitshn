@@ -22,7 +22,6 @@ import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
   PRUNE_KIND,
-  fillSite,
   isEmptySite,
   observeSiteRoutes,
   pendingSiteRoutes,
@@ -1267,24 +1266,13 @@ describe("a Card without a file", () => {
     });
   });
 
-  it.each([{}, { file: "app.apk" }, { file: "app.apk", appKey: "notes/web" }])(
-    "ends with the first upload into %o",
-    async (workload) => {
-      const { object, cardId } = await made(workload);
-      const input = { cardId, path: "file" in workload ? null : "index.html", contentType: "text/html" };
-      const upload = await op(object, ana, "files.publish", input, "hi");
-      expect(upload).toMatchObject({ ok: true });
-      expect((await seen(object, null)).kind).not.toBe("empty");
-      expect(await emptyFor(object, ana, cardId)).toBeUndefined();
-    },
-  );
-
-  it("ends with the first release", async () => {
-    const { object, cardId } = await made();
+  it.each([{}, { file: "app.apk" }])("ends with the first release into %o", async (workload) => {
+    const { object, cardId } = await made(workload);
     const release = await next(object, ana, cardId, { "index.html": "one" });
     expect(await seen(object, null)).toEqual({ kind: "empty", public: true, how: null });
     expect(await release.finish()).toMatchObject({ ok: true });
     expect((await seen(object, null)).kind).not.toBe("empty");
+    expect(await emptyFor(object, ana, cardId)).toBeUndefined();
   });
 
   it.each([true, false])("finds an older Card that never got its file: %s", async (missing) => {
@@ -1312,13 +1300,12 @@ describe("a Card without a file", () => {
   /** A Card from before kitshn kept this state. */
   const older = async () => {
     const card = await made({ file: "app.apk" });
-    await inDb(card.object, (sql) => fillSite(sql, card.cardId));
+    await inDb(card.object, (sql) => sql.exec("DELETE FROM site_heads WHERE card_id=?", card.cardId));
     return card;
   };
   type Look = {
     releaseBucket(): unknown;
     noteEmptySite(cardId: string): Promise<void>;
-    fileArrived(cardId: string): void;
   };
   const change = (sql: SqlStorage, cardId: string, fields: object) => {
     const { capabilities, ...rest } = getCard(sql, cardId)!;
@@ -1334,9 +1321,8 @@ describe("a Card without a file", () => {
     expect(await release.finish()).toMatchObject({ ok: true });
   });
 
-  it.each<[string, (sql: SqlStorage, cardId: string, kernel: Look) => void]>([
+  it.each<[string, (sql: SqlStorage, cardId: string) => void]>([
     ["nothing", () => {}],
-    ["its file", (_, cardId, kernel) => kernel.fileArrived(cardId)],
     [
       "a release",
       (sql, cardId) =>
@@ -1353,7 +1339,7 @@ describe("a Card without a file", () => {
     await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
       const kernel = instance as unknown as Look;
       const list = vi.fn(async () => {
-        come(sql, cardId, kernel);
+        come(sql, cardId);
         return { objects: [] };
       });
       vi.spyOn(kernel, "releaseBucket").mockReturnValue({ list });

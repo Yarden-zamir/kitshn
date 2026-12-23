@@ -8,22 +8,7 @@ import { UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
-import {
-  PLACE_EDGE_ID,
-  capabilityConfig,
-  siteFile,
-  workloadDriver,
-  BY_CALL,
-  lost,
-  TARGET,
-  decides,
-  deciding,
-  detail,
-  details,
-  parts,
-  said,
-  sizeText,
-} from "@kitshn/core";
+import { PLACE_EDGE_ID, capabilityConfig, siteFile, lost, TARGET, decides, said } from "@kitshn/core";
 import {
   CardIdSchema,
   PluginError,

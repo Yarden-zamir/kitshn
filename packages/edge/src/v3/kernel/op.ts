@@ -19,7 +19,6 @@ import {
   type BuiltinOperations,
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
-  everyoneViews,
   isInputLine,
   type AnyShows,
   GraphError,
@@ -222,7 +221,7 @@ import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "./parity.ts";
-import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
+import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
   checkNewCard,

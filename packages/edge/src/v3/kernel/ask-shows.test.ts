@@ -209,7 +209,6 @@ describe("the page of a request", () => {
         "deploy.start.actions{}.value.webhookNonce",
         "deploy.start.bundle{}.value",
         "exec.run.env{}.value",
-        "files.publish.replacement.binding",
         "github.set_check_run.text",
         "proxy.configure.proxy.headers{}.value",
         "secrets.set.value",

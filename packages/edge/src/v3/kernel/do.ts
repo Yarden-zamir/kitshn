@@ -2700,7 +2700,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private kernelPlugins(): Plugin[] {
     const sql = this.ctx.storage.sql;
-    const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),

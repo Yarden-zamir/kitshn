@@ -90,6 +90,28 @@ async function board(name: string, active: ActiveConfig | null) {
 
 type Who = string | null;
 
+/** A release of one file, as the map and `kitshn publish` make it. */
+async function publishFile(cardId: string, path: string, text: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const manifest = { key: "site", move: false, files: [{ path, contentType: "text/html", sha256 }] };
+  const revision = await made(
+    "release.deploy",
+    { cardId, requestId: crypto.randomUUID(), manifest },
+    "revision",
+  );
+  const upload = await dev("/op/release.upload", {
+    method: "POST",
+    headers: {
+      [INPUT_HEADER]: JSON.stringify({ cardId, revision, path }),
+      "content-length": String(text.length),
+    },
+    body: text,
+  });
+  expect(await upload.json()).toMatchObject({ ok: true });
+  await made("release.activate", { cardId, revision, manifest }, "revision");
+}
+
 /**
  * H1: the AUD of the Access app of a card host, as the reconciler makes it (`<cardId>:<host>`). A card host takes the
  * tokens of its own apps only, never those of the admin app or of another host.
@@ -177,15 +199,7 @@ describe("a plain static site", () => {
     );
     const who = await person("reader@example.com");
     await person("other@example.com");
-    const upload = await dev("/op/files.publish", {
-      method: "POST",
-      headers: {
-        [INPUT_HEADER]: JSON.stringify({ cardId, path: "index.html", contentType: "text/html" }),
-        "content-length": "5",
-      },
-      body: "Lunch",
-    });
-    expect(await upload.json()).toMatchObject({ ok: true });
+    await publishFile(cardId, "index.html", "Lunch");
     const aud = await hostAud(host);
     const reader = await accessToken(aud, { email: "reader@example.com" });
     const other = await accessToken(aud, { email: "other@example.com" });
@@ -237,15 +251,7 @@ describe("a plain static site", () => {
     for (const path of ["/_kitshn/me", "/_kitshn/state", "/_kitshn/kv/x"])
       expect((await visit(host, path, null)).status).toBe(404);
     expect(await siteObjectExists(cardId)).toBe(false);
-    const upload = await dev("/op/files.publish", {
-      method: "POST",
-      headers: {
-        [INPUT_HEADER]: JSON.stringify({ cardId, path: "_kitshn/sdk.js", contentType: "text/javascript" }),
-        "content-length": "2",
-      },
-      body: "//",
-    });
-    expect(((await upload.json()) as OpBody).error?.code).toBe("invalid");
+    await expect(publishFile(cardId, "_kitshn/sdk.js", "//")).rejects.toThrow('"code":"invalid"');
   });
 });
 
