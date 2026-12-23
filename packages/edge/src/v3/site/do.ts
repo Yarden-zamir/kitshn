@@ -55,8 +55,8 @@ import {
 import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
 import { checkRequest, commitRequest } from "../shared/site-receipts.ts";
-import { SITE_CLOSED } from "../shared/site-closed.ts";
-import { SiteData, type LiveSocket } from "../shared/site-data.ts";
+import { ADMISSION_MS, SITE_CLOSED } from "../shared/site-closed.ts";
+import { SiteData, type LiveSocket, type SiteVisitors } from "../shared/site-data.ts";
 import { GoBack, cloudflareHistory, type GoBackStep, type PointInTime } from "./go-back.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
@@ -233,6 +233,8 @@ export class SiteDO extends DurableObject {
   private publishing = false;
   /** The calls of schedules can be on their way. */
   private firing = false;
+  /** The visitors blocked a moment ago, until no older answer of the kernel lets them in (`closeVisitor`). */
+  private readonly shut = new Map<string, number>();
   /** The KV keys, rows, queries, uploads and live events of the site (`shared/site-data.ts`). */
   private readonly store: SiteData;
   /** The app goes back to an earlier time (`site/go-back.ts`). */
@@ -439,12 +441,26 @@ export class SiteDO extends DurableObject {
     return this.data.importSite(snapshot);
   }
 
-  async signedInDayFull(max: number): Promise<boolean> {
-    return this.data.signedInDayFull(max);
+  async signedInDayFull(max: number, person?: { readonly id: string; readonly max: number }) {
+    return this.data.signedInDayFull(max, person);
   }
 
-  async countSignedInWrite(max: number): Promise<boolean> {
-    return this.data.countSignedInWrite(max);
+  async countSignedInWrite(max: number, person?: string): Promise<boolean> {
+    return this.data.countSignedInWrite(max, person);
+  }
+
+  async visitors(blocked: readonly string[], limit: number): Promise<SiteVisitors> {
+    return this.data.visitors(blocked, limit);
+  }
+
+  /**
+   * RPC of the kernel, once it blocked this visitor or let them back in. The kernel can have allowed a connection just
+   * before that arrives only now, so the object refuses new ones for as long as the Worker acts on an old answer.
+   */
+  async closeVisitor(principalId: string, blocked: boolean): Promise<void> {
+    if (!blocked) return void this.shut.delete(principalId);
+    this.shut.set(principalId, Date.now() + ADMISSION_MS);
+    this.store.closeSockets((viewer) => viewer.principalId === principalId);
   }
 
   async rateLimit(
@@ -989,7 +1005,7 @@ export class SiteDO extends DurableObject {
 
   /** RPC: disconnect open live sockets when Lockdown or a grant change revokes access. */
   async closeSockets(onlyAnonymous = false): Promise<void> {
-    this.store.closeSockets(onlyAnonymous);
+    this.store.closeSockets((viewer) => !onlyAnonymous || viewer.principalId === null);
   }
 
   /** The live upgrade of a viewer that the router proved. */
@@ -999,6 +1015,9 @@ export class SiteDO extends DurableObject {
     if (this.time.closed) return new Response(SITE_CLOSED, { status: 503, headers: { "retry-after": "5" } });
     const viewer = parseViewer(request.headers.get(VIEWER_HEADER));
     if (viewer === null) return new Response("No viewer.", { status: 400 });
+    for (const [id, until] of this.shut) if (until <= Date.now()) this.shut.delete(id);
+    if (viewer.principalId !== null && this.shut.has(viewer.principalId))
+      return new Response("This needs view on the site.", { status: 403 });
     const refused = this.data.admitProblem(viewer);
     if (refused !== null) return new Response(refused, { status: 429 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -1075,6 +1094,7 @@ export function cloudflareSiteBackend(
     | "attachment"
     | "bindOp"
     | "countSignedInWrite"
+    | "visitors"
     | "signedInDayFull"
     | "issueRequest"
     | "createdRow"
@@ -1091,8 +1111,9 @@ export function cloudflareSiteBackend(
   return {
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
-    signedInDayFull: (max) => stub.signedInDayFull(max),
-    countSignedInWrite: (max) => stub.countSignedInWrite(max),
+    signedInDayFull: (max, person) => stub.signedInDayFull(max, person),
+    countSignedInWrite: (max, person) => stub.countSignedInWrite(max, person),
+    visitors: (blocked, limit) => stub.visitors(blocked, limit),
     rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
     delivery: (id) => stub.delivery(id),
     enqueue: (call) => (call.request ? stub.enqueueWithReceipt(call) : stub.enqueue(call)),

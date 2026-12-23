@@ -59,6 +59,7 @@ import {
 } from "./model.ts";
 import type { Call } from "./source.ts";
 import { useDraftHold } from "../lib/reload.ts";
+import { UploadStarts } from "./UploadStarts.tsx";
 
 /** An address that can be whole. One whose domain has no dot is still being typed, so it waits for a tap. */
 const COMPLETE = /@.+\.[^.]{2,}$/;
@@ -742,6 +743,7 @@ export function WireEditor(props: WireEditorProps) {
           {SIGNED_IN_LINE.text}
         </p>
       )}
+      <UploadStarts graph={graph} target={target} who={who} level={level} />
       {who !== null && opensToAnyone(graph, who, level, target) && (
         <p className="everyone-danger" role="note">
           {`Anyone on the internet, signed in or not, gets ${LEVEL_MARK[level]} here${onTopRoom(target) ? " and on every Room and card" : ""}.`}

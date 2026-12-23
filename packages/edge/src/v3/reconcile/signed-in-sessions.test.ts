@@ -4,7 +4,10 @@ import { KERNEL_SETS, type Wire } from "@kitshn/core/client";
 import { reconcile } from "./engine.ts";
 import { FakeCloudflare, MemoryStore, T0, exposure, plan, wire, world } from "./testkit.ts";
 
-const site = { kind: "site", body: { hostname: "site.example.com", active: { state: true } } };
+const site = {
+  kind: "site",
+  body: { hostname: "site.example.com", active: { state: true, contact: "ask@example.com" } },
+};
 const r2 = exposure({ kind: "r2" });
 const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id, { level: "use" });
 const bob = wire("bob", { card: "site" }, "bob", { level: "use" });

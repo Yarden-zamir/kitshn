@@ -83,6 +83,7 @@ import {
   type Activity,
 } from "../rooms/activity.ts";
 import { MapSharing, useMapSharing } from "../rooms/MapSharing.tsx";
+import { Handlers } from "../rooms/UploadStarts.tsx";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { CardAbout } from "../rooms/CardAbout.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
@@ -2019,7 +2020,9 @@ export function App({
       <Placements value={snapshot?.placements}>
         <SiteReleases value={snapshot?.siteReleases ?? {}}>
           <EmptySites value={snapshot?.emptySites}>
-            <MapSharing value={sharing}>{shell}</MapSharing>
+            <MapSharing value={sharing}>
+              <Handlers value={source.events}>{shell}</Handlers>
+            </MapSharing>
           </EmptySites>
         </SiteReleases>
       </Placements>
@@ -2559,6 +2562,7 @@ function CardPanel({
           card={card}
           graph={graph}
           viewer={snapshot.viewer}
+          now={now}
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />

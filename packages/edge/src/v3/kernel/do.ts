@@ -148,6 +148,8 @@ import {
 import * as store from "../db/store.ts";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
+import type { SiteBlocks } from "../plugins/site-visitors.ts";
+import { block, blockedVisitors, forgetBlocks, isBlocked, unblock } from "./visitors.ts";
 import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
 import {
   claimSitePurge,
@@ -685,6 +687,7 @@ const tellsIdentity = (path: string) =>
   path === STATE_PATH || path === STORE_CHECKS_PATH || identityPath(path);
 
 const UNDO_ON_PAGE = "Use Undo on the page of the app.";
+const BLOCK_ON_PAGE = "Block or unblock the visitor on the page of the app.";
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -3806,6 +3809,45 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
+  /** What the `site` plugin asks and writes about blocked visitors (`access/signed-in`). */
+  protected siteBlocks(): SiteBlocks {
+    const { sql } = this.ctx.storage;
+    return {
+      list: (cardId) => blockedVisitors(sql, cardId),
+      set: async (cardId, visitorId, blocked, memberId) => {
+        let changeId = NO_CHANGE;
+        if (isBlocked(sql, cardId, visitorId) !== blocked) {
+          const now = Date.now();
+          const op = blocked ? "site.block_visitor" : "site.unblock_visitor";
+          changeId = this.ctx.storage.transactionSync(() => {
+            if (blocked) block(sql, cardId, visitorId, now);
+            else unblock(sql, cardId, visitorId);
+            const summary = `${op} ${cardId} ${visitorId}`;
+            return commit(sql, new Writer(sql), memberId, summary, now, null, BLOCK_ON_PAGE);
+          });
+          this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+        }
+        // A Site without live updates has no connection, and a plain one has no object to ask.
+        const live = hasSiteSockets(activeConfigOf(store.getCard(sql, cardId)));
+        const closed =
+          !live ||
+          (await this.closeSiteVisitor(cardId, visitorId, blocked).then(
+            () => true,
+            (error: unknown) => {
+              console.error(`v3 site ${cardId}: the connections of a blocked visitor may be open`, error);
+              return false;
+            },
+          ));
+        return { changeId, closed };
+      },
+    };
+  }
+
+  /** Subclasses with a `SITE_DO` binding override this to end the live connections of a blocked visitor. */
+  protected closeSiteVisitor(_cardId: CardId, _visitorId: string, _blocked: boolean): Promise<void> {
+    return Promise.resolve();
+  }
+
   /** The DNS zones that kitshn manages: its primary zone and any extra zones (K-1111). */
   private managedZones(): readonly string[] {
     return [this.deployment()?.zone ?? "", ...this.effectiveZones()]
@@ -6085,6 +6127,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       forgetPurgedSite(sql, cardId);
       this.goBacks.forget(cardId);
+      forgetBlocks(sql, cardId as CardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
       forgetPublished(sql, cardId);

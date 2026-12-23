@@ -23,7 +23,14 @@ function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW)) {
     cancel: vi.fn(source.cancel),
   };
   render(
-    <CardEvents card={card(cardId)} graph={graph} viewer={"you" as MemberId} source={spied} refreshKey="" />,
+    <CardEvents
+      card={card(cardId)}
+      graph={graph}
+      viewer={"you" as MemberId}
+      now={Date.now()}
+      source={spied}
+      refreshKey=""
+    />,
   );
   return spied;
 }
@@ -214,6 +221,7 @@ describe("the events of a card", () => {
         card={card("jellyfin")}
         graph={graph}
         viewer={"you" as MemberId}
+        now={NOW}
         source={demoEvents(noWait, NOW)}
         refreshKey=""
       />,
@@ -229,6 +237,7 @@ describe("the events of a card", () => {
         card={card("riffle")}
         graph={graph}
         viewer={"you" as MemberId}
+        now={NOW}
         source={failing}
         refreshKey=""
       />,

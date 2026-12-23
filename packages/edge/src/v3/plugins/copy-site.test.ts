@@ -63,6 +63,7 @@ class LocalSite extends DiskSiteBackend implements EdgeSiteBackend {
   live = () => Promise.reject(new Error("No page is open."));
   stageFile: EdgeSiteBackend["stageFile"] = async (...args) => this.data.stageFile(...args);
   finishFile: EdgeSiteBackend["finishFile"] = async (...args) => this.data.finishFile(...args);
+  visitors: EdgeSiteBackend["visitors"] = async (...args) => this.data.visitors(...args);
 }
 const sites = new Map(["old-card", "new-card", "busy-card"].map((id) => [id, new LocalSite()]));
 const files = new Map<string, Uint8Array<ArrayBuffer>>();

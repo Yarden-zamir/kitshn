@@ -67,6 +67,7 @@ import {
   demoLogs,
 } from "./demo-exec.ts";
 import { demoEvents } from "./demo-events.ts";
+import { visitorState, withStrangers } from "./demo-visitors.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
 import { demoWaits } from "./demo-waits.ts";
 import type { JobsSource } from "./jobs.ts";
@@ -878,7 +879,7 @@ export function demoRoomsSource({
 }: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
   const wait = () => new Promise((resolve) => setTimeout(resolve, latencyMs));
-  const seed = map?.graph ?? demoGraph(Date.now());
+  const seed = map?.graph ?? withStrangers(demoGraph(Date.now()), visitorState());
   const back = demoReturn(
     seed,
     wait,

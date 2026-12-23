@@ -1,5 +1,5 @@
-// The Active Site tab of a `site` card: who can open the site, in plain words, then its runtime features in four
-// sections (Overview, Data, Deliveries, Automation). Every config change goes through `site.configure` with the whole
+// The Active Site tab of a `site` card: who can open the site, in plain words, then its runtime features in five
+// sections (Overview, Data, Visitors, Deliveries, Automation). Every config change goes through `site.configure` with the whole
 // `active` config; the card body then changes on the map, and the panel reads the config from it again.
 import {
   type Card,
@@ -8,6 +8,7 @@ import {
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   type MemberId,
+  signedInLevel,
   storageText,
 } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
@@ -31,6 +32,7 @@ import {
 } from "./active-site.ts";
 import { ActiveSiteAutomation } from "./ActiveSiteAutomation.tsx";
 import { ActiveSiteData, ActiveSiteDeliveries } from "./ActiveSiteData.tsx";
+import { ActiveSiteVisitors } from "./ActiveSiteVisitors.tsx";
 import { MemberPicker, NumberField, type Save } from "./ActiveSiteParts.tsx";
 import "./active-site.css";
 import { useDraftHold } from "../lib/reload.ts";
@@ -47,7 +49,7 @@ export interface ActiveSitePanelProps {
   readonly onNotice: (message: string) => void;
 }
 
-type Section = "overview" | "data" | "deliveries" | "automation";
+type Section = "overview" | "data" | "visitors" | "deliveries" | "automation";
 
 /** The gate of a `site` op for the viewer, and whether a passive read of it may run on open (no Ask, no passkey). */
 export interface SiteGates {
@@ -96,6 +98,9 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
   const sections: readonly { readonly value: Section; readonly label: string }[] = [
     { value: "overview", label: "Overview" },
     { value: "data", label: "Data" },
+    ...(signedInLevel(graph, card.id, now) !== null && gates.control.kind !== "deny"
+      ? [{ value: "visitors" as const, label: "Visitors" }]
+      : []),
     ...(hooks > 0 && gates.control.kind !== "deny"
       ? [{ value: "deliveries" as const, label: "Deliveries" }]
       : []),
@@ -145,6 +150,18 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
         <ActiveSiteData
           card={card}
           config={config}
+          editable={editable}
+          save={save}
+          sites={sites}
+          gates={gates}
+          onNotice={onNotice}
+        />
+      )}
+      {shown === "visitors" && (
+        <ActiveSiteVisitors
+          card={card}
+          config={config}
+          now={now}
           editable={editable}
           save={save}
           sites={sites}
@@ -305,7 +322,12 @@ function Overview({ card, graph, config, active, editable, save, sites, gates, n
                 size="sm"
                 variant="danger"
                 disabled={!editable}
-                onClick={() => void save({}).then(() => setConfirmOff(false))}
+                // The contact is no feature: a plain Site closes to strangers too.
+                onClick={() =>
+                  void save(config.contact === undefined ? {} : { contact: config.contact }).then(() =>
+                    setConfirmOff(false),
+                  )
+                }
               >
                 Turn off
               </Button>

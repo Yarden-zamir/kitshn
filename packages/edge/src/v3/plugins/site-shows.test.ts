@@ -36,3 +36,24 @@ it("says on the first screen that visitors' photos keep their place, and who can
   for (const uploads of [undefined, removes, { enabled: false, keepLocation: true }])
     expect(first(uploads).join()).not.toMatch(/place/);
 });
+
+it("says which contact strangers read, and that they read none any more", () => {
+  const shows = (contact?: string, before?: string) => {
+    const active = (each?: string) => ({ state: true, ...(each === undefined ? {} : { contact: each }) });
+    const names = {
+      features: () => active(before),
+      caller: () => "alice",
+      open: () => false,
+    } as unknown as AskNames;
+    return siteFeatures
+      .lines(active(contact), { cardId: "site" } as never, names)
+      .flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
+  };
+  expect(shows("ask@example.com")).toEqual([
+    "Strangers read this contact when sign-in is closed: ask@example.com",
+  ]);
+  expect(shows(undefined, "ask@example.com")).toEqual(["Strangers read no contact when sign-in is closed."]);
+  expect(shows("ask@example.com", "ask@example.com")).toEqual([
+    "Changes nothing: the features of the app stay as they are.",
+  ]);
+});

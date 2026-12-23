@@ -3,6 +3,7 @@ import { maybeLook } from "./face.ts";
 // Site tab shows rows, state, deliveries and a SQL answer with no Worker.
 import type { CardId, GraphInput } from "@kitshn/core/client";
 import { PluginOpRefused } from "../lib/plugin-op.ts";
+import { demoVisitors } from "./demo-visitors.ts";
 import type {
   ActiveConfig,
   EntryView,
@@ -300,6 +301,7 @@ export function demoSites({
       deliveries = [next, ...deliveries.filter((each) => each.id !== deliveryId)];
       return next;
     },
+    ...demoVisitors(wait, site, record),
     async time() {
       await wait();
       return { unable: null, earliest: Date.now() - 30 * DAY, last: change?.last ?? null };

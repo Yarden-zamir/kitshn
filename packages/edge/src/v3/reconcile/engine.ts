@@ -852,8 +852,14 @@ export async function reconcile({
   /** Whether an application lets in more than the map says: old sessions, a dropped policy or a narrower one. */
   const wider = ({ desired: want, applied }: Row): boolean => {
     if (applied === null || want?.kind !== "access_app") return applied?.revoke ?? false;
-    const { policyKeys, name: _name, ...body } = want.body;
-    const { policies: _policies, name: _held, ...held } = (applied.body ?? {}) as Record<string, Json>;
+    // A name and the words of a refusal let nobody in.
+    const { policyKeys, name: _name, custom_deny_message: _words, ...body } = want.body;
+    const {
+      policies: _policies,
+      name: _held,
+      custom_deny_message: _said,
+      ...held
+    } = (applied.body ?? {}) as Record<string, Json>;
     if (applied.revoke || !sameJson(body, held)) return true;
     return policyIds(applied.body).some((id) => {
       const policy = ofKind("access_policy").find((each) => each.applied?.id === id);
