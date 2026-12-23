@@ -592,15 +592,19 @@ const decodeAddresses = Schema.decodeUnknownOption(
 );
 /** The ops of a daemon that deploy an app with the addresses in their input. */
 const ADDRESS_OPS: ReadonlySet<string> = new Set([COMPOSE_DEPLOY_OP, SERVICE_APPLY_OP, SERVICE_PUBLISH_OP]);
-/** The addresses that a machine deploy names, or null when it names none. `invalid`: the daemon would refuse them. */
+/**
+ * The addresses that a machine deploy names, or null when it names none. `invalid`: the daemon would refuse them, or it
+ * would not read them, and then the card alone would change.
+ */
 function namedAddresses(name: string, rawInput: unknown): readonly string[] | "invalid" | null {
   if (!ADDRESS_OPS.has(name)) return null;
   const decoded = decodeAddresses(rawInput);
   if (Option.isNone(decoded)) return "invalid";
   const { hostname, hostnames } = decoded.value;
-  // A service may give up its last address. A Compose app always names one.
-  if (name === COMPOSE_DEPLOY_OP && hostnames?.length === 0) return "invalid";
-  return hostnames ?? (hostname === undefined ? null : [hostname]);
+  // The daemon reads only the list of a service, which may give up its last address. A Compose app needs `hostname`.
+  if (name !== COMPOSE_DEPLOY_OP) return hostname === undefined ? (hostnames ?? null) : "invalid";
+  if (hostname === undefined) return hostnames === undefined ? null : "invalid";
+  return hostnames?.length === 0 ? "invalid" : (hostnames ?? [hostname]);
 }
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
@@ -2286,13 +2290,20 @@ export class ConnectBridge {
     const addresses = plugin.external ? null : namedAddresses(name, rawInput);
     const validateAddresses = (viewer: MemberId) => {
       if (addresses === "invalid")
-        throw new PluginError("invalid", "Name up to 5 full hostnames, such as app.example.com.");
+        throw new PluginError(
+          "invalid",
+          name === COMPOSE_DEPLOY_OP
+            ? "Name the address of the app in hostname, or up to 5 in hostnames, such as app.example.com."
+            : "Name the addresses of a service in hostnames: up to 5, such as app.example.com.",
+        );
       if (addresses) this.config.validateHostnames?.(cardId, addresses, viewer);
     };
     /** The card takes exactly these addresses as the call goes to the machine, checked again in the same turn. */
     const takeAddresses = (viewer: MemberId) => {
       validateAddresses(viewer);
-      if (addresses && addresses !== "invalid") this.nameAddresses(cardId, addresses);
+      // The machine can disconnect while kitshn gathers the values of the app. Then nothing goes out, and nothing changes.
+      if (addresses && addresses !== "invalid" && this.socketOf(placeId))
+        this.nameAddresses(cardId, addresses);
     };
     const zoneNeeds =
       !addresses || addresses === "invalid"

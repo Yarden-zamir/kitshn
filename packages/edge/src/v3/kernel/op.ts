@@ -1986,6 +1986,8 @@ async function runPlugin(
   const previewProblem = verifyPreview?.();
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
+  // The gate made this check for an approved call. A refusal here starts no Job, and no receipt says that it may have run.
+  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId);
   // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");

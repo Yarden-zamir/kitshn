@@ -5919,18 +5919,27 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await put("app", "compose", "app.example.com");
       const { pair, thumbprint } = await sessionKey();
       const deploy = {
-        "compose.deploy": (who: Who, hostnames?: string[], cardId = "app") =>
-          op(who, "compose.deploy", { cardId, compose: "services: {}", ...(hostnames && { hostnames }) }),
-        "service.apply": (who: Who, hostnames?: string[], cardId = "svc") =>
-          op(who, "service.apply", { cardId, command, ...(hostnames && { hostnames }) }),
-        "service.publish": (who: Who, hostnames?: string[], cardId = "svc") =>
-          op(who, "service.publish", { cardId, command, key: thumbprint, ...(hostnames && { hostnames }) }),
+        "compose.deploy": (who: Who, hostnames?: string[], cardId = "app", requestId?: string) => {
+          const named = hostnames && { hostname: hostnames[0], hostnames };
+          return op(who, "compose.deploy", { cardId, compose: "services: {}", ...named }, requestId);
+        },
+        "service.apply": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) =>
+          op(who, "service.apply", { cardId, command, ...(hostnames && { hostnames }) }, requestId),
+        "service.publish": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) => {
+          const input = { cardId, command, key: thumbprint, ...(hostnames && { hostnames }) };
+          return op(who, "service.publish", input, requestId);
+        },
       };
-      /** What reached the machine, and the Passes that it could redeem. */
-      const reached = async () => ({
-        ops: daemon.messages.filter((message) => message.type === "op").length,
-        passes: await inObject((sql) => sql.exec("SELECT count(*) AS n FROM passes").one()["n"]),
-      });
+      /** What reached the machine, the Passes that it could redeem, and the Jobs that a person sees. */
+      const reached = async () => {
+        const count = (table: "passes" | "jobs") =>
+          inObject((sql) => sql.exec(`SELECT count(*) AS n FROM ${table}`).one()["n"]);
+        return {
+          ops: daemon.messages.filter((message) => message.type === "op").length,
+          passes: await count("passes"),
+          jobs: await count("jobs"),
+        };
+      };
       const close = async () => {
         await inObject((sql) => {
           sql.exec("DELETE FROM wires WHERE id LIKE 'addresses-%'");
@@ -5989,11 +5998,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             [HOST, "reserved host of kitshn"],
             ["kitshn-s-vps-1.example.com", "session host of a machine"],
             ["app.elsewhere.test", "is not allowed"],
-            ["not a name", id === "app" || name === "service.apply" ? "full hostnames" : ""],
+            ["not a name", name === "service.publish" ? "" : "such as app.example.com"],
           ] as const) {
-            const refused = await deploy[name]("owner", [host]);
+            const requestId = crypto.randomUUID();
+            const refused = await deploy[name]("owner", [host], id, requestId);
             expect(refused.status, host).not.toBe(200);
             expect(text(refused), host).toContain(says);
+            // Somebody who lost this answer reads it again, instead of a deploy that may have run.
+            expect(await deploy[name]("owner", [host], id, requestId), host).toEqual(refused);
           }
           expect(await reached()).toEqual(before);
           expect(await held(own!)).toEqual([`${own}.example.com`]);
@@ -6002,6 +6014,25 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         }
       },
     );
+
+    it("refuses the spelling that the machine does not read, so the card never changes alone", async () => {
+      const { daemon, reached, close } = await deploys();
+      try {
+        const before = await reached();
+        for (const [name, cardId, input] of [
+          ["service.apply", "svc", { command, hostname: "one.example.com" }],
+          ["compose.deploy", "app", { compose: "services: {}", hostnames: ["one.example.com"] }],
+        ] as const) {
+          const refused = await op("owner", name, { cardId, ...input });
+          expect([refused.status, text(refused)]).toEqual([400, expect.stringMatching(/^Name the address/)]);
+          expect(await held(cardId)).toEqual([`${cardId}.example.com`]);
+        }
+        expect(await reached()).toEqual(before);
+        expect(daemon.socket.readyState).toBe(WebSocket.OPEN);
+      } finally {
+        await close();
+      }
+    });
 
     it.each(["compose.deploy", "service.apply", "service.publish"] as const)(
       "needs use on the zone card for a new address of %s, asks for it, and needs nothing for a held one",
