@@ -36,7 +36,8 @@ import { Copies, within } from "./copies.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
-import { fileDestination } from "./file-destination.ts";
+import { forgetPublished } from "./site-file.ts";
+import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -92,6 +93,8 @@ import {
   type Member,
   type Wire,
   signedInOpen,
+  previewOf,
+  withHostnames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
@@ -149,10 +152,10 @@ import {
   type PreviewTrustMode,
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
-import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
+import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
-import { activeSiteRevision, fillSite, pendingSiteRoutes, reserveSite } from "./release-store.ts";
+import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, answersAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -307,7 +310,7 @@ import {
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
 import type { FileAnswer, FileLease } from "../delivery-file.ts";
-import { SitePublications, cardPrefix, type Bucket } from "../plugins/files.ts";
+import { cardPrefix, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
 import {
   deleteDrop,
@@ -354,13 +357,14 @@ import { newerRequest } from "./first-deploy.ts";
 import { nextRestart, runRestarts } from "./run-restarts.ts";
 import type { WorkflowRun } from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
-import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
+import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
   NO_CHANGE,
   unchanged,
   commit,
   PAUSED_MESSAGE,
+  hostTakenText,
   pauseModeOf,
   retainedSiteHosts,
   requestsPassive,
@@ -385,6 +389,7 @@ import {
   type JoinContext,
 } from "./join.ts";
 import { KERNEL_NAMESPACES as KERNEL_OP_NAMESPACES } from "@kitshn/core";
+import type { DeployedWorker } from "../plugins/cf-app.ts";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
@@ -512,7 +517,7 @@ const TokenWaits = Schema.Record(
 type TokenWaits = typeof TokenWaits.Type;
 const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWaits));
 
-/** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
+/** The JSON input of an op with a raw body (`body: "bytes"`, such as `release.upload`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
@@ -780,8 +785,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private tokenRetryAt: number | null = null;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
-  /** Counts the files that arrived, so that a look into R2 knows when it is out of date. */
-  private arrivals = 0;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
@@ -1775,8 +1778,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  protected readonly publications = new SitePublications();
-  private readonly checkSiteFiles = (id: CardId) => this.publications.check(this.filesBucket(), id);
+  private readonly checkSiteFiles: CheckSiteFiles = async (id) => {
+    const page = await this.filesBucket()
+      ?.list({ prefix: cardPrefix(id), limit: 1 })
+      .catch(() => null);
+    return page?.objects.length === 0 && !page.truncated;
+  };
 
   protected filesBucket(): Pick<Bucket, "list"> | null {
     return this.releaseBucket();
@@ -2067,7 +2074,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Refuses a hostname that `cardId` may not claim: outside the zones, a host of kitshn, held by another card, or, with
-   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op.
+   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op. `viewer`: who reads the
+   * refusal (`hostTakenText`).
    */
   protected validateDeployHostnames(
     cardId: CardId,
@@ -2075,6 +2083,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     claimant?: HostClaimant,
     siteRelease = false,
     lan?: boolean,
+    viewer: MemberId | undefined = claimant?.memberId,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -2088,7 +2097,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.validateCardHostname(host, !external, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
-        throw new PluginError("refused", `Hostname ${host} is already in use.`);
+        throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
     }
     if (claimant === undefined) return;
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
@@ -2138,10 +2147,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         env.denied ? "refused" : "invalid",
         `The env of ${cardId} is not ready: ${env.problems.join("; ")}.`,
       );
-    if (env.required.length > 0)
+    if (env.required.length > 0) {
+      const named = env.required.map((key) => (env.reasons[key] ? `${key} (${env.reasons[key]})` : key));
+      // A key on the card does not help while the workflow has a param for it.
+      const add = env.required.some((key) => !env.fromParams.includes(key))
+        ? "Add each key where the recipe takes it from, by default the card of the app, or run"
+        : "Run";
       return {
-        elsewhere: `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
+        elsewhere: `No store gives ${named.join(", ")} of ${cardId}. ${add} kitshn rollback from its workflow.`,
       };
+    }
     return { values: env.values, secretKeys: env.secretKeys };
   }
 
@@ -2622,6 +2637,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       },
       envOf: (cardId) => envOfCard(sql, cardId),
+      isPreview: (cardId) => {
+        const card = store.getCard(sql, cardId);
+        return card !== null && previewOf(card) !== null;
+      },
       appCards: () => recipeCards(sql).filter((cardId) => store.getCard(sql, cardId) !== null),
     };
   }
@@ -2630,10 +2649,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Updates the `cf-worker` workload of a card after a deploy, and schedules Cloudflare reconciliation. An imported
    * kitshn 2 static site (`external:kitshn2`) becomes a `cf-worker` workload here.
    */
-  protected deployCardUpdated(
-    cardId: CardId,
-    deployed: { readonly script: string; readonly hostnames: readonly string[] },
-  ): void {
+  protected deployCardUpdated(cardId: CardId, { script, hostnames, named }: DeployedWorker): void {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
@@ -2644,18 +2660,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (card.capabilities[legacy] !== undefined) writeDeployedCapability(sql, cardId, legacy, null);
       writeDeployedCapability(sql, cardId, "workload", {
         config: {
-          ...rest,
+          ...(named ? withHostnames(rest, hostnames) : rest),
           driver: "cf-worker",
-          script: deployed.script,
-          hostnames: [...deployed.hostnames],
-          ...(deployed.hostnames[0] === undefined ? {} : { address: deployed.hostnames[0] }),
+          script,
+          hostnames: [...hostnames],
+          ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
           status: "online",
         },
         grantedBy: card.capabilities.workload?.grantedBy ?? null,
       });
     });
-    this.clearWorkerRouteBackoff(deployed.hostnames);
-    for (const hostname of deployed.hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
+    this.clearWorkerRouteBackoff(hostnames);
+    for (const hostname of hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     if (this.cloudflare() !== null) {
       this.reconcileAgain = true;
@@ -2665,7 +2681,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * What the introspection ops read, and all that the map reads of plugins and diagnostics need. The kernel plugins add
-   * the release and file-destination lookups.
+   * the release lookup.
    */
   private introspectSource(): IntrospectSource {
     return {
@@ -2688,13 +2704,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private kernelPlugins(): Plugin[] {
     const sql = this.ctx.storage.sql;
-    const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
-      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
-        this.filesBucket(),
-      ),
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deployConfig: DeployPluginConfig = {
@@ -2705,8 +2717,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -2731,8 +2743,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant, lan) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -2968,6 +2980,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
+                validateHostnames: (cardId, hostnames, viewer) =>
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
               },
               (events) => this.publish(events),
               () =>
@@ -3074,13 +3088,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * An edge plugin or a kernel op of the same name always wins. In a namespace of an edge plugin (`site`: an Active
    * Site on the edge, a site on a machine), only a built-in plugin of the daemon serves the ops that the edge has not.
    */
-  private registryFor(name: string, input: unknown): Registry {
+  private registryFor(name: string, input: unknown, caller: Caller): Registry {
     const edge = this.registry();
     if (isOpName(name) || isExecOp(name) || isStatsOp(name) || isEventOpName(name) || edge.ops.has(name))
       return edge;
     const builtInOnly = edge.plugins.has(name.slice(0, name.indexOf(".")));
     const machine =
-      this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, builtInOnly) ?? null;
+      this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, caller, builtInOnly) ?? null;
     if (machine === null) return edge;
     try {
       return createRegistry([machine]);
@@ -4609,7 +4623,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || joinToken);
-    const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
+    const bytes =
+      postOp && (retiredOp(opName) !== null || this.registry().ops.get(opName)?.op.body === "bytes");
     const input = !postOp
       ? Option.none()
       : bytes
@@ -4993,6 +5008,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
+      // The body of a retired upload is no JSON, and nobody reads it.
+      const retired = retiredOp(opName);
+      if (retired !== null) return error(404, "not-found", retired);
       if (bytes) {
         if (Option.isNone(input))
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);
@@ -5063,6 +5081,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const reply = await handleMcp(mcpBody, tools, {
         discoveryScope: () =>
           pauseModeOf(sql) === "off" ? discoveryScope(graph, memberId, Date.now()) : null,
+        rawBodyTools: () => rawBodyTools(this.registry()),
         call: (name, input, hint) =>
           this.op({ ...caller, ask: { ...hint, labels, noAsk: passive } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
@@ -5538,16 +5557,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return blob === null ? error(404, "not-found", `Card ${card.id} has no favicon.`) : faviconResponse(blob);
   }
 
-  /** A file of an edge Site is in R2 now. */
-  protected fileArrived(cardId: CardId): void {
-    this.arrivals++;
-    if (fillSite(this.ctx.storage.sql, cardId))
-      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-  }
-
   /**
    * A card from before kitshn kept this state: its address shows nothing, so R2 tells whether a file ever arrived. If
-   * the card changed or a file arrived during that look, the next one decides.
+   * the card changed during that look, the next one decides.
    */
   private async noteEmptySite(cardId: CardId): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -5571,9 +5583,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const prefix = place();
     if (bucket === null || prefix === null) return;
-    const { arrivals } = this;
     const { objects } = await bucket.list({ prefix, limit: 1 });
-    if (objects.length > 0 || this.arrivals !== arrivals || place() !== prefix) return;
+    if (objects.length > 0 || place() !== prefix) return;
     reserveSite(sql, cardId);
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
@@ -5648,7 +5659,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
-    const registry = this.registryFor(name, input);
+    const registry = this.registryFor(name, input, caller);
     let recipeCapabilityDropped = false;
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
@@ -5708,7 +5719,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
     const impact = this.impactOf(outcome.events);
     this.publish(outcome.events, impact);
-    if (name === "files.publish" || name === "files.delete") this.startPages();
+    if (name === "files.delete") this.startPages();
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
@@ -5868,7 +5879,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.goBacks.forget(cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
-      sql.exec("DELETE FROM site_file_publications WHERE card_id=?", cardId);
+      forgetPublished(sql, cardId);
       purged.push(cardId);
     }
     return purged;

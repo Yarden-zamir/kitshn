@@ -55,7 +55,7 @@ describe("the fetch of the CLI through the daemon (forward)", () => {
       if (line["type"] === "forward") reply(socket, { type: "forward-end", error: "the token expired." });
     });
     const call = daemonFetch(path, "https://kit.example", () => "a.b");
-    await expect(call(new URL("https://kit.example/op/files.publish"), post(body))).rejects.toThrow(
+    await expect(call(new URL("https://kit.example/op/release.upload"), post(body))).rejects.toThrow(
       "refused the request: the token expired.",
     );
     expect(cancelled).toBe(true);

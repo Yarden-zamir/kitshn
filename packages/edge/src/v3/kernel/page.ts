@@ -5,13 +5,17 @@ import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
   cardTarget,
+  deciding,
+  detail,
   effectiveAudience,
   evaluateAnswer,
   isFullGrant,
   line,
   roomTarget,
+  said,
   showValue,
   type AskId,
+  type AskLine,
   type CardId,
   type Graph,
   type MemberId,
@@ -25,6 +29,8 @@ import * as store from "../db/store.ts";
 import { approvalEnds, decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
 import { graphForProof, nameOf } from "./graph.ts";
 import { askableVerdict } from "./op.ts";
+import { some } from "../plugins/entry-shows.ts";
+import { NAMES_SHOWN } from "../plugins/release-shows.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const loginOf = (leaf: { readonly verifier: string; readonly externalId: string }) =>
@@ -98,6 +104,17 @@ export interface PageRequest {
   readonly live?: AskSpec | undefined;
 }
 
+/** How many files, for the first screen, and their names and checksum, for Details. */
+export function pageFiles(files: readonly SiteArtifactFile[]): readonly AskLine[] {
+  const names = files.map(({ path }) => path);
+  const digest = createHash("sha256").update(canonicalJson(files)).digest("hex");
+  return [
+    deciding(names.length === 1 ? said`Publishes 1 file.` : said`Publishes ${names.length} files.`),
+    detail(said`Files: ${some(names, NAMES_SHOWN)}`),
+    detail(said`Checksum of the files: ${digest.slice(0, 16)}`),
+  ];
+}
+
 /** What the approval of a page binds and what the approver reads. The caller's own words stay in quotes. */
 export function pageAsk(
   graph: Graph,
@@ -108,7 +125,6 @@ export function pageAsk(
   const target = page.cardId ? cardTarget(page.cardId) : roomTarget(page.roomId);
   const viewers = viewersOf(graph, target, now);
   const added = page.live?.publish ? newViewers(page.live, viewers) : [];
-  const digest = createHash("sha256").update(canonicalJson(page.files)).digest("hex");
   const room = showValue(graph.rooms.get(page.roomId)?.name ?? page.roomId);
   const headline = `${page.cardId ? "New files for the page" : "New page"} ${showValue(page.name)} in ${room}.`;
   return {
@@ -135,12 +151,6 @@ export function pageAsk(
       ...(added.length
         ? [line.change(`New since the live version was approved: ${namesOf(graph, added)}.`)]
         : []),
-      line.change(
-        `${page.files.length} ${page.files.length === 1 ? "file" : "files"}: ${listed(
-          page.files.map((file) => showValue(file.path)),
-          20,
-        )}. Digest ${digest.slice(0, 16)}.`,
-      ),
     ],
     // New files give nobody access. A new page opens to everybody who can open its Room.
     gained: page.cardId ? [] : effectiveAudience(graph, target, now).grants.filter(isFullGrant),

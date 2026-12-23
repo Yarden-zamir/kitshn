@@ -1,15 +1,20 @@
-// Drag-and-drop file upload with a local preview before the upload starts.
+// A new version of a page: choose or drop a file or a folder, look at it, then publish exactly that.
 import { useEffect, useRef, useState } from "react";
+import { storageText } from "@kitshn/core/client";
 import { uploadNotice, type UploadNotice } from "../lib/plugin-op.ts";
-import { UploadMessage } from "../rooms/UploadMessage.tsx";
+import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
-import { useHold } from "../lib/reload.ts";
-import { storageText } from "@kitshn/core/client";
+import type { DropPaused, SitePage } from "../rooms/drop/deploy.ts";
+import { takeDataTransfer, type TakenDrop } from "../rooms/drop/take.ts";
+import type { DropResult } from "../rooms/drop/types.ts";
+import { UploadMessage } from "../rooms/UploadMessage.tsx";
 
 /** Text files up to this size preview inline. */
 export const TEXT_PREVIEW_BYTES = 256 * 1024;
+/** A version with more files names only the first ones. */
+const SHOWN_FILES = 8;
 
 type Preview =
   | { readonly kind: "media"; readonly media: "image" | "video" | "audio"; readonly url: string }
@@ -19,75 +24,106 @@ type Preview =
 type Upload =
   | { readonly status: "idle" }
   | { readonly status: "sending" }
-  | { readonly status: "done" }
-  | { readonly status: "failed"; readonly message: string | UploadNotice };
+  | { readonly status: "done"; readonly notice: string | undefined }
+  | { readonly status: "failed"; readonly message: string | UploadNotice; readonly paused?: DropPaused };
 
 const MEDIA = ["image", "video", "audio"] as const;
-const isText = (file: File) =>
-  file.type.startsWith("text/") || ["application/json", "image/svg+xml"].includes(file.type);
+const isText = (type: string) =>
+  type.startsWith("text/") || /^(application\/json|image\/svg\+xml)\b/.test(type);
+const isPaused = (error: unknown): error is DropPaused => error instanceof Error && "check" in error;
 
 export interface FileViewerProps {
-  readonly frontPage?: boolean;
-  /** null: this card cannot take uploads yet; the viewer still previews. */
-  readonly onUpload: ((file: File) => Promise<void>) | null;
+  /** The title of the card, for a page that kitshn makes from markdown. */
+  readonly title: string;
+  /** The version that is live now, or null for none. */
+  readonly live: string | null;
+  /** `live` is the version that was there when the person chose the files. */
+  readonly onUpload: (pages: readonly SitePage[], live: string | null) => Promise<DropResult>;
 }
 
-export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
-  const [file, setFile] = useState<File | null>(null);
+export function FileViewer({ title, live, onUpload }: FileViewerProps) {
+  const [seen, setSeen] = useState(live);
+  const [pages, setPages] = useState<readonly SitePage[]>([]);
   const [preview, setPreview] = useState<Preview>({ kind: "none" });
   const [upload, setUpload] = useState<Upload>({ status: "idle" });
   const [over, setOver] = useState(false);
-  useHold(file !== null && upload.status !== "done");
-  const input = useRef<HTMLInputElement>(null);
-  const latest = useRef<File | null>(null);
+  useHold(pages.length > 0 && upload.status !== "done");
+  const file = useRef<HTMLInputElement>(null);
+  const folder = useRef<HTMLInputElement>(null);
+  const latest = useRef<TakenDrop | null>(null);
+  const sending = upload.status === "sending";
+  const paused = upload.status === "failed" ? upload.paused : undefined;
 
   useEffect(() => {
     if (preview.kind !== "media") return;
     return () => URL.revokeObjectURL(preview.url);
   }, [preview]);
 
-  const pick = (next: File | undefined) => {
-    if (!next || upload.status === "sending") return;
-    latest.current = next;
+  const failed = (error: unknown) =>
+    setUpload({
+      status: "failed",
+      message: uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)),
+      ...(isPaused(error) && { paused: error }),
+    });
+
+  const pick = async (taken: TakenDrop) => {
+    if (sending) return;
+    latest.current = taken;
+    setSeen(live);
+    setPages([]);
     setPreview({ kind: "none" });
-    if (frontPage && !/\.html?$/i.test(next.name)) {
-      setFile(null);
-      setUpload({ status: "failed", message: "Choose an HTML file for the front page." });
-      return;
-    }
-    setFile(next);
     setUpload({ status: "idle" });
-    const media = MEDIA.find((kind) => next.type.startsWith(`${kind}/`) && next.type !== "image/svg+xml");
-    if (media) setPreview({ kind: "media", media, url: URL.createObjectURL(next) });
-    else if ((frontPage || isText(next)) && next.size <= TEXT_PREVIEW_BYTES)
-      void next.text().then(
-        (text) => {
-          if (latest.current === next) setPreview({ kind: "text", text });
-        },
-        () => {},
-      );
-    else setPreview({ kind: "none" });
+    try {
+      const drop = await import("../rooms/drop/pipeline.ts");
+      const next = await drop.versionPages(await drop.normalizeTaken(taken), title);
+      const [one] = next;
+      const { type, data } = one!;
+      const media = next.length === 1 && MEDIA.find((kind) => type.startsWith(`${kind}/`) && !isText(type));
+      const text =
+        next.length === 1 && isText(type) && data.size <= TEXT_PREVIEW_BYTES && (await data.text());
+      if (latest.current !== taken) return;
+      setPages(next);
+      if (media) setPreview({ kind: "media", media, url: URL.createObjectURL(data) });
+      else if (text !== false) setPreview({ kind: "text", text });
+    } catch (error) {
+      if (latest.current === taken) failed(error);
+    }
   };
 
   const send = async () => {
-    if (!file || !onUpload || upload.status === "sending") return;
+    if (sending) return;
     setUpload({ status: "sending" });
     try {
-      await onUpload(file);
-      setUpload({ status: "done" });
+      const { notice } = await (paused ? paused.check() : onUpload(pages, seen));
+      setUpload({ status: "done", notice });
     } catch (error) {
-      setUpload({
-        status: "failed",
-        message: uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)),
-      });
+      failed(error);
     }
   };
 
+  const picker = (label: string) =>
+    ({
+      type: "file",
+      className: "sr-only",
+      tabIndex: -1,
+      "aria-hidden": true,
+      "aria-label": label,
+      onChange: (event) => {
+        const looseFiles = Array.from(event.target.files ?? []);
+        event.target.value = "";
+        if (looseFiles.length) void pick({ entries: [], looseFiles, uriList: "", plain: "" });
+      },
+    }) satisfies React.InputHTMLAttributes<HTMLInputElement>;
+  const size = pages.reduce((sum, { data }) => sum + data.size, 0);
+  const more = pages.length - SHOWN_FILES;
+
   return (
-    <section className="files" aria-label="File upload">
-      {frontPage && (
-        <p>Replace index.html on this site. The address, access and other files stay the same.</p>
-      )}
+    <section className="files" aria-label="New version">
+      <span className="label">New version</span>
+      <p className="files-hint">
+        A new version holds exactly the files that you choose. Files that you leave out go offline. The
+        address and the access stay.
+      </p>
       <div
         className={cx("drop", over && "over")}
         onDragOver={(event) => {
@@ -98,56 +134,71 @@ export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
         onDrop={(event) => {
           event.preventDefault();
           setOver(false);
-          pick(event.dataTransfer.files[0]);
+          void pick(takeDataTransfer(event.dataTransfer));
         }}
       >
-        <span>{frontPage ? "Drop an HTML file here" : "Drop a file here"}</span>
-        <Button size="sm" disabled={upload.status === "sending"} onClick={() => input.current?.click()}>
-          Choose file
-        </Button>
-        <input
-          ref={input}
-          type="file"
-          accept={frontPage ? ".html,.htm" : undefined}
-          className="sr-only"
-          tabIndex={-1}
-          aria-hidden="true"
-          onChange={(event) => {
-            pick(event.target.files?.[0]);
-            event.target.value = "";
-          }}
-        />
+        <span>Drop a file or folder here</span>
+        <span className="file-pick">
+          <Button size="sm" disabled={sending} onClick={() => file.current?.click()}>
+            Choose file
+          </Button>
+          <Button size="sm" disabled={sending} onClick={() => folder.current?.click()}>
+            Choose folder
+          </Button>
+        </span>
+        <input {...picker("New version from a file")} ref={file} />
+        <input {...picker("New version from a folder")} ref={folder} webkitdirectory="" />
       </div>
       {upload.status === "failed" && (
-        <p role="alert" className="field-error">
+        <p role={paused ? "status" : "alert"} className={paused ? "muted" : "field-error"}>
           <UploadMessage notice={upload.message} />
         </p>
       )}
-      {file && (
+      {pages.length > 0 && (
         <div className="file-card">
           <div className="file-meta">
-            <strong className="clip">{file.name}</strong>
+            <strong className="clip">{pages.length === 1 ? pages[0]!.path : `${pages.length} files`}</strong>
             <span className="mono muted">
-              {storageText(file.size)} · {file.type || "unknown type"}
+              {storageText(size)}
+              {pages.length === 1 && ` · ${pages[0]!.type}`}
             </span>
-            {upload.status === "done" && <Tag tone="green">UPLOADED</Tag>}
-            {upload.status === "failed" && <Tag tone="coral">FAILED</Tag>}
+            {upload.status === "done" && <Tag tone="green">PUBLISHED</Tag>}
+            {upload.status === "failed" && !paused && <Tag tone="coral">FAILED</Tag>}
           </div>
+          {pages.length > 1 && (
+            <ul className="file-text mono" aria-label="Files of this version">
+              {pages.slice(0, SHOWN_FILES).map(({ path }) => (
+                <li key={path}>{path}</li>
+              ))}
+              {more > 0 && <li>and {more} more</li>}
+            </ul>
+          )}
           {preview.kind === "media" && preview.media === "image" && (
-            <img className="file-preview" src={preview.url} alt={`Preview of ${file.name}`} />
+            <img className="file-preview" src={preview.url} alt={`Preview of ${pages[0]!.path}`} />
           )}
           {preview.kind === "media" && preview.media === "video" && (
             <video className="file-preview" src={preview.url} controls />
           )}
           {preview.kind === "media" && preview.media === "audio" && <audio src={preview.url} controls />}
           {preview.kind === "text" && <pre className="file-text mono">{preview.text}</pre>}
-          {preview.kind === "none" && <p className="muted">No preview for this type.</p>}
-          {onUpload ? (
-            <Button variant="primary" disabled={upload.status === "sending"} onClick={() => void send()}>
-              {upload.status === "sending" ? "Uploading…" : frontPage ? "Replace index.html" : "Upload"}
+          {preview.kind === "none" && pages.length === 1 && (
+            <p className="muted">No preview for this type.</p>
+          )}
+          {upload.status === "done" && upload.notice && (
+            <p role="status" className="muted">
+              {upload.notice}
+            </p>
+          )}
+          {upload.status !== "done" && (
+            <Button variant="primary" disabled={sending} onClick={() => void send()}>
+              {sending
+                ? "Publishing…"
+                : paused
+                  ? paused.askId
+                    ? "Check approval"
+                    : "Try again"
+                  : "Publish new version"}
             </Button>
-          ) : (
-            <p className="muted">Uploads arrive with the files plugin.</p>
           )}
         </div>
       )}

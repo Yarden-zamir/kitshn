@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DropDialog } from "./DropDialog.tsx";
-import { deployLocalhost, deployRepo, deploySite, DropApproval, DropFailed } from "./deploy.ts";
+import { deployActiveSite, deployLocalhost, deployRepo, DropPaused, DropFailed } from "./deploy.ts";
 import { demoDropOps, DEMO_DROP } from "./pipeline.ts";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import type { DropOps } from "./types.ts";
@@ -42,7 +42,7 @@ function fixture() {
 }
 
 describe("permanent map drops", () => {
-  it("keeps the Active Site through review and a lost publish reply", async () => {
+  it("keeps the Active Site through review and a lost release reply", async () => {
     const { ops, kernel, plugin } = fixture();
     kernel.mockResolvedValueOnce(ok({ cardId })).mockResolvedValueOnce(ok(approval("site.configure")));
     plugin
@@ -50,13 +50,13 @@ describe("permanent map drops", () => {
       .mockResolvedValueOnce(ok({}))
       .mockRejectedValueOnce(new Error("offline"));
     const page = { path: "index.html", type: "text/html", data: new Blob(["lunch"]) };
-    const pending = await deploySite([page], input, ops, true).catch((error: unknown) => error);
-    if (!(pending instanceof DropApproval)) throw new Error("Missing configuration Ask");
+    const pending = await deployActiveSite([page], input, ops).catch((error: unknown) => error);
+    if (!(pending instanceof DropPaused)) throw new Error("Missing configuration Ask");
     expect(pending.leftCardIds).toEqual([cardId]);
     expect(plugin).toHaveBeenCalledTimes(1);
     await expect(pending.check()).rejects.toMatchObject({ leftCardIds: [cardId] });
     expect(plugin.mock.calls[0]).toEqual(plugin.mock.calls[1]);
-    expect(plugin.mock.calls[2]?.[2]).toBe(page.data);
+    expect(plugin.mock.calls[2]?.[0]).toBe("release.deploy");
     expect(kernel.mock.calls.map(([name]) => name)).toEqual(["card.create", "ask.read"]);
   });
   it("leaves failed lookups and demo drops retryable without claiming an uncertain write", async () => {
@@ -176,7 +176,7 @@ describe("permanent map drops", () => {
       const { ops, kernel, plugin } = setup();
       plugin.mockResolvedValueOnce(ask);
       const pending = await run(ops).catch((e: unknown) => e);
-      if (!(pending instanceof DropApproval)) throw new Error("Missing Ask");
+      if (!(pending instanceof DropPaused)) throw new Error("Missing Ask");
       expect(pending.leftCardIds).toEqual([cardId]);
       kernel.mockResolvedValueOnce(ok(approval(op)));
       await expect(pending.check()).resolves.toMatchObject({ cardIds: [cardId] });
@@ -189,7 +189,7 @@ describe("permanent map drops", () => {
       const { ops, kernel, plugin } = setup();
       plugin.mockResolvedValueOnce(ask);
       const pending = await run(ops).catch((e: unknown) => e);
-      if (!(pending instanceof DropApproval)) throw new Error("Missing Ask");
+      if (!(pending instanceof DropPaused)) throw new Error("Missing Ask");
       kernel.mockResolvedValueOnce(ok({ ...approval(op), state: "denied", nextAction: { kind: "stop" } }));
       await expect(pending.check()).rejects.toThrow("denied");
       expect(kernel.mock.calls.map(([name]) => name)).toEqual(["card.create", "ask.read", "card.delete"]);
@@ -232,7 +232,7 @@ it("continues from a card.create Ask without repeating repository lookup", async
     .mockResolvedValueOnce(ok(approval("card.create")))
     .mockResolvedValueOnce(ok({ cardId }));
   const pending = await deployRepo(repo, input, ops).catch((e: unknown) => e);
-  if (!(pending instanceof DropApproval)) throw new Error("Missing Ask");
+  if (!(pending instanceof DropPaused)) throw new Error("Missing Ask");
   expect(pending.leftCardIds).toEqual([]);
   await expect(pending.check()).resolves.toEqual({ cardIds: [cardId] });
   expect(kernel.mock.calls.map(([name]) => name)).toEqual(["card.create", "ask.read", "card.create"]);
@@ -252,7 +252,7 @@ it("keeps the Ask through an interrupted read and a consumed approval", async ()
   plugin.mockResolvedValueOnce(ask);
   let pending: unknown = await deployLocalhost(input, ops).catch((e: unknown) => e);
   for (let i = 0; i < 2; i++) {
-    if (!(pending instanceof DropApproval)) throw new Error("Missing Ask");
+    if (!(pending instanceof DropPaused)) throw new Error("Missing Ask");
     pending = await pending.check().catch((e: unknown) => e);
     expect(pending).toMatchObject({ askId, leftCardIds: [cardId] });
   }

@@ -208,6 +208,7 @@ export class Writer {
     if (next === null) {
       if (!changed) return;
       for (const key of keys) this.#recordCapability(id, key as CapabilityKey, null);
+      trackSiteCard(this.#sql, id, before, null, Date.now());
       store.deleteCard(this.#sql, id);
       deleteCardSiteMeta(this.#sql, id);
     } else {
@@ -222,7 +223,7 @@ export class Writer {
         store.putCapability(this.#sql, id, key as CapabilityKey, value);
       }
     }
-    if (before === null || next === null) trackSiteCard(this.#sql, id, before, next, Date.now());
+    if (before === null) trackSiteCard(this.#sql, id, null, next, Date.now());
   }
 
   /** Writes the card row, links and tags of an existing card; its capabilities stay. */

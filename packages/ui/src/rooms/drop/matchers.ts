@@ -7,6 +7,7 @@ import { isPublished, markdownPage, slug } from "@kitshn/core/publish";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
 import {
+  deployActiveSite,
   deployCompose,
   deployExternal,
   deployFiles,
@@ -19,6 +20,7 @@ import {
   deployWorker,
   MAX_SITE_FILES,
   sitePages,
+  withStartPage,
 } from "./deploy.ts";
 import { githubRepoOf } from "../github-repo.ts";
 import { MAX_DROP_FILES } from "./normalize.ts";
@@ -43,6 +45,8 @@ import type {
   MatchContext,
 } from "./types.ts";
 
+const HIDDEN = "A page never takes a hidden file.";
+const ASKS = "Each card would need its own request here. Publish the folder as one page.";
 /** A drop makes at most this many `file` cards; a bigger folder is a site or an app. */
 export const MAX_FILE_CARDS = 50;
 
@@ -137,9 +141,11 @@ const filesHandler: DropHandler = {
       suggestHostnames: (title: string, zones = ctx.zones) =>
         zones.flatMap((zone) => hostnameFor(title, ctx, zone) ?? []),
     } as const;
-    const tooMany =
-      payload.files.length > MAX_FILE_CARDS
-        ? `A drop makes at most ${MAX_FILE_CARDS} file cards; this one has ${payload.files.length} files.`
+    const files = payload.files.filter((file) => isPublished(file.path));
+    const tooMany = !files.length
+      ? HIDDEN
+      : files.length > MAX_FILE_CARDS
+        ? `A drop makes at most ${MAX_FILE_CARDS} file cards; this one has ${files.length} files.`
         : undefined;
     if (one !== null) {
       out.push({
@@ -151,8 +157,8 @@ const filesHandler: DropHandler = {
         priority: 60,
         needsInput: [],
         defaultTitle: baseName(one.path),
-        ...(isPublished(baseName(one.path)) ? {} : { unavailable: "A page never takes a hidden file." }),
-        run: (input, ops) => deploySite([filePage(one)], input, ops, false, "folder"),
+        ...(isPublished(baseName(one.path)) ? {} : { unavailable: HIDDEN }),
+        run: (input, ops) => deploySite([filePage(one)], input, ops, "folder"),
       });
       const ext = extOf(one.path);
       if (ext === ".html" || ext === ".htm") {
@@ -176,11 +182,10 @@ const filesHandler: DropHandler = {
           ...siteAddress,
           defaultTitle: stem(one.path),
           run: (input, ops) =>
-            deploySite(
+            (choices ? deployActiveSite : deploySite)(
               [{ path: "index.html", data: one.file, type: "text/html; charset=utf-8" }],
               input,
               ops,
-              choices,
             ),
         });
       }
@@ -202,31 +207,34 @@ const filesHandler: DropHandler = {
               [{ path: "index.html", data: new Blob([page]), type: "text/html; charset=utf-8" }],
               input,
               ops,
-              false,
               "markdown",
             );
           },
         });
       return fileChoices();
     }
-    const name = payload.folderName ?? `${payload.files.length} files`;
-    if (!payload.isFolder) {
+    const name = payload.folderName ?? `${files.length} files`;
+    const asks = ctx.asks?.(ctx.roomId) === true;
+    // One request for each card is too much, so they become one page.
+    if (!payload.isFolder && !asks) {
       out.push({
         plugin: "files",
         id: "files:files",
         cardLook: "file",
-        label: `${payload.files.length} file cards`,
+        label: `${files.length} file cards`,
         description: "Make one file card per file in this Room.",
         priority: 60,
         needsInput: [],
         defaultTitle: name,
         ...(tooMany === undefined ? {} : { unavailable: tooMany }),
-        run: (input, ops) => deployFiles(payload.files, input, ops),
+        run: (input, ops) => deployFiles(files, input, ops),
       });
       return fileChoices();
     }
-    const root = index?.path === "dist/index.html" ? "dist/" : "";
-    const pages = sitePages(payload.files, root);
+    const start = payload.isFolder ? index : atRoot(payload, ["index.html"]);
+    const root = start?.path === "dist/index.html" ? "dist/" : "";
+    const pagesOf = (title: string) => withStartPage(title, sitePages(payload.files, root));
+    const pages = pagesOf(name);
     const tooBig =
       pages.length > MAX_SITE_FILES
         ? `A site drop publishes at most ${MAX_SITE_FILES} files; this one has ${pages.length}. Run kitshn deploy.`
@@ -235,18 +243,22 @@ const filesHandler: DropHandler = {
       plugin: "files",
       id: "files:site",
       cardLook: "site",
-      label: !index ? "Shared folder site" : "Static site",
-      description: !index
-        ? "Publish every file of the folder at its path, as a site to browse and download from."
-        : `Publish ${root === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
-      ...(index && { preview: { source: index } }),
-      priority: index ? 100 : 40,
+      label: !start ? "Shared folder site" : "Static site",
+      description:
+        (!start
+          ? `Publish every file${payload.isFolder ? " of the folder at its path" : ""}, with a start page that links to each of them.`
+          : `Publish ${!payload.isFolder ? "the files" : root === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`) +
+        (payload.isFolder ? "" : " One request covers all of them."),
+      ...(start && { preview: { source: start } }),
+      priority: start ? 100 : 40,
       needsInput: [],
       ...siteAddress,
       defaultTitle: name,
-      ...(tooBig === undefined ? {} : { unavailable: tooBig }),
-      run: (input, ops) => deploySite(pages, input, ops, false, root ? "dist" : "folder"),
+      ...(!files.length ? { unavailable: HIDDEN } : tooBig === undefined ? {} : { unavailable: tooBig }),
+      run: (input, ops) =>
+        deploySite(pagesOf(input.title.slice(0, 120)), input, ops, root ? "dist" : "folder"),
     });
+    if (!payload.isFolder) return fileChoices();
     out.push({
       plugin: "files",
       id: "files:folder",
@@ -256,8 +268,8 @@ const filesHandler: DropHandler = {
       priority: 30,
       needsInput: [],
       defaultTitle: name,
-      ...(tooMany === undefined ? {} : { unavailable: tooMany }),
-      run: (input, ops) => deployFiles(payload.files, input, ops, input.title.slice(0, 80)),
+      ...(tooMany === undefined && !asks ? {} : { unavailable: tooMany ?? ASKS }),
+      run: (input, ops) => deployFiles(files, input, ops, input.title.slice(0, 80)),
     });
     return fileChoices();
   },
@@ -806,6 +818,7 @@ export function canRunImmediately(candidates: readonly DropCandidate[]): DropCan
   return candidates.length === 1 &&
     only !== undefined &&
     only.needsInput.length === 0 &&
+    !only.optionalInput?.length &&
     only.unavailable === undefined
     ? only
     : null;

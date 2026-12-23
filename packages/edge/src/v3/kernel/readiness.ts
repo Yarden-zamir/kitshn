@@ -7,21 +7,16 @@ import {
   checkK105,
   execOps,
   isMachineCard,
-  workloadDriver,
-  PLACE_EDGE_ID,
   kernelOps,
-  siteFile,
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
-import { CardIdSchema, PluginError, callOp } from "../plugins/contract.ts";
-import { publishContentType, publishGate, siteDestinations } from "../plugins/files.ts";
+import { CardIdSchema, callOp } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
 import { operationVerdict, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
-import { uploadRevision } from "./release-store.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import { previewWire } from "./wire-preview.ts";
@@ -31,14 +26,6 @@ const impactId = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))
 const supported = [
   Schema.Struct({ op: Schema.Literal("wire.set"), input: kernelOps["wire.set"].input, impactId }),
   Schema.Struct({ op: Schema.Literal("wire.delete"), input: kernelOps["wire.delete"].input, impactId }),
-  Schema.Struct({
-    op: Schema.Literal("files.publish"),
-    input: Schema.Struct({
-      ...card,
-      path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
-      contentType: Schema.optionalKey(publishContentType),
-    }),
-  }),
   Schema.Struct({ op: Schema.Literal("exec.run"), input: Schema.Struct(card) }),
   Schema.Struct({
     op: Schema.Literal("exec.forward"),
@@ -87,8 +74,6 @@ const Decision = Schema.Literals([
 const Action = Schema.Literals([
   "review-wire",
   "review-access",
-  "choose-path",
-  "choose-type",
   "choose-port",
   "choose-revision",
   "review-storage",
@@ -96,11 +81,10 @@ const Action = Schema.Literals([
   "check-route",
   "continue-release",
   "check-release",
-  "review-upload",
   "wait",
   "stop",
 ]);
-const Effect = Schema.Literals(["access", "upload", "session", "activation", "routing", "cleanup"]);
+const Effect = Schema.Literals(["access", "session", "activation", "routing", "cleanup"]);
 const reasons = {
   unavailable: ["unavailable", "stop", "The target is unavailable to this Member."],
   unsupported: ["unknown", "stop", "This operation has no passive check."],
@@ -115,24 +99,7 @@ const reasons = {
   "caller-proof": ["passkey", "review-access", "Use a passkey when you request the action."],
   approval: ["approval", "review-access", "Request approval only when you intend to proceed."],
   direct: ["ready", "review-wire", "Review the access change before saving."],
-  "direct-upload": [
-    "refused",
-    "review-access",
-    "A static upload needs direct control. A one-time approval cannot verify the bytes.",
-  ],
   storage: ["owner", "review-storage", "Ask an owner to review Site storage in Settings → Infrastructure."],
-  destination: [
-    "refused",
-    "review-upload",
-    "Check the path and destination. Immutable Sites require a release.",
-  ],
-  path: ["needs-input", "choose-path", "Choose a relative Site path."],
-  contentType: ["needs-input", "choose-type", "Specify the file’s content type."],
-  upload: [
-    "ready",
-    "review-upload",
-    "The destination accepts static uploads. Verify the write after sending the file.",
-  ],
   machine: ["refused", "review-machine", "Choose a machine Card."],
   port: ["needs-input", "choose-port", "Choose a TCP port on this machine."],
   disconnected: [
@@ -188,9 +155,7 @@ const Output = Schema.Struct({
   routeScope: Schema.optionalKey(Schema.Struct({ viewer: Schema.String, generation: Schema.String })),
   approverId: Schema.optionalKey(Schema.String),
   approverName: Schema.optionalKey(Schema.String),
-  requirements: Schema.Array(
-    Schema.Literals(["control", "direct-control", "agent-connected", "release-owner", "storage-bound"]),
-  ),
+  requirements: Schema.Array(Schema.Literals(["control", "agent-connected", "release-owner"])),
   checkedAt: Schema.Number,
   observedAt: Schema.NullOr(Schema.Number),
   unconfirmed: Schema.Array(Effect),
@@ -277,17 +242,16 @@ export const readiness = (source: IntrospectSource) =>
           : result;
       };
       const access = (requirements: readonly Requirement[]) => {
-        const required = call.op === "files.publish" ? (["direct-control"] as const) : (["control"] as const);
         const verdict = operationVerdict(graph, { memberId, passkey }, { op: call.op, requirements }, now);
         if (verdict.verdict === "run") return null;
-        if (verdict.verdict === "direct-upload") return answer("direct-upload", required);
+        if (verdict.verdict === "direct-upload") return answer("unsupported");
         if (verdict.verdict === "ask")
-          return { ...answer("approval", required), ...approver(pickApprover(verdict.pending)) };
+          return { ...answer("approval", ["control"]), ...approver(pickApprover(verdict.pending)) };
         return answer(
           verdict.reason === "missing" && verdict.passkeyHelps && canUsePasskey(member.verifier)
             ? "caller-proof"
             : "missing-access",
-          required,
+          ["control"],
         );
       };
       if (call.op === "release.activate") {
@@ -316,31 +280,6 @@ export const readiness = (source: IntrospectSource) =>
         if (stale && release.state !== "disconnected")
           return answer("stale-route", ["release-owner"], effects, at);
         return answer(release.state, ["release-owner"], effects, at);
-      }
-      if (call.op === "files.publish") {
-        // Single-file replacements have a separate byte-bound approval path.
-        if (siteFile(target) !== null) return answer("unsupported");
-        const issue = access(publishGate.requires({ cardId }).map((need) => ({ ...need, op: call.op })));
-        if (issue) return issue;
-        if (workloadDriver(target) !== "site" || target.placeId !== PLACE_EDGE_ID)
-          return answer("destination");
-        try {
-          const sites = siteDestinations({
-            cards: { get: (id) => graph.cards.get(id) ?? null },
-            revision: (id) => uploadRevision(sql, id),
-          });
-          if (!call.input.path) {
-            sites.edgeSite(cardId);
-            return answer("path");
-          }
-          sites.destination(cardId, call.input.path);
-        } catch (error) {
-          if (error instanceof PluginError) return answer("destination");
-          throw error;
-        }
-        if (!source.registry().ops.has(call.op)) return ownerAction("storage", ["direct-control"]);
-        if (!call.input.contentType) return answer("contentType");
-        return answer("upload", ["direct-control", "storage-bound"], ["upload"]);
       }
       if (call.op === "exec.run" || call.op === "exec.forward") {
         if (!isMachineCard(target)) return answer("machine");

@@ -104,13 +104,24 @@ export function PageClosures({ pages }: { pages: readonly { host: string; closed
 }
 
 /** The full-width strip under the topbar while kitshn is paused. */
-export function PauseBanner({ mode, onOpen }: { readonly mode: Paused; readonly onOpen: () => void }) {
+export function PauseBanner({
+  mode,
+  returned = false,
+  onOpen,
+}: {
+  readonly mode: Paused;
+  /** kitshn came back from a copy, and waits for the first Resume. */
+  readonly returned?: boolean;
+  readonly onOpen: () => void;
+}) {
   return (
     <div className={`pause-banner ${mode}`} role="status">
       <Tag tone={mode === "lockdown" ? "coral" : "warning"}>
         {mode === "lockdown" ? "LOCKDOWN" : "PAUSED"}
       </Tag>
-      <span className="pause-banner-text">{MODES[mode].what}</span>
+      <span className="pause-banner-text">
+        {returned ? "kitshn came back from a copy. Nothing changes until you resume." : MODES[mode].what}
+      </span>
       <Button size="sm" onClick={onOpen}>
         Resume…
       </Button>

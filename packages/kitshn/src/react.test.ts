@@ -560,6 +560,8 @@ it.each(["focus", "pageshow", "connected"])(
       const old = Promise.withResolvers<Response>();
       visitor.mockReturnValueOnce(old.promise);
       const result = site.hook("send", {}).catch((error: unknown) => error);
+      // The check of the write is on its way, after the load of the SDK.
+      await vi.waitFor(() => expect(visitor).toHaveBeenCalledTimes(2));
       switchUser();
       if (event === "connected") emit({ type: "connected" });
       else
@@ -586,6 +588,7 @@ it("keeps a pending write until the replacement check confirms the same visitor"
     const fresh = Promise.withResolvers<Response>();
     visitor.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
     const result = site.hook("send", {});
+    await vi.waitFor(() => expect(visitor).toHaveBeenCalledTimes(2));
     emit({ type: "connected" });
     old.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
     await act(async () => {});
@@ -796,3 +799,191 @@ export async function typedRecovery() {
   const saved = await site.status(upload);
   if (saved.status === "committed") saved.attachment satisfies "attached" | "unattached";
 }
+
+const visitorIs = (principalId: string | null, level = "use") =>
+  Response.json({ signedIn: principalId !== null, principalId, level });
+const REVIEW = "Account changed. Review the action before sending.";
+
+/** Every write of a Site, over an SDK that records what goes out. */
+function writes() {
+  const sent: string[] = [];
+  const record = (path: string): unknown =>
+    new Proxy(() => {}, {
+      get: (_, key) => (key === "then" ? undefined : record(path + "." + String(key))),
+      apply: () => {
+        // `state`, `kv` and `collection` only name what a write goes to.
+        if (/\.(state|kv|collection)$/.test(path)) return record(path);
+        sent.push(path.slice(1));
+        return Promise.resolve({});
+      },
+    });
+  const { visitor } = fixture();
+  let loading: Promise<void> | undefined;
+  const site = createSite({
+    live: false,
+    sdk: async () => {
+      await loading;
+      return record("") as Awaited<ReturnType<typeof loadSdk>>;
+    },
+  });
+  /** Holds the SDK back until the answer is called. */
+  const holdSdk = () => {
+    const held = Promise.withResolvers<void>();
+    loading = held.promise;
+    return held.resolve;
+  };
+  const handle = { action: "patch", name: "notes", id: "h", expires: 1 } as never;
+  const revision = { ifRevision: "r1" };
+  const all: Record<string, () => Promise<unknown>> = {
+    "collection.add": () => site.collection("notes").add({}),
+    "collection.patch": () => site.collection("notes").patch("one", {}),
+    "collection.delete": () => site.collection("notes").delete("one"),
+    "collection.submitPatch": () => site.collection("notes").submitPatch("one", {}, handle, revision),
+    "collection.submitDelete": () => site.collection("notes").submitDelete("one", handle, revision),
+    "state.set": () => site.state().set(1),
+    "kv.patch": () => site.kv("draft", "me").patch({}),
+    "kv.delete": () => site.kv("draft").delete(),
+    prepare: () => site.prepare("upload"),
+    submitUpload: () => site.submitUpload(new Blob([]), handle),
+    cleanupUpload: () => site.cleanupUpload("one"),
+    hook: () => site.hook("send", {}),
+    submitHook: () => site.submitHook("send", {}, handle),
+    op: () => site.op("restart", {}),
+    submitOp: () => site.submitOp("restart", {}, handle),
+  };
+  return { site, visitor, sent, all, holdSdk };
+}
+
+it.each([
+  ["a lost session", () => Response.json({}, { status: 401 })],
+  ["a public Site without a session", () => visitorIs(null, "view")],
+])(
+  "sends every first save of the same person after %s, and none of another person (#803)",
+  async (_, out) => {
+    const { site, visitor, sent, all } = writes();
+    let now = () => visitorIs("alice");
+    visitor.mockImplementation(async () => now());
+    for (const [name, write] of Object.entries(all)) {
+      now = () => visitorIs("alice");
+      await site.me();
+      now = out;
+      await site.me().catch(() => {});
+      // Signed in again, and pressed before the check of the visitor is done.
+      now = () => visitorIs("alice", "control");
+      await write();
+      expect(sent.splice(0)).toEqual([name]);
+      now = out;
+      await site.me().catch(() => {});
+      now = () => visitorIs("bob");
+      await expect(write(), name).rejects.toThrow(REVIEW);
+      expect(sent).toEqual([]);
+    }
+  },
+);
+
+it("never sends a write without its author, or after somebody else was there in between", async () => {
+  const { site, visitor, sent, all } = writes();
+  visitor.mockImplementation(async () => visitorIs("alice"));
+  await site.me();
+  visitor.mockImplementation(async () => visitorIs(null, "view"));
+  await expect(all["collection.add"]!()).rejects.toMatchObject({ status: 401, code: "sign-in" });
+  expect(sent).toEqual([]);
+  // Whoever writes without a session from the start may do so.
+  await all["collection.add"]!();
+  expect(sent.splice(0)).toEqual(["collection.add"]);
+
+  visitor.mockImplementation(async () => visitorIs("alice"));
+  const stop = site.watch((event) => {
+    // As soon as bob is there, alice comes back, before the write goes on.
+    if (event.type === "reset" && !event.samePerson) {
+      visitor.mockImplementation(async () => visitorIs("alice"));
+      void site.me().catch(() => {});
+    }
+  });
+  await site.me();
+  visitor.mockImplementation(async () => visitorIs("bob"));
+  await expect(all["collection.add"]!()).rejects.toThrow(REVIEW);
+  expect(sent).toEqual([]);
+  stop();
+});
+
+it.each([
+  ["another person signed in", () => visitorIs("bob"), { message: REVIEW }],
+  ["the session ended", () => Response.json({}, { status: 401 }), { status: 401 }],
+  ["the session of a public Site ended", () => visitorIs(null, "view"), { status: 401, code: "sign-in" }],
+])("sends no write when %s while the SDK still loads", async (_, then, refusal) => {
+  const { site, visitor, sent, all, holdSdk } = writes();
+  visitor.mockImplementation(async () => visitorIs("alice"));
+  await site.me();
+  for (const [name, write] of Object.entries(all)) {
+    const load = holdSdk();
+    const waits = write();
+    waits.catch(() => {});
+    // Long enough for a check of alice that does not wait for the SDK.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    visitor.mockImplementation(async () => then());
+    load();
+    await expect(waits, name).rejects.toMatchObject(refusal);
+    expect(sent, name).toEqual([]);
+    visitor.mockImplementation(async () => visitorIs("alice"));
+    await site.me();
+  }
+});
+
+it("keeps the write, its result and a read when only the level changes, and drops them for another person", async () => {
+  const { hooks, site, requests, visitor, send, switchUser } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), save: hooks.useHook("send") }));
+  await waitFor(() => expect(view.result.current.me.data?.principalId).toBe("alice"));
+  const answer = Promise.withResolvers<unknown>();
+  send.mockReturnValueOnce(answer.promise);
+  let saved!: Promise<unknown>;
+  act(() => void (saved = view.result.current.save.mutate({})));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const list = site.collection("notes").list();
+  await waitFor(() => expect(requests).toHaveLength(1));
+
+  visitor.mockImplementation(async () => visitorIs("alice", "control"));
+  await act(async () => view.result.current.me.refresh());
+  await act(async () => answer.resolve({ status: "delivered" }));
+  await expect(saved).resolves.toMatchObject({ status: "delivered" });
+  expect(view.result.current.save.data).toMatchObject({ status: "delivered" });
+  // The answer for the old level never shows: the same person gets a fresh one.
+  requests[0]!.answer({ rows: ["old"] });
+  await waitFor(() => expect(requests).toHaveLength(2));
+  requests[1]!.answer({ rows: ["new"] });
+  await expect(list).resolves.toMatchObject({ rows: ["new"] });
+
+  const late = site.collection("notes").list();
+  await waitFor(() => expect(requests).toHaveLength(3));
+  const uncertain = Promise.withResolvers<unknown>();
+  send.mockReturnValueOnce(uncertain.promise);
+  const lost = site.hook("send", {});
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  switchUser();
+  visitor.mockImplementation(async () => visitorIs("bob"));
+  await act(async () => view.result.current.me.refresh());
+  requests[2]!.answer({ rows: ["alice"] });
+  await expect(late).rejects.toThrow("Account changed");
+  uncertain.resolve({ status: "delivered" });
+  await expect(lost).rejects.toThrow("Account changed. Check the result before retrying.");
+  expect(view.result.current.save.data).toBeUndefined();
+});
+
+it("keeps a TanStack write of the same person through a new session, and drops it for another person", async () => {
+  const { site, visitor, emit } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const stop = api.connect(client);
+  await site.me();
+  const count = () => client.getMutationCache().getAll().length;
+  await client.getMutationCache().build(client, api.hook("send")).execute({});
+  visitor.mockImplementation(async () => visitorIs("alice", "control"));
+  emit({ type: "connected" });
+  await site.me();
+  expect(count()).toBe(1);
+  visitor.mockImplementation(async () => visitorIs("bob"));
+  emit({ type: "connected" });
+  await waitFor(() => expect(count()).toBe(0));
+  stop();
+  client.clear();
+});

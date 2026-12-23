@@ -2,7 +2,7 @@
 // nobody could choose "New versions for a day".
 import { Database } from "bun:sqlite";
 import { KITSHN_ROOM_ID, type AskId, type MemberId } from "@kitshn/core";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { expect, it, vi } from "vitest";
 import { migrateV3 } from "../../../edge/src/v3/db/schema.ts";
@@ -104,7 +104,10 @@ it("lets the approver allow new versions for a day", async () => {
   const askId = await ask("card.create", pageInput());
   const { unmount } = show(askId);
   fireEvent.click(screen.getByRole("button", { name: "New versions for a day" }));
-  fireEvent.click(screen.getByRole("button", { name: /^Approve/ }));
+  const approve = screen.getByRole<HTMLButtonElement>("button", { name: /^Approve/ });
+  // It turns on once the number of files was on screen.
+  await waitFor(() => expect(approve.disabled).toBe(false));
+  fireEvent.click(approve);
   const [input] = onAnswer.mock.calls[0]!;
   expect(input).toMatchObject({ askId, answer: "approve", duration: "24h" });
   expect(await op("ana", "ask.answer", input)).toMatchObject({ ok: true });

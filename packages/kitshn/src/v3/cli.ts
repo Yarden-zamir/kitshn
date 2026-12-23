@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   jobSpecHash,
@@ -55,7 +55,8 @@ import {
   usage,
   type CliIo,
 } from "./common.ts";
-import { localEnvValue } from "./env.ts";
+import { givenByBag } from "./env-rules.ts";
+import { localEnvValue, type EnvSpec } from "./env.ts";
 import { RECIPE_FILE } from "./evaluate.ts";
 import { cloudflaredLogin, systemStore } from "./login.ts";
 import {
@@ -109,7 +110,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
-import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";
+import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -157,16 +158,16 @@ interface DeployParams {
 
 /**
  * Reads `KITSHN_<NAME>` GitHub secrets and variables from `$KITSHN_PARAMS_JSON` (written by the workflow) and removes
- * the file before the recipe or any build command runs. The runner masks the secrets as they are; their encoded forms
- * get masks here (`githubMask`).
+ * the file before the recipe or any build command runs, unless a deploy still needs it (`keep`). The runner masks the
+ * secrets as they are; their encoded forms get masks here (`githubMask`).
  */
-function readDeployParams(io: CliIo): DeployParams {
+function readDeployParams(io: CliIo, keep = false): DeployParams {
   const file = io.env["KITSHN_PARAMS_JSON"];
   delete process.env["KITSHN_PARAMS_JSON"];
   if (!file) return { values: {}, secretNames: new Set(), secrets: {} };
   if (!existsSync(file)) fail(`the params file ${file} is missing; the workflow and the CLI do not match.`);
   const text = readFileSync(file, "utf8");
-  rmSync(file, { force: true });
+  if (!keep) rmSync(file, { force: true });
   const parsed = JSON.parse(text) as {
     secrets?: Record<string, unknown>;
     vars?: Record<string, unknown>;
@@ -242,11 +243,13 @@ interface AppEnv {
 /**
  * The env of an app on its card (K-808): `stores.env` resolves the typed keys on the server through the stores that
  * the map binds to the card, and a key that no store gives falls back to its `KITSHN_<KEY>` param, checked with the
- * same rules. From lowest to highest: the `secrets` cards (vaults, then the app's own card `ownCardId`, the production
- * card also in a preview), the params, the `stores` bags, then the typed keys.
+ * same rules, then to its default. The card of the app gives what is left (`given`), and a preview reads only its own.
+ * From lowest to highest: the `secrets` cards (vaults, then the app's own card `ownCardId`, the production card also in
+ * a preview), the params, the `stores` bags, then the typed keys.
  */
 async function appEnv(
   client: OpClient,
+  io: CliIo,
   app: App,
   cardId: string,
   preview: boolean,
@@ -267,23 +270,43 @@ async function appEnv(
   const env = app.env ?? {};
   if (Object.keys(env).length === 0)
     return { values: { ...own.values, ...params, ...bags.values }, secretKeys };
+  const bagged = { ...own.values, ...bags.values };
   const data = (await callData(client, "stores.env", {
     cardId,
     env,
     previewStores: app.previews?.stores ?? {},
+    given: {
+      params: Object.keys(env).filter((key) => Object.hasOwn(params, key)),
+      bagged: Object.keys(env).filter((key) => givenByBag(env[key]!, key, bagged)),
+    },
   })) as {
     values?: Record<string, string>;
     missing?: string[];
+    reasons?: Record<string, string>;
     problems?: { key: string; message: string }[];
   };
   const values: Record<string, string> = { ...own.values, ...params, ...bags.values, ...data.values };
   const problems = (data.problems ?? []).map((each) => `${each.key} ${each.message}`);
+  const absent: MissingKey[] = [];
   for (const key of data.missing ?? []) {
     const spec = env[key];
     if (spec === undefined) continue;
     const local = localEnvValue(spec, params[key], preview);
-    if ("problem" in local) problems.push(`${key} ${local.problem}`);
-    else if (local.value !== null) values[key] = local.value;
+    if ("problem" in local) {
+      const reason = data.reasons?.[key];
+      problems.push(`${key} ${local.problem}${reason === undefined ? "" : ` (${reason})`}`);
+      const tried =
+        Object.hasOwn(params, key) && !(preview && spec.kind === "secret" && spec.preview === "override");
+      const place = missingPlace(app, key, spec, preview);
+      // For a key with no `from`, the reason already says what is wrong with the card of a production app.
+      if (!tried && place !== null && (place.from !== null || preview || reason === undefined))
+        absent.push(place);
+    } else if (local.value !== null) {
+      values[key] = local.value;
+      // The card of the app holds the key too: whoever replaces it there would wait for a change that never comes.
+      const reason = data.reasons?.[key];
+      if (Object.hasOwn(params, key) && reason !== undefined) io.err(`kitshn: ${cardId}: ${key}: ${reason}.`);
+    }
   }
   if (preview) {
     // A preview never falls back to a production `KITSHN_<KEY>` param when the recipe blocks or requires an override.
@@ -297,7 +320,12 @@ async function appEnv(
   }
   if (problems.length > 0)
     return fail(
-      `the env of ${cardId} is not ready: ${problems.join("; ")}. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.`,
+      `the env of ${cardId} is not ready: ${problems.join("; ")}.${
+        // Only a server that takes keys from the card of the app answers `reasons`.
+        data.reasons === undefined
+          ? " Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets."
+          : missingHelp(client, absent, preview ? ownCardId : null, cardId)
+      }`,
     );
   for (const [key, spec] of Object.entries(env))
     if (spec.kind === "secret") secretKeys.add(key);
@@ -305,6 +333,54 @@ async function appEnv(
       secretKeys.delete(key);
   for (const key of secretKeys) if (!Object.hasOwn(values, key)) secretKeys.delete(key);
   return { values, secretKeys };
+}
+
+/** Where a missing key belongs: the card and the key of `from`, else the card of the app (`from: null`). */
+interface MissingKey {
+  readonly from: string | null;
+  readonly key: string;
+  readonly secret: boolean;
+}
+
+/** null: `previews.stores` leaves the card of `from` out, so no card gives the key to a preview. */
+function missingPlace(app: App, key: string, spec: EnvSpec, preview: boolean): MissingKey | null {
+  const secret = spec.kind === "secret";
+  if (spec.kind === "literal" || spec.from === undefined) return { from: null, key, secret };
+  const swap = app.previews?.stores ?? {};
+  const from = preview && Object.hasOwn(swap, spec.from) ? swap[spec.from]! : spec.from;
+  return from === null ? null : { from, key: spec.key ?? key, secret };
+}
+
+/** The shortest way to give the keys that a deploy misses. `prodCardId`: only for a preview, which has a card of its own. */
+function missingHelp(
+  client: OpClient,
+  keys: readonly MissingKey[],
+  prodCardId: string | null,
+  cardId: string,
+): string {
+  const lines: string[] = [];
+  for (const from of new Set(keys.map((each) => each.from))) {
+    const here = keys.filter((each) => each.from === from);
+    const names = [...new Set(here.map((each) => each.key))].join(", ");
+    if (from === null && prodCardId !== null) {
+      lines.push(
+        `To share ${names} with previews, add from: ${JSON.stringify(prodCardId)} to it in the recipe.`,
+      );
+      continue;
+    }
+    const target = from ?? cardId;
+    const link = new URL(`/#card/${encodeURIComponent(target)}`, client.server).href;
+    lines.push(
+      `Add ${names} under "Secrets & values" on ${from === null ? "the card of the app" : `the card ${from}`}, then deploy again: ${link}`,
+      ...here
+        .filter((each) => each.secret)
+        .map(
+          (each) =>
+            `For ${each.key} you can also pipe the value into: kitshn vault set ${target} ${each.key}`,
+        ),
+    );
+  }
+  return lines.map((line) => `\n${line}`).join("");
 }
 
 /**
@@ -645,7 +721,7 @@ async function apply(
     if (field === "service") {
       if (lan) await requireLan(client, key, cardId, null, app);
       await configureGateway(client, io, app, cardId, appLabel + ": ");
-      const env = await appEnv(client, app, cardId, false, params);
+      const env = await appEnv(client, io, app, cardId, false, params);
       await deployService(
         target,
         dir,
@@ -686,7 +762,8 @@ function serviceInput(
     ...(service.cwd === undefined ? {} : { cwd: service.cwd }),
     ...(service.restart === undefined ? {} : { restart: service.restart }),
     ...(service.port === undefined ? {} : { port: service.port }),
-    ...(service.hostname === undefined ? {} : { hostnames: [...hostnamesOf(service.hostname)] }),
+    // The recipe says all of a service. Without a `hostname`, the service gives up every address.
+    hostnames: service.hostname === undefined ? [] : [...hostnamesOf(service.hostname)],
     env: at.env.values,
     secretKeys: [...at.env.secretKeys],
     recipeKey: at.key,
@@ -724,6 +801,11 @@ async function deployService(
   return result;
 }
 
+/** `release.activate` runs at most this often, unless the release is live and only waits for its address. */
+const RELEASE_TRIES = 8;
+/** How long a deploy waits for the address of a release that is live. */
+const ROUTE_WAIT_MS = 60_000;
+
 /** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
   const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
@@ -732,7 +814,7 @@ async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
 
 /**
  * Opens the Session of a `deploy.start` Pass and sends the bundle on its stdin: one JSON line with the env, then the
- * tar.gz of `folder` as tar packs it. The output of the machine prints as it comes; a failed deploy fails the command.
+ * tar.gz of `folder` as tar packs it, or only of `paths` in it. The output of the machine prints as it comes; a failed deploy fails the command.
  */
 async function openBundleSession(
   target: remote.Remote,
@@ -742,6 +824,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   kind: "compose" | "site" | "service" = "compose",
+  paths?: readonly string[],
 ) {
   const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
   const machine = grant.placeId;
@@ -765,7 +848,8 @@ async function openBundleSession(
       : spawn(
           "tar",
           kind === "site"
-            ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
+            ? // GNU tar would match a named `./file` with that pattern too, and pack nothing.
+              ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])]
             : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
           { stdio: ["ignore", "pipe", "inherit"] },
         );
@@ -1035,7 +1119,9 @@ async function deployApp(
   const built =
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, cardOf(key, app) !== null, artifact, io)
-      : null;
+      : app.file
+        ? { folder: join(dir, dirname(app.file.path)), paths: [basename(app.file.path)] }
+        : null;
   const files = built?.paths.map((path) => ({
     path,
     contentType: contentType(path),
@@ -1097,7 +1183,7 @@ async function deployApp(
   switch (field) {
     case "compose": {
       const compose = app.compose!;
-      const env = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
+      const env = await appEnv(client, io, app, targetCardId, preview, deployParams, prodCardId);
       const hostnames = previewHostname !== null ? [previewHostname] : hostnamesOf(compose.hostname);
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
       // Always sent, so an Action that the recipe drops leaves the card body too.
@@ -1149,6 +1235,8 @@ async function deployApp(
     }
     case "cf-app": {
       const cfApp = app["cf-app"]!;
+      // First of all: a missing key must cost no build, no storage and no upload.
+      const resolved = await appEnv(client, io, app, targetCardId, preview, deployParams, prodCardId);
       if (cfApp.assets !== undefined) {
         prepareArtifact(dir, key, label, cfApp.assets.folder, Boolean(cfApp.build), artifact, io.env, io);
       }
@@ -1237,7 +1325,6 @@ async function deployApp(
             );
 
       // A literal or a value of the env goes to the Worker as a plain var, a secret as a secret binding.
-      const resolved = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
       const vars: Record<string, string> = {};
       const secrets: Record<string, string> = {};
       for (const [name, text] of Object.entries(resolved?.values ?? {})) {
@@ -1287,29 +1374,33 @@ async function deployApp(
         );
       return done([`Worker ${script}`, ...urls]);
     }
-    case "site": {
-      const site = app.site!;
+    case "site":
+    case "file": {
+      const { site } = app;
       if (!built || !files) return fail("Missing Site artifact.");
       const hostnames = previewHostname
         ? [previewHostname]
-        : site.hostname === undefined
+        : site?.hostname === undefined
           ? undefined
           : [...hostnamesOf(site.hostname)];
-      const manifest = {
-        key,
-        move: ownCardId === null && !preview,
-        hostnames,
-        runsOn: site.runsOn,
-        active: site.active,
-        // A recipe describes the whole release. Removing spa clears an earlier machine fallback.
-        spa: site.spa ?? false,
-        autoindex: site.autoindex,
-        headers: site.headers,
-        commit: commitOf(dir, io.env),
-        files,
-      };
+      const manifest = site
+        ? {
+            key,
+            move: ownCardId === null && !preview,
+            hostnames,
+            runsOn: site.runsOn,
+            active: site.active,
+            // A recipe describes the whole release. Removing spa clears an earlier machine fallback.
+            spa: site.spa ?? false,
+            autoindex: site.autoindex,
+            headers: site.headers,
+            commit: commitOf(dir, io.env),
+            files,
+          }
+        : // A page of one file, as `kitshn publish` makes it. The card keeps its addresses.
+          { key: "site", move: false, files };
       const requestId = io.env["GITHUB_RUN_ID"] ? "github-" + io.env["GITHUB_RUN_ID"] : undefined;
-      const plan = (await callData(client, FIELD_TARGETS.site.deploy, {
+      const plan = (await callData(client, FIELD_TARGETS[field].deploy, {
         cardId: targetCardId,
         requestId,
         manifest,
@@ -1347,13 +1438,27 @@ async function deployApp(
             sessionKey,
             { values: {}, secretKeys: new Set() },
             "site",
+            // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name
+            // as an option.
+            site ? undefined : built.paths.map((path) => "./" + path),
           );
         }
       }
       let result = plan;
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-      for (let attempt = 0; attempt < 8 && result.state !== "confirmed"; attempt++) {
-        if (attempt > 0) await sleep(1000);
+      let waited = 0;
+      for (let attempt = 0; result.state !== "confirmed"; attempt++) {
+        // A live release only waits for its address, and a new address can need most of a minute. Each try can write
+        // on the server, so the longer wait asks less often.
+        const longer = attempt >= RELEASE_TRIES;
+        if (longer && (result.state !== "routing" || waited >= ROUTE_WAIT_MS)) break;
+        if (attempt === RELEASE_TRIES)
+          io.err(`kitshn: ${label}The release is live. Waiting up to a minute for its address to answer.`);
+        if (attempt > 0) {
+          const pause = longer ? 4000 : 1000;
+          waited += pause;
+          await sleep(pause);
+        }
         result = (await callData(client, "release.activate", {
           ...ref,
           ...(result.state === "staging" || result.state === "activating" ? { manifest } : {}),
@@ -1385,16 +1490,6 @@ async function deployApp(
         ...(result.hostnames ?? hostnames ?? []).map((host) => "https://" + host),
       ]);
     }
-    case "file": {
-      const path = app.file!.path;
-      await callData(
-        client,
-        FIELD_TARGETS.file.deploy,
-        { cardId: targetCardId, path: null, contentType: contentType(path) },
-        { body: await openAsBlob(join(dir, path)) },
-      );
-      return done([path]);
-    }
     case "ports": {
       const ports = app.ports!;
       const data = await callData(client, FIELD_TARGETS.ports.deploy, {
@@ -1418,7 +1513,7 @@ async function deployApp(
       return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
     case "service": {
-      const env = await appEnv(client, app, targetCardId, preview, deployParams);
+      const env = await appEnv(client, io, app, targetCardId, preview, deployParams, prodCardId);
       const status = await deployService(
         target,
         dir,
@@ -1436,7 +1531,7 @@ async function deployApp(
     }
     case "plugin": {
       const plugin = app.plugin!;
-      const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;
+      const env = (await appEnv(client, io, app, targetCardId, preview, deployParams, prodCardId)).values;
       const data = await callData(client, `${plugin.kind}.deploy`, {
         cardId: targetCardId,
         config: plugin.config,
@@ -1690,7 +1785,7 @@ async function rollback(
     const deployParams = readDeployParams(io);
     const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
     const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
-    if (app !== undefined) env = await appEnv(client, app, cardId, false, deployParams);
+    if (app !== undefined) env = await appEnv(client, io, app, cardId, false, deployParams);
   }
   const data = (await callData(client, "compose.rollback", {
     cardId,
@@ -1762,25 +1857,7 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  const answer = await client.call(name, input, options);
-  // A publishing client may have created the card before this call and display only the last error line.
-  if (
-    name === "files.publish" &&
-    !answer.ok &&
-    "error" in answer &&
-    answer.error.code === "refused" &&
-    isRecord(input) &&
-    typeof input.cardId === "string" &&
-    (input.path === null || typeof input.path === "string") &&
-    !("replacement" in input)
-  ) {
-    const id = shellQuote(safeText(input.cardId));
-    const next = `Use kitshn publish <file or folder> --to ${id}, which can ask for approval.`;
-    return fail(
-      `files.publish: ${safeText(answer.error.message)} (refused). Check card ${id} before creating another. ${next}`,
-    );
-  }
-  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
+  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
   return EXIT.ok;
 }
 
@@ -2040,7 +2117,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         fetcher,
       );
     };
-    if (command === "check") return (await check(dir, io, localClient())) ? EXIT.ok : EXIT.failed;
+    if (command === "check") {
+      const params = io.env["KITSHN_PARAMS_JSON"] ? readDeployParams(io, true).values : null;
+      return (await check(dir, io, localClient(), params)) ? EXIT.ok : EXIT.failed;
+    }
     if (command === "types") {
       await types(dir, io, localClient(), values.sites);
       return EXIT.ok;

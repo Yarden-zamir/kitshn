@@ -1,4 +1,4 @@
-import { cardLook } from "@kitshn/core/client";
+import { cardLook, previewOf } from "@kitshn/core/client";
 // The Env & Stores tab of an app card: every key of its stored recipe with the state that `stores.check` gives it in
 // production and in previews, the stores wired to it, and the fixes in place (attach, detach, pin, alias, set a
 // value). Secret values never come back from the Worker: a secret row shows pass or fail only.
@@ -115,7 +115,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
   const readStores = async (call: ReadCall) => {
     let locked: string | null = null;
     const entries = await Promise.all(
-      storeCards(graph).map(async (each) => {
+      (isVault(card) ? storeCards(graph) : [...storeCards(graph), card]).map(async (each) => {
         try {
           return [each.id as string, await stores.list(each.id, call)] as const;
         } catch (error) {
@@ -343,7 +343,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       </div>
       <div className="env-wired">
         {reaching.length === 0 && (
-          <span className="muted">No store reaches {app}. Secrets and values have nowhere to come from.</span>
+          <span className="muted">No store reaches {app}, so it takes only the keys of this card.</span>
         )}
         {reaching.map(({ id, byName }) => {
           const used = check.keys.filter((each) => each.source?.storeId === id).length;
@@ -608,6 +608,7 @@ const VIA_TEXT = {
   pin: "pinned",
   wired: "wired",
   convention: "by name",
+  own: "on this card",
 } as const;
 
 /** The value of a plain key in the list of a card, for the row and the editor; null for a secret. */
@@ -735,9 +736,11 @@ function EnvRow(props: EnvRowProps) {
           <span className="env-src none">
             {status === "default"
               ? "recipe default"
-              : status === "ambiguous"
-                ? `${entry.candidates.length} stores`
-                : "no source"}
+              : status === "given"
+                ? `KITSHN_${entry.key}`
+                : status === "ambiguous"
+                  ? `${entry.candidates.length} stores`
+                  : "no source"}
           </span>
         )}
         {spec.kind !== "literal" && status !== "ambiguous" && (
@@ -880,11 +883,21 @@ function AmbiguousPick(props: EnvRowProps) {
   );
 }
 
-/** Where a new value goes: the source of the key, its alias store, its convention store, else the first wired store. */
+/**
+ * Where a new value goes: the source of the key, its alias store, its convention store, the card of the app, else the
+ * first wired store, which other apps may read too. A key that the recipe, the map or the workflow gives a source, or
+ * that has a default, never comes from the card of the app.
+ */
 function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
   // Any card holds a key of either kind, so every reaching card fits.
   const fit = props.reaching.filter((id) => props.graph.cards.has(id as CardId));
   const aliased = props.bindings.aliases?.[props.entry.key];
+  const elsewhere =
+    props.entry.status === "given" ||
+    spec.from !== undefined ||
+    aliased !== undefined ||
+    (spec.kind === "value" && spec.default !== undefined);
+  if (!elsewhere && !fit.includes(props.card.id)) fit.unshift(props.card.id);
   const first =
     props.entry.source?.storeId ??
     aliased?.storeId ??
@@ -943,10 +956,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
     return (
       <div className="env-edit">
         <p>
-          <strong>
-            No {storeKindFor(spec.kind)} reaches {cardFace(card).title}.
-          </strong>{" "}
-          A {spec.kind} lives only in a {storeKindFor(spec.kind)}: attach one above, or use another key.
+          <strong>No store reaches {cardFace(card).title}.</strong> Attach one above, or use another key.
         </p>
         <Button size="sm" onClick={() => onEdit("map")}>
           Use another key
@@ -1061,12 +1071,19 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
 
   const previewPart = (() => {
     if (spec.preview === "block")
-      return <span className="muted">Never sent to previews (recipe: preview off).</span>;
+      return <p className="muted">Never sent to previews (recipe: preview off).</p>;
     if (spec.kind === "value" && typeof spec.preview === "object")
       return (
-        <span className="muted">
+        <p className="muted">
           Previews get <code>{spec.preview.value}</code> from the recipe.
-        </span>
+        </p>
+      );
+    const ownKey = target === card.id && spec.from === undefined && !props.reaching.includes(card.id);
+    if (ownKey && previewOf(card) === null)
+      return (
+        <p className="muted">
+          Previews take no key from this card. To share it, add <code>from: "{card.id}"</code> in the recipe.
+        </p>
       );
     return (
       <Field
@@ -1103,7 +1120,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
             {destination}
             {storeKey !== entry.key && `.${storeKey}`}
           </MenuButton>
-          <span className="muted">only {storeKindFor(spec.kind)}s</span>
+          <span className="muted">only {storeKindFor(spec.kind)}</span>
         </div>
         <span className="label">Value</span>
         <div className="env-edit-value">

@@ -1,7 +1,7 @@
 // `kitshn tool list` and `kitshn tool call`: the MCP tools of kitshn (`POST /mcp`, docs/v3/architecture.md section
 // 6.1) from a shell, with the same credentials as every other command. `kitshn mcp` (mcp-stdio.ts) sends its messages
 // through `postMcp` too.
-import { INTENT_ARG, ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
+import { INTENT_ARG, ASK_RECOVERY_LIMIT, RAW_BODY_META } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
 import { askLink, checkPlan, type Credentials, type Fetch } from "./client.ts";
@@ -92,6 +92,20 @@ export async function toolList(target: McpTarget, io: CliIo, json: boolean): Pro
     for (const tool of tools)
       io.out(`${tool.name}\t${typeof tool.description === "string" ? tool.description.split("\n")[0] : ""}`);
   return EXIT.ok;
+}
+
+/** The request of `kitshn ops`: the tools of `/mcp`, and the ops that take a file. An older server leaves those out. */
+export const OPS_REQUEST = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/list",
+  params: { _meta: { [RAW_BODY_META]: true } },
+};
+
+/** One line of `kitshn ops`: the name, and for an op that takes a file how to send it. */
+export function opLine(op: { readonly name: string; readonly _meta?: unknown }): string {
+  const raw = isRecord(op._meta) && op._meta[RAW_BODY_META] === true;
+  return raw ? `${op.name}\tkitshn op ${op.name} --body <file>` : op.name;
 }
 
 /** The value of `--arg key=value`: a JSON literal (`true`, `3`, `["a"]`, `"x"`), else the text as it is. */

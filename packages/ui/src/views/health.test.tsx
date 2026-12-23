@@ -557,6 +557,7 @@ describe("HealthView", () => {
       onOpenActivity: vi.fn(),
       onOpenSettings: vi.fn(),
       onOpenCopies: vi.fn(),
+      onOpenReturn: vi.fn(),
       onResume: vi.fn(),
       onOpenRoom: vi.fn(),
       onConnectAgain: vi.fn((placeId: string) => () => onConnectAgain(placeId)),

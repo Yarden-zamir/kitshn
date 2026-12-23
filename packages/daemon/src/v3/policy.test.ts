@@ -451,6 +451,37 @@ describe("machine policy", () => {
   });
 });
 
+it("sends a Site that came over plain HTTP to HTTPS, and leaves an app on HTTP (#806)", async () => {
+  const { grants, access, policy, initial, snapshot } = setup();
+  const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("origin") });
+  onTestFinished(() => void origin.stop(true));
+  let plugin = "site";
+  const service = { kind: "port" as const, port: origin.port! };
+  const gate = await tunnelGate(
+    grants,
+    access,
+    () => [{ plugin, kind: "tunnel", cardId, hostname: "127.0.0.1", service }],
+    0,
+  );
+  onTestFinished(() => gate.stop());
+  await policy.apply(snapshot, initial);
+  const path = "/a%20b?x=1&y=%2F";
+  const open = async (proto: string | null, method = "GET") => {
+    const answer = await fetch(`http://127.0.0.1:${gate.port}${path}`, {
+      method,
+      redirect: "manual",
+      keepalive: false,
+      headers: proto === null ? {} : { "x-forwarded-proto": proto },
+    });
+    return [answer.status, answer.headers.get("location")];
+  };
+  for (const method of ["GET", "HEAD", "POST"])
+    expect(await open("http", method)).toEqual([308, "https://127.0.0.1" + path]);
+  for (const proto of ["https", null]) expect(await open(proto)).toEqual([200, null]);
+  plugin = "compose";
+  expect(await open("http")).toEqual([200, null]);
+});
+
 it("ends an upgraded tunnel stream at the local deadline", async () => {
   const { grants, access, policy, initial, snapshot, clock } = setup();
   const origin = Bun.serve({

@@ -164,7 +164,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "cf-app.assets_upload": WORKLOAD,
   "cf-app.deploy": WORKLOAD,
   "cf-app.teardown": WORKLOAD,
-  "files.publish": WORKLOAD,
   "files.delete": WORKLOAD,
   "site.rollback": SITE,
   "site.remove": SITE,

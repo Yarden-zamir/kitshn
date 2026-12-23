@@ -178,7 +178,6 @@ const AskSpec = Schema.Struct({
   sameCall: Schema.optionalKey(Schema.String),
   /** The version of the Site that was live when a release asked. */
   release: Schema.optionalKey(Schema.Struct({ cardId: Schema.String, live: Schema.NullOr(Schema.String) })),
-  verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
   personPasskey: Schema.optionalKey(Schema.Boolean),

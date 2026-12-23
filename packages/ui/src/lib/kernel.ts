@@ -33,6 +33,8 @@ export interface SiteReleaseStatus {
   readonly revision: string;
   readonly state: SiteReleaseState;
   readonly active: string | null;
+  /** Files that somebody put there, not a recipe. */
+  readonly page?: boolean;
 }
 
 export interface KernelState {
@@ -40,7 +42,6 @@ export interface KernelState {
   /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
   readonly canSwitchIdentity?: boolean;
   readonly emptySites?: readonly string[];
-  readonly reservedSites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
   readonly rooms: readonly Room[];
@@ -53,6 +54,8 @@ export interface KernelState {
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
+  /** kitshn came back from a copy, and the owner still has something to look at (`copies.returned`). */
+  readonly returned?: import("@kitshn/core/client").ReturnedState;
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */

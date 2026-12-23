@@ -1221,7 +1221,10 @@ async function measure(state: DurableObjectState, n: number) {
         repo: { owner: "example", name: "apps", slug: "apps" },
       },
       apps: Object.fromEntries(
-        cardIds.map((id) => [id, { env: { LIMIT: { kind: "value", type: "int", from: "vault" } } }]),
+        cardIds.map((id) => [
+          id,
+          { previews: true, env: { LIMIT: { kind: "value", type: "int", from: "vault" } } },
+        ]),
       ),
       cards: Object.fromEntries(cardIds.map((id) => [id, id])),
     });

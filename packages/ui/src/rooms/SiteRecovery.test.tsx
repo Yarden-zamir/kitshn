@@ -105,3 +105,24 @@ it.each(["complete", "partial", "changed", "confirmed"])(
     expect(kernel).not.toHaveBeenCalled();
   },
 );
+
+it("says how a new version from the map goes on after a reload", async () => {
+  const row = {
+    cardId: "lunch",
+    revision: "v2",
+    name: "Lunch",
+    state: "staging",
+    source: "client",
+    askId: null,
+  };
+  const plugin = vi.fn<typeof callPluginOp>().mockResolvedValue({
+    ok: true,
+    data: [
+      { ...row, requestId: "map-0a1b-1" },
+      { ...row, requestId: "publish-0a1b", name: "Report" },
+    ],
+  });
+  render(<SiteRecovery viewer="member" cardId={null} liveTick={0} plugin={plugin} kernel={vi.fn()} />);
+  expect(await screen.findByText(/Open the page and choose the same files again/)).toBeTruthy();
+  expect(screen.getAllByText(/Continue with the original deployment client/)).toHaveLength(1);
+});

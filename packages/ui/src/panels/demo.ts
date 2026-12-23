@@ -28,6 +28,7 @@ import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { demoCopies } from "./demo-copies.ts";
+import type { ReturnedSource } from "./returned.ts";
 import { demoStats } from "./demo-stats.ts";
 import { demoUsage } from "./demo-usage.ts";
 import type {
@@ -54,6 +55,8 @@ const LIBRARY_KINDS = new Set(["file", "site"]);
 export interface DemoPanelsOptions {
   readonly wait: () => Promise<unknown>;
   readonly graph: () => GraphInput;
+  /** kitshn came back from a copy (demo-returned.ts). */
+  readonly returned?: ReturnedSource;
   readonly changes: (cardId: CardId | null) => readonly Change[];
   /** The map before and after one change, for its detail. */
   readonly changeGraphs?: (
@@ -255,12 +258,19 @@ export const demoRouteProblem = (now: number) =>
     takeover: "offer",
   }) as const;
 
+const NOT_RETURNED: ReturnedSource = {
+  prepare() {},
+  read: async () => null,
+  webhookToken: () => Promise.reject(new Error("The demo has no webhook.")),
+};
+
 export function demoPanelsSource({
   wait,
   graph,
   changes,
   changeGraphs = () => null,
   cardJobs = async () => [],
+  returned = NOT_RETURNED,
 }: DemoPanelsOptions): PanelsSource {
   const now = Date.now();
   let jobs: Job[] = [
@@ -593,6 +603,7 @@ export function demoPanelsSource({
       };
     },
     copies: copies.source,
+    returned,
     async library() {
       await wait();
       return cards()

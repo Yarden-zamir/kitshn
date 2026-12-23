@@ -25,7 +25,10 @@ export async function publishedPage(bucket: R2Bucket | undefined, host: string, 
             page.answer.redirectsFile,
             page.answer.fallbackKey,
             page.answer.revision,
-          ].some((value) => value !== undefined && typeof value !== "string")
+          ].some((value) => value !== undefined && typeof value !== "string") ||
+          (page.answer.before !== undefined &&
+            (typeof page.answer.before.prefix !== "string" ||
+              !Number.isSafeInteger(page.answer.before.until)))
         : page.answer.kind !== "public-file" ||
           typeof page.answer.key !== "string" ||
           typeof page.answer.fileName !== "string"

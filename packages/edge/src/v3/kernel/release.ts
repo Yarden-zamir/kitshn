@@ -18,6 +18,7 @@ import {
   cardTarget,
   evaluateAnswer,
   evaluateRule,
+  externalCapability,
   jobSpecHash,
   machinePlace,
   ownWorkloadIngress,
@@ -39,6 +40,7 @@ import {
   type SiteArtifactFile,
   BY_CALL,
   lost,
+  withHostnames,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -49,6 +51,7 @@ import {
   type ActiveConfig,
 } from "@kitshn/core/active-site";
 import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
 import { fileProblem, releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
@@ -62,7 +65,7 @@ import {
   type ReleaseAccount,
   type RetiredWorker,
 } from "../plugins/cf-app.ts";
-import { RELEASE_CHANGED } from "@kitshn/core/publish";
+import { RELEASE_CHANGED, VERSION_REPLACED } from "@kitshn/core/publish";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import {
   SERVES_NOTHING,
@@ -82,7 +85,15 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
-import { audienceOf, loginOfMember, pageAddresses, pageAsk, pageConsent, pageText } from "./page.ts";
+import {
+  audienceOf,
+  loginOfMember,
+  pageAddresses,
+  pageAsk,
+  pageFiles,
+  pageConsent,
+  pageText,
+} from "./page.ts";
 import { libraryAddress } from "./library.ts";
 import {
   askableVerdict,
@@ -221,6 +232,8 @@ function servedBy(live: ReleaseRow | undefined): NonNullable<ReleaseView["before
     serves: placeId === PLACE_EDGE_ID ? { ...SERVES_NOTHING, spa: only ?? fallback } : serves,
   };
 }
+const KITSHN2 = externalCapability(KITSHN2_PLUGIN);
+
 function validateFiles(files: Manifest["files"]) {
   const problem = fileProblem(files);
   if (problem) throw new PluginError("invalid", problem);
@@ -372,9 +385,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     return workloadIngress(graph, { ...card, placeId }) === "lan" ? null : config.tunnelOf(placeId);
   }
   // A driver move can change both the place and the rules for external DNS.
-  function validateDestination(graph: Graph, card: Card, placeId: CardId, hostnames: readonly string[]) {
+  function validateDestination(
+    graph: Graph,
+    card: Card,
+    placeId: CardId,
+    hostnames: readonly string[],
+    viewer: MemberId,
+  ) {
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
-    config.validateHostnames?.(card.id, hostnames, undefined, lan);
+    config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer);
   }
   const grants = siteGrants({
     cards: sqlCards(sql),
@@ -592,7 +611,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     if (planOf(row).mapDrop && activeSiteRevision(sql, row.card_id) !== "") changed();
     return row;
   }
-  async function deploy(caller: PluginCaller, cardId: CardId, id: string | undefined, manifest: Manifest) {
+  async function deploy(
+    caller: PluginCaller,
+    cardId: CardId,
+    id: string | undefined,
+    manifest: Manifest,
+    /** The version that the caller means to replace, or null for none. */
+    seen?: string | null,
+  ) {
     validateFiles(manifest.files);
     const fallback = siteFallback(manifest.spa);
     if (fallback && !manifest.files.some((file) => file.path === fallback))
@@ -680,7 +706,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const moving = workloadDriver(card) !== "site";
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
-    validateDestination(graph, card, placeId, hostnames);
+    validateDestination(graph, card, placeId, hostnames, caller.memberId);
     const askable = config.zoneRequirements?.({ cardId, hostnames }, OP) ?? [];
     const requirements: Requirement[] = [need, ...askable];
     if (manifest.active) {
@@ -696,6 +722,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
+    const current = activeSiteRevision(sql, cardId);
+    // The map knows no version for a head without its row, which Undo of an older kitshn left.
+    const known = seen === null && !!current && !findRow(cardId, current) ? null : current || null;
+    if (seen !== undefined && seen !== known) throw new PluginError("refused", VERSION_REPLACED);
     const beforeDigest = await jobSpecHash(before);
     // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
     // revision before asking the daemon for a new predecessor.
@@ -886,7 +916,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             // `plan` holds the state before the release, so the same call later has another binding.
             sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
             ...(page
-              ? { askable, page: pageAsk(graph, caller.memberId, pageRequest, Date.now()) }
+              ? {
+                  askable,
+                  page: pageAsk(graph, caller.memberId, pageRequest, Date.now()),
+                  inputs: () => pageFiles(manifest.files),
+                }
               : {
                   spots,
                   inputs: (approver: MemberId) =>
@@ -996,7 +1030,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
       )
         changed();
-      validateDestination(fresh.graph, fresh.card, placeId, hostnames);
+      validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
       if (manifest.active && config.changesTime(card.id)) throw new PluginError("offline", CHANGES_TIME);
       return {
         card: fresh.card,
@@ -1066,8 +1100,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       if (Date.now() >= deadline) changed();
       const { card: fresh, active } = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
+      const kept = plan.retire ? {} : old;
       const next: Record<string, JsonObject[string]> = {
-        ...(plan.retire ? {} : old),
+        ...(manifest.hostnames === undefined ? kept : withHostnames(kept, hostnames)),
         // A move keeps the LAN ingress of the card: it never opens the Site through Cloudflare.
         ...(old["ingress"] === "lan" ? { ingress: "lan" } : {}),
         driver: "site",
@@ -1079,10 +1114,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       };
       // A page of one file becomes a release. Its old address still answers with the new file.
       delete next["file"];
-      if (manifest.hostnames !== undefined) {
-        delete next["hostname"];
-        if (!hostnames.length) delete next["address"];
-      }
       const now = Date.now();
       if (plan.approvalId) spendApproval(sql, plan.approvalId, now);
       const writer = new Writer(sql);
@@ -1091,6 +1122,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         config: next,
         grantedBy: fresh.capabilities.workload?.grantedBy ?? null,
       });
+      // A page of kitshn 2 that got a Site workload still names its address in the capability of its import.
+      const imported = fresh.capabilities[KITSHN2];
+      if (manifest.hostnames !== undefined && imported)
+        writer.capability(card.id, KITSHN2, {
+          config: withHostnames(imported.config, []),
+          grantedBy: imported.grantedBy,
+        });
       if (active)
         setCapability(sql, writer, card.id, "data", { config: active as JsonObject, grantedBy: null });
       const summary = plan.retire
@@ -1113,7 +1151,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.request_id,
         row.card_id,
       );
-      // Undo restores a Card without its releases, so the head also names a version that has no row.
+      // Undo of an older kitshn left a Card without its releases, so the head can name a version that has no row.
       const head = activeSiteRevision(sql, card.id);
       const previous = head && head !== "detached" ? head : null;
       const live = liveRow(card.id);
@@ -1178,7 +1216,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const live = rowOf(input);
       const { graph } = verify(caller, live);
       if (!live.current || !routed(live) || live.state === "confirmed") changed();
-      validateDestination(graph, card, plan.placeId, plan.hostnames);
+      validateDestination(graph, card, plan.placeId, plan.hostnames, caller.memberId);
       if (plan.retire?.kind === "cf-worker") {
         if (config.account()?.accountId !== plan.retire.accountId) changed();
         validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
@@ -1273,7 +1311,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
         throw new PluginError("passkey", "Confirm with your passkey.");
       if (verdict.verdict === "refuse" || !dropMatches(graph, drop, draft, key!, card)) changed();
-      config.validateHostnames?.(card.id, hostnames);
+      config.validateHostnames?.(card.id, hostnames, undefined, undefined, caller.memberId);
       validateFiles(replacement.files);
     }
     const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;
@@ -1336,7 +1374,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         } else if (!row.current) return { state: "changed" };
         if (inFlight.has(input.cardId)) return { state: "busy" };
         if (row.state !== "confirmed") {
-          validateDestination(graph, card, plan.placeId, plan.hostnames);
+          validateDestination(graph, card, plan.placeId, plan.hostnames, caller.memberId);
           if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
           if (
@@ -1430,9 +1468,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           cardId: CardIdSchema,
           requestId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
           manifest: Manifest,
+          live: Schema.optionalKey(Schema.NullOr(releaseRevision)).annotate({
+            description:
+              "The version that this one replaces, or null for none. kitshn refuses when another one is live.",
+          }),
         }),
         output: Schema.Unknown,
-        run: ({ caller }, input) => deploy(caller, input.cardId, input.requestId, input.manifest),
+        run: ({ caller }, input) => deploy(caller, input.cardId, input.requestId, input.manifest, input.live),
       }),
       upload: callOp({
         description: "Upload one approved file into an unpublished edge revision.",
@@ -1485,7 +1527,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           const fresh = verify(caller, current);
           if (snapshot(fresh.graph, fresh.card) !== snapshotBefore) changed();
           requireNoRetirement(card.id);
-          validateDestination(fresh.graph, fresh.card, placeId, hostnames);
+          validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
           const { spa, autoindex, headers, commit } = input.manifest;
           const op = "site.deploy_bundle";
           const grant = await bridge.sessionOp(

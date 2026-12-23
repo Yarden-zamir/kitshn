@@ -70,6 +70,7 @@ import {
   leftOut,
   parts,
   said,
+  withHostnames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -140,6 +141,7 @@ import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deplo
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
+  NO_REPO_CARD,
   deriveAppCardId,
   findCardByRepoKey,
   addMachineText,
@@ -438,6 +440,8 @@ export interface DeployPluginConfig {
     claimant?: HostClaimant,
     /** The card will be `lan` (`workloadIngress`): its hostnames may lie outside the zones. Missing: as the card is. */
     lan?: boolean,
+    /** Who reads the refusal, which names the card that holds a hostname only to them. Missing: the claimant. */
+    viewer?: MemberId,
   ) => void;
   /** `use` on the zone card of each hostname that the card does not hold yet, for the gate of a first deploy. */
   readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
@@ -777,11 +781,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let cardId: CardId;
           if (input.cardId !== undefined && input.cardId !== null) cardId = input.cardId;
           else {
-            if (!caller.oidcRepoId || repo === null)
-              throw new PluginError(
-                "invalid",
-                "Name a cardId, or call from a GitHub Actions run of the repo.",
-              );
+            if (!caller.oidcRepoId || repo === null) throw new PluginError("invalid", NO_REPO_CARD);
             cardId =
               findCardByRepoKey(graph, caller.oidcRepoId, input.key) ??
               deriveAppCardId(caller.oidcRepoId, repo, input.key);
@@ -883,7 +883,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
-          config.validateHostnames?.(cardId, input.hostnames, undefined, lan);
+          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
           const suggestion = resolveSuggest(graph, input.suggest, onEdgeFirst && input.driver === "site");
@@ -1145,7 +1145,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const chosen = placeId === null ? undefined : current.cards.get(placeId);
           if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-          config.validateHostnames?.(cardId, hostnames, undefined, lan);
+          config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId);
           const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
           if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
           const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
@@ -1331,11 +1331,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (previewScript !== null)
               validateWorkerScript(previewId, previewScript, sqlWorkerScriptOwners(sql));
             const config: JsonObject = {
-              ...(previous ?? (typeof type === "string" ? { type } : {})),
+              ...withHostnames(previous ?? (typeof type === "string" ? { type } : {}), [input.hostname]),
               ...(driver === null ? {} : { driver }),
               status: "online",
-              address: input.hostname,
-              hostnames: [input.hostname],
               ...(previewScript === null ? {} : { script: previewScript }),
               ...(driver === "compose" ? { project: previewId } : {}),
             };
@@ -1466,10 +1464,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (hasPendingRetirement(sql, previewId))
             throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
           const holders = store.holdersOfCard(sql, previewId);
+          trackSiteCard(sql, previewId, existing, null, Date.now());
           store.deleteCard(sql, previewId);
           store.dropGuestsWithoutShare(sql, holders);
           deleteCardSiteMeta(sql, previewId);
-          trackSiteCard(sql, previewId, existing, null, Date.now());
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
           return { removed: true, cardId: previewId };
@@ -1635,9 +1633,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
             config: withHostAccess(
               {
-                ...capabilityConfig(card, "workload"),
-                address: input.hostnames[0]!,
-                hostnames: [...input.hostnames],
+                ...withHostnames(capabilityConfig(card, "workload") ?? {}, input.hostnames),
                 ...(driver === "compose" ? { project: input.cardId } : {}),
                 status: "online",
               },

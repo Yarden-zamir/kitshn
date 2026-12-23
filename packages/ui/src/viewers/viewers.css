@@ -99,8 +99,14 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
+.files-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
 .drop {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -115,6 +121,11 @@
   color: var(--ink);
   background: var(--tint);
   border-style: solid;
+}
+.file-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .file-card {
   display: grid;
@@ -135,6 +146,7 @@
 }
 .file-text {
   max-height: 12rem;
+  list-style: none;
   margin: 0;
   padding: 8px;
   overflow: auto;

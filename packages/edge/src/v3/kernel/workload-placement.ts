@@ -209,8 +209,11 @@ export function releaseRows(sql: SqlStorage) {
       active: string | null;
       current: number;
       place: string | null;
+      page: number;
     }>(`SELECT r.card_id,r.revision,r.state,r.current,NULLIF(h.revision,'') AS active,
-      CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.placeId') END AS place
+      CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.placeId') END AS place,
+      CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.page') IS NOT NULL ELSE 0 END
+        OR r.card_id IN (SELECT card_id FROM site_drops WHERE card_id IS NOT NULL) AS page
       FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
       WHERE (r.current=1 OR r.state IN ('staging','activating'))
         AND (r.current=1 OR NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL)
@@ -310,9 +313,10 @@ export function placements(
   return results;
 }
 
-export type CheckSiteFiles = (id: CardId) => Promise<() => boolean>;
+/** Whether R2 confirms that no file of the card is below `files/<card>/`. */
+export type CheckSiteFiles = (id: CardId) => Promise<boolean>;
 
-// Legacy files.publish Sites have no SQLite inventory. List before the rule and
+// A Site from before releases has no SQLite inventory. List before the rule and
 // validate the result after authorization, in the same turn as the place write.
 export async function checkSiteMoves(
   sql: SqlStorage,
@@ -332,8 +336,8 @@ export async function checkSiteMoves(
           !sql.exec("SELECT 1 FROM site_releases WHERE card_id=? AND current=1", id).toArray().length
         );
       };
-      const empty = needsCheck() ? await check?.(id as CardId) : null;
-      return () => !needsCheck() || empty?.();
+      const empty = needsCheck() && (await check?.(id as CardId)) === true;
+      return () => !needsCheck() || empty;
     }),
   );
   return () =>

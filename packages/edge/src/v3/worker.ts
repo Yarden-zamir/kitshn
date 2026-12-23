@@ -13,8 +13,8 @@ import { staticRules } from "./static-rules.ts";
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
 // that it replaced in place.
-import { contentSecurityPolicy, libraryUpload } from "./kernel/library.ts";
-import { siteFileWrites, siteFilePrefix } from "./kernel/site-file.ts";
+import { contentSecurityPolicy } from "./kernel/library.ts";
+import { forgetPublished, siteFilePrefix } from "./kernel/site-file.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import { holdsMembers } from "./db/store.ts";
@@ -60,7 +60,7 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { uploadRevision } from "./kernel/release-store.ts";
+import { activeSiteRevision } from "./kernel/release-store.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
@@ -488,14 +488,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
         ? filesPlugin({
-            publications: this.publications,
-            library: (id) =>
-              libraryUpload(sql, id, env.KITSHN_ZONE ? libraryHost("file", env.KITSHN_ZONE) : null),
-            siteFile: (id) => siteFileWrites(sql, id),
             bucket: r2Bucket(env.BUCKET),
             cards,
-            revision: (id) => uploadRevision(sql, id),
-            arrived: (id) => this.fileArrived(id),
+            revision: (id) => activeSiteRevision(sql, id),
+            deleted: (id) => forgetPublished(sql, id),
             drops: this.dropQueue(sql),
           })
         : off("files", "The R2 binding BUCKET"),
@@ -1014,7 +1010,7 @@ async function fromBucket(
   env: V3Env,
   answer: Extract<ContentAnswer, { kind: "objects" }>,
   v2: boolean,
-  openAssets: () => Promise<Cache>,
+  { openAssets, now }: Pick<ReturnType<typeof createSiteCache>, "openAssets" | "now">,
   ctx?: SiteContext,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
@@ -1024,17 +1020,20 @@ async function fromBucket(
       text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503),
     );
   const url = new URL(request.url);
-  const keys =
+  const fallback =
     answer.fallbackKey && siteNavigation(request) && !answer.keys.includes(answer.fallbackKey)
-      ? [...answer.keys, answer.fallbackKey]
-      : answer.keys;
+      ? [answer.fallbackKey]
+      : [];
+  // The live version wins. The start page would be no script, so the version before comes first.
+  const old = answer.before && now() < answer.before.until ? answer.before.key : null;
+  const keys = [...answer.keys, ...(old ? [old] : []), ...fallback];
   const condition = !v2 && (answer.revision || !answer.public) ? request.headers.get("if-none-match") : null;
   const tags = condition?.split(",").map(weakTag) ?? [];
   // The first key binds the card and release. Keep the raw path too: two spellings of one R2 key
   // can have different _headers or _redirects. A navigation can select an extra fallback object.
   let entry: AssetEntry | undefined;
   if (!v2 && answer.public && answer.revision && keys.length && !request.headers.has("range")) {
-    const variant = keys === answer.keys ? "asset" : "nav";
+    const variant = fallback.length ? "nav" : "asset";
     const key = new Request(
       `${url.origin}/_kitshn/cache/${variant}/${encodeURIComponent(answer.revision)}/${encodeURIComponent(keys[0]!)}/${encodeURIComponent(url.pathname)}`,
     );
@@ -1098,7 +1097,14 @@ async function fromBucket(
       return new Response(null, { status: 304, headers });
     }
     const response = new Response(hasBody(object) ? object.body : null, { headers });
-    if (entry && request.method === "GET" && object.size <= MAX_CACHE_BYTES && !headers.has("set-cookie"))
+    // A stored copy would outlast the day of an old file.
+    if (
+      entry &&
+      key !== old &&
+      request.method === "GET" &&
+      object.size <= MAX_CACHE_BYTES &&
+      !headers.has("set-cookie")
+    )
       ctx?.waitUntil(storeAsset(entry, response));
     return response;
   }
@@ -1143,6 +1149,8 @@ const siteClosed = () =>
     { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
   );
 
+const toHttps = (request: Request) => Response.redirect(request.url.replace(/^http:/, "https:"), 308);
+
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
  * offline page while that origin is down.
@@ -1158,11 +1166,6 @@ export async function serveHost(
   const library = env.KITSHN_ZONE
     ? (LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null)
     : null;
-  // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
-  if (library !== null && url.protocol === "http:") {
-    url.protocol = "https:";
-    return Response.redirect(url.toString(), 308);
-  }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
   const restarts = cache.restarts();
   const lookup = () =>
@@ -1178,6 +1181,10 @@ export async function serveHost(
       },
       ctx,
     );
+  // K-1116: a page, a file and a Site open over HTTPS only. 308 keeps the method. An app on a machine, which is `none`
+  // here, may take HTTP from a device.
+  if (url.protocol === "http:" && (library !== null || (await lookup()).kind !== "none"))
+    return toHttps(request);
   /** Null while public pages are stopped, which needs no read. A stop can also land while R2 reads the file. */
   const unlessStopped = async (read: () => Promise<Response>) => {
     if (await cache.stopped(env.BUCKET, ctx)) return null;
@@ -1189,7 +1196,7 @@ export async function serveHost(
   const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
     const response = await unlessStopped(() =>
-      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx),
+      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache, ctx),
     );
     if (response === null) return stoppedPage();
     if (
@@ -1245,6 +1252,8 @@ export async function serveHost(
     }
     if (site.kind === "closed") return siteClosed();
     if (site.kind === "site") {
+      // The lookup above can be some seconds old and not know a new Site yet.
+      if (url.protocol === "http:") return toHttps(request);
       if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
       if (cache.restarts() !== restarts) return serveHost(request, env, stub, ctx, cache);
       const sites = env.SITE_DO;
@@ -1298,7 +1307,7 @@ export async function serveHost(
           viewer,
         );
   if (answer.kind === "objects") {
-    const read = () => fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
+    const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
     return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
   }
   if (answer.kind === "private") {

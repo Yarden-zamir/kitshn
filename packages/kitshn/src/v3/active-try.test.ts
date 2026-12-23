@@ -6,6 +6,8 @@ import {
   checkDiskQuotas,
   checkCompoundIndexes,
 } from "../../../edge/test/site-conformance.ts";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -110,6 +112,71 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+
+/** Another process that runs `body` on the database of the Site, once it said that it is there. */
+async function otherProcess(body: string) {
+  const script = `
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(process.argv[1]);
+    const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    ${body}`;
+  const child = spawn(process.execPath, ["--no-warnings", "-e", script, join(dataDir, "site.sqlite")], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const ended = once(child, "exit");
+  await once(child.stdout, "data");
+  return { stop: () => void child.kill(), ended };
+}
+
+it("takes every write while a test reads the database in a loop from another process (#804)", async () => {
+  // A read that is always open: the next one starts before the write can find a gap.
+  const reader = await otherProcess(`
+    for (let first = true; ; first = false) {
+      db.exec("BEGIN");
+      db.prepare("SELECT count(*) FROM sqlite_schema").get();
+      if (first) console.log("ready");
+      pause(5);
+      db.exec("COMMIT");
+    }`);
+  try {
+    const failed: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const { status } = await call("PUT", "kv/loop", i);
+      if (status !== 200) failed.push(status);
+    }
+    expect(failed).toEqual([]);
+  } finally {
+    reader.stop();
+    await reader.ended;
+  }
+});
+
+it("writes while another process has a read open", async () => {
+  const reader = await otherProcess(`
+    db.exec("BEGIN");
+    db.prepare("SELECT count(*) FROM sqlite_schema").get();
+    console.log("ready");
+    pause(60_000);`);
+  try {
+    expect((await call("PUT", "kv/open", 1)).status).toBe(200);
+  } finally {
+    reader.stop();
+    await reader.ended;
+  }
+});
+
+it("waits with a write until another process ends its own", async () => {
+  const writer = await otherProcess(`
+    db.exec("BEGIN IMMEDIATE");
+    console.log("ready");
+    pause(300);
+    db.exec("COMMIT");`);
+  try {
+    expect((await call("PUT", "kv/wait", 1)).status).toBe(200);
+  } finally {
+    await writer.ended;
+  }
+});
 
 describe("kitshn try: the Active Site runtime", () => {
   it("passes static paths to wrangler and answers me and sdk.js itself", async () => {

@@ -101,9 +101,9 @@ describe("opClient", () => {
   });
 
   it("sends a byte body with its input in the x-kitshn-input header", async () => {
-    const client = await clientFor(run({ key: "files/f/a.txt" }));
-    const input = { cardId: "f", path: "café/🍲.txt", contentType: "text/plain" };
-    await client.call("files.publish", input, { body: new Blob(["hello"]) });
+    const client = await clientFor(run({}));
+    const input = { cardId: "f", revision: "v1", path: "café/🍲.txt" };
+    await client.call("release.upload", input, { body: new Blob(["hello"]) });
     const [call] = server.calls;
     expect(call?.input).toEqual(input);
     expect(call?.body.toString()).toBe("hello");

@@ -11,14 +11,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { answersAsk, decodeSpec, pendingAsks, reviewKey, type AskSpec } from "./asks.ts";
-import {
-  OpFailure,
-  approvalLapsed,
-  changedFile,
-  checkShare,
-  requesterStillAsks,
-  validateRequestedWire,
-} from "./op.ts";
+import { OpFailure, approvalLapsed, checkShare, requesterStillAsks, validateRequestedWire } from "./op.ts";
 import { clientStands } from "./client-grants.ts";
 import { fittingPlaces } from "./placement.ts";
 import { activeSiteRevision } from "./release-store.ts";
@@ -45,8 +38,7 @@ export function endOf(
     spec.release !== undefined && activeSiteRevision(sql, spec.release.cardId) !== spec.release.live;
   try {
     if (ask.state === "approved")
-      return usable(sql, ask, spec, now) &&
-        (version() || changedFile(sql, graph, ask, spec, now) || approvalLapsed(graph, ask, spec, now))
+      return usable(sql, ask, spec, now) && (version() || approvalLapsed(graph, ask, spec, now))
         ? "changed"
         : null;
     if (ask.expiresAt <= now) return "time";
@@ -58,7 +50,6 @@ export function endOf(
     if (spec.share) checkShare(graph, spec.share, now);
     if (
       version() ||
-      changedFile(sql, graph, ask, spec, now) ||
       spec.review !== reviewKey(graph, ask, spec, now) ||
       (spec.client !== undefined && !clientStands(sql, graph, spec.client.id, now)) ||
       (!requesterStillAsks(graph, ask, spec, now, now) && !waitsForMachine(graph, spec))

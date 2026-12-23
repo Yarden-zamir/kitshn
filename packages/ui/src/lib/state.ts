@@ -3,6 +3,7 @@
 import {
   ISSUE_SEVERITIES,
   PAUSE_MODES,
+  RETURNED_STATES,
   SITE_RELEASE_STATES,
   type GraphInput,
   isRecord,
@@ -58,6 +59,8 @@ export function decodeState(body: unknown): KernelState {
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
+  if (body.returned !== undefined && !RETURNED_STATES.some((state) => state === body.returned))
+    throw new Error(`${where}: invalid returned state`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")
@@ -75,9 +78,12 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: invalid card issues`);
   if (body.liveMachines !== undefined && !isLiveMachines(body.liveMachines))
     throw new Error(`${where}: invalid live machines`);
-  for (const sites of [body.emptySites, body.reservedSites])
-    if (sites !== undefined && (!Array.isArray(sites) || !sites.every((id) => typeof id === "string")))
-      throw new Error(where + ": invalid Sites without a file");
+  const { emptySites } = body;
+  if (
+    emptySites !== undefined &&
+    !(Array.isArray(emptySites) && emptySites.every((id) => typeof id === "string"))
+  )
+    throw new Error(where + ": invalid Sites without a file");
   if (
     body.placements !== undefined &&
     (!isRecord(body.placements) ||

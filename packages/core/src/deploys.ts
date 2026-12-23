@@ -75,6 +75,8 @@ export interface PublishedPage {
 }
 
 export const SITE_DROP_LIMIT = 500;
+/** How the request of a new version from the map starts. The same files on the same version have the same request. */
+export const VERSION_REQUEST = "map-";
 export type SiteDrop = NonNullable<import("./ops.ts").OpInput<"card.create">["siteDrop"]>;
 
 /** The only manifest the map can reconstruct after a restart. Headers and Active Site inputs stay with their client. */

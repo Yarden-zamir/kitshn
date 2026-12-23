@@ -1,7 +1,8 @@
 import { copiedRows } from "./copy.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
-import { cardTarget, machinePolicy } from "@kitshn/core";
+import { cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
+import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -32,6 +33,8 @@ import {
   putWire,
   removeMemberEdge,
   type Json,
+  type Card,
+  type Wire,
 } from "../src/v3/db/store.ts";
 import {
   ConnectBridge,
@@ -3105,9 +3108,7 @@ describe("hosts of the production Worker", () => {
     );
     expect(deployVersion.status).toBe(200);
     expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
-    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe(
-      "state.access,state.file_destination,state.readiness",
-    );
+    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe("state.access,state.readiness");
     expect(await deployVersion.text()).toBe("abc123def456\n");
 
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
@@ -5864,6 +5865,335 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await dropWires();
       daemon.socket.close();
     }
+  });
+
+  describe("the addresses that a machine deploy names (#799)", () => {
+    const command = ["sleep", "10"];
+    const put = (id: string, driver: string, host: string, more: Partial<Card> = {}, config = {}) =>
+      inObject((sql) =>
+        putCard(sql, {
+          ...legacyCard({ id, kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: {
+            workload: {
+              version: 1,
+              config: { driver, hostname: host, address: host, v2: { addresses: [host] }, ...config },
+              grantedBy: null,
+            },
+          },
+          ...more,
+        }),
+      );
+    const held = async (id: string) => cardHostnames((await inObject((sql) => getCard(sql, id)))!);
+    const wireOf = (id: string, targetId: string, more: Partial<Wire> = {}) =>
+      inObject((sql) =>
+        putWire(sql, {
+          ...shareWire(targetId),
+          id: `addresses-${id}`,
+          who: "partner",
+          level: "control",
+          ...more,
+        }),
+      );
+    /** A machine with the service `svc` and the app `app`, and how each op names addresses for them. */
+    async function deploys() {
+      const plugin = (name: string, ops: object[]) => ({
+        plugin: name,
+        version: "3.0.0",
+        external: false,
+        capability: { workload: [name] },
+        ops,
+      });
+      const daemon = await execDaemon([
+        plugin("compose", [{ name: "compose.deploy", mode: "call", level: "control" }]),
+        plugin("service", [
+          { name: "service.apply", mode: "call", level: "control" },
+          { name: "service.publish", mode: "session", level: "control" },
+        ]),
+      ]);
+      const machine = { fails: false };
+      daemon.onRequest((message) => (message.type === "op" && !machine.fails ? {} : new Error("no")));
+      await waitDaemonStatus("vps-1");
+      await put("svc", "service", "svc.example.com");
+      await put("app", "compose", "app.example.com");
+      const { pair, thumbprint } = await sessionKey();
+      const deploy = {
+        "compose.deploy": (who: Who, hostnames?: string[], cardId = "app", requestId?: string) => {
+          const named = hostnames && { hostname: hostnames[0], hostnames };
+          return op(who, "compose.deploy", { cardId, compose: "services: {}", ...named }, requestId);
+        },
+        "service.apply": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) =>
+          op(who, "service.apply", { cardId, command, ...(hostnames && { hostnames }) }, requestId),
+        "service.publish": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) => {
+          const input = { cardId, command, key: thumbprint, ...(hostnames && { hostnames }) };
+          return op(who, "service.publish", input, requestId);
+        },
+      };
+      /** What reached the machine, the Passes that it could redeem, and the Jobs that a person sees. */
+      const reached = async () => {
+        const count = (table: "passes" | "jobs") =>
+          inObject((sql) => sql.exec(`SELECT count(*) AS n FROM ${table}`).one()["n"]);
+        return {
+          ops: daemon.messages.filter((message) => message.type === "op").length,
+          passes: await count("passes"),
+          jobs: await count("jobs"),
+        };
+      };
+      const close = async () => {
+        await inObject((sql) => {
+          sql.exec("DELETE FROM wires WHERE id LIKE 'addresses-%'");
+          for (const id of ["app-pr-7", "svc", "app"]) sql.exec("DELETE FROM cards WHERE id = ?", id);
+        });
+        await dropWires();
+        daemon.socket.close();
+      };
+      return { daemon, machine, pair, deploy, reached, close };
+    }
+    const text = (answer: { body: unknown }) =>
+      (answer.body as { error?: { message: string } }).error?.message ?? "";
+
+    it("holds exactly the named addresses once the call goes to the machine, and keeps them without a name", async () => {
+      const { machine, deploy, close } = await deploys();
+      try {
+        expect((await deploy["service.apply"]("owner")).status).toBe(200);
+        expect(await held("svc")).toEqual(["svc.example.com"]);
+        expect((await deploy["service.apply"]("owner", ["new.example.com"])).status).toBe(200);
+        expect(await held("svc")).toEqual(["new.example.com"]);
+        expect((await deploy["service.publish"]("owner", ["next.example.com"])).status).toBe(200);
+        expect(await held("svc")).toEqual(["next.example.com"]);
+        expect((await deploy["service.apply"]("owner", [])).status).toBe(200);
+        expect(await held("svc")).toEqual([]);
+
+        // As with `deploy.start`, the card takes the address as the call goes out, also when the machine fails.
+        machine.fails = true;
+        expect((await deploy["service.apply"]("owner", ["failed.example.com"])).status).not.toBe(200);
+        expect(await held("svc")).toEqual(["failed.example.com"]);
+        machine.fails = false;
+
+        // The address that the service gave up is free.
+        const two = ["svc.example.com", "one.example.com"];
+        expect((await deploy["compose.deploy"]("owner", two)).status).toBe(200);
+        expect(await held("app")).toEqual(two);
+        // The same deploy again writes nothing.
+        const version = () => inObject((sql) => getCard(sql, "app")?.capabilities.workload?.version);
+        const before = await version();
+        expect((await deploy["compose.deploy"]("owner", two)).status).toBe(200);
+        expect(await version()).toBe(before);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each(["compose.deploy", "service.apply", "service.publish"] as const)(
+      "refuses %s with an address that the card may not hold before anything reaches the machine",
+      async (name) => {
+        const { deploy, reached, close } = await deploys();
+        try {
+          const id = name === "compose.deploy" ? "app" : "svc";
+          const [own, other] = id === "app" ? ["app", "svc"] : ["svc", "app"];
+          const before = await reached();
+          for (const [host, says] of [
+            [`${other}.example.com`, `is already in use. The card ${other} (${other}) holds it.`],
+            [HOST, "reserved host of kitshn"],
+            ["kitshn-s-vps-1.example.com", "session host of a machine"],
+            ["app.elsewhere.test", "is not allowed"],
+            ["not a name", name === "service.publish" ? "" : "such as app.example.com"],
+          ] as const) {
+            const requestId = crypto.randomUUID();
+            const refused = await deploy[name]("owner", [host], id, requestId);
+            expect(refused.status, host).not.toBe(200);
+            expect(text(refused), host).toContain(says);
+            // Somebody who lost this answer reads it again, instead of a deploy that may have run.
+            expect(await deploy[name]("owner", [host], id, requestId), host).toEqual(refused);
+          }
+          expect(await reached()).toEqual(before);
+          expect(await held(own!)).toEqual([`${own}.example.com`]);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it("refuses the spelling that the machine does not read, so the card never changes alone", async () => {
+      const { daemon, reached, close } = await deploys();
+      try {
+        const before = await reached();
+        for (const [name, cardId, input] of [
+          ["service.apply", "svc", { command, hostname: "one.example.com" }],
+          ["compose.deploy", "app", { compose: "services: {}", hostnames: ["one.example.com"] }],
+        ] as const) {
+          const refused = await op("owner", name, { cardId, ...input });
+          expect([refused.status, text(refused)]).toEqual([400, expect.stringMatching(/^Name the address/)]);
+          expect(await held(cardId)).toEqual([`${cardId}.example.com`]);
+        }
+        expect(await reached()).toEqual(before);
+        expect(daemon.socket.readyState).toBe(WebSocket.OPEN);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each(["compose.deploy", "service.apply", "service.publish"] as const)(
+      "needs use on the zone card for a new address of %s, asks for it, and needs nothing for a held one",
+      async (name) => {
+        const { daemon, pair, deploy, reached, close } = await deploys();
+        const id = name === "compose.deploy" ? "app" : "svc";
+        const zone = "zone-example_com";
+        try {
+          await wireOf("card", id);
+          await wireOf("machine", "vps-1", { ops: ["exec.run"] });
+          const before = await reached();
+          const refused = await deploy[name]("partner", ["free.example.com"]);
+          expect([refused.status, text(refused)]).toEqual([403, expect.stringContaining(zone)]);
+          expect(await reached()).toEqual(before);
+          expect((await deploy[name]("partner", [`${id}.example.com`])).status).toBe(200);
+
+          await wireOf("zone", zone, { level: "use", asks: "owner" });
+          // Nobody is asked for an address that no approval can give.
+          const taken = await deploy[name]("partner", [`${id === "app" ? "svc" : "app"}.example.com`]);
+          expect([taken.status, text(taken)]).toEqual([403, expect.stringContaining("is already in use.")]);
+          const asked = await deploy[name]("partner", ["free.example.com"]);
+          expect(asked.status).toBe(202);
+          expect(await held(id)).toEqual([`${id}.example.com`]);
+          expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
+          const run = await deploy[name]("partner", ["free.example.com"]);
+          expect(run.status).toBe(200);
+          expect(await held(id)).toEqual(["free.example.com"]);
+          // The approval still covers the Pass when the machine redeems it.
+          if (name === "service.publish") {
+            const grant = run.body.data as { pass: string; jobId: string; placeId: string };
+            expect(await redeem(daemon, grant, pair, "n")).toMatchObject({ ok: true });
+          }
+          // The card holds it now, so the approval that is spent is not missed.
+          expect((await deploy[name]("partner", ["free.example.com"])).status).toBe(200);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it("keeps the old address of a service open while nobody redeems the Pass of a publish with another one", async () => {
+      const { daemon, deploy, close } = await deploys();
+      const report = async (hostname: string) => {
+        const seen = daemon.messages.length;
+        const service = { kind: "port", port: 4567 };
+        const exposures = [{ kind: "tunnel", cardId: "svc", hostname, service }];
+        daemon.send({ type: "exposures", plugin: "service", exposures });
+        expect(await daemon.next("exposure-result", seen)).toMatchObject({ dropped: [] });
+      };
+      const cf = new FakeCloudflare();
+      // The rows of earlier tests come back at the end, so this run sees and removes only its own.
+      const others = await inObject((sql) => {
+        const rows = sql.exec("SELECT * FROM cf_objects").toArray();
+        sql.exec("DELETE FROM cf_objects");
+        return rows;
+      });
+      /** What kitshn wants at Cloudflare for the service alone, with the claims of the whole map. */
+      const reconciled = () =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), async (_, durable) => {
+          const { sql } = durable.storage;
+          const graph = loadGraph(sql);
+          const cards = new Map([...graph.cards].filter(([id]) => id === "vps-1" || id === "svc"));
+          await reconcileCloudflare({
+            sql,
+            graph: { ...graph, cards },
+            registry: createRegistry([]),
+            config: {
+              client: cf,
+              zoneId: "zone-1",
+              edgeScript: "kitshn",
+              tunnelOf: () => "tunnel-1",
+              teamName: "team",
+              zone: "example.com",
+              reservedHosts: new Set(),
+            },
+            now: Date.now(),
+            expired: [],
+          });
+          const ingress = cf.calls.findLast((call) => call.op === "put" && call.kind === "tunnel_ingress");
+          return {
+            claims: [...claimedHostnames(sql, graph)]
+              .flatMap(([host, id]) => (id === "svc" ? [host] : []))
+              .sort(),
+            routes: (ingress as unknown as { body: { ingress: { hostname: string }[] } }).body.ingress.map(
+              (rule) => rule.hostname,
+            ),
+            objects: sql
+              .exec<{ id: string }>(
+                "SELECT kind || ' ' || key AS id FROM cf_objects WHERE desired IS NOT NULL AND key LIKE '%svc.example.com' ORDER BY id",
+              )
+              .toArray()
+              .map((row) => row.id),
+            removed: cf.calls.filter((call) => call.op === "remove").length,
+          };
+        });
+      try {
+        await report("svc.example.com");
+        const objects = ["access_app svc:svc.example.com", "dns svc.example.com"];
+        const before = await reconciled();
+        expect(before).toEqual({
+          claims: ["svc.example.com"],
+          routes: ["svc.example.com"],
+          objects,
+          removed: 0,
+        });
+
+        expect((await deploy["service.publish"]("owner", ["next.example.com"])).status).toBe(200);
+        expect(await held("svc")).toEqual(["next.example.com"]);
+        const both = ["next.example.com", "svc.example.com"];
+        expect(await reconciled()).toEqual({ claims: both, routes: both, objects, removed: 0 });
+        const taken = await deploy["compose.deploy"]("owner", ["svc.example.com"]);
+        expect([taken.status, text(taken)]).toEqual([403, expect.stringContaining("(svc) holds it.")]);
+        // The tunnel gate of the machine lets both addresses in.
+        await until(
+          () =>
+            daemon.messages.some(
+              (message) => message.type === "grants" && JSON.stringify(message).includes(both[0]!),
+            ),
+          "the grants of the new address",
+        );
+        const grants = daemon.messages.findLast((message) => message.type === "grants")!;
+        expect(JSON.stringify(grants)).toContain(both[1]);
+
+        // Only the report of the finished publish gives the old address up.
+        await report("next.example.com");
+        const after = await reconciled();
+        expect([after.claims, after.routes, after.objects]).toEqual([[both[0]], [both[0]], []]);
+      } finally {
+        await inObject((sql) => {
+          sql.exec("DELETE FROM cf_objects");
+          for (const row of others)
+            sql.exec(
+              `INSERT INTO cf_objects (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row)
+                .map(() => "?")
+                .join(", ")})`,
+              ...Object.values(row),
+            );
+          sql.exec("DELETE FROM plugin_kv WHERE scope_key = 'vps-1/service'");
+        });
+        await close();
+      }
+    });
+
+    it("lets a preview take an address in a zone of its app, and a LAN card one outside of the zones", async () => {
+      const { deploy, close } = await deploys();
+      try {
+        const links = [{ relation: "preview_of" as const, toCardId: "app", config: { pr: 7 } }];
+        await put("app-pr-7", "compose", "pr-7.example.com", { links });
+        await wireOf("preview", "app-pr-7");
+        const preview = () => deploy["compose.deploy"]("partner", ["pr-7b.example.com"], "app-pr-7");
+        // The app counts only for somebody who controls it.
+        expect((await preview()).status).toBe(403);
+        await wireOf("card", "app");
+        expect((await preview()).status).toBe(200);
+        expect(await held("app-pr-7")).toEqual(["pr-7b.example.com"]);
+
+        await put("svc", "service", "svc.corp.internal", {}, { ingress: "lan" });
+        expect((await deploy["service.apply"]("owner", ["tools.corp.internal"])).status).toBe(200);
+        expect(await held("svc")).toEqual(["tools.corp.internal"]);
+      } finally {
+        await close();
+      }
+    });
   });
 
   it("projects only presence to a visible machine viewer without unconditional metrics access", async () => {
