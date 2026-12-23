@@ -105,4 +105,6 @@ const RELEASES: readonly Call[] = [
     },
   ],
 ];
-export const demoReleaseAsks = (now: number): AskView[] => asksOf(RELEASES, now);
+/** An approval of a release counts once. */
+export const demoReleaseAsks = (now: number): AskView[] =>
+  asksOf(RELEASES, now).map((ask) => ({ ...ask, oneUse: true }));
