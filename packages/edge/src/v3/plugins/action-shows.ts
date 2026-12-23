@@ -4,6 +4,7 @@ import {
   addressText,
   command,
   deciding,
+  detail,
   details,
   inside,
   keyRefsOf,
@@ -118,8 +119,8 @@ export const addedAction = parts((actions: Actions | undefined, input: unknown, 
 );
 /** The whole set of Actions: those that the call does not name go. Missing: the card keeps the ones that it has. */
 export const allActions = parts((actions: Actions | null | undefined, input: unknown, names) => {
-  if (actions === undefined) return [];
   const before = Object.keys(names.config(targetOf(input), "actions") ?? {}).sort();
+  if (actions === undefined) return before.length === 0 ? [] : [detail(said`Keeps the Actions: ${before}`)];
   const gone = before.filter((name) => !Object.hasOwn(actions ?? {}, name));
   return [
     ...actionLines(actions ?? {}, input, names),

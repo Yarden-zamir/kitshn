@@ -19,7 +19,10 @@ import {
   MASKS,
   TARGET,
   always,
+  deciding,
   decides,
+  namesOf,
+  parts,
   releaseText,
   said,
   type AskNames,
@@ -131,7 +134,12 @@ export const composeOps = {
     description:
       "Restart the running containers of a Compose app card (its active slot), or only one service. No rebuild.",
     ask: COMPOSE_RESTART_ASK,
-    shows: { cardId: TARGET, service: decides("Service") },
+    shows: {
+      cardId: TARGET,
+      service: decides("Restarts", (service: string | undefined) =>
+        service === undefined ? said`every service of the app` : said`the service ${service}`,
+      ),
+    },
     after: BY_CALL,
   }),
   "compose.rollback": defineComposeOp({
@@ -163,7 +171,11 @@ export const composeOps = {
           releaseLine(tag, cardId, names),
         ),
       ),
-      env: decides.names("Variables"),
+      env: parts((env: Readonly<Record<string, string>> | undefined) =>
+        env === undefined
+          ? [deciding(said`The app gets the values that its keys have now.`)]
+          : namesOf("Variables", env).map(deciding),
+      ),
       secretKeys: MASKS,
     },
     after: BY_CALL,
@@ -175,7 +187,13 @@ export const composeOps = {
     description:
       "Redeploy an app card with its current store values: on its machine from the active release when kitshn holds every key, else through its GitHub workflow, else it answers the CLI command to run.",
     ask: DEPLOY_REDEPLOY_ASK,
-    shows: { cardId: TARGET, rebuild: decides.when("Builds it again from its source.") },
+    shows: {
+      cardId: TARGET,
+      rebuild: decides.when(
+        "Builds it again from its source.",
+        "Starts the release that runs now again, with the values that its keys have now. When kitshn does not hold them all, its GitHub workflow builds it again.",
+      ),
+    },
     after: BY_CALL,
   }),
 };

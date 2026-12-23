@@ -44,7 +44,12 @@ import {
   prepareAppFolders,
 } from "../apphost.ts";
 import { Text, cardOf, decode } from "./common.ts";
-import { DeployInput, ComposeLogsInput as LogsInput, RemoveInput } from "../driver-contracts.ts";
+import {
+  DEFAULT_STRATEGY,
+  DeployInput,
+  ComposeLogsInput as LogsInput,
+  RemoveInput,
+} from "../driver-contracts.ts";
 import {
   type AppRecord,
   type RolloutPlan,
@@ -227,7 +232,7 @@ function planOf(
     cardId,
     sockets: folders.sockets,
     env: (slot) => appEnv(access, cardId, folders, input, input.env, slot),
-    strategy: input.strategy ?? "recreate",
+    strategy: input.strategy ?? DEFAULT_STRATEGY,
     healthcheck: input.healthcheck,
     port: input.port,
     commit: input.commit ?? null,

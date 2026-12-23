@@ -246,6 +246,13 @@ export function renderAsk(
     .join("");
 }
 
+/** Whether `renderAsk` says the value `value` of `{name}`. An optional segment drops out without one, and says nothing. */
+export const saysValue = ({ text, secret = [] }: AskTemplate, name: string, value: unknown): boolean =>
+  !secret.includes(name) &&
+  segments(text).some(
+    (part) => placeholdersOf(part.text).includes(name) && !(part.optional && isEmpty(value)),
+  );
+
 /** Where a text says the card or the Room of the call by its id, or a card by its label `Name (id)`. */
 export interface AskSpot {
   readonly at: number;

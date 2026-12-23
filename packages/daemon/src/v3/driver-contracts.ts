@@ -5,6 +5,7 @@ import {
   execOps,
   kernelOps,
   BY_CALL,
+  HEALTHCHECK_LIMITS,
   READS,
   lost,
   type After,
@@ -42,6 +43,8 @@ import {
   previewDeployFields,
 } from "./protocol.ts";
 
+/** How a Compose app switches to a new release when the call does not say it. */
+export const DEFAULT_STRATEGY = "recreate" satisfies typeof DeployStrategy.Type;
 const Hostname = Schema.String.check(Schema.isPattern(HOSTNAME));
 const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
 export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
@@ -190,10 +193,17 @@ const stream = <F extends Schema.Struct.Fields>(
 
 const commandBefore = (label: string) =>
   decides(label, (argv: readonly string[] | null) => (argv === null ? null : command(argv)));
+type ServiceInput = typeof ServicePublishInput.Type;
 const serviceShows: Shows<typeof ServicePublishInput.Type> = {
   command: decides("Command", command),
   hostnames: addresses,
-  port: decides("Port of the machine"),
+  port: decides("Port of the machine", (port: number | undefined, { hostnames }: ServiceInput) =>
+    port !== undefined
+      ? said`${port}`
+      : (hostnames ?? []).length > 0
+        ? said`none, so no address reaches the app`
+        : null,
+  ),
   restart: details(
     "Starts again",
     (when: (typeof RESTART_POLICIES)[number] | undefined) => said`${when ?? "on-failure"}`,
@@ -205,14 +215,18 @@ type Dump = (typeof DeployInput.Type)["dump"];
 const dumpPlace = decides("Command before each backup", (dump: Dump) =>
   dump === null ? null : said`in the service ${dump.service}: ${command(dump.command)}`,
 );
-const healthPlace = details("Counts as started", (check: Healthcheck | undefined) =>
-  check === undefined
-    ? null
-    : said`${[
-        check.path === undefined ? said`when it takes a connection` : said`when ${check.path} answers`,
-        ...(check.timeoutMs === undefined ? [] : [said`within ${spanText(check.timeoutMs)}`]),
-        ...(check.intervalMs === undefined ? [] : [said`asked every ${spanText(check.intervalMs)}`]),
-      ]}`,
+const healthPlace = details(
+  "Counts as started",
+  (given: Healthcheck | undefined, { strategy }: Pick<typeof DeployInput.Type, "strategy">) => {
+    // Only a switch between two copies checks the new one, also when the call names no check.
+    const check = given ?? (strategy === "blue-green" ? {} : null);
+    if (check === null) return null;
+    return said`${[
+      check.path === undefined ? said`when it takes a connection` : said`when ${check.path} answers`,
+      said`within ${spanText(check.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default)}`,
+      said`asked every ${spanText(check.intervalMs ?? HEALTHCHECK_LIMITS.intervalMs.default)}`,
+    ]}`;
+  },
 );
 const previewShows = {
   previewGroup: details(
@@ -230,7 +244,10 @@ const previewShows = {
 };
 const rolloutShows = {
   dump: dumpPlace,
-  strategy: details("Switches over by"),
+  strategy: details(
+    "Switches over by",
+    (strategy: (typeof DeployInput.Type)["strategy"]) => said`${strategy ?? DEFAULT_STRATEGY}`,
+  ),
   healthcheck: healthPlace,
   commit: details("Commit"),
   recipeKey: details("App of the recipe"),
@@ -321,8 +338,10 @@ export const machineOps = {
     "Configure and start a service.",
     {
       ...serviceShows,
-      cwd: decides("Folder"),
-      env: decides.names("Variables"),
+      cwd: decides("Folder", (cwd: string | undefined) =>
+        cwd === undefined ? said`the folder of the app` : said`${cwd}`,
+      ),
+      env: decides.allNames("Variables"),
       secretKeys: MASKS,
     },
     BY_CALL,

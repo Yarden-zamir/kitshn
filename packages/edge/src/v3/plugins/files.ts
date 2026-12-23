@@ -410,7 +410,9 @@ export function filesPlugin(config: FilesConfig): Plugin {
         shows: {
           cardId: TARGET,
           path: decides.line((path: string | null) =>
-            path === null ? said`Deletes every file of the app.` : said`Deletes the file: ${path}`,
+            path === null
+              ? said`Deletes every file of the app. The files that its visitors uploaded stay.`
+              : said`Deletes the file: ${path}`,
           ),
         },
         after: lost("Undo in History does not bring a file back."),

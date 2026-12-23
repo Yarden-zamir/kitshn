@@ -15,7 +15,9 @@ import {
   TARGET,
   addresses,
   decides,
+  detail,
   details,
+  targetOf,
   inside,
   leftOut,
   parts,
@@ -51,6 +53,15 @@ import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
  */
 const isLegacyStatic = (card: PluginCard) =>
   capabilityConfig(card, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
+
+/** The addresses of a Worker that its deploy keeps when the call names none. The page of a request names the same. */
+export function keptHostnames(card: PluginCard): readonly string[] {
+  const listed = isLegacyStatic(card) ? null : capabilityConfig(card, "workload")?.["hostnames"];
+  const explicit = Array.isArray(listed)
+    ? listed.filter((each): each is string => typeof each === "string")
+    : [];
+  return explicit.length > 0 ? explicit : cardHostnames(card);
+}
 
 /** A script name that Cloudflare accepts. */
 /** Cloudflare lists the active deployment first. Its script hash verifies code only. */
@@ -260,22 +271,35 @@ const assetShows: Shows<typeof AssetsInput.Type> = {
 const cfDeployShows: Shows<typeof DeployInput.Type> = {
   cardId: TARGET,
   module: decides.content("Code"),
-  hostnames: addresses,
-  crons: decides("Starts by itself (UTC)", (crons: readonly string[] | undefined) =>
-    (crons ?? []).map((cron) => said`${cron}`),
+  hostnames: parts((hosts: readonly string[] | undefined, input: unknown, names) =>
+    addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
   ),
-  vars: decides.names("Variables"),
-  secrets: decides.names("Secrets"),
+  crons: decides.line((crons: readonly string[] | undefined) =>
+    crons === undefined
+      ? said`It still starts by itself when it does now.`
+      : crons.length === 0
+        ? said`It does not start by itself.`
+        : crons.map((cron) => said`Starts by itself (UTC): ${cron}`),
+  ),
+  vars: decides.allNames("Variables"),
+  secrets: decides.allNames("Secrets"),
   assets: parts((assets: typeof AssetsInput.Type | undefined, _input: unknown, names) =>
-    assets === undefined ? [] : inside(said`Files`, assetShows, assets, names),
+    assets === undefined
+      ? [detail(said`It has no files of its own.`)]
+      : inside(said`Files`, assetShows, assets, names),
   ),
-  kv: details("KV stores"),
-  durableObjects: details("Durable Objects", (objects: Readonly<Record<string, string>> | undefined) =>
-    Object.keys(objects ?? {})
-      .sort()
-      .map((name) => said`${name} of the class ${objects![name]!}`),
+  kv: details("KV stores", (names: readonly string[] | undefined) => said`${names ?? []}`),
+  durableObjects: details(
+    "Durable Objects",
+    (objects: Readonly<Record<string, string>> | undefined) =>
+      said`${Object.keys(objects ?? {})
+        .sort()
+        .map((name) => said`${name} of the class ${objects![name]!}`)}`,
   ),
-  compatibilityDate: details("Compatibility date"),
+  compatibilityDate: details(
+    "Compatibility date",
+    (date: string | undefined) => said`${date ?? DEFAULT_COMPATIBILITY_DATE}`,
+  ),
   compatibilityFlags: details("Compatibility flags"),
 };
 
@@ -324,24 +348,16 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
   } {
     const card = config.cards.get(cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames: cardHostnames(card) };
+    const hostnames = keptHostnames(card);
+    if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames };
     const workload = capabilityConfig(card, "workload");
     if (workloadDriver(card) !== "cf-worker" || workload === null)
       throw new PluginError("invalid", `Card ${cardId} is no cf-worker workload.`);
-    if (typeof workload["script"] === "string" && Schema.is(Script)(workload["script"])) {
-      const listed = workload["hostnames"];
-      const explicit = Array.isArray(listed)
-        ? listed.filter((each): each is string => typeof each === "string")
-        : [];
-      return { script: workload["script"], hostnames: explicit.length > 0 ? explicit : cardHostnames(card) };
-    }
+    if (typeof workload["script"] === "string" && Schema.is(Script)(workload["script"]))
+      return { script: workload["script"], hostnames };
     // Let readWorkload surface the exact schema error for a malformed cf-worker workload.
     const { data } = readWorkload(config.cards, cardId, ["cf-worker"], CfAppBody);
-    const hostnames = data.hostnames ?? [];
-    return {
-      script: data.script ?? defaultScriptName(cardId),
-      hostnames: hostnames.length > 0 ? hostnames : cardHostnames(card),
-    };
+    return { script: data.script ?? defaultScriptName(cardId), hostnames };
   }
 
   return {

@@ -8,6 +8,7 @@ import { READS, lost, type After, type AskTemplate } from "./ask.ts";
 import {
   always,
   type Said,
+  namesOf,
   PLUMBING,
   TARGET,
   command,
@@ -232,8 +233,10 @@ const runShows = {
   ),
   stdin: decides.when("The caller sends its input."),
   wait: details.when("The caller waits for the end and gets the output."),
-  timeoutMs: details("Stops after", (ms: number | undefined, _input: unknown) =>
-    ms === undefined ? null : spanText(ms),
+  timeoutMs: details(
+    "Stops after",
+    (ms: number | undefined, { wait }: { readonly wait?: boolean | undefined }) =>
+      ms === undefined && wait !== true ? null : spanText(ms ?? WAIT_TIMEOUT_MS),
   ),
   detach: details.when("It goes on when the caller is gone."),
   notify: details.when("kitshn tells the caller when it ends."),
@@ -247,9 +250,17 @@ const actionShows = {
   ),
   ...runShows,
 } satisfies Shows<(typeof actionRunInput)["Type"]>;
-/** The `shows` of `action.<name>`. `at`: where its command runs, or null when kitshn makes the call itself. */
-export const actionShowsAt = (at: RunsAt | null) => ({
+/**
+ * The `shows` of `action.<name>`. `at`: where its command runs, or null when kitshn makes the call itself. `stores`:
+ * those of the Action and of the call.
+ */
+export const actionShowsAt = (at: RunsAt | null, stores: readonly string[] = []) => ({
   ...actionShows,
+  secrets: always(
+    decides("Reads every key of", (_ids: readonly string[], _input: unknown, names) =>
+      stores.length === 0 ? null : said`${stores.map((id) => names.card(id))}`,
+    ),
+  ),
   cwd:
     at === null
       ? always(decides.line(() => said`kitshn makes the call itself, not a machine.`))
@@ -277,7 +288,12 @@ export const execOps = {
     shows: {
       cardId: TARGET,
       argv: decides("Command", command),
-      env: saidAs("envNames", decides.names("Variables")),
+      env: saidAs(
+        "envNames",
+        decides.line((env: Readonly<Record<string, string>>) =>
+          Object.keys(env).length === 0 ? null : namesOf("Variables", env),
+        ),
+      ),
       ...runShows,
     },
     after: COMMAND,

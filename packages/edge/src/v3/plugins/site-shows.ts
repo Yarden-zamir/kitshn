@@ -63,9 +63,7 @@ function hookLine(name: string, { target, level = "use" }: HookConfig, names: As
   return said`Hook ${name}: ${WHO[level]} can make it send a ${target.method ?? "POST"} to ${where}`;
 }
 const hookShows: Shows<HookConfig> = {
-  target: details("Method", ({ method }: HookConfig["target"]) =>
-    method === undefined ? null : said`${method}`,
-  ),
+  target: IN_LINE,
   level: IN_LINE,
   envelope: details("Sends", (what: HookConfig["envelope"]) =>
     what === undefined ? null : what === "raw" ? said`the data as it came` : said`the data with who sent it`,
@@ -172,6 +170,28 @@ const each = <V extends object>(
     ];
   });
 
+/** The features that a call only turns on or off, with who can do what then (`site-router.ts` checks the same). */
+const SWITCHES = {
+  state: {
+    on: said`Shared document: ${WHO.view} can read it. ${WHO.use} can change it.`,
+    off: said`The app keeps no shared document.`,
+  },
+  kv: {
+    on: said`Named values: ${WHO.view} can read the shared ones. ${WHO.use} can change them and keep some of their own.`,
+    off: said`The app keeps no named values.`,
+  },
+  live: {
+    on: said`Live pages: ${WHO.view} sees changes at once, and who else has the page open.`,
+    off: said`The pages do not show changes at once.`,
+  },
+  visitorChoices: {
+    on: said`Choices: ${WHO.view} can share a choice with the others on a page.`,
+    off: said`Visitors cannot share a choice with each other.`,
+  },
+};
+const onOff = (feature: keyof typeof SWITCHES) =>
+  decides.line((on: boolean | undefined) => (on === undefined ? null : SWITCHES[feature][on ? "on" : "off"]));
+
 const activeShows: Shows<ActiveConfig> = {
   hooks: each(said`Hook`, hookLine, hookShows),
   crons: parts((crons: ActiveConfig["crons"]) =>
@@ -211,10 +231,10 @@ const activeShows: Shows<ActiveConfig> = {
       ...inside(said`Uploads`, uploadShows, uploads, names),
     ];
   }),
-  state: details.when("Keeps one shared document.", "Keeps no shared document."),
-  kv: details.when("Keeps named values.", "Keeps no named values."),
-  live: details.when("Pages show changes at once.", "Pages do not show changes at once."),
-  visitorChoices: details.when("Visitors can share a choice with each other."),
+  state: onOff("state"),
+  kv: onOff("kv"),
+  live: onOff("live"),
+  visitorChoices: onOff("visitorChoices"),
 };
 
 const NAMED = {
@@ -244,7 +264,15 @@ export const siteFeatures = parts((active: ActiveConfig, input: unknown, names) 
         ]
       : [],
   );
-  const lines: readonly AskLine[] = [...inside(null, activeShows, active, names), ...gone, ...switched];
+  const off = (Object.keys(SWITCHES) as (keyof typeof SWITCHES)[]).flatMap((feature) =>
+    before[feature] === true && active[feature] === undefined ? [deciding(SWITCHES[feature].off)] : [],
+  );
+  const lines: readonly AskLine[] = [
+    ...inside(null, activeShows, active, names),
+    ...gone,
+    ...switched,
+    ...off,
+  ];
   return lines.length > 0 ? lines : [deciding(said`The site keeps no feature: it only shows its files.`)];
 });
 

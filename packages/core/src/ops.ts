@@ -21,7 +21,7 @@ import {
   type Shows,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { ASK_STATES, LEVELS, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
+import { ASK_STATES, LEVELS, PRIVATE_ROOM_ID, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
   CARD_ICON_COLORS,
@@ -855,8 +855,8 @@ export const kernelOps = {
     ask: { text: "{join}[ named {name}][ to the Room {roomId}]" },
     shows: {
       name: decides("Name"),
-      roomId: decides("Room", (id: string | undefined, _input, names) =>
-        id === undefined ? null : names.room(id),
+      roomId: decides("Room", (id: string | undefined, { placeId }, names) =>
+        id === undefined && placeId !== undefined ? null : names.room(id ?? PRIVATE_ROOM_ID),
       ),
       placeId: TARGET,
       cutOff: leftOut(IN_EFFECTS),
@@ -943,7 +943,13 @@ export const kernelOps = {
     ask: { text: "set the pause to {paused}" },
     shows: {
       paused: decides.when("Pauses kitshn.", "Ends the Pause."),
-      lockdown: decides.when("Puts every app that Everyone may view behind a login too."),
+      lockdown: decides.line((on: boolean | undefined, { paused }) =>
+        on === true
+          ? said`Puts every app that Everyone may view behind a login too.`
+          : paused
+            ? said`Every app that Everyone may view stays open without a login.`
+            : null,
+      ),
       restartPages: leftOut("The request names it: Restart public pages."),
     },
     after: BY_CALL,

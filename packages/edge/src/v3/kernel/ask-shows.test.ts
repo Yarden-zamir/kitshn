@@ -43,6 +43,8 @@ const NAMES: AskNames = {
   member: (id) => said`${id}`,
   open: () => true,
   config: () => null,
+  hostnames: () => [],
+  proxies: () => [],
   previousRelease: () => "20261221100000-abc1234",
   backupTime: () => Date.UTC(2026, 11, 21, 10),
 };
@@ -248,6 +250,123 @@ describe("the page of a request", () => {
   });
 });
 
+/** The optional inputs of every form of an op, with the value that the call gets when they are left out. */
+function leftOutInputs(schema: Schema.Top): readonly (readonly [name: string, value: unknown])[] {
+  const forms = (schema as unknown as { readonly members?: readonly Schema.Top[] }).members ?? [schema];
+  return forms.flatMap((form) => {
+    const { fields } = form as unknown as { readonly fields?: Schema.Struct.Fields };
+    return Object.entries(fields ?? {}).flatMap(([name, field]) => {
+      const alone = Schema.decodeUnknownOption(Schema.Struct({ [name]: field }) as never)({});
+      return alone._tag === "None" ? [] : [[name, (alone.value as Record<string, unknown>)[name]] as const];
+    });
+  });
+}
+/** An app that has everything that a call can keep. */
+const KEEPS: AskNames = {
+  ...NAMES,
+  hostnames: () => ["a.example.com"],
+  proxies: () => ["prices-api"],
+  config: (_id, capability) => (capability === "actions" ? { sync: {} } : { hostAccess: ["devices"] }),
+};
+/** Every optional input whose place says nothing when it is left out, and why the page needs no line for it. */
+const SILENT: Readonly<Record<string, readonly string[]>> = {
+  "The switch is off, so the call does no more than its other lines say.": [
+    "action.run.detach",
+    "action.run.notify",
+    "action.run.stdin",
+    "action.run.wait",
+    "actions.webhook_token.rotate",
+    "clipboard.read.clear",
+    "clipboard.write.once",
+    "exec.run.detach",
+    "exec.run.notify",
+    "exec.run.stdin",
+    "exec.run.wait",
+    "secrets.inject.skipBlocked",
+    "site.rows_list.includeTotal",
+  ],
+  "The app then has none, or the call sends none, and nothing goes.": [
+    "action.run.params",
+    "action.run.secrets",
+    "card.create.notes",
+    "cf-app.deploy.compatibilityFlags",
+    "compose.deploy.proxyAliases",
+    "deploy.start.proxyAliases",
+    "exec.run.env",
+    "exec.run.secrets",
+    "github.dispatch.inputs",
+    "github.link_repo.blockedActors",
+    "github.link_repo.trustedActors",
+    "github.set_check_run.annotations",
+    "github.set_check_run.summary",
+    "github.set_check_run.text",
+    "service.apply.port",
+    "service.publish.port",
+    "site.sql.params",
+    "ssh-agent.sign.flags",
+  ],
+  "The call changes only what it names, and what stays was there before.": [
+    "actions.configure.append",
+    "card.set_data.icon",
+    "card.set_data.name",
+    "card.set_data.notes",
+    "github.set_check_run.checkRunId",
+    "github.set_check_run.headSha",
+    "member.set.serviceTokenId",
+  ],
+  "It only checks the call or labels its result.": [
+    "beam.send.sha256",
+    "compose.deploy.commit",
+    "compose.deploy.environment",
+    "compose.deploy.recipeKey",
+    "deploy.recipe_save.params",
+    "github.link_repo.expectedRepoId",
+    "service.apply.environment",
+    "service.apply.recipeKey",
+    "service.publish.environment",
+    "service.publish.recipeKey",
+  ],
+  "Another line says it: the name of the check, the text of the request, or a line that the Worker adds.": [
+    "exec.ssh.user",
+    "github.set_check_run.title",
+    "routes.configure.serveOffline",
+  ],
+  "It counts only together with another input, which brings the line: wait, paused, a switch between two copies.":
+    ["action.run.timeoutMs", "compose.deploy.healthcheck", "exec.run.timeoutMs", "pause.set.lockdown"],
+  "Only a preview has these limits, and the machine sets them for each preview alike.": [
+    "compose.deploy.previewLimits",
+    "deploy.start.previewLimits",
+  ],
+  "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
+  "The call only reads, and it reads no more than its access allows.": [
+    "service.logs.lines",
+    "site.deliveries.hook",
+    "site.deliveries.limit",
+    "site.deliveries.status",
+    "site.rows_list.dir",
+    "site.rows_list.limit",
+    "site.rows_list.sort",
+    "site.rows_list.where",
+    "stores.check.bindings",
+    "stores.check.candidate",
+    "stores.check.env",
+    "stores.check.previewStores",
+    "stores.consumers.candidate",
+    "stores.env.previewStores",
+  ],
+};
+it("says what the call does for an input that is left out, or this list says why not", () => {
+  const silent = asking.flatMap(([name, op]) =>
+    leftOutInputs(op.input).flatMap(([field, value]) => {
+      const place = op.shows?.[field];
+      if (place === undefined || !("lines" in place)) return [];
+      const lines = place.lines(value as never, { cardId: "app", repo: "example/shop" } as never, KEEPS);
+      return lines.length > 0 ? [] : [`${name}.${field}`];
+    }),
+  );
+  expect([...new Set(silent)].sort()).toEqual(Object.values(SILENT).flat().sort());
+});
+
 /** Each row of the table in https://github.com/Yarden-zamir/kitshn/issues/782, with what its page must say first. */
 const ROWS: readonly (readonly [name: string, input: object, says: readonly string[]])[] = [
   [
@@ -296,8 +415,8 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     },
     ["Hook pay: Whoever may use the app can make it send a PUT to bank at the path /in?key=(hidden)"],
   ],
-  ["exec.run", { argv: ["ls"], cwd: "/srv" }, ["Runs on the machine itself, in the folder /srv"]],
-  ["exec.run", { argv: ["ls"], cwd: null }, ["Runs on the machine itself, in the home folder"]],
+  ["exec.run", { argv: ["ls"], env: {}, cwd: "/srv" }, ["Runs on the machine itself, in the folder /srv"]],
+  ["exec.run", { argv: ["ls"], env: {}, cwd: null }, ["Runs on the machine itself, in the home folder"]],
   [
     "service.apply",
     { command: ["node", "a b.js"], hostnames: ["a.example.com"], env: { TOKEN: "s3cret" } },
@@ -352,6 +471,43 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     { name: "checker", rules: [{ methods: ["GET"], path: "/v1/*" }] },
     ['Whoever holds the token can call: GET "/v1/*"', "The token works for: 30 days"],
   ],
+  ["compose.restart", {}, ["Restarts: every service of the app"]],
+  ["compose.restart", { service: "web" }, []],
+  ["compose.rollback", {}, ["The app gets the values that its keys have now."]],
+  ["compose.rollback", { env: { MODE: "s3cret" } }, ["Variables (values hidden): MODE"]],
+  [
+    "service.apply",
+    { command: ["node"] },
+    ["Folder: the folder of the app", "Variables (values hidden): (none)"],
+  ],
+  [
+    "service.apply",
+    { command: ["node"], hostnames: ["a.example.com"] },
+    ["Port of the machine: none, so no address reaches the app"],
+  ],
+  [
+    "cf-app.deploy",
+    { module: "export {}" },
+    [
+      "Address: (none)",
+      "Variables (values hidden): (none)",
+      "Secrets (values hidden): (none)",
+      "It still starts by itself when it does now.",
+    ],
+  ],
+  ["machine.join", {}, ["Room: private"]],
+  ["pause.set", { paused: true }, ["Every app that Everyone may view stays open without a login."]],
+  ["deploy.preview_ensure", { pr: 7, hostname: "pr.example.com" }, ["Room of a new preview: private"]],
+  [
+    "site.configure",
+    { active: { kv: true, state: true, live: true, visitorChoices: true } },
+    [
+      "Named values: Whoever may open the app can read the shared ones. Whoever may use the app can change them and keep some of their own.",
+      "Shared document: Whoever may open the app can read it. Whoever may use the app can change it.",
+      "Live pages: Whoever may open the app sees changes at once, and who else has the page open.",
+      "Choices: Whoever may open the app can share a choice with the others on a page.",
+    ],
+  ],
   ["compose.remove", { volumes: true }, ["Deletes the volumes."]],
   ["compose.remove", { volumes: false }, ["Keeps the volumes."]],
   ["site.rollback", {}, ["Starts the release of: 21 Dec 2026, 10:00:00 UTC (20261221100000-abc1234)"]],
@@ -361,11 +517,22 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     ["Backup of: 21 Dec 2026, 10:00:00 UTC (run-1)", "Replaces what is there now at: data"],
   ],
   ["files.delete", { path: "a/b.txt" }, ["Deletes the file: a/b.txt"]],
-  ["files.delete", { path: null }, ["Deletes every file of the app."]],
+  [
+    "files.delete",
+    { path: null },
+    ["Deletes every file of the app. The files that its visitors uploaded stay."],
+  ],
   [
     "github.mint_token",
     { permission: "write" },
-    ["Whoever asks can read and change the code of the repository for an hour."],
+    [
+      "Whoever asks can read and change the code and the pull requests, and read the description of the repository for an hour.",
+    ],
+  ],
+  [
+    "github.mint_token",
+    { permission: "read" },
+    ["Whoever asks can read the code and the description of the repository for an hour."],
   ],
   [
     "github.dispatch",
@@ -375,7 +542,12 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
 ];
 it.each(ROWS)("says on the first screen what %s does (%j)", (name, input, says) => {
   const { shows, ask } = all[name]!;
-  const lines = inputLines({ shows: shows!, ask }, { cardId: "app", ...input }, NAMES, false);
+  const lines = inputLines(
+    { shows: shows!, ask },
+    { ...("cardId" in shows! ? { cardId: "app" } : {}), ...input },
+    NAMES,
+    false,
+  );
   const first = lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
   expect(first).toEqual(expect.arrayContaining([...says]));
   expect(JSON.stringify(lines)).not.toContain("s3cret");

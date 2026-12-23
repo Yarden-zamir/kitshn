@@ -4,15 +4,7 @@
 //
 // Two rules hold by type. An op that leaves out one of its inputs does not compile (`Shows`). And text of the caller
 // reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
-import {
-  HIDDEN,
-  line,
-  placeholdersOf,
-  showValue,
-  type AskLine,
-  type AskTemplate,
-  type LineKind,
-} from "./ask.ts";
+import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
 import { storageText } from "./size.ts";
 
 /** Text that is safe to show: words of kitshn around values that `said` escaped. Only `said` makes one. */
@@ -106,6 +98,10 @@ export interface AskNames {
   open(id: string): boolean;
   /** The config of a capability of a card, or null. For what the call changes about it. */
   config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
+  /** The addresses that a deploy keeps when the call names none. */
+  hostnames(cardId: string): readonly string[];
+  /** The proxies that the app calls outside APIs through now. */
+  proxies(cardId: string): readonly string[];
   /** The release that a rollback starts when the call names none, or null when kitshn cannot tell. */
   previousRelease(cardId: string): string | null;
   /** When a backup run started, or null when kitshn keeps no such run. */
@@ -177,6 +173,11 @@ function placed(at: "decides" | "details") {
     names: (label: string): Shown<Readonly<Record<string, unknown>> | null | undefined, unknown> => ({
       at,
       lines: (value) => namesOf(label, value).map(({ text }) => ({ text, kind })),
+    }),
+    /** The same, for a call that leaves the app without any when it names none. */
+    allNames: (label: string): Shown<Readonly<Record<string, unknown>> | undefined, unknown> => ({
+      at,
+      lines: (value) => namesOf(label, value ?? {}).map(({ text }) => ({ text, kind })),
     }),
     /** The same for JSON of the caller, with the names at every depth. */
     fields: (label: string): Shown<unknown, unknown> => ({
@@ -262,19 +263,20 @@ function linesOf(
   shows: AnyShows,
   input: object,
   names: AskNames,
-  saidAlready: ReadonlySet<string> = new Set(),
+  saidAlready: (name: string, value: unknown) => boolean = () => false,
 ) {
   const values = input as Readonly<Record<string, unknown>>;
   return [
     ...Object.entries(shows).flatMap(([key, place]) =>
-      place.at === "target" || place.at === "out" || saidAlready.has(place.as ?? key)
+      place.at === "target" || place.at === "out" || saidAlready(place.as ?? key, values[key])
         ? []
         : place.lines(values[key] as never, input as never, names),
     ),
     // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
-    ...sorted(Object.keys(values).filter((key) => !Object.hasOwn(shows, key) && !saidAlready.has(key))).map(
-      (key) =>
-        line.decides(said`kitshn does not know what this input does (its value is hidden): ${key}`.text),
+    ...sorted(
+      Object.keys(values).filter((key) => !Object.hasOwn(shows, key) && !saidAlready(key, values[key])),
+    ).map((key) =>
+      line.decides(said`kitshn does not know what this input does (its value is hidden): ${key}`.text),
     ),
   ];
 }
@@ -290,9 +292,7 @@ export function inputLines(
   titled: boolean,
 ): Lines {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
-  const hidden = new Set(ask?.secret ?? []);
-  const inText = titled || !ask ? [] : placeholdersOf(ask.text).filter((name) => !hidden.has(name));
-  return linesOf(shows, input, names, new Set(inText));
+  return linesOf(shows, input, names, (name, value) => !titled && !!ask && saysValue(ask, name, value));
 }
 
 /** The card of the call, for a place whose own part of the contract does not name it. */

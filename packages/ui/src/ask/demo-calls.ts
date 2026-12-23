@@ -189,7 +189,7 @@ const CALLS: readonly Call[] = [
     "files.delete control on card:photo-drop",
     {
       headline: null,
-      lines: [line.decides("Deletes every file of the app.")],
+      lines: [line.decides("Deletes every file of the app. The files that its visitors uploaded stay.")],
       undo: { lost: "Undo in History does not bring a file back." },
       access: "none",
     },

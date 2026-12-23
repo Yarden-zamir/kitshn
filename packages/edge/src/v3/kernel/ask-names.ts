@@ -25,7 +25,8 @@ import {
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { restorePoints } from "./backup.ts";
-import { cardTitle } from "./graph.ts";
+import { cardTitle, proxyLinks } from "./graph.ts";
+import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
 /** The lines of the inputs for this approver. `titled`: a title of its own takes the place of the `ask` text. */
@@ -148,6 +149,18 @@ export function askNames(sql: SqlStorage, graph: Graph, approver: MemberId, now:
     config(cardId, capability) {
       const card = graph.cards.get(cardId as CardId);
       return card === undefined ? null : capabilityConfig(card, capability as CapabilityKey);
+    },
+    hostnames(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? [] : keptHostnames(card);
+    },
+    proxies(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined
+        ? []
+        : proxyLinks(graph, card)
+            .map((link) => link.toCardId)
+            .sort();
     },
     previousRelease: (cardId) => previousRelease(sql, graph, cardId as CardId),
     backupTime: (cardId, runId) =>

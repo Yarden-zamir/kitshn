@@ -27,6 +27,8 @@ const names: AskNames = {
   member: (id) => said`${id}`,
   open: () => false,
   config: () => null,
+  hostnames: () => [],
+  proxies: () => [],
   previousRelease: () => null,
   backupTime: () => null,
 };

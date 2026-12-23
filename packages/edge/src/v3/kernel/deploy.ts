@@ -109,7 +109,7 @@ import {
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { bundlePlace, deployExtras, suggestShows } from "../plugins/deploy-shows.ts";
+import { bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -125,7 +125,7 @@ import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
-import { cardTitle, loadGraph, daemonCaller } from "./graph.ts";
+import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -302,18 +302,13 @@ export function syncProxyLinks(
     if (!hasCapability(proxy, "proxy"))
       throw new PluginError("invalid", `${proxyId} is no proxy card: give it the proxy capability first.`);
   }
-  const isProxy = (toCardId: string) => {
-    const target = graph.cards.get(toCardId as CardId);
-    return target !== undefined && hasCapability(target, "proxy");
-  };
   const aliasByCard = new Map<string, string>();
   if (proxyAliases !== undefined) {
     for (const [alias, targetId] of Object.entries(proxyAliases)) {
       if (wanted.includes(targetId)) aliasByCard.set(targetId, alias);
     }
   }
-  const linked = linksOf(card, "uses")
-    .filter((link) => isProxy(link.toCardId))
+  const linked = proxyLinks(graph, card)
     .map(
       (link) =>
         `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}:${typeof link.config["alias"] === "string" ? link.config["alias"] : ""}`,
@@ -330,7 +325,7 @@ export function syncProxyLinks(
     writer.cardRow(cardId, {
       ...row,
       links: [
-        ...row.links.filter((link) => !(link.relation === "uses" && isProxy(link.toCardId))),
+        ...row.links.filter((link) => !(link.relation === "uses" && isProxy(graph, link.toCardId))),
         ...wanted.map((toCardId) => {
           const alias = aliasByCard.get(toCardId);
           return {
@@ -366,10 +361,7 @@ export const HostAccessInput = Schema.Array(
 /** The host-access settings that a Compose card holds now. */
 export const hostAccessOf = (card: {
   readonly capabilities: store.Card["capabilities"];
-}): readonly string[] => {
-  const value = card.capabilities.workload?.config["hostAccess"];
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-};
+}): readonly string[] => hostAccessIn(card.capabilities.workload?.config);
 
 /** The settings of `next` that the card does not hold yet: each one needs `control` on its machine. */
 export const addedHostAccess = (
@@ -1235,7 +1227,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           pr: decides("Pull request"),
           hostname: addresses,
           suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) =>
-            suggest == null ? [] : inside(null, suggestShows, suggest, names),
+            inside(null, suggestShows, suggest ?? {}, names),
           ),
         },
         after: BY_CALL,

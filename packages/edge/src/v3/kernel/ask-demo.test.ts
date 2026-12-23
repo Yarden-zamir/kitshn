@@ -37,6 +37,8 @@ const names: AskNames = {
   member: (id) => said`${id}`,
   open: (id) => id === "status-page",
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),
+  hostnames: () => [],
+  proxies: () => [],
   previousRelease: () => "20261218091500-4f0c2ab",
   backupTime: () => null,
 };

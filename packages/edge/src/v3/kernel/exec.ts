@@ -405,6 +405,8 @@ interface Plan {
   readonly runsOnApproval: { readonly placeId: CardId } | null;
   /** Where the command of an Action runs. An `http` Action has no such place. */
   readonly runsAt?: RunsAt;
+  /** The stores that an Action reads: its own and those of the call. */
+  readonly stores?: readonly string[];
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
@@ -500,7 +502,7 @@ export async function runExec(
           now,
           isExecOpName(plan.op)
             ? execOps[plan.op]
-            : { shows: actionShowsAt(plan.runsAt ?? null), ask: actionAsk },
+            : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
           bound,
         ),
         ...(run === undefined ? {} : { run }),
@@ -940,7 +942,7 @@ function actionPlan(
     runtime,
     publish,
   });
-  return { ...plan, runsAt };
+  return { ...plan, runsAt, stores: input.secrets };
 }
 
 /**

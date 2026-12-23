@@ -3,6 +3,8 @@ import {
   VERIFIERS,
   buildGraph,
   getLeaf,
+  hasCapability,
+  linksOf,
   type Card,
   type CardId,
   type Graph,
@@ -46,6 +48,14 @@ export const toWire = (row: store.Wire): Wire => {
     ? { ...fields, targetKind: "room", targetId: row.targetId as RoomId }
     : { ...fields, targetKind: "card", targetId: row.targetId as CardId };
 };
+
+export const isProxy = (graph: Graph, cardId: string) => {
+  const card = graph.cards.get(cardId as CardId);
+  return card !== undefined && hasCapability(card, "proxy");
+};
+/** The links of an app to the proxies that it calls outside APIs through. On a proxy, a link names its vault instead. */
+export const proxyLinks = (graph: Graph, card: Card) =>
+  hasCapability(card, "proxy") ? [] : linksOf(card, "uses").filter((link) => isProxy(graph, link.toCardId));
 
 const isVerifier = (value: string): value is Verifier => (VERIFIERS as readonly string[]).includes(value);
 

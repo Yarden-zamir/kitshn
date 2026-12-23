@@ -27,6 +27,7 @@ import {
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
 import {
+  TOKEN_PERMISSIONS,
   GitHubError,
   NotInstalled,
   deleteWorkflowRunLogs,
@@ -567,11 +568,44 @@ function runLogsError(error: unknown, repo: string, runId: number): unknown {
   }
 }
 
+const moved = () =>
+  new PluginError("refused", "That name now points to a different GitHub repository. Review it again.");
 type LinkInput = {
   readonly repo: string | null;
   readonly cardId: string;
 } & RepoPreviewPolicy;
 type Annotation = typeof CheckAnnotation.Type;
+
+/** The parts of a repository that a token can open, in words. A new permission of a token does not compile without. */
+const TOKEN_PARTS = {
+  contents: said`the code`,
+  pull_requests: said`the pull requests`,
+  metadata: said`the description`,
+};
+/** What a GitHub token lets its holder do, from the permissions that kitshn asks GitHub for. */
+function tokenText(permissions: { readonly [K in keyof typeof TOKEN_PARTS]?: "read" | "write" }): Said {
+  const parts = (right: "read" | "write") =>
+    (Object.keys(TOKEN_PARTS) as (keyof typeof TOKEN_PARTS)[])
+      .filter((part) => permissions[part] === right)
+      .map((part) => TOKEN_PARTS[part])
+      .reduce<Said | null>((all, part) => (all === null ? part : said`${all} and ${part}`), null);
+  const change = parts("write");
+  const read = parts("read");
+  const can = [
+    ...(change === null ? [] : [said`read and change ${change}`]),
+    ...(read === null ? [] : [said`read ${read}`]),
+  ].reduce((all, part) => said`${all}, and ${part}`);
+  return said`Whoever asks can ${can} of the repository for an hour.`;
+}
+
+/**
+ * The settings that a link keeps when the call names none: those of the same `owner/name`. The page of the request can
+ * tell only the name, so the call goes by it too, and it refuses when GitHub has another repository there now.
+ */
+function keptPolicy(config: Readonly<Record<string, unknown>> | null | undefined, repo: string) {
+  const current = Option.getOrNull(decodeRepoPolicy(config ?? undefined));
+  return current?.repo?.toLowerCase() === repo.trim().toLowerCase() ? current : null;
+}
 /**
  * A link again of the same repository keeps what the call leaves out, and every other link starts with the defaults. So
  * the page says what holds afterwards, whoever set it.
@@ -584,10 +618,7 @@ function linkShows(fallback: PreviewTrustMode = "same-repo") {
     ) =>
     (value: RepoPreviewPolicy[K] | undefined, { repo, cardId }: LinkInput, names: AskNames) => {
       if (repo === null) return null;
-      const now = names.config(cardId, "repo");
-      const same =
-        typeof now?.["repo"] === "string" && now["repo"].toLowerCase() === repo.trim().toLowerCase();
-      return show(value ?? (same ? (now![key] as RepoPreviewPolicy[K]) : undefined));
+      return show(value ?? keptPolicy(names.config(cardId, "repo"), repo)?.[key]);
     };
   const list = (logins: readonly string[] | undefined) =>
     logins === undefined || logins.length === 0 ? null : said`${logins}`;
@@ -646,9 +677,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         shows: {
           cardId: TARGET,
           permission: decides.line((permission: "read" | "write") =>
-            permission === "read"
-              ? said`Whoever asks can read the code of the repository for an hour.`
-              : said`Whoever asks can read and change the code of the repository for an hour.`,
+            tokenText(TOKEN_PERMISSIONS[permission]),
           ),
         },
         after: {
@@ -722,19 +751,11 @@ export function githubPlugin(config: GithubConfig): Plugin {
             if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
             throw error;
           }
-          if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId)
-            throw new PluginError(
-              "refused",
-              "That name now points to a different GitHub repository. Review it again.",
-            );
-          // A link again of the same repo keeps each setting that the call leaves out; another repo starts fresh.
+          if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId) throw moved();
           const card = config.cards.get(input.cardId);
-          const current =
-            card === null ? null : decodeRepoPolicy(capabilityConfig(card, "repo") ?? undefined);
-          const kept =
-            current !== null && Option.isSome(current) && current.value.repoId === resolved.repoId
-              ? current.value
-              : {};
+          const current = keptPolicy(card === null ? null : capabilityConfig(card, "repo"), name);
+          if (current?.repoId !== undefined && current.repoId !== resolved.repoId) throw moved();
+          const kept = current ?? {};
           const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors" | "trustedRefs">(
             key: K,
           ) => {
@@ -797,7 +818,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
             ),
           ),
           detailsUrl: details("Links to", (url: string | undefined) =>
-            url === undefined ? null : addressText(url),
+            url === undefined ? said`the map of kitshn` : addressText(url),
           ),
         },
         after: BY_CALL,
