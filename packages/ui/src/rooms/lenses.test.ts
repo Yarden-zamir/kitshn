@@ -1,5 +1,6 @@
 import { capabilityCard } from "./capability-card.ts";
 import {
+  HIDDEN_PLACE_ID,
   KITSHN_ROOM_ID,
   buildGraph,
   cardTarget,
@@ -406,6 +407,17 @@ describe("canvas lenses", () => {
       expect(resolved.tiles.get(C("trek-site"))?.public).toBeNull();
       expect(resolved.announce).toBe("Access lens: 3 public cards");
     }
+  });
+
+  it("says in Placement that an app runs on a machine that you can't see, with no color of its own", () => {
+    const base = demoGraph(NOW);
+    const graph = buildGraph({
+      ...base,
+      cards: base.cards.map((card) => (card.id === "riffle" ? { ...card, placeId: HIDDEN_PLACE_ID } : card)),
+    });
+    const { tiles } = resolveLens(input(baseLens("placement"), {}, graph), null);
+    expect(tiles.get(C("riffle"))?.host).toEqual({ label: "@a machine that you can't see", slot: 6 });
+    expect(tiles.get(C("docs"))?.host).toEqual({ label: "edge", slot: -1 });
   });
 
   it("filters Placement to one machine, tethers its cards, and lights only the problems", () => {

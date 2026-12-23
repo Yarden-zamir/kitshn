@@ -40,7 +40,7 @@ import {
   formatChangeText,
   type EntityNav,
 } from "../rooms/EntityText.tsx";
-import { cardFace, memberName } from "../rooms/face.ts";
+import { cardFace, memberName, placeLabel } from "../rooms/face.ts";
 import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, jobMachine, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { HistoryDetail } from "./HistoryDetail.tsx";
@@ -674,7 +674,6 @@ function HistoryRow(props: HistoryRowProps) {
   const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
   const ran = jobDuration(item, now);
   const machine = item.kind === "job" ? jobMachine(item.job) : null;
-  const machineCard = machine === null ? undefined : graph.cards.get(machine);
   const inlineId = useId();
   // Every entry of the Failures facet (a lost job, an expired Ask too) has the failed edge.
   const failed = categoriesOf(item).has("failures");
@@ -719,7 +718,7 @@ function HistoryRow(props: HistoryRowProps) {
             {machine !== null && machine !== item.cardId && (
               <>
                 <span aria-hidden="true">·</span>
-                <span>on {machineCard ? cardFace(machineCard).title : machine}</span>
+                <span>on {placeLabel(graph, machine)}</span>
               </>
             )}
             {ran !== null && (

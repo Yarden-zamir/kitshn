@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { Card } from "@kitshn/core/client";
-import type { KernelState } from "../lib/kernel.ts";
+import type { KernelState } from "../lib/state.ts";
 import { cardFace } from "./face.ts";
 
 // Keep the graph intact for editing and policy. Tiles, drag ghosts and favicons

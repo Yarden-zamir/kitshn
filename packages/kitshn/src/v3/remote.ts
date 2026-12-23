@@ -5,7 +5,13 @@ import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
-import { EVERYONE_MEMBER_ID, REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import {
+  EVERYONE_MEMBER_ID,
+  PLACE_EDGE_ID,
+  REQUEST_ID,
+  SESSION_CLOSE,
+  sessionHostname,
+} from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1604,7 +1610,10 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
       .map((place) => place.placeId),
     ...state.cards
       .map((card) => card.placeId)
-      .filter((placeId): placeId is string => placeId !== null && !legacyPlaces.has(placeId)),
+      .filter(
+        (placeId): placeId is string =>
+          placeId !== null && placeId !== PLACE_EDGE_ID && !legacyPlaces.has(placeId),
+      ),
   ];
   const seen = new Set<string>();
   const hosts: string[] = [];
