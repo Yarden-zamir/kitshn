@@ -191,7 +191,6 @@ export async function runStats(
       ok: true,
       data: {
         cardId: card.id,
-        placeId,
         window: input.window,
         ...decoded.value,
         deploys: deploysSince(sql, { cardId: card.id }, from),

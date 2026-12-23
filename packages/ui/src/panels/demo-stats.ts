@@ -123,7 +123,6 @@ export function demoStats(
       const last = samples.at(-1)!;
       return {
         cardId,
-        placeId,
         window,
         intervalMs: times.intervalMs,
         samples,
