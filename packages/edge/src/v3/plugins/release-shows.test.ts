@@ -1,13 +1,14 @@
-import { said, type AskNames } from "@kitshn/core";
+import { inputLines, said, type AnyShows, type AskLine, type AskNames } from "@kitshn/core";
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
 import { contracts } from "../../../scripts/operations.ts";
 import { SERVES_NOTHING, releaseLines, servesAfter, type ReleaseView } from "./release-shows.ts";
 
-const { input } = (
-  contracts({} as never).all as unknown as Readonly<Record<string, { readonly input: Schema.Top }>>
-)["release.deploy"]!;
+const all = contracts({} as never).all as unknown as Readonly<
+  Record<string, { readonly input: Schema.Top; readonly shows?: AnyShows }>
+>;
+const { input } = all["release.deploy"]!;
 const { fields } = input as unknown as { readonly fields: { readonly manifest: Schema.Top } };
 const manifestAst = Schema.toType(fields.manifest).ast;
 
@@ -245,5 +246,53 @@ describe("the page of a release", () => {
       "Address: new.example.com",
       "The app no longer opens at: report.example.com",
     ]);
+  });
+
+  const configure = (active: ActiveConfig, before: ActiveConfig = {}) =>
+    inputLines({ shows: all["site.configure"]!.shows! }, { cardId: "report", active }, names(before), true);
+  const deciding = (lines: readonly AskLine[]) =>
+    lines.flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
+
+  it("gives one line to one changed collection among thirty, also in site.configure", () => {
+    const lists = Object.fromEntries(
+      Array.from({ length: 30 }, (_, at) => [`list_${at}`, { rules: { read: "control" as const } }]),
+    );
+    const now = { collections: { ...lists, list_7: { rules: { read: "view" as const } } } };
+    const line =
+      "Collection list_7: whoever may open the app can now read an entry (before: whoever controls the app)";
+    expect(first({ ...plain, active: now }, { ...plain, active: { collections: lists } })).toEqual([line]);
+    const page = configure(now, { collections: lists });
+    expect(deciding(page)).toEqual([line]);
+    // The rest is one line in Details, next to the whole of the collection that changes.
+    expect(page.filter(({ kind }) => kind === "detail").map(({ text }) => text.slice(0, 40))).toEqual([
+      "After this: Collection list_7: Whoever m",
+      "Stays as it is: the collections list_0, ",
+    ]);
+  });
+
+  it("says the same about the features of an app that moves to a Site as site.configure does", () => {
+    const active = {
+      collections: { notes: {} },
+      uploads: { enabled: true },
+      hooks: { pay: { target: { kind: "card", cardId: "bank", path: "/in" } } },
+      kv: true,
+    } as unknown as ActiveConfig;
+    const moved = releaseLines(
+      {
+        cardId: "report",
+        machine: null,
+        moves: true,
+        before: null,
+        hostnamesBefore: plain.hostnames!,
+        hostnames: plain.hostnames!,
+        serves: SERVES_NOTHING,
+        manifest: { ...plain, active },
+        artifactDigest: "f00d",
+      },
+      names(),
+    );
+    expect(configure(active)).toHaveLength(5);
+    expect(moved).toEqual(expect.arrayContaining([...configure(active)]));
+    expect(deciding(moved)).toEqual([...deciding(configure(active)), "Publishes 1 file."]);
   });
 });
