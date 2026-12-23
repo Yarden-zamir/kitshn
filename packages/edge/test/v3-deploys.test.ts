@@ -19,6 +19,7 @@ import {
 import { syncProxyLinks } from "../src/v3/kernel/deploy.ts";
 import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
+import { hiddenFrom } from "../src/v3/kernel/hidden-machines.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
@@ -179,7 +180,9 @@ describe("the release state of an app card", () => {
     await inDb(object, (sql) => putJob(sql, { ...deployJob(object, "restart"), progress: null }));
     // `jobs.list` answers `jobView` of each row; the kernel tests have no machines, so it runs here directly.
     const listed = await inDb(object, (sql) =>
-      jobsOfCard(sql, "web", ["rollback", "restart"]).map((job) => jobView(loadGraph(sql), job)),
+      jobsOfCard(sql, "web", ["rollback", "restart"]).map((job) =>
+        jobView(job, hiddenFrom(loadGraph(sql), undefined, 0)),
+      ),
     );
     expect(listed.map((job) => [job.kind, job.deploy])).toEqual(
       expect.arrayContaining([

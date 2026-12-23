@@ -44,6 +44,7 @@ import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
 import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
+import { hiddenFrom, type Hidden } from "./hidden-machines.ts";
 import { seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
 
@@ -96,7 +97,8 @@ const reachableCards = ({ graph, viewer, now }: Pick<ParityContext, "graph" | "v
     : visibleGraph(graph, viewer, now).cards;
 
 /** Routes one parity request, or answers 404 for a path under a parity root that has no route. */
-export async function parityRoute(request: Request, path: string, context: ParityContext): Promise<Response> {
+export async function parityRoute(request: Request, path: string, source: ParityContext): Promise<Response> {
+  const context = { ...source, hidden: hiddenFrom(source.graph, source.viewer, source.now) };
   const method = request.method;
   // An owner route is no op, so its check on the top Room names the route in the shape of an op name.
   const ownerOnly = (name: RouteOpName, run: () => Response | Promise<Response>) =>
@@ -213,7 +215,10 @@ export function changeRows(
 // ── Jobs ────────────────────────────────────────────────────────────────────
 
 /** The newest jobs on cards and places that the viewer reaches, and the viewer's own jobs. */
-function jobs(request: Request, context: ParityContext): Response {
+function jobs(
+  request: Request,
+  { hidden, ...context }: ParityContext & { readonly hidden: Hidden },
+): Response {
   const url = new URL(request.url);
   const limit = intParam(url, "limit", PAGE_DEFAULT, PAGE_MAX);
   if (limit === "bad" || limit === null) return error(400, "invalid", `limit is 1 to ${PAGE_MAX}.`);
@@ -237,7 +242,7 @@ function jobs(request: Request, context: ParityContext): Response {
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
-      return job === null ? [] : [{ ...job, callerName: nameOf(context.graph, job.caller) }];
+      return job === null ? [] : [{ ...hidden.job(job), callerName: hidden.name(job.caller) }];
     }),
   });
 }

@@ -3,7 +3,7 @@
 import type { CardHealth, CardId, Graph, MemberId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import { useContext, useState } from "react";
-import type { KernelState } from "../lib/kernel.ts";
+import type { KernelState } from "../lib/state.ts";
 import { fullTime } from "../panels/history.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";

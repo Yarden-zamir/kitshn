@@ -6,20 +6,10 @@ import {
   STANDARD_VERIFIERS,
   type AskDuration,
   type AskId,
-  type Card,
-  type CardAlerts,
-  type CardHealth,
   type CardId,
-  type CardIssue,
-  type Member,
   type MemberId,
-  type PauseMode,
-  type PlaceLive,
   type Requirement,
-  type Room,
-  type SiteReleaseState,
   type Verifier,
-  type Wire,
   isRecord,
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
@@ -28,60 +18,6 @@ import { checkPlan, isRedirectResponse } from "./op.ts";
 
 /** The `ui_layout` scope of the Rooms map. */
 export const LAYOUT_SCOPE = "map";
-
-export interface SiteReleaseStatus {
-  readonly revision: string;
-  readonly state: SiteReleaseState;
-  readonly active: string | null;
-}
-
-export interface KernelState {
-  readonly siteStorageBound?: boolean;
-  /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
-  readonly canSwitchIdentity?: boolean;
-  readonly emptySites?: readonly string[];
-  readonly reservedSites?: readonly string[];
-  readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
-  readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
-  readonly rooms: readonly Room[];
-  readonly cards: readonly Card[];
-  readonly members: readonly Member[];
-  readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
-  readonly wires: readonly Wire[];
-  readonly uiLayout: Readonly<Record<string, unknown>>;
-  /** `lockdown` also closes public cards behind Access (K-1504). */
-  readonly pauseMode: PauseMode;
-  readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
-  readonly pageClosures?: readonly { host: string; closed: boolean }[];
-  /** The leaf Member of the viewer. */
-  readonly viewer: MemberId;
-  /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
-  readonly admin: boolean;
-  readonly pendingAsksCount: number;
-  /** Warm cached site metadata per visible card id. */
-  readonly siteMeta: Readonly<Record<string, unknown>>;
-  /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
-  readonly recipeCards?: readonly CardId[];
-  /** Viewer-specific revision of stored envs, source grants and value edits. */
-  readonly storesRevision?: string;
-  /** The recipe `needs` between visible cards (app card → the cards that it needs). */
-  readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
-  /** The Compose cards with a health problem; a missing card is healthy. */
-  readonly connections?: Readonly<Record<string, import("@kitshn/core/client").MachineConnection>>;
-  readonly cardHealth: Readonly<Record<string, CardHealth>>;
-  /** The cards with expiring or expired keys or failing checks; a missing card has none. */
-  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
-  /**
-   * The active issues that a card's manager or external plugin reported (`card-issue`, protocol 4.6): `accounts.*`
-   * and `<plugin>.<kind>`. A missing card has none. Optional: a Worker before 4.6 does not send it.
-   */
-  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
-  /**
-   * The live states of the online machines visible on the map (`place.status` snapshot). Optional: a Worker before 4.6
-   * does not send it.
-   */
-  readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
-}
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 

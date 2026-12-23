@@ -43,6 +43,8 @@ import {
   execOps,
   redeployCommand,
   isPlaceCard,
+  HIDDEN_PLACE,
+  HIDDEN_PLACE_ID,
   machinePlace,
   ownWorkloadIngress,
   workloadIngress,
@@ -127,6 +129,7 @@ import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
+import { hiddenFrom } from "./hidden-machines.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -157,6 +160,9 @@ export interface JobOutputState {
   readonly offset: number;
   readonly text: string;
 }
+
+/** The place of a card in an answer, and what a client sends back of it. */
+const ShownPlaceId = Schema.Union([CardIdSchema, Schema.Literal(HIDDEN_PLACE_ID)]);
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Hostname = Schema.String.check(
@@ -613,6 +619,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     return { ...stored, current, previous: stored.previous === null ? null : trim(stored.previous) };
   };
 
+  /** The place of a card as the caller gets it. */
+  const shownPlace = (caller: PluginCaller, { placeId }: Pick<store.Card, "placeId">) =>
+    hiddenFrom(loadGraph(sql), caller.memberId, Date.now()).place(placeId as CardId | null) ?? null;
+
   /**
    * An existing app opts in to LAN ingress: Cloudflare stops serving it, and its machine may open its `lanPort` and
    * gateway routes. One approval binds the card, its machine and the change. The write rechecks both in one transaction
@@ -709,7 +719,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
       await config.scheduleReconcile();
     }
-    return { cardId, created: false, placeId, roomId: null, skipped: [], ingress: "lan" as const };
+    return {
+      cardId,
+      created: false,
+      placeId: shownPlace(caller, { placeId }),
+      roomId: null,
+      skipped: [],
+      ingress: "lan" as const,
+    };
   }
 
   return {
@@ -747,13 +764,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            */
           ingress: Schema.optionalKey(Schema.Literals(["lan"])),
           /** An explicit recipe Card must still exist at the placement the client reviewed. */
-          existingPlace: Schema.optionalKey(CardIdSchema),
+          existingPlace: Schema.optionalKey(ShownPlaceId),
         }),
         output: Schema.Struct({
           cardId: CardIdSchema,
           created: Schema.Boolean,
           ingress: Schema.optionalKey(Schema.Literals(["lan"])),
-          placeId: Schema.NullOr(CardIdSchema),
+          placeId: Schema.NullOr(ShownPlaceId),
           /** The Room of a new card; null for a card that existed. */
           roomId: Schema.NullOr(Schema.String),
           /** The parts of the suggestion that kitshn did not make, and why. */
@@ -794,7 +811,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const from = existing === undefined ? null : workloadDriver(existing);
           if (
             input.existingPlace !== undefined &&
-            (!existing || existing.placeId !== input.existingPlace || from !== input.driver)
+            (!existing || shownPlace(caller, existing) !== input.existingPlace || from !== input.driver)
           )
             throw new PluginError(
               "refused",
@@ -818,7 +835,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               cardId,
               created: false,
               ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
-              placeId: existing.placeId as CardId | null,
+              placeId: shownPlace(caller, existing),
               roomId: null,
               skipped: [],
               ...(caller.preview
@@ -859,7 +876,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               cardId,
               created: false,
               ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
-              placeId: (existing.placeId as CardId | null) ?? null,
+              placeId: shownPlace(caller, existing),
               roomId: null,
               skipped: [],
             };
@@ -1207,7 +1224,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           return {
             cardId,
             created: true,
-            placeId,
+            placeId: shownPlace(caller, { placeId }),
             roomId: finalRoomId,
             skipped,
             ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
@@ -1667,7 +1684,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const placeCard = loadGraph(sql).cards.get(placeId);
           return {
             ...grant,
-            machine: placeCard ? cardTitle(placeCard) : placeId,
+            machine: hiddenFrom(loadGraph(sql), caller.memberId, context.now).has(placeId)
+              ? HIDDEN_PLACE
+              : placeCard
+                ? cardTitle(placeCard)
+                : placeId,
           };
         },
       }),

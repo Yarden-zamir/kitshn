@@ -20,6 +20,8 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
+  HIDDEN_PLACE,
+  unseenPlace,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -566,7 +568,7 @@ async function requireLan(
   )
     return;
   return fail(
-    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `its machine ${card.placeId} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
+    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `${unseenPlace(card.placeId) ?? `its machine ${card.placeId}`} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
   );
 }
 
@@ -730,10 +732,12 @@ const RELEASE_TRIES = 8;
 /** How long a deploy waits for the address of a release that is live. */
 const ROUTE_WAIT_MS = 60_000;
 
-/** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
+/** Whether a card runs on a machine, also on one that the caller may not see, and not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
-  const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
-  return where.machine !== null && where.machine !== undefined;
+  const { card } = (await callData(client, "diagnostics.read", { cardId })) as {
+    card?: { placeId?: string | null };
+  };
+  return typeof card?.placeId === "string" && card.placeId !== PLACE_EDGE_ID;
 }
 
 /**
@@ -750,8 +754,7 @@ async function openBundleSession(
   kind: "compose" | "site" | "service" = "compose",
 ) {
   const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
-  const machine = grant.placeId;
-  target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
+  target.io.err(`kitshn: sending ${cardId} to ${grant.unseen ? HIDDEN_PLACE : grant.placeId}...`);
   const session = await remote.openSession(target, grant, sessionKey, await remote.sessionRoute(target));
   const tar =
     kind === "service"

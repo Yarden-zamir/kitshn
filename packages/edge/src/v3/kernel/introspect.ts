@@ -83,6 +83,7 @@ import { pauseModeOf } from "./op.ts";
 import { approvedWorker } from "./takeover.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
+import { hiddenFrom, type Hidden } from "./hidden-machines.ts";
 import { visibleDescendants } from "./descendants.ts";
 import { accessAudience, previewWire } from "./wire-preview.ts";
 
@@ -203,13 +204,13 @@ export function listPlugins(
 
 // ── state.read ──────────────────────────────────────────────────────────────
 
-const wireView = (graph: Graph, wire: Wire, map?: PolicyMap): typeof WireView.Type => ({
-  ...map?.conditions(wire.id),
+const wireView = (scope: Pick<Scope, "hidden" | "map">, wire: Wire): typeof WireView.Type => ({
+  ...scope.map?.conditions(wire.id),
   id: wire.id,
   targetKind: wire.targetKind,
   targetId: wire.targetId,
   who: wire.who,
-  whoName: nameOf(graph, wire.who),
+  whoName: scope.hidden.name(wire.who),
   level: wire.level,
   ops: wire.ops,
   needsPasskey: wire.needsPasskey,
@@ -241,6 +242,7 @@ interface Scope {
   /** The Sites without a file. */
   readonly empty?: ReadonlyMap<string, boolean>;
   readonly graph: Graph;
+  readonly hidden: Hidden;
   readonly viewer: MemberId;
   readonly admin: boolean;
   readonly now: number;
@@ -268,7 +270,16 @@ function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number, map?: 
   const cards = new Set(visible.cards.map((card) => card.id));
   return {
     visible,
-    scope: { graph, viewer, admin, now, wires, cards, ...(map && { map }) } satisfies Scope,
+    scope: {
+      graph,
+      hidden: hiddenFrom(graph, viewer, now),
+      viewer,
+      admin,
+      now,
+      wires,
+      cards,
+      ...(map && { map }),
+    } satisfies Scope,
   };
 }
 
@@ -298,7 +309,7 @@ function cardView(
     notes: card.notes,
     look: cardLook(card),
     roomId: card.roomId,
-    placeId: card.placeId,
+    placeId: scope.hidden.place(card.placeId),
     ...(scope.empty?.has(card.id)
       ? {
           empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
@@ -307,7 +318,7 @@ function cardView(
         }
       : {}),
     ...(card.capabilities.workload && machinePlace(card)
-      ? { ingress: workloadIngress(scope.graph, card) }
+      ? { ingress: workloadIngress(scope.graph, scope.graph.cards.get(card.id) ?? card) }
       : {}),
     publicView: scope.map
       ? scope.map.projection.access(card.id, scope.now, pauseMode).bypass
@@ -315,10 +326,10 @@ function cardView(
     capabilities: capabilityRecord(
       scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
     ),
-    links: card.links,
+    links: scope.hidden.card(card).links,
     tags: card.tags,
     status: cardStatus(registry, card),
-    wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire, scope.map)),
+    wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope, wire)),
     grants: audience.grants
       .filter((grant) => {
         if (!scope.map || scope.admin)
@@ -332,7 +343,7 @@ function cardView(
       .map((grant) => ({
         ...scope.map?.conditions(grant.source.wireId),
         leafId: grant.leafId,
-        name: nameOf(scope.graph, grant.leafId),
+        name: scope.hidden.name(grant.leafId),
         verifier: grant.verifier,
         level: grant.level,
         ops: grant.ops,
@@ -346,9 +357,7 @@ function cardView(
 }
 
 const roomWires = (scope: Scope, room: Room) =>
-  (scope.wires.get(targetKey(roomTarget(room.id))) ?? []).map((wire) =>
-    wireView(scope.graph, wire, scope.map),
-  );
+  (scope.wires.get(targetKey(roomTarget(room.id))) ?? []).map((wire) => wireView(scope, wire));
 
 const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   id: room.id,
@@ -701,7 +710,7 @@ const changeView = ({ id, at, memberName, summary, undoneBy }: ReturnType<typeof
 
 const DIAGNOSTIC_ROWS = 20;
 
-function jobViews(sql: SqlStorage, graph: Graph, query: string, ...bindings: SqlStorageValue[]) {
+function jobViews(sql: SqlStorage, hidden: Hidden, query: string, ...bindings: SqlStorageValue[]) {
   return sql
     .exec<{ id: string }>(query, ...bindings)
     .toArray()
@@ -711,8 +720,8 @@ function jobViews(sql: SqlStorage, graph: Graph, query: string, ...bindings: Sql
       kind: job.kind,
       state: job.state,
       cardId: job.cardId,
-      callerName: nameOf(graph, job.caller),
-      summary: job.summary,
+      callerName: hidden.name(job.caller),
+      summary: hidden.job(job).summary,
       createdAt: job.createdAt,
     }));
 }
@@ -761,7 +770,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     inheritedWires: inheritanceChain(graph, cardTarget(card.id))
       .slice(1)
       .flatMap((link) => scope.wires.get(targetKey(link)) ?? [])
-      .map((wire) => wireView(scope.graph, wire, scope.map)),
+      .map((wire) => wireView(scope, wire)),
     cloudflare,
     machine:
       place === undefined || !visible.cards.some((item) => item.id === place.id)
@@ -774,7 +783,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
       : [],
     jobs: jobViews(
       source.sql,
-      graph,
+      scope.hidden,
       "SELECT id FROM jobs WHERE card_id = ? OR place_id = ? ORDER BY created_at DESC, id LIMIT ?",
       card.id,
       card.id,
@@ -846,7 +855,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
     failedJobs: jobViews(
       sql,
-      graph,
+      hiddenFrom(graph, viewer, now),
       "SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? ORDER BY created_at DESC, id LIMIT ?",
       now - 7 * DAY,
       DIAGNOSTIC_ROWS,

@@ -1840,13 +1840,27 @@ describe("Session routes", () => {
     });
     const credentials = async () => ({ authorization: "Bearer jwt" });
     // The origin of `--server`, which the OIDC token names as its audience; `ws:` only for a local `http:` server.
-    expect(await dialOf(grant, { kind: "relay", server: "https://kit.example.com/x", credentials })).toEqual({
+    expect(
+      await dialOf(grant, {
+        kind: "relay",
+        path: "/deploy/session",
+        server: "https://kit.example.com/x",
+        credentials,
+      }),
+    ).toEqual({
       url: "wss://kit.example.com/deploy/session?pass=a%2Bb",
       headers: { authorization: "Bearer jwt" },
     });
-    expect((await dialOf(grant, { kind: "relay", server: "http://127.0.0.1:8787", credentials })).url).toBe(
-      "ws://127.0.0.1:8787/deploy/session?pass=a%2Bb",
-    );
+    expect(
+      (
+        await dialOf(grant, {
+          kind: "relay",
+          path: "/deploy/session",
+          server: "http://127.0.0.1:8787",
+          credentials,
+        })
+      ).url,
+    ).toBe("ws://127.0.0.1:8787/deploy/session?pass=a%2Bb");
   });
 });
 

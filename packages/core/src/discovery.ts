@@ -1,6 +1,7 @@
 // Pure reads over a single caller's snapshot. A match says nothing about authority to run an operation.
 import { ACTION_NAME, externalPluginOf, isJsonObject } from "./card.ts";
 import { addressConfigs, cardLook, configHostnames, hostOf } from "./card-look.ts";
+import { HIDDEN_PLACE, HIDDEN_PLACE_ID } from "./model.ts";
 import type { HasCapabilities } from "./card.js";
 
 type Named = { readonly id: string; readonly name: string };
@@ -85,6 +86,7 @@ function contextOf(visible: VisibleState) {
     if ("configs" in card ? card.look === "place" : card.capabilities.place !== undefined)
       places.set(card.id, { id: card.id, label: title(card) });
   }
+  places.set(HIDDEN_PLACE_ID, { id: HIDDEN_PLACE_ID, label: HIDDEN_PLACE });
   return (card: VisibleCard): CardMatch => ({
     kind: "card",
     id: card.id,

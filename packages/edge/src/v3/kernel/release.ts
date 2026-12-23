@@ -41,6 +41,7 @@ import {
   BY_CALL,
   lost,
   withHostnames,
+  HIDDEN_PLACE,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -83,6 +84,7 @@ import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
+import { hiddenFrom } from "./hidden-machines.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { audienceOf, loginOfMember, pageAddresses, pageAsk, pageConsent, pageText } from "./page.ts";
 import { libraryAddress } from "./library.ts";
@@ -553,6 +555,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const ask = plan && approvalOf(plan);
     return ask ? decodeSpec(ask.spec) : undefined;
   };
+  const hiddenOf = (caller: PluginCaller) => hiddenFrom(loadGraph(sql), caller.memberId, Date.now());
+  const shown = (caller: PluginCaller, release: SiteRelease) => hiddenOf(caller).job(release);
   /** What the publisher reads of a live page. */
   function report(caller: PluginCaller, row: ReleaseRow): SiteRelease {
     const plan = planOf(row);
@@ -1437,7 +1441,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           manifest: Manifest,
         }),
         output: Schema.Unknown,
-        run: ({ caller }, input) => deploy(caller, input.cardId, input.requestId, input.manifest),
+        run: async ({ caller }, input) =>
+          shown(caller, await deploy(caller, input.cardId, input.requestId, input.manifest)),
       }),
       upload: callOp({
         description: "Upload one approved file into an unpublished edge revision.",
@@ -1523,7 +1528,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               },
             },
           );
-          return { ...(grant as Record<string, unknown>), machine: placeId };
+          return {
+            ...(grant as Record<string, unknown>),
+            machine: hiddenOf(caller).has(placeId) ? HIDDEN_PLACE : placeId,
+          };
         },
       }),
       activate: callOp({
@@ -1539,7 +1547,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           inFlight.add(input.cardId);
           try {
             await task;
-            return report(caller, rowOf(input));
+            return shown(caller, report(caller, rowOf(input)));
           } finally {
             inFlight.delete(input.cardId);
           }

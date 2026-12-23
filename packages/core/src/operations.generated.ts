@@ -155,6 +155,7 @@ export type AdapterOperations = {
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
+      readonly unseen?: true;
       readonly pass: string;
       readonly expiresAt: number;
       readonly direct: string;
@@ -340,6 +341,7 @@ export type AdapterOperations = {
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
+      readonly unseen?: true;
       readonly pass: string;
       readonly expiresAt: number;
       readonly direct: string;
@@ -432,13 +434,13 @@ export type AdapterOperations = {
       readonly proxies?: globalThis.ReadonlyArray<string>;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
-      readonly existingPlace?: string;
+      readonly existingPlace?: string | ":hidden";
     };
     readonly output: {
       readonly cardId: string;
       readonly created: boolean;
       readonly ingress?: "lan";
-      readonly placeId: string | null;
+      readonly placeId: string | ":hidden" | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;
       readonly pendingMove?: { readonly from: "cf-worker" | "compose"; readonly note: string };
@@ -585,6 +587,7 @@ export type AdapterOperations = {
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
+      readonly unseen?: true;
       readonly pass: string;
       readonly expiresAt: number;
       readonly direct: string;
@@ -1813,6 +1816,7 @@ export type AdapterOperations = {
       readonly kind: "session";
       readonly jobId: string;
       readonly placeId: string;
+      readonly unseen?: true;
       readonly pass: string;
       readonly expiresAt: number;
       readonly direct: string;

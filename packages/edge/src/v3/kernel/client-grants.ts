@@ -32,12 +32,14 @@ import {
   type OpOutput,
   type Wire,
   type WireId,
+  HIDDEN_PLACE,
 } from "@kitshn/core";
 import { accountsConfigOf } from "../plugins/accounts.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askState, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { Writer } from "./changes.ts";
 import { findLeaf, nameOf, reviewMember } from "./graph.ts";
+import { hiddenFrom } from "./hidden-machines.ts";
 import { pluginOwnsTunnel } from "./hosts.ts";
 import {
   commit,
@@ -187,8 +189,12 @@ function proposal(sql: SqlStorage, graph: Graph, caller: Caller, request: Reques
   );
 }
 
-function cardLabel(graph: Graph, cardId: CardId, placeId: CardId) {
-  return (graph.cards.get(cardId)?.name ?? cardId) + " · " + (graph.cards.get(placeId)?.name ?? placeId);
+/** A card and its machine, for the person who connects the client. */
+function cardLabel(graph: Graph, c: Connection, cardId: CardId, placeId: CardId, now: number) {
+  const place = hiddenFrom(graph, c.request.initiatorId, now).has(placeId)
+    ? HIDDEN_PLACE
+    : (graph.cards.get(placeId)?.name ?? placeId);
+  return (graph.cards.get(cardId)?.name ?? cardId) + " · " + place;
 }
 
 function consentLabels(graph: Graph, c: Connection, ids: readonly CardId[]) {
@@ -223,7 +229,7 @@ function eligible(graph: Graph, c: Connection, now: number) {
       "refuse"
     )
       continue;
-    result.push({ cardId: card.id, name: cardLabel(graph, card.id, placeId), local });
+    result.push({ cardId: card.id, name: cardLabel(graph, c, card.id, placeId, now), local });
   }
   return result;
 }
@@ -679,7 +685,7 @@ function decide(
       " (" +
       c.request.redirectHost +
       ") via " +
-      showValue(cardLabel(graph, c.request.cardId, c.entryPlaceId));
+      showValue(cardLabel(graph, c, c.request.cardId, c.entryPlaceId, now));
     const text =
       headline +
       " until " +
@@ -853,7 +859,7 @@ export function clientOperation(
     connectionId: id,
     clientName: r.clientName,
     redirectHost: r.redirectHost,
-    entryName: cardLabel(graph, r.cardId, c.entryPlaceId),
+    entryName: cardLabel(graph, c, r.cardId, c.entryPlaceId, now),
     modes: r.modes,
     targets: eligible(graph, c, now),
     state,

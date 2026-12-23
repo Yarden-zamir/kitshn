@@ -31,6 +31,7 @@ import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { RequirementSchema, decodeSpec } from "./asks.ts";
 import { placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
+import { hiddenFrom } from "./hidden-machines.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { OpFailure, pauseModeOf } from "./op.ts";
 
@@ -230,6 +231,10 @@ export function storePass(
     kind: "session",
     jobId: claims.jobId,
     placeId: claims.placeId,
+    // The Session goes to the machine, so the grant holds its address. A client shows it only to who may see it.
+    ...(hiddenFrom(loadGraph(sql), claims.context.caller as MemberId, now).has(claims.placeId)
+      ? { unseen: true as const }
+      : {}),
     pass: prepared.passId,
     expiresAt,
     ...urls,

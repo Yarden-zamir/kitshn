@@ -7,6 +7,8 @@
 import type { SessionGrant } from "@kitshn/core/client";
 import {
   DEPLOY_SESSION_PATH,
+  HIDDEN_PLACE,
+  SESSION_PATH,
   routeResponse,
   INITIAL_CREDIT_BYTES,
   PASS_PARAM,
@@ -40,19 +42,25 @@ export async function sessionKey(): Promise<SessionKey> {
 
 /**
  * How this CLI reaches a session host. `direct`: the `wss:` URL of the Pass, with the Access credentials of the
- * caller. `link`: the link proxy of the daemon (`link.sock`), which adds the machine's service token. `relay`:
- * `/deploy/session` on `server`, with the GitHub Actions OIDC token of `credentials`, which the Worker proves before it
- * dials the session host with its own service token. `credentials` mints a token for each dial when the last one is
- * old, so one route serves every Session of a long run.
+ * caller. `link`: the link proxy of the daemon (`link.sock`), which adds the machine's service token. `relay`: a path
+ * on `server`, whose Worker proves the caller and dials the session host with its own service token.
+ * `/deploy/session` takes the GitHub Actions OIDC token of `credentials`, and `/session` the login of a person who
+ * sees no machine (`map/hidden-machine`). `credentials` mints a token for each dial when the last one is old, so one
+ * route serves every Session of a long run.
  */
 export type SessionRoute =
   | { readonly kind: "direct"; readonly headers: Readonly<Record<string, string>> }
   | { readonly kind: "link"; readonly socket: string }
-  | { readonly kind: "relay"; readonly server: string; readonly credentials: Credentials };
+  | {
+      readonly kind: "relay";
+      readonly server: string;
+      readonly credentials: Credentials;
+      readonly path: typeof SESSION_PATH | typeof DEPLOY_SESSION_PATH;
+    };
 
-/** The `/deploy/session` URL of a Pass on `server`, `ws:` for a `http:` server (local development). */
-export function relayUrl(server: string, passId: string): string {
-  const url = new URL(DEPLOY_SESSION_PATH, server);
+/** The relay URL of a Pass on `server`, `ws:` for a `http:` server (local development). */
+function relayUrl({ server, path }: Extract<SessionRoute, { kind: "relay" }>, passId: string): string {
+  const url = new URL(path, server);
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
   url.searchParams.set(PASS_PARAM, passId);
   return url.href;
@@ -64,8 +72,7 @@ export async function dialOf(
   route: SessionRoute,
 ): Promise<{ readonly url: string; readonly headers: Readonly<Record<string, string>> }> {
   if (route.kind === "direct") return { url: grant.direct, headers: route.headers };
-  if (route.kind === "relay")
-    return { url: relayUrl(route.server, grant.pass), headers: await route.credentials() };
+  if (route.kind === "relay") return { url: relayUrl(route, grant.pass), headers: await route.credentials() };
   const direct = new URL(grant.direct);
   // Known limit: `ws+unix:` is a Bun feature, so the link route works in the daemon binary only, and on Windows only
   // if Bun dials a named pipe this way. Revisit if the npm CLI needs the link route.
@@ -499,15 +506,15 @@ export async function directProblem(
 }
 
 /**
- * Why a dial of the `/deploy/session` relay failed (Node names no HTTP status). The relay answers a GET without an
+ * Why a dial of a relay failed (Node names no HTTP status). The relay answers a GET without an
  * upgrade with its own refusal of the run or the Pass, and with 426 only when it would admit the dial: then the
- * session host of the machine did not take the Session.
+ * session host of the machine did not take the Session. `placeId`: null for a caller who may not see the machine.
  */
 export async function relayProblem(
   url: string,
   headers: Readonly<Record<string, string>>,
   fetcher: Fetch,
-  placeId: string,
+  placeId: string | null,
 ): Promise<string> {
   const probe = new URL(url);
   probe.protocol = probe.protocol === "ws:" ? "http:" : "https:";
@@ -518,14 +525,16 @@ export async function relayProblem(
     return `${probe.host} does not answer (${errorText(error)}).`;
   }
   if (response.status === 426)
-    return `kitshn admitted this run and its Pass, but the session host of ${placeId} did not take the Session. Check again with kitshn connection ${placeId}.`;
+    return placeId === null
+      ? `kitshn admitted you, but ${HIDDEN_PLACE} did not take the Session.`
+      : `kitshn admitted this run and its Pass, but the session host of ${placeId} did not take the Session. Check again with kitshn connection ${placeId}.`;
   const body: unknown = await response.json().catch(() => null);
   const error = isRecord(body) ? body["error"] : undefined;
   const message = isRecord(error) && typeof error["message"] === "string" ? error["message"] : null;
   if (message === null)
-    return `the kitshn at ${probe.host} has no Session relay for GitHub Actions (HTTP ${response.status}). Update kitshn, so its Worker serves ${probe.pathname}.`;
+    return `the kitshn at ${probe.host} has no Session relay for ${probe.pathname === DEPLOY_SESSION_PATH ? "GitHub Actions" : "a CLI login"} (HTTP ${response.status}). Update kitshn, so its Worker serves ${probe.pathname}.`;
   if (response.status === 404)
-    return `kitshn refused the Session relay (HTTP 404): ${message} A Pass lives 60 s and opens one Session, so the dial may have timed out or already reached ${placeId}.`;
+    return `kitshn refused the Session relay (HTTP 404): ${message} A Pass lives 60 s and opens one Session, so the dial may have timed out or already reached ${placeId ?? HIDDEN_PLACE}.`;
   return `kitshn refused the Session relay (HTTP ${response.status}): ${message}`;
 }
 

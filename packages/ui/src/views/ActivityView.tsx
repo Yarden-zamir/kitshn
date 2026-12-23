@@ -10,7 +10,7 @@ import {
 } from "@kitshn/core/client";
 import { FAILED_JOB_STATES, type HistoryItem } from "@kitshn/core/history";
 import { useEffect, useState, type ReactNode } from "react";
-import type { KernelState } from "../lib/kernel.ts";
+import type { KernelState } from "../lib/state.ts";
 import { HistoryDetail } from "../panels/HistoryDetail.tsx";
 import { groupByDay } from "../panels/history.ts";
 import type { PanelsSource } from "../panels/source.ts";

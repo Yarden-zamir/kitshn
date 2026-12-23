@@ -5,7 +5,7 @@ import {
   type DiscoveryTarget,
   type DiscoveryParam,
 } from "@kitshn/core/discovery";
-import { parseDoDraft } from "@kitshn/core/client";
+import { HIDDEN_PLACE_ID, parseDoDraft } from "@kitshn/core/client";
 import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 import { fail, usage } from "../cli-error.ts";
 import { isOidc, type OpClient } from "./client.ts";
@@ -73,7 +73,9 @@ const summary = (target: DiscoveryTarget) => {
   if (target.kind === "action") fields.push("on " + nameWithId(target.cardLabel, target.cardId));
   if ("room" in target) {
     if (target.room) fields.push(nameWithId(target.room.label, target.room.id));
-    if (target.place) fields.push(nameWithId(target.place.label, target.place.id));
+    const { place } = target;
+    if (place)
+      fields.push(place.id === HIDDEN_PLACE_ID ? "on " + place.label : nameWithId(place.label, place.id));
   }
   return fields.join("  ");
 };

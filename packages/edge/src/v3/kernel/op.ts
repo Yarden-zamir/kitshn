@@ -219,6 +219,7 @@ import {
   toWire,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
+import { hiddenFrom } from "./hidden-machines.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { destinationSnapshot } from "./file-destination.ts";
@@ -659,7 +660,23 @@ export const requestsPassive = (input: unknown, name?: string) =>
 type PassiveRun = Pick<PluginRun, "registry" | "body"> & { readonly passive: true };
 
 /** Runs one op for one caller. Daily limits escape to the Worker. Other failures return an op error. */
-export async function runOp(
+export const runOp = async (
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun | PassiveRun,
+): Promise<OpOutcome> =>
+  withoutHiddenMachine(
+    storage.sql,
+    caller,
+    rawInput,
+    now,
+    await outcomeOf(storage, caller, name, rawInput, now, plugins),
+  );
+
+async function outcomeOf(
   storage: Storage,
   caller: Caller,
   name: string,
@@ -726,6 +743,35 @@ export async function runOp(
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
+}
+
+/**
+ * An error can come from any part of kitshn or from a daemon, and many name the machine of the card. So its text loses
+ * the id of a machine that the caller may not see, unless the caller sent that id or runs there (`map/hidden-machine`).
+ */
+function withoutHiddenMachine(
+  sql: SqlStorage,
+  caller: Caller,
+  input: unknown,
+  now: number,
+  outcome: OpOutcome,
+) {
+  const { result } = outcome;
+  if (result.ok || !("error" in result)) return outcome;
+  const { error } = result;
+  let graph: Graph;
+  try {
+    graph = loadGraph(sql);
+  } catch {
+    // A map that does not load is the error itself, and it names no machine.
+    return outcome;
+  }
+  const self = graph.members.get(caller.memberId);
+  const known = JSON.stringify([input, self?.kind === "leaf" ? self.externalId : null]);
+  const message = hiddenFrom(graph, caller.memberId, now).text(error.message, known);
+  return message === error.message
+    ? outcome
+    : { ...outcome, result: { ok: false as const, error: { ...error, message } } };
 }
 
 async function dispatch(
@@ -2466,7 +2512,7 @@ export function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
+  const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange, approver);
   const lines = [...(ask.lead ?? []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
@@ -3696,22 +3742,23 @@ function readAsk(
   const spec = decodeSpec(ask.spec);
   const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
   const own = ownRequest(ask, spec, caller.memberId);
+  const hidden = hiddenFrom(graph, caller.memberId, now);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
     state: askState(ask, now),
     askUrl: askUrl(host, ask.id),
     op: spec.op,
-    text: own?.text ?? spec.text,
+    text: own?.text ?? hidden.text(spec.text),
     intent: spec.intent,
-    callerName: nameOf(graph, ask.caller),
-    approverName: own?.approver ?? nameOf(graph, ask.approver),
+    callerName: hidden.name(ask.caller),
+    approverName: own?.approver ?? hidden.name(ask.approver),
     requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     answer:
       spec.answer === null
         ? null
-        : { byName: own?.approver ?? nameOf(graph, spec.answer.by), duration: spec.answer.duration },
+        : { byName: own?.approver ?? hidden.name(spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
     ...decision,
     review:

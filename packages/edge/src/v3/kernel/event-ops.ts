@@ -30,6 +30,7 @@ import { decodeOr } from "./decode.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { loadGraph } from "./graph.ts";
+import { hiddenFrom } from "./hidden-machines.ts";
 import { Writer } from "./changes.ts";
 import {
   NO_ASK_HINT,
@@ -528,6 +529,7 @@ function run(
           .retiredIds(caller.memberId)
           .filter((id) => input.subscriptionId === undefined || input.subscriptionId === id),
       );
+      const hidden = hiddenFrom(graph, caller.memberId, now);
       // K-2119: a delivery of an event that names a key or an upload shows only to a caller who may read it now. Known
       // limit: it filters after `limit`, so a page may hold fewer rows; revisit if a page of hidden rows hides older ones.
       return plain({
@@ -541,7 +543,7 @@ function run(
             const sub = engine.subscription(delivery.subscriptionId);
             const waits =
               sub === null ? null : waitsForMachine(graph, sub, delivery, now, isOnline, takesFiles);
-            return waits === null ? delivery : { ...delivery, error: waits };
+            return hidden.delivery(waits === null ? delivery : { ...delivery, error: waits });
           }),
       });
     }
