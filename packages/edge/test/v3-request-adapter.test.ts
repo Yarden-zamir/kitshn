@@ -9,7 +9,7 @@ import { classified } from "../src/v3/kernel/asks.ts";
 import { M, identity, leaf, onCard, set, wire, world } from "../../core/src/testkit.ts";
 import { identitySchema } from "../src/v3/db/identity-schema.ts";
 import { REQUEST_SCHEMA } from "../src/v3/db/request-schema.ts";
-import { Sessions } from "../src/v3/identity/session.ts";
+import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { signedCheckSchema } from "../src/v3/plugins/signed-check.ts";
 import { requestAdapter, type Kernel } from "../src/v3/requests/adapter.ts";
 import type { Call, Operation } from "../src/v3/requests/planning.ts";
@@ -30,6 +30,17 @@ function grant(id: string, who: string, ...requirements: WireRequirement[]): Pol
   const { asks: _, needsPasskey: __, ...rest } = wire(id, app, who, { level: "control" });
   return { ...rest, requirements };
 }
+/** The reason that a call throws, or null. */
+const refusal = (call: () => unknown) => {
+  try {
+    call();
+    return null;
+  } catch (error) {
+    if (error instanceof Refused) return error.refusal.reason;
+    throw error;
+  }
+};
+
 async function fixture(storage: DurableObjectStorage) {
   const { sql } = storage;
   for (const statement of [...identitySchema, ...REQUEST_SCHEMA, ...signedCheckSchema]) sql.exec(statement);
@@ -217,7 +228,7 @@ test("overlapping sets reserve distinct principals and a failed automatic dispat
   expect(bob.read(id)!.rows.find((r) => r.label === "both")!.actions).toEqual(["deny"]);
   const first = response(bob, id, "approve", "pair");
   expect(bob.answer(first)).toBe(true);
-  expect(bob.answer(first)).toBe(false);
+  expect(refusal(() => bob.answer(first))).toBe("already-answered");
   expect(
     api("alias")
       .read(id)
@@ -299,14 +310,15 @@ test("answer step-up belongs to the answering login, survives origin rotation an
   expect(start()).toMatchObject({ id });
   const bob = await login("bob");
   const action = response(bob, id, "approve");
-  expect(bob.answer(action)).toBe(false);
+  expect(refusal(() => bob.answer(action))).toBe("verify-first");
   const requirement = bob.answerRequirements(action)![0]!.id;
   const { nonce } = bob.issueProof(action, "access", requirement);
   await expect(
     bob.submitProof(action, nonce, { method: "access", token: await token("alice", "step") }, requirement),
   ).rejects.toThrow();
   await bob.submitProof(action, nonce, { method: "access", token: await token("bob", "step") }, requirement);
-  expect((await login("bob")).answer(action)).toBe(false);
+  const other = await login("bob");
+  expect(refusal(() => other.answer(action))).toBe("verify-first");
   expect(bob.answer(action)).toBe(true);
   const caller = response(alice, id, "verify");
   alice.issueProof(caller, "access");
@@ -466,7 +478,7 @@ test("the inbox and notification outbox follow the remaining eligible assignment
   expect(bob.answer(first)).toBe(true);
   expect(JSON.parse(outbox()).dismiss).toEqual([first.rowId]);
   state.wires = [grant("caller", "alice", approval("both"), approval("team")), grant("direct", "carol")];
-  expect(carol.answer(other)).toBe(false);
+  expect(refusal(() => carol.answer(other))).toBe("request-gone");
   expect(count("dispatch")).toBe(0);
   expect(JSON.parse(outbox()).dismiss).toHaveLength(2);
 });
@@ -499,12 +511,12 @@ test("an independent sibling denial requires its own proof and cannot reserve a 
   await prove(approve);
   expect(bob.answer(approve)).toBe(true);
   const deny = response(bob, id, "deny", "both");
-  expect(bob.answer({ ...deny, action: "approve" })).toBe(false);
-  expect(alice.answer(deny)).toBe(false);
-  expect(bob.answer(deny)).toBe(false);
+  expect(refusal(() => bob.answer({ ...deny, action: "approve" }))).toBe("not-an-approver");
+  expect(refusal(() => alice.answer(deny))).toBe("not-an-approver");
+  expect(refusal(() => bob.answer(deny))).toBe("verify-first");
   await prove(deny);
   expect(bob.answer(deny)).toBe(true);
-  expect(bob.answer(deny)).toBe(false);
+  expect(refusal(() => bob.answer(deny))).toBe("request-closed");
   expect(alice.read(id)?.state).toBe("denied");
   expect(count("dispatch")).toBe(0);
 });
@@ -530,7 +542,7 @@ test("a revoked longer answer proof cannot shadow a valid shorter replacement", 
   const first = await token("bob", "step");
   await prove(first);
   await s.signOut(first, "passkey");
-  expect(bob.answer(action)).toBe(false);
+  expect(refusal(() => bob.answer(action))).toBe("verify-first");
   await prove(await token("bob", "step", 120));
   expect(bob.answer(action)).toBe(true);
   expect(count("dispatch")).toBe(1);

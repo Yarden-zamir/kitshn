@@ -8,7 +8,7 @@ import {
   verifyNative,
   type NativeKey,
 } from "./enrollment.ts";
-import { randomId, requireValid, type Session, type Sessions } from "./session.ts";
+import { randomId, type Session, type Sessions, allow, wellFormed } from "./session.ts";
 import type { Transport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
@@ -16,18 +16,18 @@ function registration(actor: Session, scope: string): Attempt {
   return { session: actor.id, attempt: "registration", scope, deadline: actor.expires };
 }
 export function registrationChallenge(s: Sessions, actor: Session, purpose: string, input: unknown) {
-  requireValid(!actor.device);
+  allow(!actor.device, { reason: "device-linked" });
   if (purpose === "register-browser") {
-    requireValid(input === undefined);
+    wellFormed(input === undefined);
     return issue(s, registration(actor, purpose), purpose);
   }
   const { algorithm, spki } = input as NativeKey;
-  requireValid(
+  wellFormed(
     (algorithm === "ES256" || algorithm === "RS256") && typeof spki === "string" && spki.length <= 2048,
   );
   const key = { algorithm, spki };
   const id = fingerprint(key);
-  requireValid(purpose === "bind:" + id || purpose === "register-native:" + id);
+  wellFormed(purpose === "bind:" + id || purpose === "register-native:" + id);
   const scope = JSON.stringify(key);
   // At most one native enrollment or reconnect in progress per login.
   s.sql.exec(
@@ -54,10 +54,10 @@ export async function nativeResponse(
       actor.id,
     )
     .toArray()[0];
-  requireValid(row && row.purpose === purpose);
+  allow(row && row.purpose === purpose, { reason: "verification-expired" });
   const key = JSON.parse(row.scope) as NativeKey;
   const id = fingerprint(key);
-  requireValid(purpose === (bind ? "bind:" : "register-native:") + id);
+  wellFormed(purpose === (bind ? "bind:" : "register-native:") + id);
   const attempt = registration(actor, row.scope);
   if (bind) {
     await bindNative(s, attempt, id, nonce, signature);
@@ -91,7 +91,7 @@ function html(body: string, scriptNonce: string) {
 }
 export async function desktop(runtime: Transport, token: string, review: string, confirm: boolean) {
   const { sessions: s, bindings } = runtime;
-  requireValid(/^[\w-]{43}$/.test(review));
+  wellFormed(/^[\w-]{43}$/.test(review));
   const row = s.sql
     .exec<Challenge>(
       `SELECT * FROM verification_challenges WHERE attempt='registration'
@@ -99,7 +99,7 @@ export async function desktop(runtime: Transport, token: string, review: string,
       review,
     )
     .toArray()[0];
-  requireValid(row);
+  allow(row, { reason: "verification-expired" });
   const { key, signature } = JSON.parse(row.scope) as { key: NativeKey; signature: string };
   const id = fingerprint(key);
   const actor = s.current(row.session);

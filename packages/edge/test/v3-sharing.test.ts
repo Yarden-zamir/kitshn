@@ -8,12 +8,23 @@ import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { Sessions } from "../src/v3/identity/session.ts";
+import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import { sharingAdapter, sharingKernel, sharingRoute } from "../src/v3/sharing/adapter.ts";
 import type { SharingHooks } from "../src/v3/sharing/policy.ts";
 import type { V3Env } from "../src/v3/worker.ts";
+
+/** The reason that a call throws, or null. */
+const refusal = (call: () => unknown) => {
+  try {
+    call();
+    return null;
+  } catch (error) {
+    if (error instanceof Refused) return error.refusal.reason;
+    throw error;
+  }
+};
 
 async function fixture(storage: DurableObjectStorage) {
   const { sql } = storage;
@@ -384,7 +395,7 @@ test("demands a separate decision from an independently authorized approver", as
     .read(requestId)!
     .rows.find((r) => r.actions.includes("approve"))!;
   const answer = { requestId, rowId: row.id, nonce: row.nonce!, action: "approve" } as const;
-  expect(actions(carol).answer(answer)).toBe(false);
+  expect(refusal(() => actions(carol).answer(answer))).toBe("not-an-approver");
   expect(actions().answer(answer)).toBe(true);
   expect(count()).toBe(0);
   expect(api.commit(review).state).toBe("committed");

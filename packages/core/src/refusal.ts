@@ -20,12 +20,74 @@ const about = <F extends { readonly who: MemberId }>(text: (name: string, facts:
 });
 const says = (message: string, next: string | null) => own(() => ({ message, next }));
 
+type Closed = "denied" | "cancelled" | "stale" | "expired" | "consumed";
+const CLOSED: Record<Closed, string> = {
+  denied: "Somebody denied this request.",
+  cancelled: "This request was cancelled.",
+  stale: "What this request would change is no longer the same.",
+  expired: "This request expired.",
+  consumed: "This request already ran.",
+};
+
 const REASONS = {
   hidden: says("This depends on access that you can't see.", "Ask an owner of this kitshn."),
   malformed: says(
     "This page is older than kitshn, or kitshn is older than this page.",
     "Reload the page. In a terminal, update the CLI.",
   ),
+  interrupted: says(
+    "Something changed while kitshn worked on this.",
+    "Look at it again, then try once more.",
+  ),
+  setup: says(
+    "The login settings of this kitshn are incomplete.",
+    "An owner runs the kitshn installer again to repair them.",
+  ),
+  "provider-unreachable": says(
+    "kitshn can't reach Cloudflare to check your passkey login.",
+    "Try again in a minute.",
+  ),
+  "passkey-unconfirmed": says(
+    "The passkey login of this kitshn has other settings than it needs.",
+    "An owner runs the kitshn installer again to repair it.",
+  ),
+  "passkey-too-old": says("Your passkey login is older than ten minutes.", "Use your passkey again."),
+  "device-removed": says("This device is no longer trusted.", "Trust it again under Manage access."),
+  "device-linked": says("This login already uses a trusted device.", null),
+  "device-not-linked": says(
+    "This login doesn't use the trusted device that answered.",
+    "Link the device to this login under Manage access.",
+  ),
+  "trust-refused": says(
+    "kitshn can't trust this device now.",
+    "Check that kitshn isn't paused, then start again.",
+  ),
+  "wrong-key": says(
+    "The answer didn't come from the expected key.",
+    "Try again. If it repeats, trust the device again.",
+  ),
+  "verification-expired": says("This verification took too long, or it was used already.", "Start it again."),
+  "method-not-allowed": says("This share doesn't accept that way to verify.", "Choose another way."),
+  "session-gone": says("That login has ended already.", null),
+  "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
+  "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),
+  "request-changed": says("This request changed.", "Look at it again before you answer."),
+  "request-closed": own<{ readonly state: Closed }>(({ state }) => ({
+    message: CLOSED[state],
+    next: state === "consumed" || state === "denied" ? null : "Send it again if you still need it.",
+  })),
+  "already-answered": says("Somebody already answered this part.", "Look at the request again."),
+  "not-an-approver": says("This request doesn't need your answer.", null),
+  "approvals-first": says(
+    "This request needs its approvals before you verify.",
+    "Wait until they are given.",
+  ),
+  "verify-first": says(
+    "Your own access here asks you to verify before you approve.",
+    "Verify, then approve.",
+  ),
+  "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
+  "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
   "another-account": says(
     "This change belongs to another account.",
@@ -39,6 +101,7 @@ const REASONS = {
   paused: says("kitshn is paused.", "Resume it, then try again."),
   changed: says("Somebody changed access while you edited this.", "Review it again."),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
+  "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),
   "needs-control": says("You need control here to share it.", "Ask somebody with control to share it."),
   "more-than-you-hold": says(
     "You can't give more access than you have.",
@@ -124,3 +187,5 @@ export function refusalText(refusal: Refusal, name: (id: MemberId) => string | n
   return { reason: refusal.reason, ...entry.text(refusal, (id) => name(id)!) };
 }
 export const REFUSAL_REASONS = Object.keys(REASONS) as RefusalReason[];
+/** One text for a place that shows no separate next step. */
+export const refusalLine = ({ message, next }: Text) => (next === null ? message : `${message} ${next}`);

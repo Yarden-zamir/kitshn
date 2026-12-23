@@ -1,6 +1,6 @@
 import { base64url } from "jose";
 import { pending, take, type Attempt } from "./challenge.ts";
-import { digest, requireValid, type Sessions } from "./session.ts";
+import { digest, type Sessions, allow, wellFormed } from "./session.ts";
 
 export interface BrowserCeremony {
   readonly origin: string;
@@ -29,7 +29,7 @@ export const fingerprint = (key: NativeKey) => digest(JSON.stringify([key.algori
 // SPKI DER and signatures use unpadded base64url. Sign the decoded 32-byte nonce.
 // Secure Enclave uses P1363 r||s, Windows Hello uses RSA PKCS#1 v1.5 with SHA-256.
 export async function verifyNative(key: NativeKey, nonce: string, signature: string) {
-  requireValid(key.algorithm === "ES256" || key.algorithm === "RS256");
+  wellFormed(key.algorithm === "ES256" || key.algorithm === "RS256");
   const ec = key.algorithm === "ES256";
   const algorithm = ec
     ? { name: "ECDSA", namedCurve: "P-256" }
@@ -37,18 +37,19 @@ export async function verifyNative(key: NativeKey, nonce: string, signature: str
   const publicKey = await crypto.subtle.importKey("spki", base64url.decode(key.spki), algorithm, true, [
     "verify",
   ]);
-  requireValid(
+  wellFormed(
     base64url.encode(new Uint8Array((await crypto.subtle.exportKey("spki", publicKey)) as ArrayBuffer)) ===
       key.spki,
   );
-  if (!ec) requireValid((publicKey.algorithm as { modulusLength: number }).modulusLength >= 2048);
-  requireValid(
+  if (!ec) wellFormed((publicKey.algorithm as { modulusLength: number }).modulusLength >= 2048);
+  allow(
     await crypto.subtle.verify(
       { name: algorithm.name, hash: "SHA-256" },
       publicKey,
       base64url.decode(signature),
       base64url.decode(nonce),
     ),
+    { reason: "wrong-key" },
   );
 }
 
@@ -83,7 +84,7 @@ export async function enrollNative(s: Sessions, e: Enrollment, key: NativeKey, s
   return s.store.transactionSync(() => {
     const { login } = take(s, e.attempt, e.nonce, purpose);
     s.checkPasskey(evidence, login.id);
-    requireValid(!login.device && fingerprint(key) === id && e.accept(id) === true);
+    allow(!login.device && fingerprint(key) === id && e.accept(id) === true, { reason: "trust-refused" });
     retireSupersededKeys(s, login, id);
     s.sql.exec(
       "INSERT INTO verification_keys VALUES(?,?,?,?,?,0,0)",
@@ -105,12 +106,13 @@ export async function enrollBrowser(s: Sessions, e: Enrollment, adapter: Browser
   return s.store.transactionSync(() => {
     const { login } = take(s, e.attempt, e.nonce, "register-browser");
     s.checkPasskey(evidence, login.id);
-    requireValid(
+    allow(
       key.credentialId &&
         key.material &&
         Number.isSafeInteger(key.counter) &&
         key.counter >= 0 &&
         e.accept(id) === true,
+      { reason: "trust-refused" },
     );
     retireSupersededKeys(s, login, id);
     s.sql.exec(
@@ -132,11 +134,11 @@ export async function bindNative(s: Sessions, a: Attempt, id: string, nonce: str
   const purpose = `bind:${id}` as const;
   const { login } = pending(s, a, nonce, purpose);
   const key = s.key(login, id);
-  requireValid(!login.device && key.method === "native");
+  allow(!login.device && key.method === "native", { reason: "device-not-linked" });
   await verifyNative(JSON.parse(key.material) as NativeKey, nonce, signature);
   return s.store.transactionSync(() => {
     const current = take(s, a, nonce, purpose).login;
-    requireValid(!current.device && s.key(current, id).material === key.material);
+    allow(!current.device && s.key(current, id).material === key.material, { reason: "device-removed" });
     s.sql.exec("UPDATE auth_sessions SET device=? WHERE id=?", id, current.id);
     return s.current(current.id);
   });

@@ -2,13 +2,20 @@ import { createHmac } from "node:crypto";
 import { ASK_BINDING_KEY_BYTES, canonicalJson, RECEIPT_TTL, type MemberId } from "@kitshn/core";
 import { changeIdentity, identitySnapshot } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
-import { allow, IdentityUnavailable, requireValid, type Sessions } from "../identity/session.ts";
+import {
+  allow,
+  IdentityUnavailable,
+  type Sessions,
+  Refused,
+  steady,
+  wellFormed,
+} from "../identity/session.ts";
 import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
 import { projectionReady } from "../kernel/external-projection.ts";
 import { pauseModeOf } from "../kernel/op.ts";
 import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { live } from "../requests/evidence.ts";
-import { index, type Identity } from "../requests/planning.ts";
+import { decisionReasons, index, type Identity } from "../requests/planning.ts";
 import { policyMap } from "./map.ts";
 import { current, prepare, viewer, type SharingHooks } from "./policy.ts";
 import { checkKeys, decodeProposal, uuid, type Proposal } from "./proposal.ts";
@@ -45,7 +52,7 @@ function blocked(s: Sessions, h: SharingHooks, now: number) {
 function owner(s: Sessions, h: SharingHooks, member: string) {
   // Includes the current person mapping, membership generation and Access authority.
   const authority = s.keyAuthority(member);
-  requireValid(authority);
+  allow(authority, { reason: "signed-out" });
   return createHmac("sha256", h.askKey)
     .update(canonicalJson(["sharing", s.auth.installation, s.auth.origin, member, authority]))
     .digest("hex");
@@ -60,9 +67,9 @@ function record(s: Sessions, id: string, subject: string) {
     .toArray()[0];
 }
 function stored(row: RecordRow) {
-  requireValid(row.proposal && row.session);
+  steady(row.proposal && row.session);
   const { proposal, revisionProof } = JSON.parse(row.proposal);
-  requireValid(typeof revisionProof === "string");
+  steady(typeof revisionProof === "string");
   return {
     proposal: decodeProposal(proposal),
     session: row.session,
@@ -74,14 +81,6 @@ function pending(s: Sessions, parent: string) {
   if (!row?.proposal || !row.session || row.expires <= s.now()) return null;
   return { ...stored(row), subject: row.owner };
 }
-
-/** What the policy decided, for the person who shares. */
-const DECISIONS = {
-  missing: "needs-control",
-  "grant-above-caller": "more-than-you-hold",
-  infeasible: "approvals-missing",
-  "search-limit": "too-many-shares",
-} as const;
 
 function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const { proposal: p, session } = ticket;
@@ -108,7 +107,9 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const origin = source.origin(who(p.viewer), s.auth.installation, call);
   const decision = source.plan({ origin, op, id: p.requestId }, operation, now);
   allow(decision, { reason: "changed" });
-  allow(decision.decision, { reason: DECISIONS[decision.refused ?? "missing"] });
+  allow(decision.decision, {
+    reason: decision.refused === "missing" ? "needs-control" : decisionReasons[decision.refused!],
+  });
   const effects = [
     ...decision.ask.effects,
     ...decision.requirements.map((r) => "Required " + r.kind + " · " + r.label),
@@ -136,8 +137,9 @@ function save(
 ) {
   const { proposal: p } = ticket;
   const { subject, binding, before, after, review } = plan(s, h, ticket);
-  if (parent) requireValid(review.reviewKey === parent.scopeDigest);
-  requireValid(expected === binding && live(s, ticket.session, p.viewer));
+  if (parent) steady(review.reviewKey === parent.scopeDigest);
+  allow(live(s, ticket.session, p.viewer), { reason: "signed-out" });
+  allow(expected === binding, { reason: "changed" });
   const receipt = receiptPrefix(s, subject, ticket.session) + binding;
   const { viewer: member, requestId, ...edit } = { ...p, revision: before.snapshot.revision };
   changeIdentity(s.store, edit.trust ? { ...edit, trust: after.snapshot.trust } : edit, {
@@ -161,7 +163,7 @@ function save(
   });
   const deadline = s.now() + RECEIPT_TTL;
   if (parent) {
-    requireValid(
+    steady(
       s.sql
         .exec(
           "UPDATE sharing_receipts SET proposal=NULL,session=NULL,binding=?,expires=? WHERE owner=? AND request_id=? AND binding=? AND parent=? AND proposal IS NOT NULL RETURNING request_id",
@@ -218,9 +220,9 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
       }
     },
     reserve: ({ id, origin }) => {
-      requireValid(start);
+      steady(start);
       const { subject, binding, call, review } = plan(s, h, start);
-      requireValid(origin.argsHash === call.argsHash);
+      steady(origin.argsHash === call.argsHash);
       s.sql.exec(
         "INSERT INTO sharing_receipts VALUES(?,?,?,?,?,?,?)",
         subject,
@@ -235,7 +237,7 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
     },
     commit: ({ id, scopeDigest }) => {
       const t = pending(s, id);
-      requireValid(t);
+      steady(t);
       save(s, h, t, t.frozen.binding, { id, scopeDigest });
       return "confirmed";
     },
@@ -246,15 +248,16 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
   const { identity, login } = auth;
   const member = identity.memberId;
   function authenticate() {
-    requireValid(
-      enabled(s, h) &&
-        login &&
+    allow(enabled(s, h), { reason: "switched-off" });
+    allow(
+      login &&
         identity.plugin === null &&
         identity.preview === false &&
         !identity.siteButton &&
         !identity.cause &&
         !identity.oidcRepoId &&
         live(s, login.sessionRef, member),
+      { reason: "signed-out" },
     );
     return login.sessionRef;
   }
@@ -293,7 +296,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
   }
   function status(id: unknown): Result {
     const session = authenticate();
-    requireValid(uuid(id));
+    wellFormed(uuid(id));
     return receipt(record(s, id, owner(s, h, member)), session);
   }
   function receipt(row: RecordRow | undefined, session: string, binding?: string): Result {
@@ -314,9 +317,9 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
   }
   function commit(input: unknown): Result {
     const session = authenticate();
-    requireValid(input && typeof input === "object" && "proposal" in input);
+    wellFormed(input && typeof input === "object" && "proposal" in input);
     const proposal = decodeProposal(input.proposal);
-    requireValid(proposal.viewer === member);
+    allow(proposal.viewer === member, { reason: "another-account" });
     const ticket: Ticket = { proposal, session };
     return s.store.transactionSync(() => {
       const subject = owner(s, h, member);
@@ -338,7 +341,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       if (prior && prior.session !== session) {
         // The lifecycle independently retires the ended attempt, rotates its nonces
         // and binds the new login in this same transaction.
-        requireValid(
+        steady(
           s.sql.exec(
             "UPDATE sharing_receipts SET session=? WHERE owner=? AND request_id=? AND session=? AND binding=?",
             session,
@@ -352,7 +355,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       const adapter = requestAdapter(s, sharingKernel(s, h, ticket), { identity: who(member), login });
       const response = adapter.start(fresh.call, prior?.parent ?? undefined);
       if (response.state === "direct") {
-        requireValid(!prior);
+        steady(!prior);
         save(s, h, ticket, fresh.binding, null);
         return { state: "committed" };
       }
@@ -376,16 +379,16 @@ export async function sharingRoute(
   const api = sharingAdapter(s, h, auth);
   switch (path) {
     case "sharing/snapshot":
-      requireValid(canonicalJson(body) === "{}");
+      wellFormed(canonicalJson(body) === "{}");
       return api.snapshot();
     case "sharing/review":
       return api.review(body);
     case "sharing/commit":
       return api.commit(body);
     case "sharing/status":
-      requireValid(body && typeof body === "object" && "requestId" in body && Object.keys(body).length === 1);
+      wellFormed(body && typeof body === "object" && "requestId" in body && Object.keys(body).length === 1);
       return api.status(body.requestId);
     default:
-      throw new IdentityUnavailable();
+      throw new Refused({ reason: "malformed" });
   }
 }

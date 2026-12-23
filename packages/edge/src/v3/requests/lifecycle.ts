@@ -1,4 +1,6 @@
 import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import type { Refusal } from "@kitshn/core";
+import { allow } from "../identity/session.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import type {
   Actor,
@@ -128,7 +130,7 @@ export class Requests {
           origin.caller,
         )
         .one();
-      check(full === 0);
+      allow(full === 0, { reason: "too-many-requests" });
       const rows = requirements.map(({ id, kind, label }) => ({
         id,
         kind,
@@ -367,6 +369,24 @@ export class Requests {
           };
         }),
       };
+    });
+  }
+
+  /** Why this person cannot give this answer now, or null. It names nobody. */
+  refusal(response: RequestResponse, actor: Actor, now: number): Refusal | null {
+    return this.storage.transactionSync(() => {
+      const gone = { reason: "request-gone" } as const;
+      if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", response.requestId).toArray().length)
+        return gone;
+      const { review, closed } = this.refresh(this.load(response.requestId, now));
+      if (this.authority.visible(review, actor) !== true) return gone;
+      if (closed) return { reason: "request-closed", state: closed };
+      const row = review.rows.find((r) => r.id === response.rowId);
+      if (row && complete(row)) return { reason: "already-answered" };
+      if (!row || row.nonce !== response.nonce) return { reason: "request-changed" };
+      if (verifies(row) && response.action === "verify" && !canVerify(review))
+        return { reason: "approvals-first" };
+      return this.allowed(review, row, actor, response.action) ? null : { reason: "not-an-approver" };
     });
   }
 

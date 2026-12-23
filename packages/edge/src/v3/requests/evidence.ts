@@ -7,7 +7,7 @@ import {
   type VerificationRow,
 } from "@kitshn/core";
 import { checkProof, consumeProof, reusableProof, type Verification } from "../identity/proof.ts";
-import { digest, IdentityUnavailable, requireValid, type Sessions } from "../identity/session.ts";
+import { digest, IdentityUnavailable, type Sessions, steady } from "../identity/session.ts";
 import { rowId, type Plan } from "./planning.ts";
 import type { Answer, Review, Row } from "./authority.ts";
 
@@ -34,7 +34,7 @@ export function verification(
   session: string,
 ): Verification {
   const caller = row.kind === "verification";
-  if (caller) requireValid(review.attempt?.sessionRef === session && leaf === review.origin.caller);
+  if (caller) steady(review.attempt?.sessionRef === session && leaf === review.origin.caller);
   const { settings } = plan;
   const enabled = settings
     .methods(leaf as MemberId)
@@ -155,12 +155,12 @@ export function consume(s: Sessions, plan: Plan, review: Review) {
   const checks = new Set<string>();
   for (const row of review.rows) {
     const rule = plan.rows.get(row.id);
-    requireValid(row.answer && rule);
+    steady(row.answer && rule);
     if (rule.kind === "approval") answers.set(rule.memberId, row.answer.leaf as MemberId);
     else if (rule.kind === "signed-check") checks.add(row.id);
     else {
       const current = callerProof(s, plan, review, row, row.answer);
-      requireValid(current);
+      steady(current);
       verified.set(row.id, methods[current.proof.method]);
       held.proofs.set(current.id, current.a);
     }
@@ -171,6 +171,6 @@ export function consume(s: Sessions, plan: Plan, review: Review) {
     (leaf, rule, m) => leaf === review.origin.caller && verified.get(rowId(rule)) === m.id,
     (rule) => (checks.has(rowId(rule)) ? "ready" : "unavailable"),
   );
-  requireValid(result.verdict === "run");
+  steady(result.verdict === "run");
   for (const [id, a] of held.proofs) consumeProof(s, a, id);
 }

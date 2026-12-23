@@ -1,6 +1,6 @@
 import { pending, take, type Attempt } from "./challenge.ts";
 import { ceremony, verifyNative, type BrowserVerifier, type NativeKey } from "./enrollment.ts";
-import { IdentityUnavailable, accessWindow, randomId, requireValid, type Sessions } from "./session.ts";
+import { IdentityUnavailable, accessWindow, randomId, type Sessions, allow, steady } from "./session.ts";
 
 type Method = "native" | "browser" | "access";
 export type Verification = Attempt & {
@@ -31,11 +31,12 @@ type Proof = {
   provider_issued: number | null;
 };
 function allowed(a: Verification, method: Method) {
-  requireValid(
+  allow(
     a.methods.includes(method) &&
       Number.isSafeInteger(a.maxAgeMs) &&
       a.maxAgeMs >= 0 &&
       (method !== "access" || a.maxAgeMs >= accessWindow),
+    { reason: "method-not-allowed" },
   );
 }
 
@@ -57,13 +58,13 @@ export async function prove(
     access = await s.passkey(e.token, a.session);
   } else {
     const key = s.key(login, e.keyId);
-    requireValid(key.method === e.method);
+    steady(key.method === e.method);
     if (e.method === "native") {
-      requireValid(!login.device || login.device === e.keyId);
+      allow(!login.device || login.device === e.keyId, { reason: "device-not-linked" });
       await verifyNative(JSON.parse(key.material) as NativeKey, nonce, e.signature);
     } else {
       counter = await e.adapter.assert(ceremony(s, nonce), key.material, e.response);
-      requireValid(Number.isSafeInteger(counter) && counter >= 0);
+      steady(Number.isSafeInteger(counter) && counter >= 0);
     }
   }
   s.store.transactionSync(() => {
@@ -71,17 +72,19 @@ export async function prove(
     if (access) s.checkPasskey(access, a.session);
     if (e.method !== "access") {
       const verifier = s.live(e.verifierSession);
-      requireValid(
+      allow(
         verifier.member === current.member &&
           verifier.authority === current.authority &&
           (e.method === "browser" || verifier.device === e.keyId),
+        { reason: "device-not-linked" },
       );
       const key = s.key(current, e.keyId);
-      requireValid(
+      allow(
         key.method === e.method && (!current.device || e.method === "browser" || current.device === e.keyId),
+        { reason: "device-not-linked" },
       );
       if (counter !== undefined && (counter || key.counter)) {
-        requireValid(counter > key.counter);
+        steady(counter > key.counter);
         s.sql.exec("UPDATE verification_keys SET counter=? WHERE id=?", counter, e.keyId);
       }
     }
@@ -92,7 +95,7 @@ export async function prove(
       a.maxAgeMs === 0 ? a.deadline : row.issued + a.maxAgeMs,
       access?.expires ?? (a.maxAgeMs === 0 ? row.expires : current.expires),
     );
-    requireValid(expires > s.now());
+    allow(expires > s.now(), { reason: "verification-expired" });
     s.sql.exec(
       "INSERT INTO verification_proofs VALUES(?,?,?,?,?,?,?,?,?,?,?)",
       id,
@@ -107,14 +110,14 @@ export async function prove(
       Number(a.maxAgeMs > 0),
       access?.issued ?? null,
     );
-    requireValid(record(id) === true);
+    allow(record(id) === true, { reason: "request-changed" });
   });
 }
 
 export function checkProof(s: Sessions, a: Verification, id: string) {
   const login = s.live(a.session);
   const proof = s.sql.exec<Proof>("SELECT * FROM verification_proofs WHERE id=?", id).toArray()[0];
-  requireValid(
+  steady(
     proof &&
       proof.session === login.id &&
       proof.scope === a.scope &&
@@ -124,7 +127,7 @@ export function checkProof(s: Sessions, a: Verification, id: string) {
   );
   allowed(a, proof.method);
   if (proof.method === "access") {
-    requireValid(
+    steady(
       proof.digest &&
         !s.signedOut(proof.digest) &&
         proof.provider_issued &&
@@ -132,15 +135,15 @@ export function checkProof(s: Sessions, a: Verification, id: string) {
         s.auth.person(login.email, proof.provider_issued)?.member === login.member,
     );
   } else {
-    requireValid(
+    steady(
       proof.key_id &&
         s.key(login, proof.key_id).method === proof.method &&
         (proof.method === "browser" || !login.device || login.device === proof.key_id),
     );
   }
   if (a.maxAgeMs === 0 || !proof.reusable) {
-    requireValid(!proof.reusable && proof.attempt === a.attempt);
-  } else requireValid(proof.issued + a.maxAgeMs > s.now());
+    steady(!proof.reusable && proof.attempt === a.attempt);
+  } else steady(proof.issued + a.maxAgeMs > s.now());
   return {
     method: proof.method,
     expires: Math.min(a.deadline, proof.expires, proof.reusable ? proof.issued + a.maxAgeMs : proof.expires),

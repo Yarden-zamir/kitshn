@@ -243,7 +243,9 @@ test("untracked pending retry never falls through to a new direct grant", async 
   const id = pending(await run("sam", opts));
   approve(id);
   allow("sam");
-  expect(await run("sam", opts)).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(await run("sam", opts)).toMatchObject({
+    error: { message: expect.stringContaining("no longer the same") },
+  });
   expect(room()).toBe("Garden");
   expect(count("request_parents")).toBe(1);
 });
@@ -271,12 +273,16 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   const id = pending(await run("sam"));
   approve(id);
   store.putMeta(sql, "pause_mode", "pause");
-  expect(await run("sam")).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(await run("sam")).toMatchObject({
+    error: { message: expect.stringContaining("no longer the same") },
+  });
   store.putMeta(sql, "pause_mode", "off");
   const opts = { requestId: "second", identityRequest: hooks };
   approve(pending(await run("sam", opts)));
   store.putRoom(sql, { id: "garden", parentRoomId: null, name: "Other" });
-  expect(await run("sam", opts)).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(await run("sam", opts)).toMatchObject({
+    error: { message: expect.stringContaining("no longer the same") },
+  });
   expect(count("request_receipts")).toBe(0);
 });
 
@@ -370,7 +376,9 @@ test("direct tags record a single change, a parent cannot start another, and den
   const id = pending(await notes());
   const { api, response } = action("owner", id, "deny");
   expect(api.answer(response)).toBe(true);
-  expect(await notes()).toMatchObject({ error: { message: expect.stringContaining("denied") } });
+  expect(await notes()).toMatchObject({
+    error: { message: expect.stringContaining("Somebody denied this request.") },
+  });
   expect(store.getCard(sql, "apple")?.notes).toBe("");
 });
 

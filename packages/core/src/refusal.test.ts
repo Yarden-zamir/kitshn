@@ -12,6 +12,7 @@ const refusal = (reason: string) =>
     short: true,
     predicate: "built",
     problem: "Not here.",
+    state: "denied",
   }) as unknown as Refusal;
 const visible = () => "Dana";
 

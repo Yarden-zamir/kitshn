@@ -68,6 +68,12 @@ export function paramHint(param: DiscoveryParam) {
   }
 }
 
+/** The time that the name of a Site version starts with. */
+const deployedAt = (release: string) => {
+  const time = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/.exec(release);
+  return time ? ` of ${time.slice(1, 4).join("-")}T${time.slice(4).join(":")}Z` : "";
+};
+
 const summary = (target: DiscoveryTarget) => {
   const fields = [target.kind, nameWithId(target.label, target.id)];
   if (target.kind === "action") fields.push("on " + nameWithId(target.cardLabel, target.cardId));
@@ -160,6 +166,7 @@ export async function discover(
     io.out(summary(target));
     if (target.kind === "card") {
       for (const host of target.hosts) io.out("  " + safeText(host));
+      if (target.release) io.out("  live version " + safeText(target.release) + deployedAt(target.release));
       if (target.empty) io.out("  " + NO_FILE);
       if (target.empty === "publish") {
         const { configs } = state.cards.find((card) => card.id === target.id)!;

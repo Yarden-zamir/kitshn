@@ -13,7 +13,7 @@ import type { FrozenAsk } from "../requests/authority.ts";
 import { index, rowId } from "../requests/planning.ts";
 import type { sharingAdapter } from "../sharing/adapter.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { digest, requireValid, type Sessions, type Session } from "./session.ts";
+import { digest, type Sessions, type Session, allow, steady, wellFormed } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 
 type Snapshot = ReturnType<ReturnType<typeof sharingAdapter>["snapshot"]>;
@@ -39,7 +39,7 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
     .toArray();
   if (history.length < 2) return [];
   const rows = identitySnapshot(s.sql);
-  requireValid(rows.revision === snapshot.revision);
+  wellFormed(rows.revision === snapshot.revision);
   const source = index(
     {
       input: { ...graphEntities(rows), wires: snapshot.wires },
@@ -125,7 +125,7 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
 
 async function choices(s: Sessions, actor: Session, share: Share) {
   const snapshot = (await share("sharing/snapshot", {})) as Snapshot;
-  requireValid(snapshot.viewer === actor.member);
+  steady(snapshot.viewer === actor.member);
   const now = s.now();
   const grants = snapshot.wires.flatMap((w) =>
     w.endsAt !== null && w.endsAt > now
@@ -143,19 +143,21 @@ export async function temporary(
 ) {
   const share: Share = (path, input) => requests.sharing!(actor, path, input);
   const { action, requestId, revision, id, endsAt } = body;
-  requireValid(requests.sharing && body.viewer === actor.member && body.installation === s.auth.installation);
+  allow(requests.sharing && body.viewer === actor.member && body.installation === s.auth.installation, {
+    reason: "another-account",
+  });
   const fields = ["action", "installation", "viewer"];
   if (action !== "list") fields.push("requestId");
   if (action === "review" || action === "commit") fields.push("id", "revision", "endsAt");
   if (action === "commit") fields.push("binding");
-  requireValid(
+  wellFormed(
     typeof action === "string" &&
       ["list", "status", "review", "commit"].includes(action) &&
       Object.keys(body).length === fields.length &&
       fields.every((k) => Object.hasOwn(body, k)),
   );
   if (action === "status") {
-    requireValid(uuid(requestId));
+    wellFormed(uuid(requestId));
     const result = (await share("sharing/status", { requestId })) as { state: string; parent?: string };
     if (result.state !== "pending") return result;
     const parent = requests.list(actor, result.parent).find((r) => r.id === result.parent);
@@ -172,21 +174,25 @@ export async function temporary(
       grants,
       suggestions: suggested.map(({ id, count, label, expiresAt }) => ({ id, count, label, expiresAt })),
     };
-  requireValid(
-    snapshot.extendedWrites && revision === snapshot.revision && uuid(requestId) && typeof id === "string",
-  );
+  wellFormed(uuid(requestId) && typeof id === "string");
+  allow(snapshot.extendedWrites, { reason: "needs-control" });
+  allow(revision === snapshot.revision, { reason: "changed" });
   const offer = suggested.find((item) => item.id === id);
   let edit;
   if (endsAt === null) {
-    requireValid(grants.some((g) => g.id === id));
+    allow(
+      grants.some((g) => g.id === id),
+      { reason: "share-gone" },
+    );
     edit = { id, delete: true };
   } else {
-    requireValid(
+    allow(
       offer &&
         typeof endsAt === "number" &&
         endsAt > s.now() &&
         endsAt <= offer.expiresAt &&
         !snapshot.wires.some((w) => w.id === requestId),
+      { reason: "suggestion-gone" },
     );
     edit = { ...offer.scope, id: requestId, endsAt };
   }
@@ -197,7 +203,7 @@ export async function temporary(
     revisionProof: string;
     reviewKey: string;
   };
-  requireValid(
+  steady(
     review.revisionProof &&
       review.reviewKey &&
       canonicalJson(review.proposal) === canonicalJson(proposal) &&
@@ -205,6 +211,6 @@ export async function temporary(
   );
   const binding = digest(canonicalJson(review));
   if (action === "review") return { binding, effects: review.effects };
-  requireValid(action === "commit" && body.binding === binding);
+  allow(action === "commit" && body.binding === binding, { reason: "changed" });
   return share("sharing/commit", review);
 }

@@ -1262,9 +1262,10 @@ describe("a Card without a file", () => {
         now,
       });
     });
+  const cardFor = async (object: string, who: Identity, cardId: string) =>
+    (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId);
   const emptyFor = async (object: string, who: Identity, cardId: string) =>
-    (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId)
-      ?.empty;
+    (await cardFor(object, who, cardId))?.empty;
   /** A Site that somebody made on the map, public and with an address. */
   async function made(workload: Record<string, unknown> = {}) {
     const object = await seed();
@@ -1324,9 +1325,13 @@ describe("a Card without a file", () => {
     const { object, cardId } = await made(workload);
     const release = await next(object, ana, cardId, { "index.html": "one" });
     expect(await seen(object, null)).toEqual({ kind: "empty", public: true, how: null });
-    expect(await release.finish()).toMatchObject({ ok: true });
+    expect(await cardFor(object, ana, cardId)).not.toHaveProperty("release");
+    const done = await release.finish();
+    expect(done).toMatchObject({ ok: true });
     expect((await seen(object, null)).kind).not.toBe("empty");
     expect(await emptyFor(object, ana, cardId)).toBeUndefined();
+    // Everybody who sees the Card reads which version is live.
+    expect(await cardFor(object, cleo, cardId)).toMatchObject({ release: done.data.revision });
   });
 
   it.each([true, false])("finds an older Card that never got its file: %s", async (missing) => {
