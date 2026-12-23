@@ -20,9 +20,10 @@
 // Not covered: the Worker relay for browsers (it needs the reconciler's service token), sshd behind `exec.ssh`,
 // `ports.connect`, `cp`, Actions, `--secrets`, `session` ops of plugins (`compose.logs_live`), MCP, and Windows.
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect as netConnect, createServer as createTcpServer, type Socket } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
@@ -39,6 +40,16 @@ const { values: flags } = parseArgs({
     keep: { type: "boolean", default: false },
   },
 });
+
+// A daemon finds its tunnel service and its shared socket by name. The one of this run would restart the tunnel of an
+// installed kitshn and take its socket.
+const installed = ["Library/LaunchAgents/com.kitshn.daemon.plist", ".config/systemd/user/kitshn.service"]
+  .map((path) => join(homedir(), path))
+  .find((path) => existsSync(path));
+if (installed !== undefined) {
+  console.error(`This computer runs kitshn (${installed}). Run this test on another one.`);
+  process.exit(1);
+}
 
 const repo = new URL("../../..", import.meta.url).pathname;
 const edge = join(repo, "packages/edge");
@@ -85,18 +96,14 @@ function expectEqual(actual: unknown, expected: unknown, what: string) {
 
 // ── The Worker ──────────────────────────────────────────────────────────────
 
-/** Bundles the production Worker. The entry re-exports only its handlers: workerd refuses other named exports. */
+/** Bundles the production Worker. */
 function bundleWorker(): string {
   const out = join(tmp, "worker");
-  writeFileSync(
-    join(tmp, "entry.ts"),
-    `export { default, Kitshn } from ${JSON.stringify(join(edge, "src/v3/worker.ts"))};\n`,
-  );
   writeFileSync(
     join(tmp, "wrangler.json"),
     JSON.stringify({
       name: "kitshn",
-      main: join(tmp, "entry.ts"),
+      main: join(edge, "src/v3/worker.ts"),
       compatibility_date: "2026-10-20",
       compatibility_flags: ["nodejs_compat"],
       durable_objects: { bindings: [{ name: "KITSHN", class_name: "Kitshn" }] },
@@ -162,7 +169,7 @@ async function startWorker(dir: string) {
           name: "kitshn",
           modules: true,
           modulesRoot: dir,
-          scriptPath: join(dir, "entry.js"),
+          scriptPath: join(dir, "worker.js"),
           compatibilityDate: "2026-10-20",
           compatibilityFlags: ["nodejs_compat"],
           durableObjects: { KITSHN: { className: "Kitshn", useSQLite: true } },
