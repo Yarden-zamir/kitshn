@@ -80,12 +80,8 @@ const title = (card: VisibleCard) => ("title" in card ? card.title : card.name) 
 
 function contextOf(visible: VisibleState) {
   const rooms = new Map(visible.rooms.map(({ id, name }) => [id, { id, label: name }]));
-  // Two places that a caller can read about without their card (`map/hidden-machine`).
-  const places = new Map([
-    [HIDDEN_PLACE_ID as string, { id: HIDDEN_PLACE_ID as string, label: HIDDEN_PLACE }],
-    [PLACE_EDGE_ID, { id: PLACE_EDGE_ID, label: "Cloudflare edge" }],
-  ]);
-  for (const { placeId: id, name } of visible.places ?? []) places.set(id, { id, label: name });
+  const places = new Map((visible.places ?? []).map(({ placeId: id, name }) => [id, { id, label: name }]));
+  if (!places.has(PLACE_EDGE_ID)) places.set(PLACE_EDGE_ID, { id: PLACE_EDGE_ID, label: "Cloudflare edge" });
   // The map has no separate list of places. state.read lists only machines there, excluding the edge.
   for (const card of visible.cards) {
     if ("configs" in card ? card.look === "place" : card.capabilities.place !== undefined)
@@ -97,7 +93,11 @@ function contextOf(visible: VisibleState) {
     label: title(card),
     look: "configs" in card ? card.look : (card.look ?? cardLook(card)),
     room: rooms.get(card.roomId) ?? null,
-    place: card.placeId === null ? null : (places.get(card.placeId) ?? null),
+    // A caller can have an app and not the card of its machine (`map/hidden-machine`).
+    place:
+      card.placeId === null
+        ? null
+        : (places.get(card.placeId) ?? { id: HIDDEN_PLACE_ID, label: HIDDEN_PLACE }),
   });
 }
 

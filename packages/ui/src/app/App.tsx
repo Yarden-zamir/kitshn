@@ -2239,6 +2239,7 @@ function CardPanel({
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
+  const unseen = host === undefined ? unseenPlace(card.placeId) : null;
   const [tab, setTab] = useState<AppTab>("overview");
   const app = appKindOf(card) !== null;
   const machine = isMachineCard(card);
@@ -2375,14 +2376,20 @@ function CardPanel({
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
-          {host && (
+          {(host || unseen) && (
             <>
               <span className="muted">Configured place</span>
-              <CardChip card={host} nav={nav} />
+              {host ? (
+                <CardChip card={host} nav={nav} />
+              ) : (
+                <span className="entity-chip">
+                  <span className="entity-chip-icon" aria-hidden="true">
+                    <Icon name={card.placeId === PLACE_EDGE_ID ? "cloud" : "machine"} />
+                  </span>
+                  {unseen}
+                </span>
+              )}
             </>
-          )}
-          {!host && unseenPlace(card.placeId) !== null && (
-            <span className="muted">On {unseenPlace(card.placeId)}</span>
           )}
           <span className="grow" />
           <Button size="sm" onClick={onHistory}>

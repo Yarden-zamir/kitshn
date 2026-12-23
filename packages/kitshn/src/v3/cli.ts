@@ -20,8 +20,6 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
-  HIDDEN_PLACE,
-  unseenPlace,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -644,7 +642,7 @@ async function requireLan(
   )
     return;
   return fail(
-    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `${unseenPlace(card.placeId) ?? `its machine ${card.placeId}`} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
+    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `its machine ${card.placeId} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
   );
 }
 
@@ -831,7 +829,8 @@ async function openBundleSession(
   paths?: readonly string[],
 ) {
   const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
-  target.io.err(`kitshn: sending ${cardId} to ${grant.unseen ? HIDDEN_PLACE : grant.placeId}...`);
+  const machine = grant.placeId;
+  target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
   const session = await remote.openSession(target, grant, sessionKey, await remote.sessionRoute(target));
   const tar =
     kind === "service"

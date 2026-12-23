@@ -1,5 +1,6 @@
 import { request } from "node:http";
 import {
+  DEPLOY_SESSION_PATH,
   SESSION_PATH,
   fresh,
   localConnection,
@@ -46,7 +47,12 @@ const localFetch =
 
 async function check(remote: Remote, route: SessionRoute, scope: RouteScope): Promise<RouteResult> {
   if (route.kind === "relay")
-    return probeRelay(remote.fetch, new URL(route.path, route.server), await route.credentials(), scope);
+    return probeRelay(
+      remote.fetch,
+      new URL(DEPLOY_SESSION_PATH, route.server),
+      await route.credentials(),
+      scope,
+    );
   if (route.kind === "link")
     return probeSession(
       localFetch(route.socket),

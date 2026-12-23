@@ -22,7 +22,6 @@ import {
   type RoomId,
   type Said,
   type Target,
-  isMachineCard,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -139,8 +138,6 @@ export function askNames(
   return {
     card(id) {
       const card = graph.cards.get(id as CardId);
-      if (card !== undefined && isMachineCard(card) && !sees(cardTarget(card.id)))
-        return said`a machine that not everybody who can answer may see`;
       return card === undefined || !sees(cardTarget(card.id))
         ? said`${id}`
         : named(cardTitle(card), id, graph.cards.values());

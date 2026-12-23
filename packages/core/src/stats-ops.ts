@@ -153,6 +153,7 @@ export const statsOps = {
     input: StatsInput,
     output: Schema.Struct({
       cardId: CardId,
+      placeId: CardId,
       window: StatsWindowSchema,
       ...ComposeStatsDataSchema.fields,
       deploys: Schema.Array(DeployMarkerSchema),

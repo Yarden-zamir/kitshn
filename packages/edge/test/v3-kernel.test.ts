@@ -1,6 +1,6 @@
 import { copiedRows } from "./copy.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
-import { placeOf, publishSeed } from "./kernel.ts";
+import { publishSeed } from "./kernel.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
@@ -23,7 +23,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { BY_CALL, HIDDEN_PLACE_ID, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { BY_CALL, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -88,7 +88,6 @@ import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
-import { hiddenFrom } from "../src/v3/kernel/hidden-machines.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import {
@@ -2243,7 +2242,7 @@ describe("card.set_place", () => {
     const state = (await (await request(object, "bob", "/api/state")).json()) as V3State;
     expect(state.admin).toBe(false);
     expect(state.cards.some((c) => c.id === "first" || c.id === "second")).toBe(false);
-    expect(state.placements["matching"]?.lastDeploy).toBe(HIDDEN_PLACE_ID);
+    expect(state.placements["matching"]?.lastDeploy).toBe("first");
     expect(state.placements["other"]?.lastDeploy).toBeNull();
   });
 
@@ -5363,7 +5362,6 @@ describe("parity routes", () => {
           graph,
           viewer: "ana" as MemberId,
           now: Date.now(),
-          hidden: hiddenFrom(graph, undefined, 0),
           includeChanges: true,
           readsMap: true,
           reach: [],
@@ -8484,14 +8482,12 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       "invalid",
     );
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-c"))).body.ok).toBe(true);
-    expect((await askOf(object, "ana", asked.body.askId)).chosenPlaceId).toBe("m-c");
-    // The repository may not see the machine (`map/hidden-machine`).
-    expect((await askOf(object, shop, asked.body.askId)).chosenPlaceId).toBe(HIDDEN_PLACE_ID);
+    expect((await askOf(object, shop, asked.body.askId)).chosenPlaceId).toBe("m-c");
 
     const created = await op(object, shop, "deploy.ensure_card", composeInput);
     expect(created.body).toMatchObject({
       ok: true,
-      data: { cardId: shopCard, created: true, placeId: HIDDEN_PLACE_ID },
+      data: { cardId: shopCard, created: true, placeId: "m-c" },
     });
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toMatchObject({
       placeId: "m-c",
@@ -8535,7 +8531,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const view = await askOf(object, "agent", asked.body.askId);
     expect(view.choices?.map(({ id, canApprove }) => [id, canApprove])).toEqual([
       ["m-a", true],
-      // m-b fits too, and `agent` may not see it.
+      ["m-b", false],
     ]);
     const onBravo = await op(object, "agent", "ask.answer", approve(asked.body.askId, "m-b"));
     expect([onBravo.status, onBravo.body.error?.code]).toEqual([403, "refused"]);
@@ -8543,8 +8539,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
       cardId: shopCard,
       created: true,
+      placeId: "m-a",
     });
-    expect(await placeOf(object, shopCard)).toBe("m-a");
   });
 
   /** The Wires that approvals granted to the repo `acme/shop`, as `<target kind>:<target id>`. */
@@ -8683,8 +8679,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
       cardId: shopCard,
       created: true,
+      placeId: "m-a",
     });
-    expect(await placeOf(object, shopCard)).toBe("m-a");
   });
 
   it("makes no repo leaf on a GET to /op, and refuses a repo name that is not owner/name", async () => {
@@ -8714,7 +8710,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(asked.body.askId).toBeTruthy();
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
     const created = await op(object, shop, "deploy.ensure_card", input);
-    expect(created.body.data).toMatchObject({ created: true, placeId: HIDDEN_PLACE_ID });
+    expect(created.body.data).toMatchObject({ created: true, placeId: "m-a" });
     expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({
       cardId: created.body.data?.cardId,
       created: false,
@@ -10208,20 +10204,6 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     const deliveries = (listed.body.data?.["deliveries"] ?? []) as { state: string }[];
     expect(deliveries.map((each) => each.state)).toEqual(["succeeded"]);
     expect((await op(object, "bob", "deliveries.list", {})).body.data).toEqual({ deliveries: [] });
-    // Who controls the app and not its machine reads the delivery without the machine.
-    await inDb(object, (sql) =>
-      putWire(sql, wire("w-agent-svc", { targetKind: "card", targetId: "svc", who: "agent" })),
-    );
-    await inDb(object, (sql) => deleteWire(sql, "w-agent"));
-    const theirs = (await op(object, "agent", "deliveries.list", {})).body.data?.["deliveries"];
-    expect(theirs).toMatchObject([
-      {
-        placeId: HIDDEN_PLACE_ID,
-        executions: [{ owner: HIDDEN_PLACE_ID }],
-        event: { source: `place:${HIDDEN_PLACE_ID}` },
-      },
-    ]);
-    expect(JSON.stringify(theirs)).not.toMatch(/\bmac\b/);
     // bob cannot even see it, and a delivery that succeeded runs no more.
     expect(
       (await op(object, "bob", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.error?.code,
@@ -11127,13 +11109,6 @@ describe("external app consent", () => {
       putWire(sql, wire("remote-ask", { targetKind: "card", targetId: "studio-b", who: "bob", asks: "ana" }));
     });
     await propose();
-    // bob may open the Cards and not see their machines (`map/hidden-machine`).
-    const asked = await review();
-    for (const name of [
-      asked?.entryName,
-      ...((asked?.targets ?? []) as { name: string }[]).map((each) => each.name),
-    ])
-      expect(name).toMatch(/ · a machine that you can't see$/);
     expect((await grant({ preview: true })).body.data).toMatchObject({
       decision: "refuse",
       reason: expect.stringContaining("No common approver"),

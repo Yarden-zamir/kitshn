@@ -163,8 +163,8 @@ export interface Card extends CardParts {
   readonly id: CardId;
   /**
    * The place card that runs this card: a machine, or `place-edge` for a site or Worker on Cloudflare. Null for a place
-   * itself and for a card with no place. `machinePlace` reads the machine, null for the edge. The part of the map that
-   * one reader sees can lack the card of the edge, and names a machine without its card `HIDDEN_PLACE_ID`.
+   * itself and for a card with no place. `machinePlace` reads the machine, null for the edge. In the map of a reader who
+   * may not see that machine it is `HIDDEN_PLACE_ID`.
    */
   readonly placeId: CardId | null;
   readonly roomId: RoomId;

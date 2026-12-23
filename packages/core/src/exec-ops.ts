@@ -117,8 +117,6 @@ const SessionGrant = Schema.Struct({
   kind: Schema.Literal("session"),
   jobId: JobId,
   placeId: CardId,
-  /** The caller may not see this machine, so a client never shows its id or its address. */
-  unseen: Schema.optionalKey(Schema.Literal(true)),
   pass: PassId,
   expiresAt: Time,
   direct: Text,

@@ -1168,8 +1168,17 @@ export default defineApps({
   it("removes a preview Site before its sibling", async () => {
     const event = sibling();
     writeFileSync(event.GITHUB_EVENT_PATH, JSON.stringify({ action: "closed", pull_request: { number: 7 } }));
-    const code = await cli(["deploy"], deploySibling, event);
+    // The run may not see the machine of the Site, and the files there go too.
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/diagnostics.read"
+          ? run({ machine: null, card: { placeId: "box" } })
+          : deploySibling(call),
+      event,
+    );
     expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(op("site.remove")?.input).toEqual({ cardId: "board-pr-7" });
     expect(server.calls.filter((c) => c.path === "/op/deploy.preview_remove").map((c) => c.input)).toEqual([
       { cardId: "board-prod", pr: 7 },
       { cardId: "real-api-prod", pr: 7 },

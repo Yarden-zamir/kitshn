@@ -2,7 +2,6 @@
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KERNEL_SETS,
-  PLACE_EDGE_ID,
   type CardHealth,
   type CardIssue,
   type SiteReleaseState,
@@ -37,8 +36,7 @@ import { Schema } from "effect";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
-import { hiddenFrom } from "./hidden-machines.ts";
-import { READ_MAP, holdsTopRoom, reachesTarget, topRoomGrants } from "./top-room.ts";
+import { READ_MAP, holdsTopRoom, topRoomGrants } from "./top-room.ts";
 import { pageStatus } from "./public-pages.ts";
 import { pauseModeOf } from "./op.ts";
 import { digest } from "../identity/session.ts";
@@ -115,7 +113,9 @@ export const canReadState = (graph: Graph, memberId: MemberId) => {
 
 /** Whether a viewer sees a card or Room: a reader of the whole map, or a Member that `effectiveAudience` gives it. */
 export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
-  return holdsTopRoom(graph, viewer, READ_MAP, now) || reachesTarget(graph, viewer, target, now);
+  if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
+  const leaves = callerLeaves(graph, viewer);
+  return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
 /**
@@ -125,8 +125,6 @@ export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: 
  * - the viewer, and the Members that those Wires name;
  * - `Anyone who signs in`, for a viewer who can give or request access to something, so that they can name it. It is
  *   always empty, so it tells them nothing (`access/signed-in`).
- * No part of it names a machine that the viewer does not see (`hiddenFrom`). A caller that needs the place of a card
- * reads the card of `graph`.
  * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
  * Access Matrix of such a viewer needs them.
  */
@@ -172,15 +170,13 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
     if (wire.asks !== null) memberIds.add(wire.asks);
   }
   if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
-  const hidden = hiddenFrom(graph, viewer, now);
   return {
     rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
-    cards: cards.map((card) => hidden.card(card)),
+    cards,
     wires,
     members: [...graph.members.values()]
       .filter((member) => memberIds.has(member.id))
-      .map((each) => {
-        const member = hidden.member(each);
+      .map((member) => {
         if (member.kind === "leaf" || authority === graph) return member;
         const children = childrenOf(member).filter((id) => id === viewer);
         return member.kind === "set" ? { ...member, memberIds: children } : { ...member, leafIds: children };
@@ -356,8 +352,6 @@ export function readState(
     }
   const cardIds = new Set<string>(cards.map((card) => card.id));
   const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now, cardIds));
-  // The cards with their real places, for what kitshn looks up by the machine and then says without it.
-  const placed = cards.map((card) => graph.cards.get(card.id)!);
   const liveMachines: Record<string, PlaceLive> = {};
   if (liveOf !== undefined) {
     for (const card of shownCards) {
@@ -414,20 +408,20 @@ export function readState(
     emptySites: shownCards.filter((card) => empty.has(card.id)).map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards, releases),
     placements: Object.fromEntries(
-      [...placements(sql, placed, undefined, graph, releases)].map(([id, placement]) => {
-        const { lastDeploy } = placement;
-        if (!lastDeploy || lastDeploy === PLACE_EDGE_ID || cardIds.has(lastDeploy)) return [id, placement];
-        // The machine of the app under the name that the card gives it. Another one stays unknown.
-        const here = lastDeploy === graph.cards.get(id as CardId)?.placeId;
-        const shown = here ? cards.find((card) => card.id === id)!.placeId : null;
-        return [id, { ...placement, lastDeploy: shown }];
-      }),
+      [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [
+        id,
+        placement.lastDeploy &&
+        placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
+        !cards.some((card) => card.id === placement.lastDeploy)
+          ? { ...placement, lastDeploy: null }
+          : placement,
+      ]),
     ),
     recipeNeeds: recipes.recipeNeeds,
     recipeCards: apps.map((app) => app.cardId),
     storesRevision,
-    cardHealth: cardHealthOf(sql, graph, placed),
-    cardIssues: cardIssuesOf(sql, graph, placed),
+    cardHealth: cardHealthOf(sql, graph, cards),
+    cardIssues: cardIssuesOf(sql, graph, cards),
     liveMachines,
     cardAlerts: cardAlertsOf(sql, shownCards, now),
   };

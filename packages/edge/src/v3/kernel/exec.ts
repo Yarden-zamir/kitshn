@@ -68,7 +68,7 @@ import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, nameOf } from "./graph.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
 import { unattendedGraph } from "./unattended.ts";
@@ -96,7 +96,6 @@ import {
   type SessionHosts,
 } from "./passes.ts";
 import { parsePublicKey } from "./ssh.ts";
-import { hiddenFrom, type Hidden } from "./hidden-machines.ts";
 import { seesCard } from "./stats.ts";
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
@@ -252,9 +251,8 @@ export function actionRunNeeds(graph: Graph, card: Card, name: string, action: R
 }
 
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
-export const jobView = (whole: store.Job, hidden: Hidden): JobView & { execution: Execution } => {
-  const job = hidden.job(whole);
-  return {
+export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Execution } =>
+  ({
     jobId: job.id,
     execution: jobExecution(job),
     kind: job.kind,
@@ -262,15 +260,14 @@ export const jobView = (whole: store.Job, hidden: Hidden): JobView & { execution
     cardId: job.cardId,
     placeId: job.placeId,
     caller: job.caller,
-    callerName: hidden.name(job.caller),
+    callerName: nameOf(graph, job.caller),
     summary: job.summary,
     exitCode: job.exitCode ?? null,
     signal: job.signal ?? null,
     createdAt: job.createdAt,
     endedAt: job.endedAt ?? null,
     deploy: deployOf(job.progress),
-  } as JobView & { execution: Execution };
-};
+  }) as JobView & { execution: Execution };
 
 /** The release record that a deploy, rollback or restart Job keeps in `progress.deploy`, or null. */
 export const deployOf = (progress: store.Json | null): DeployMeta | null => {
@@ -709,7 +706,6 @@ function planOf(
         write: () => {},
         finish: async () => {
           const now = loadGraph(sql);
-          const hidden = hiddenFrom(now, caller.memberId, Date.now());
           if (jobId === null) {
             const ids = sql
               .exec<{ id: string }>(
@@ -721,14 +717,14 @@ function planOf(
             return {
               jobs: ids.flatMap(({ id }) => {
                 const job = store.getJob(sql, id);
-                return job === null ? [] : [jobView(job, hidden)];
+                return job === null ? [] : [jobView(now, job)];
               }),
             };
           }
           const job = store.getJob(sql, jobId);
           if (job === null || job.cardId !== card.id)
             throw new OpFailure("not-found", `Card ${card.id} has no Job ${jobId}.`);
-          return jobView(job, hidden);
+          return jobView(now, job);
         },
       };
     }

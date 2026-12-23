@@ -8,7 +8,6 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
-  type Target,
 } from "@kitshn/core";
 
 /** The requirement of what only an owner does: `control` on the top Room, which every Room and card inherits. */
@@ -34,12 +33,6 @@ export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: n
 
 export const holdsTopRoom = (graph: Graph, viewer: MemberId, op: string, now: number): boolean =>
   topRoomGrants(graph, viewer, op, now).length > 0;
-
-/** Whether a Wire gives the viewer or `everyone` something on the target. */
-export function reachesTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
-  const leaves = callerLeaves(graph, viewer);
-  return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
-}
 
 /** The op whose holder on the top Room reads the whole map: every Room, card, Wire and Member. */
 export const READ_MAP = "state.read";

@@ -15,7 +15,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
-import { inDb, placeOf, stub, wire } from "./kernel.ts";
+import { inDb, stub, wire } from "./kernel.ts";
 import {
   CARD,
   addMachine,
@@ -267,8 +267,7 @@ describe("a new app on a machine", () => {
     await addMachine(object, "m-b");
     const askId = await asked(object, run(1), compose);
     expect(await respond(object, askId, { choice: "m-b" })).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true });
-    expect(await placeOf(object, CARD)).toBe("m-b");
+    expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
     expect(await wiresOfRepo(object)).toEqual([`card:${CARD} control all`]);
   });
 
@@ -278,8 +277,7 @@ describe("a new app on a machine", () => {
     await wireRepo(object, "w-shop", { targetId: "deployments" });
     const askId = await asked(object, run(1), compose);
     expect(await respond(object, askId)).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true });
-    expect(await placeOf(object, CARD)).toBe("m-a");
+    expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
   });
 
   it("offers, takes and uses only a machine that finished its join for a LAN app", async () => {
@@ -295,8 +293,7 @@ describe("a new app on a machine", () => {
     });
     // One machine fits, so the answer needs no choice.
     expect(await respond(object, askId)).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), lan)).toMatchObject({ ok: true });
-    expect(await placeOf(object, CARD)).toBe("m-b");
+    expect(await deploy(object, run(1, 2), lan)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
   });
 
   it("takes no machine that left its join after the request", async () => {

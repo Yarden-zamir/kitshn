@@ -1,5 +1,4 @@
 import {
-  HIDDEN_PLACE_ID,
   INITIAL_CREDIT_BYTES,
   SESSION_CLOSE,
   STREAM_WINDOW_EXTRA,
@@ -26,15 +25,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
-import {
-  Session,
-  bridgeDial,
-  dialOf,
-  pumpJob,
-  relayProblem,
-  sessionKey,
-  type OpenSocket,
-} from "./session.ts";
+import { Session, bridgeDial, dialOf, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import {
   ask,
@@ -1659,63 +1650,7 @@ describe("kitshn login", () => {
     expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: null, passkey: null });
   });
 
-  it("signs a guest in without a machine, whose Sessions then go through kitshn (map/hidden-machine)", async () => {
-    const web = { ...STATE.cards[1], placeId: HIDDEN_PLACE_ID };
-    const store = memory();
-    const signedIn = await login([], { ...STATE, places: [], cards: [web] }, store);
-    expect([signedIn.code, signedIn.urls]).toEqual([EXIT.ok, [`${signedIn.origin}/`]]);
-    expect(lines.join("\n")).not.toContain("you reach no machine");
-    const tokens = store.tokens.get(signedIn.origin);
-    expect(tokens).toEqual({ kitshn: live, sessions: null, passkey: null });
-    await server!.close();
-
-    state = { ...STATE, places: [], cards: [web] };
-    const machine = fakeMachine(() => ({
-      ready: (session) => {
-        session.send({ channel: "stdout", stream: 0, bytes: new TextEncoder().encode("hello\n") });
-        session.send({ channel: "exit", stream: 0, code: 0, signal: null });
-      },
-    }));
-    const unseen = (call: Recorded): Reply => {
-      const { ok, data } = (machine.grant(call) as { json: { ok: true; data: object } }).json;
-      return { json: { ok, data: { ...data, unseen: true } } };
-    };
-    const io = { env: { KITSHN_TOKEN: "" }, login: { ...store, read: async () => tokens! } };
-    const logs = ["logs", "web", "--plugin", "compose", "--live"];
-    expect(await cli(logs, unseen, machine, io)).toBe(EXIT.ok);
-    expect(Buffer.concat(stdout).toString()).toBe("hello\n");
-    const [session] = machine.sessions;
-    expect(session!.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/session\?pass=/);
-    expect(session!.headers).toEqual({ "cf-access-token": live });
-    await server!.close();
-
-    // A machine that does not take the Session stays without a name too.
-    lines.length = 0;
-    const deaf: OpenSocket = (_url, _headers, events) => {
-      setImmediate(() => events.closed(1006, ""));
-      return { send: () => {}, close: () => {} };
-    };
-    const offline = {
-      json: { ok: false, error: { code: "refused", message: "Expected a WebSocket." } },
-      status: 426,
-    };
-    const answer = (call: Recorded) => (call.path === "/session" ? offline : unseen(call));
-    expect(await cli(logs, answer, { ...machine, open: deaf }, io)).not.toBe(EXIT.ok);
-    expect(lines.join("\n")).toContain(
-      "kitshn admitted you, but a machine that you can't see did not take the Session.",
-    );
-    expect(lines.join("\n")).not.toMatch(/session host of|kitshn connection|kitshn-s-/);
-  });
-
-  it("says that an app is no machine, without the name of the one that runs it", async () => {
-    state = { ...STATE, places: [], cards: [{ ...STATE.cards[1], placeId: HIDDEN_PLACE_ID }] };
-    expect(await cli(["run", "web", "--", "ls"], () => refuse("unused"), null)).not.toBe(EXIT.ok);
-    expect(lines.at(-1)).toContain(
-      "is a compose card, not a machine. It runs on a machine that you can't see.",
-    );
-  });
-
-  it("finds the sessions app through a card of an older server, and needs no plugins.list", async () => {
+  it("finds the sessions app for a guest that sees only a card on a machine, and needs no plugins.list", async () => {
     const guest = {
       places: [],
       cards: [
@@ -1732,7 +1667,9 @@ describe("kitshn login", () => {
     expect(code).toBe(EXIT.ok);
     expect(urls[1]).toBe("https://kitshn-s-place-2.example.com/");
     expect(server!.calls.map((call) => call.path)).toEqual(["/op/state.read"]);
-    const alone = await login([], { places: [], cards: [], zone: "example.com" }, memory());
+    // The edge has no session host.
+    const page = { id: "page", look: "site", placeId: "place-edge", capabilities: {} };
+    const alone = await login([], { places: [], cards: [page], zone: "example.com" }, memory());
     expect(alone.urls).toHaveLength(1);
     expect(lines.at(-1)).toContain("you reach no machine with a session host yet");
   });
@@ -1905,27 +1842,13 @@ describe("Session routes", () => {
     });
     const credentials = async () => ({ authorization: "Bearer jwt" });
     // The origin of `--server`, which the OIDC token names as its audience; `ws:` only for a local `http:` server.
-    expect(
-      await dialOf(grant, {
-        kind: "relay",
-        path: "/deploy/session",
-        server: "https://kit.example.com/x",
-        credentials,
-      }),
-    ).toEqual({
+    expect(await dialOf(grant, { kind: "relay", server: "https://kit.example.com/x", credentials })).toEqual({
       url: "wss://kit.example.com/deploy/session?pass=a%2Bb",
       headers: { authorization: "Bearer jwt" },
     });
-    expect(
-      (
-        await dialOf(grant, {
-          kind: "relay",
-          path: "/deploy/session",
-          server: "http://127.0.0.1:8787",
-          credentials,
-        })
-      ).url,
-    ).toBe("ws://127.0.0.1:8787/deploy/session?pass=a%2Bb");
+    expect((await dialOf(grant, { kind: "relay", server: "http://127.0.0.1:8787", credentials })).url).toBe(
+      "ws://127.0.0.1:8787/deploy/session?pass=a%2Bb",
+    );
   });
 });
 

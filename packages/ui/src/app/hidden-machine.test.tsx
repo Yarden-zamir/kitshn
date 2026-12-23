@@ -58,15 +58,14 @@ async function open(cardId: string | null) {
 }
 
 it.each([
-  ["riffle", "On a machine that you can't see"],
-  ["docs", "On the Cloudflare edge"],
+  ["riffle", "a machine that you can't see"],
+  ["docs", "the Cloudflare edge"],
   ["vite", null],
 ])("opens the map and says where %s runs", async (id, where) => {
   await open(id);
   await screen.findByRole("region", { name: "Capabilities" });
-  const panel = document.body;
-  if (where !== null) expect(panel.textContent).toContain(where);
-  else expect(panel.textContent).not.toMatch(/On a machine|On the Cloudflare/);
+  const label = screen.queryByText("Configured place", { selector: ".card-panel-row > .muted" });
+  expect(label?.nextElementSibling?.textContent ?? null).toBe(where);
   expect(document.body.textContent).not.toContain("The map data is broken");
   expect(document.body.innerHTML).not.toContain(HIDDEN_PLACE_ID);
 });

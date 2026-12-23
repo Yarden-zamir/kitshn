@@ -1,8 +1,10 @@
 // The decoder of `GET /api/state` and the graph of a state. A module of its own, apart from kernel.ts: the `/ask`
 // page loads it only when it shows a move, so it must not sit in the entry chunk of that page (bundle-guard.ts).
 import {
+  HIDDEN_PLACE_ID,
   ISSUE_SEVERITIES,
   PAUSE_MODES,
+  PLACE_EDGE_ID,
   RETURNED_STATES,
   SITE_RELEASE_STATES,
   type GraphInput,
@@ -177,7 +179,31 @@ export function decodeState(body: unknown): KernelState {
     )
       throw new Error(`${where}: invalid Site release`);
   }
-  return body as unknown as KernelState;
+  return withUnseenPlaces(body as unknown as KernelState);
+}
+
+/**
+ * `map/hidden-machine`: a viewer can have an app and not the card of its machine. The app then keeps a place that says
+ * so. The edge has its own name, also without its card.
+ */
+function withUnseenPlaces(state: KernelState): KernelState {
+  const cards = new Set<string>(state.cards.map(({ id }) => id));
+  const seen = (placeId: string | null) =>
+    placeId === null || placeId === PLACE_EDGE_ID || cards.has(placeId)
+      ? (placeId as CardId | null)
+      : HIDDEN_PLACE_ID;
+  return {
+    ...state,
+    cards: state.cards.map((card) => ({ ...card, placeId: seen(card.placeId) })),
+    ...(state.placements && {
+      placements: Object.fromEntries(
+        Object.entries(state.placements).map(([id, each]) => [
+          id,
+          { ...each, lastDeploy: seen(each.lastDeploy) },
+        ]),
+      ),
+    }),
+  };
 }
 
 /**

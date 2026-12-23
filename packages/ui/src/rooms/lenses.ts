@@ -396,8 +396,9 @@ export interface PreparedLens extends Omit<ResolvedLens, "edges"> {
   readonly folderCards: ReadonlyMap<EdgeEnd, readonly CardId[]>;
 }
 
-/** The deterministic palette slot of a machine (0–5); `edge` takes none. */
+/** A slot without a color of its own. */
 const NO_COLOR = 6;
+/** The deterministic palette slot of a machine (0–5); `edge` takes none. */
 export const placeSlot = (placeId: CardId): number =>
   [...placeId].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7) % 6;
 

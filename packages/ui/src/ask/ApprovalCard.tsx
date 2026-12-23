@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
-import { HIDDEN_PLACE_ID, type CardId } from "@kitshn/core/client";
+import type { CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
@@ -119,12 +119,10 @@ export function PlacePicker({
             onClick={() => onChange(option.id)}
           >
             <span className="ask-place-head">
-              {option.id !== HIDDEN_PLACE_ID && (
-                <Dot
-                  state={option.online ? "online" : "offline"}
-                  label={option.online ? "Online" : "Offline"}
-                />
-              )}
+              <Dot
+                state={option.online ? "online" : "offline"}
+                label={option.online ? "Online" : "Offline"}
+              />
               <strong className="clip">{option.label}</strong>
               <span className="muted mono ask-place-detail">{option.detail}</span>
             </span>

@@ -10,15 +10,7 @@ import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import {
-  DEPLOY_SET_ID,
-  DEPLOY_SET_NAME,
-  HIDDEN_PLACE,
-  HIDDEN_PLACE_ID,
-  KITSHN_ROOM_ID,
-  PLACE_EDGE_ID,
-  PRIVATE_ROOM_ID,
-} from "@kitshn/core";
+import { DEPLOY_SET_ID, DEPLOY_SET_NAME, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -497,15 +489,6 @@ describe("moving a card to a site (release.deploy)", () => {
       cardName: "api",
       from: "compose",
       deletes: [],
-      fromPlaceId: "box",
-    });
-    // The repository may not see the machine that its app leaves.
-    await inDb(object, (sql) => putCard(sql, { ...getCard(sql, "box")!, roomId: PRIVATE_ROOM_ID }));
-    const caller = (await (await call(object, shop, `/api/asks/${asked.body.askId}`)).json()) as AskView;
-    expect(caller.deploy?.transition).toMatchObject({
-      fromPlaceId: HIDDEN_PLACE_ID,
-      fromPlaceName: HIDDEN_PLACE,
-      toPlaceId: "place-edge",
     });
   });
 

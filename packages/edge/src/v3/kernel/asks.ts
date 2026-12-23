@@ -68,13 +68,10 @@ import {
   type Refuse,
   type Requirement,
   type Run,
-  HIDDEN_PLACE,
-  HIDDEN_PLACE_ID,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
-import { hiddenFrom, hiddenFromAny, type Hidden } from "./hidden-machines.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { runView } from "./run-restarts.ts";
@@ -588,7 +585,6 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);
   const room = roomId === null ? null : (graph.rooms.get(roomId as RoomId) ?? null);
   let choices: AskPlaceChoice[] | null = null;
-  const hidden = hiddenFrom(graph, options?.viewer, now);
   if (spec.placeCriteria !== undefined) {
     const statusOf = options?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
     // A `runsOn` that names no Member now, such as a label of an Ask from before schema 12, offers no machine; the
@@ -601,8 +597,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       matches = [];
     }
     const placeOp = (spec.deploy?.hostAccess?.length ?? 0) > 0 ? null : spec.op;
-    choices = matches.flatMap((place) => {
-      if (hidden.has(place.id)) return [];
+    choices = matches.map((place) => {
       const canApprove =
         options?.viewer === undefined
           ? true
@@ -625,16 +620,6 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         ...(place.composeGuard === undefined ? {} : { composeGuard: place.composeGuard }),
       };
     });
-    // Somebody else can pick one, so the page must not say that no machine matches.
-    if (choices.length === 0 && matches.length > 0)
-      choices.push({
-        id: HIDDEN_PLACE_ID,
-        label: "A machine that you can't see",
-        detail: "",
-        sets: [],
-        online: false,
-        canApprove: false,
-      });
   }
   // Known limit: this checks a one-shot approval of the Ask's own requirements. A picked machine or Room, the defaults
   // of a first deploy (new Room, new Members, approved Wires), or the Wire of a timed approval can still need a passkey
@@ -664,9 +649,6 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     }
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
-  const text = hidden.text(spec.text);
-  const shownNeed = <T extends Requirement>(need: T): T =>
-    hidden.has(need.targetId) ? { ...need, targetId: HIDDEN_PLACE_ID } : need;
   const view = {
     ...decision,
     review:
@@ -678,16 +660,15 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     newVersions: spec.publish !== undefined,
     id: ask.id,
     caller: ask.caller,
-    callerName: hidden.name(ask.caller),
+    callerName: nameOf(graph, ask.caller),
     callerVerifier: caller?.kind === "leaf" ? caller.verifier : null,
     approver: ask.approver,
-    approverName: hidden.name(ask.approver),
+    approverName: nameOf(graph, ask.approver),
     op: spec.op,
-    text,
-    // The spots count characters of the whole text.
-    spots: text === spec.text ? (spec.spots ?? []) : [],
-    requirements: spec.requirements.map(shownNeed),
-    pending: spec.pending.map((entry) => ({ ...entry, requirement: shownNeed(entry.requirement) })),
+    text: spec.text,
+    spots: spec.spots ?? [],
+    requirements: spec.requirements,
+    pending: spec.pending,
     pendingGrants:
       viewer === undefined || viewer === ask.caller
         ? []
@@ -698,7 +679,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             return {
               op,
               level: need.level,
-              card: hidden.has(need.targetId) ? HIDDEN_PLACE : title(graph, need),
+              card: title(graph, need),
               room: title(graph, room),
               needsPasskey,
               full: isValueReadOp(op) ? [SECRETS_READ_ALL, VALUES_READ_ALL].join(", ") : "full " + need.level,
@@ -707,15 +688,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
     needsPasskey:
       spec.personPasskey === true || approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
-    cardId: main.targetKind === "card" ? hidden.place(main.targetId) : null,
-    cardName:
-      main.targetKind !== "card"
-        ? null
-        : hidden.has(main.targetId)
-          ? HIDDEN_PLACE
-          : card === null
-            ? main.targetId
-            : cardTitle(card),
+    cardId: main.targetKind === "card" ? main.targetId : null,
+    cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,
     roomName: roomId === null ? null : (room?.name ?? roomId),
     intent: spec.intent,
@@ -725,7 +699,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     /** Only a machine that finished its join is among `choices`. */
     lan: spec.placeCriteria?.lan === true,
     choices,
-    chosenPlaceId: hidden.place(spec.answer?.choice ?? null),
+    chosenPlaceId: spec.answer?.choice ?? null,
     deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
     share: spec.share
       ? {
@@ -737,7 +711,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         }
       : null,
     answeredBy: spec.answer?.by ?? null,
-    answeredByName: spec.answer === null ? null : hidden.name(spec.answer.by),
+    answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
     state: askState(ask, now),
     createdAt: ask.createdAt,
@@ -866,13 +840,7 @@ function deployView(
     transition:
       deploy.transition === undefined
         ? null
-        : transitionView(
-            graph,
-            deploy.transition,
-            spec.requirements,
-            showEffects,
-            hiddenFrom(graph, viewer, now),
-          ),
+        : transitionView(graph, deploy.transition, spec.requirements, showEffects),
     approvedWires: approver && ask.state === "approved" ? (spec.answer?.wires ?? null) : null,
     approvedRoom: ask.state === "pending" ? null : (spec.answer?.room ?? null),
     inherited: approver && controls(KITSHN_ROOM_ID) ? inheritedAccess(graph, KITSHN_ROOM_ID, now) : [],
@@ -916,7 +884,6 @@ function transitionView(
   move: typeof TransitionSchema.Type,
   requirements: readonly Requirement[],
   showEffects: boolean,
-  hidden: Hidden,
 ) {
   const card = requirements.find((need) => need.op === "cf-app.teardown" || need.op === "compose.remove");
   if (card?.targetKind !== "card") throw new Error("Site move has no predecessor card");
@@ -924,10 +891,8 @@ function transitionView(
     ...move,
     cardId: card.targetId,
     cardName: showEffects ? title(graph, card) : card.targetId,
-    fromPlaceId: hidden.place(move.fromPlaceId),
-    toPlaceId: hidden.place(move.toPlaceId),
-    fromPlaceName: hidden.has(move.fromPlaceId) ? HIDDEN_PLACE : placeTitle(graph, move.fromPlaceId),
-    toPlaceName: hidden.has(move.toPlaceId) ? HIDDEN_PLACE : placeTitle(graph, move.toPlaceId),
+    fromPlaceName: placeTitle(graph, move.fromPlaceId),
+    toPlaceName: placeTitle(graph, move.toPlaceId),
   };
 }
 
@@ -1352,8 +1317,6 @@ export function proposedEffects(
   now: number,
   /** The Wire of a `wire.set`, also when the approval does not end with it. */
   wireChange = spec.requestedWire,
-  /** Everybody who can answer reads the same lines, so a machine that one of them may not see has no name there. */
-  approver?: MemberId,
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
@@ -1382,12 +1345,6 @@ export function proposedEffects(
       );
     }
   };
-  const unseen = (placeId: string) =>
-    approver !== undefined && hiddenFromAny(ordinary, leavesOf(ordinary, approver), placeId, now);
-  const placeName = (placeId: string) =>
-    unseen(placeId)
-      ? "a machine that not everybody who can answer may see"
-      : showValue(placeTitle(graph, placeId) ?? placeId);
   const [from, to] = spec.requirements;
   if (from && moves.has(spec.op)) {
     const destination = to ?? roomTarget(PRIVATE_ROOM_ID);
@@ -1420,7 +1377,9 @@ export function proposedEffects(
     }
   } else if (spec.deploy?.transition) {
     const move = spec.deploy.transition;
-    add(`${move.from} → site on ${placeName(move.toPlaceId)}. Keep the Room and its Wires.`);
+    add(
+      `${move.from} → site on ${showValue(placeTitle(graph, move.toPlaceId))}. Keep the Room and its Wires.`,
+    );
     lines.push(
       line.final(`Retire ${showValue(move.retire)}`),
       ...move.deletes.map((item) => line.final(`Permanently delete ${showValue(item)}`)),
@@ -1448,7 +1407,7 @@ export function proposedEffects(
   } else if (spec.op === "card.set_place" && from?.targetKind === "card" && to) {
     const place = graph.cards.get(from.targetId)?.placeId;
     add(
-      `${place ? (unseen(place) ? placeName(place) : label(graph, cardTarget(place))) : "No machine"} → ${label(graph, to)}. Routing changes immediately. No release or data is copied.`,
+      `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)}. Routing changes immediately. No release or data is copied.`,
     );
   }
   if (wireChange) {

@@ -51,7 +51,6 @@ import {
   type StoredChange,
 } from "./changes.ts";
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
-import type { Hidden } from "./hidden-machines.ts";
 import { error } from "./router.ts";
 
 /** What the History reads of the map and the viewer. `reach`: the cards that the viewer reaches. */
@@ -60,7 +59,6 @@ export interface HistoryContext {
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
-  readonly hidden: Hidden;
   /** The viewer holds `change.read` on the top Room: it reads changes and every Ask. */
   readonly includeChanges: boolean;
   /** The viewer holds `state.read` on the top Room: it reads every card, so every job (the rule of `GET /api/jobs`). */
@@ -300,7 +298,7 @@ function safely<T>(read: () => T, fallback: T, what: string): T {
   }
 }
 
-function linkedAskOf({ sql, graph, viewer, now, hidden }: HistoryContext, summary: string): LinkedAsk | null {
+function linkedAskOf({ sql, graph, viewer, now }: HistoryContext, summary: string): LinkedAsk | null {
   const [, askId, duration] = summary.split(" ");
   if (askId === undefined || duration === undefined) return null;
   const ask = store.getAsk(sql, askId);
@@ -311,19 +309,19 @@ function linkedAskOf({ sql, graph, viewer, now, hidden }: HistoryContext, summar
     ...decisionDetails(graph, ask, spec, viewer, now),
     askId,
     op: spec.op,
-    text: ownRequest(ask, spec, viewer)?.text ?? hidden.text(spec.text),
+    text: ownRequest(ask, spec, viewer)?.text ?? spec.text,
     intent: spec.intent,
     callerId: ask.caller,
-    callerName: hidden.name(ask.caller),
+    callerName: nameOf(graph, ask.caller),
     duration,
   };
 }
 
-function displaySummary(hidden: Hidden, summary: string, patch: readonly RowPatch[]): string {
+function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[]): string {
   if (!summary.startsWith("member.attest t3:thread-")) return summary;
   const leaf = patch.find((row) => row.table === "members");
-  const name = leaf && hidden.name(leaf.id);
-  return `member.attest ${name === undefined || name === leaf?.id ? "T3 thread" : name}`;
+  const name = leaf && graph.members.get(leaf.id as MemberId)?.name;
+  return `member.attest ${name ?? "T3 thread"}`;
 }
 
 function changeItems(
@@ -333,7 +331,7 @@ function changeItems(
   need: number,
   cursor: Cursor | null,
 ) {
-  const { sql, graph, hidden } = context;
+  const { sql, graph } = context;
   const touched = laterTouches(sql);
   // Match changeOp even when an old summary has no text after the op.
   const deploys = filter.category === "deploys";
@@ -354,7 +352,7 @@ function changeItems(
     (row): HistoryChangeItem | null => {
       const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
       const { cards, rooms, words } = patchTouches(graph, patch);
-      const actorName = hidden.name(row.member);
+      const actorName = nameOf(graph, row.member);
       const op = changeOp(row.summary);
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
@@ -364,7 +362,7 @@ function changeItems(
         linkedAsk?.text ?? "",
         linkedAsk?.callerName ?? "",
       ]);
-      const summary = hidden.text(displaySummary(hidden, row.summary, patch));
+      const summary = displaySummary(graph, row.summary, patch);
       if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
       return {
         kind: "change",
@@ -402,7 +400,7 @@ function jobItems(
   need: number,
   cursor: Cursor | null,
 ) {
-  const { sql, graph, hidden, readsMap } = context;
+  const { sql, graph, viewer, readsMap } = context;
   // SQLite can match the partial index for either a single failure state or the whole disjunction.
   const states =
     filter.status === "failed"
@@ -433,7 +431,7 @@ function jobItems(
           readsMap ? 1 : 0,
           reach,
           reach,
-          context.viewer,
+          viewer,
           ...args,
           CHUNK,
         )
@@ -441,8 +439,7 @@ function jobItems(
     },
     (row): HistoryJobItem | null => {
       const job = store.job(row);
-      const shown = hidden.job(job);
-      const callerName = hidden.name(job.caller);
+      const callerName = nameOf(graph, job.caller);
       const exit =
         job.exitCode != null ? `exit ${job.exitCode}` : job.signal != null ? `signal ${job.signal}` : "";
       const touches = touchesOf(
@@ -452,8 +449,7 @@ function jobItems(
         [job.state, exit],
         sees,
       );
-      if (!inScope(scope, job.caller, touches, `${job.kind} ${shown.summary ?? ""} ${callerName}`))
-        return null;
+      if (!inScope(scope, job.caller, touches, `${job.kind} ${job.summary ?? ""} ${callerName}`)) return null;
       const card =
         job.cardId === null || !sees(job.cardId) ? undefined : graph.cards.get(job.cardId as CardId);
       const progress = job.progress;
@@ -466,15 +462,15 @@ function jobItems(
         cardId: job.cardId,
         roomId: card?.roomId ?? null,
         job: {
-          execution: jobExecution(shown),
+          execution: jobExecution(job),
           jobId: job.id as never,
           kind: job.kind,
           state: job.state,
           cardId: job.cardId as CardId | null,
-          placeId: shown.placeId as CardId | null,
+          placeId: job.placeId as CardId | null,
           caller: job.caller as MemberId,
           callerName,
-          summary: shown.summary,
+          summary: job.summary,
           exitCode: job.exitCode ?? null,
           signal: job.signal ?? null,
           createdAt: job.createdAt,
@@ -507,7 +503,7 @@ function askItems(
   need: number,
   cursor: Cursor | null,
 ) {
-  const { sql, graph, viewer, now, hidden, includeChanges } = context;
+  const { sql, graph, viewer, now, includeChanges } = context;
   // askState can turn a pending Ask into an expired one before the sweep.
   const states =
     filter.status === "failed"
@@ -539,12 +535,11 @@ function askItems(
       if (spec === null) return null;
       const mine = ownRequest(ask, spec, viewer);
       const target = mine === null ? askTarget(spec) : undefined;
-      const whole = target?.targetKind === "card" ? target.targetId : null;
-      const cardId = hidden.place(whole);
+      const cardId = target?.targetKind === "card" ? target.targetId : null;
       const roomId = target?.targetKind === "room" ? target.targetId : null;
-      const text = mine?.text ?? hidden.text(spec.text);
-      const callerName = hidden.name(ask.caller);
-      const approverName = mine?.approver ?? hidden.name(ask.approver);
+      const text = mine?.text ?? spec.text;
+      const callerName = nameOf(graph, ask.caller);
+      const approverName = mine?.approver ?? nameOf(graph, ask.approver);
       const state = askState(ask, now);
       const canceled = state === "denied" && spec.answer === null;
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
@@ -572,7 +567,7 @@ function askItems(
         approverId: mine?.approver ?? ask.approver,
         approverName,
         answeredBy: spec.answer === null ? null : (mine?.approver ?? spec.answer.by),
-        answeredByName: spec.answer === null ? null : (mine?.approver ?? hidden.name(spec.answer.by)),
+        answeredByName: spec.answer === null ? null : (mine?.approver ?? nameOf(graph, spec.answer.by)),
         requestedDuration: spec.requestedDuration,
         chosenDuration: spec.answer?.duration ?? null,
         expiresAt: ask.expiresAt,
@@ -733,13 +728,13 @@ const undoBlocked = (problem: string | null) =>
  * patch, never a value of a card, so never a secret.
  */
 export async function changeDetail(
-  context: Pick<HistoryContext, "sql" | "graph" | "hidden"> & {
+  context: Pick<HistoryContext, "sql" | "graph"> & {
     readonly checkSiteFiles?: CheckSiteFiles;
     readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
   },
   rawId: string,
 ): Promise<Response> {
-  const { sql, graph, hidden } = context;
+  const { sql, graph } = context;
   const id = Number(rawId);
   const [row] = Number.isSafeInteger(id)
     ? sql.exec<ChangeRow>(`SELECT ${CHANGE_COLUMNS} FROM changes c WHERE c.id = ?`, id).toArray()
@@ -781,7 +776,7 @@ export async function changeDetail(
     at: row.at,
     member: row.member,
     memberName: nameOf(graph, row.member),
-    summary: displaySummary(hidden, row.summary, patch),
+    summary: displaySummary(graph, row.summary, patch),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,
     undoable: blocked === null,

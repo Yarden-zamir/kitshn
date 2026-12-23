@@ -14,7 +14,7 @@ import {
 import { legacyCard } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import { inDb, placeOf, stub, testEnv, wire } from "./kernel.ts";
+import { inDb, stub, testEnv, wire } from "./kernel.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 
 const ana = { verifier: "person", externalId: "ana@example.com" };
@@ -474,8 +474,7 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
         putWire(sql, wire("w-ana-m-b", { targetKind: "card", targetId: "m-b", who: "ana" })),
       );
       await approve(object, await asked(object, compose), { choice: "m-b", wires: [] });
-      expect(await deploy(object, compose)).toMatchObject({ ok: true });
-      expect(await placeOf(object, CARD)).toBe("m-b");
+      expect(await deploy(object, compose)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
     });
 
     it("keeps the shares that the approver removed", async () => {

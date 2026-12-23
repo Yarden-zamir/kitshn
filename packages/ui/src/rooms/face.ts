@@ -124,7 +124,6 @@ const statusOf = (raw: string | null): DotState => {
   return DOT_STATES.find((state) => state === raw) ?? "unknown";
 };
 
-/** The face of a card (title, icon, status, address): its name, and the config of its look, with fallbacks for v2 cards. */
 /** How the map names the place of a card, also one whose card this viewer does not get. Null: the card has no place. */
 export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null): string | null {
   if (placeId === null) return null;
@@ -132,6 +131,7 @@ export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null):
   return place === undefined ? (unseenPlace(placeId) ?? HIDDEN_PLACE) : cardFace(place).title;
 }
 
+/** The face of a card (title, icon, status, address): its name, and the config of its look, with fallbacks for v2 cards. */
 export function cardFace(card: Card): CardFace {
   const body: Record<string, unknown> = lookConfig(card);
   const v2 = isRecord(body.v2) ? body.v2 : null;

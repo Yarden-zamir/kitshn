@@ -6,15 +6,11 @@ import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
 import {
-  DEPLOY_SESSION_PATH,
   EVERYONE_MEMBER_ID,
-  HIDDEN_PLACE,
-  HIDDEN_PLACE_ID,
+  PLACE_EDGE_ID,
   REQUEST_ID,
   SESSION_CLOSE,
-  SESSION_PATH,
   sessionHostname,
-  unseenPlace,
 } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -315,9 +311,9 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
   if (place !== null) return place;
   const card = cards.find((entry) => entry.id === target);
   if (card !== undefined) {
-    const host = places.find((entry) => entry.placeId === card.placeId)?.name ?? unseenPlace(card.placeId);
+    const host = places.find((entry) => entry.placeId === card.placeId);
     return usage(
-      `${nameWithId(card.title, card.id)} is a ${card.look} card, not a machine.${host === null ? "" : ` It runs on ${host}.`}`,
+      `${nameWithId(card.title, card.id)} is a ${card.look} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
     );
   }
   const known = places.map((entry) => nameWithId(entry.name, entry.placeId)).join(", ");
@@ -354,28 +350,7 @@ async function cardOf(client: OpClient, target: string): Promise<string> {
  * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
  */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
-  return (
-    (await availableSessionRoute(remote)) ??
-    (await personRelay(remote)) ??
-    fail(sessionLoginMessage(remote.client.server))
-  );
-}
-
-/**
- * The relay that the browser uses too. A person who sees no machine cannot sign in to a session host, because its
- * address names the machine, so `login` stores no token for one.
- */
-async function personRelay({ client, io, login, fetch }: Remote): Promise<SessionRoute | null> {
-  const { server } = client;
-  const tokens = await login.read(new URL(server).origin);
-  if (tokens === null || tokens.sessions !== null || liveToken(tokens.kitshn) === null) return null;
-  if (!seesNoMachine(await readState(client))) return null;
-  return {
-    kind: "relay",
-    path: SESSION_PATH,
-    server,
-    credentials: credentials(server, io.env, fetch, login),
-  };
+  return (await availableSessionRoute(remote)) ?? fail(sessionLoginMessage(remote.client.server));
 }
 
 export async function availableSessionRoute(remote: Remote): Promise<SessionRoute | null> {
@@ -391,7 +366,6 @@ export async function availableSessionRoute(remote: Remote): Promise<SessionRout
   if (hasOidc(io.env))
     return {
       kind: "relay",
-      path: DEPLOY_SESSION_PATH,
       server: remote.client.server,
       credentials: credentials(remote.client.server, io.env, remote.fetch),
     };
@@ -424,15 +398,13 @@ export function openSession(
     route,
     remote.io.openSocket ?? webSocket,
     async (failure) => {
-      if (grant.unseen && route.kind !== "relay")
-        return `${HIDDEN_PLACE} did not open the Session. Ask somebody who can see it to check its connection.`;
       switch (route.kind) {
         case "direct":
           return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
         case "relay": {
           // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
           const { url, headers } = await dialOf(grant, route);
-          return relayProblem(url, headers, remote.fetch, grant.unseen ? null : grant.placeId);
+          return relayProblem(url, headers, remote.fetch, grant.placeId);
         }
         case "link":
           return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
@@ -1622,7 +1594,7 @@ export async function pollAsk(
 /**
  * Candidate session hosts of machines that this person reaches, in preference order: any of them gives the token of
  * the `kitshn sessions` app. Prefers connected v3 machines first (most likely to have an exposed session host), then
- * other non-legacy places. A server from before `map/hidden-machine` can also name a machine only in a card.
+ * other non-legacy places, then the machines of visible cards (for guests that see cards without their place card).
  */
 function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
   if (state.zone === null) return [];
@@ -1638,7 +1610,10 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
       .map((place) => place.placeId),
     ...state.cards
       .map((card) => card.placeId)
-      .filter((placeId): placeId is string => placeId !== null && !legacyPlaces.has(placeId)),
+      .filter(
+        (placeId): placeId is string =>
+          placeId !== null && placeId !== PLACE_EDGE_ID && !legacyPlaces.has(placeId),
+      ),
   ];
   const seen = new Set<string>();
   const hosts: string[] = [];
@@ -1651,10 +1626,6 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
   }
   return hosts;
 }
-
-/** Who has an app on a machine and may see no machine. Their Sessions go through kitshn (`personRelay`). */
-const seesNoMachine = ({ places, cards }: Awaited<ReturnType<typeof readState>>) =>
-  places.length === 0 && cards.some((card) => card.placeId === HIDDEN_PLACE_ID);
 
 /**
  * `kitshn login [--passkey]`: the Access login of a person to the kitshn host, then to the `kitshn sessions` app (one
@@ -1734,7 +1705,7 @@ export async function login(
   io.out(
     `kitshn: signed in to ${origin}${account ? ` as ${account}` : ""}. Tokens saved in ${where}.${passkeyLeft}`,
   );
-  if (hosts.length === 0 && !seesNoMachine(state))
+  if (hosts.length === 0)
     io.err(
       "kitshn: you reach no machine with a session host yet. Run kitshn login again once you do, to open Sessions.",
     );
