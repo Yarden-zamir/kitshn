@@ -183,7 +183,7 @@ Keep the other fields as in [Edit capabilities from the CLI](#edit-capabilities-
 
 ### Keys of an app card in its deploy
 
-An app gets the keys that its recipe names, such as `env: { STRIPE_KEY: secret.string() }`. When no store, `KITSHN_<KEY>` parameter or default gives such a key, the deploy takes it from the Card of the app. A preview never does that. `kitshn check --server` names the place of each key.
+An app gets the keys that its recipe names, such as `env: { STRIPE_KEY: secret.string() }`. When no store, `KITSHN_<KEY>` parameter or default gives such a key, the deploy takes it from the Card of the app. A preview takes no key in this way. `kitshn check --server` names the place of each key. When the workflow and the Card both give a key, the Card shows it as not used: remove the parameter to take it from the Card.
 
 A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own card at each deploy. With `secrets: ["vault"]`, it gets the keys of the vault cards first, then those of its own card. Set the keys on the card, and the next deploy takes them. A `KITSHN_<KEY>` GitHub secret or variable, a `stores` card and the `env` of the recipe win a key over them. A pull request preview gets only the keys that allow previews, or their preview values. A change to a key that the app takes marks the app "Out of date" until its next deploy.
 

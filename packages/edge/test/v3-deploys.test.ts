@@ -387,6 +387,37 @@ describe("deploy.redeploy", () => {
     expect((await data(object, bob, "deploy.redeploy", { cardId: "web" }))["mode"]).toBe("github-dispatch");
   });
 
+  it("sends a rollback for a key of a param to the workflow, not to the card that holds it too", async () => {
+    const object = await seed();
+    await data(object, ana, "secrets.delete", { cardId: "web-secrets", key: "DB", preview: false });
+    await data(object, ana, "secrets.set", { cardId: "web", key: "DB", value: "own", preview: false });
+    await data(object, shop, "deploy.recipe_save", {
+      source: { commit: "abc1234", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: {
+        app: {
+          compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
+          env: { DB: { kind: "secret" } },
+        },
+      },
+      cards: { app: "web" },
+      params: ["DB"],
+    });
+    await deployed(object);
+    // The kernel tests have no machine plugins, so this asks for the env that `compose.rollback` starts with.
+    const env = await runInDurableObject(stub(object), (instance) =>
+      instance["appEnvOf"]("web" as CardId, { memberId: "ana" as MemberId, passkey: false }),
+    );
+    expect(env).toEqual({
+      elsewhere:
+        "No store gives DB (KITSHN_DB of the workflow gives it, so DB of web is not used: remove the parameter to take it from the card) of web. Run kitshn rollback from its workflow.",
+    });
+  });
+
   it("refuses a caller that may not use a store of the app, and never runs the workflow for it", async () => {
     const object = await seed();
     await deployed(object);

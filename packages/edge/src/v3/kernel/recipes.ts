@@ -193,6 +193,8 @@ export function recipeMap(sql: SqlStorage, cards: readonly Card[]) {
       previewSwap: stored.previewStores,
       previewCard: prodId !== card.id,
       previews: stored.previews,
+      given: { params: stored.params, bagged: [] },
+      bags: [...stored.secrets, ...stored.stores],
       candidate: null,
     };
   }

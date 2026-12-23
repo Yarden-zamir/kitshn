@@ -159,6 +159,7 @@ export function envConstraint(spec: EnvSpec): string {
  * - `hidden`: it comes, or may come, from a store that the caller may not use or see, so kitshn checks nothing of it and
  *   tells nothing of a store that the caller does not see.
  * - `preview-off`: previews get no value (`preview: false`, or the store keeps it out with no preview value).
+ * - `given`: no store gives it, and a `KITSHN_<KEY>` param of the deploy does, whose value kitshn does not hold.
  */
 export const KEY_STATUSES = [
   "valid",
@@ -171,6 +172,7 @@ export const KEY_STATUSES = [
   "wrong-kind",
   "hidden",
   "preview-off",
+  "given",
 ] as const;
 export type KeyStatus = (typeof KEY_STATUSES)[number];
 

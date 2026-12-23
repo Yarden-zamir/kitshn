@@ -546,7 +546,7 @@ describe("a key on the card of the app itself", () => {
   }
   const secret = { kind: "secret" };
   const env = (object: string, who: Identity, input: object) =>
-    data(object, who, "stores.env", { cardId: "web", given: [], ...input });
+    data(object, who, "stores.env", { cardId: "web", given: { params: [], bagged: [] }, ...input });
   const repoWire = (sql: SqlStorage, ops: readonly string[]) =>
     putWire(sql, wire("w-shop-web", { targetKind: "card", targetId: "web", who: "repo:acme/shop", ops }));
 
@@ -570,7 +570,7 @@ describe("a key on the card of the app itself", () => {
       KIND: { kind: "value", type: "string" },
       NOWHERE: secret,
     };
-    const answer = await env(object, shop, { env: asked, given: ["PARAM"] });
+    const answer = await env(object, shop, { env: asked, given: { params: ["PARAM"], bagged: [] } });
     expect(answer["values"]).toEqual({
       SMTP_PASS: "smtp-secret-value", // from
       MAIL: "smtp-secret-value", // alias
@@ -583,6 +583,8 @@ describe("a key on the card of the app itself", () => {
     // The CLI has PARAM from its param and LEVEL from the recipe. A key of the other kind never stops a deploy.
     expect(answer).toMatchObject({ missing: ["PARAM", "LEVEL", "KIND", "NOWHERE"], problems: [] });
     expect(answer["reasons"]).toEqual({
+      PARAM:
+        "KITSHN_PARAM of the workflow gives it, so PARAM of web is not used: remove the parameter to take it from the card",
       LEVEL: "the default of the recipe wins over LEVEL of web: name the card with from, or drop the default",
       KIND: "KIND of web is a secret, and this key needs a value",
     });
@@ -670,31 +672,124 @@ describe("a key on the card of the app itself", () => {
       missing: ["TOKEN", "NOWHERE"],
     });
     expect(
-      (await op(object, bob, "stores.env", { cardId: "web", env: keys, given: [] })).body.error?.code,
+      (await op(object, bob, "stores.env", { cardId: "web", env: keys, given: { params: [], bagged: [] } }))
+        .body.error?.code,
     ).toBe("refused");
     // A viewer sees both keys as hidden, and neither one as missing.
     const bindings = { noConvention: true };
-    const viewed = await data(object, bob, "stores.check", { cardId: "web", env: keys, bindings });
+    const viewed = await data(object, bob, "stores.check", {
+      cardId: "web",
+      env: keys,
+      bindings,
+      given: { params: [], bagged: [] },
+    });
     const [token, nowhere] = viewed["keys"] as Record<string, unknown>[];
     expect(token).toMatchObject({ status: "hidden", source: null });
     expect(JSON.stringify(nowhere)).toBe(JSON.stringify(token).replaceAll("TOKEN", "NOWHERE"));
     expect(viewed["blocksDeploy"]).toEqual([]);
   });
 
+  /** A production deploy of the app `web`, which stores its recipe and the names of its params. */
+  const save = (object: string, app: object, params: readonly string[] = []) =>
+    data(object, shop, "deploy.recipe_save", {
+      source: { commit: "abc", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" }, ...app } },
+      cards: { app: "web" },
+      ...(params.length === 0 ? {} : { params }),
+    });
+  const NOT_USED =
+    "KITSHN_TOKEN of the workflow gives it, so TOKEN of web is not used: remove the parameter to take it from the card";
+
+  it("says on the map, in the check and on the page of the card that a param of the workflow wins", async () => {
+    const object = await seedOwn("TOKEN");
+    const keys = { TOKEN: secret, ALONE: secret, FROM: { ...secret, from: "shared", key: "NOPE" } };
+    const given = { params: ["TOKEN", "ALONE", "FROM"], bagged: [] };
+    await save(object, { env: keys }, given.params);
+    const expected = [
+      { key: "TOKEN", status: "given", source: null, message: NOT_USED, candidates: ["web"] },
+      { key: "ALONE", status: "given", message: "KITSHN_ALONE of the workflow gives it", candidates: [] },
+      { key: "FROM", status: "given", message: "KITSHN_FROM of the workflow gives it" },
+    ];
+    // The map knows the names of the last deploy. A deploy names its own.
+    const map = await data(object, ana, "stores.check", { cardId: "web" });
+    const batch = (await (await requestChecks(object, ana, ["web"])).json()) as Record<string, unknown>[];
+    const cli = await data(object, ana, "stores.check", { cardId: "web", env: keys, given });
+    for (const check of [map, batch[0]!, cli])
+      expect(check).toMatchObject({ keys: expected, blocksDeploy: [], breaksPreviews: [] });
+    expect((await data(object, ana, "stores.consumers", { cardId: "web" }))["consumers"]).toMatchObject([
+      { envKey: "TOKEN", status: "given", message: NOT_USED },
+    ]);
+    // A new value for the key on the card is not used either, and the check of the typed value says so.
+    const candidate = { storeId: "web", key: "TOKEN", value: "typed" };
+    expect((await data(object, ana, "stores.check", { cardId: "web", candidate }))["keys"]).toMatchObject(
+      expected,
+    );
+
+    // Without the param, the next deploy takes the card.
+    await save(object, { env: keys });
+    expect(statuses(await data(object, ana, "stores.check", { cardId: "web" }))).toMatchObject({
+      TOKEN: "valid/missing",
+    });
+  });
+
+  it("answers a check that does not say what the deploy has as before, with no word of the card", async () => {
+    const object = await seedOwn("TOKEN");
+    // The recipe is stored with a param, which must not leak into an env that the caller sends.
+    await save(object, { env: { TOKEN: secret } }, ["TOKEN"]);
+    const check = await data(object, ana, "stores.check", { cardId: "web", env: { TOKEN: secret } });
+    expect(check["keys"]).toEqual([
+      {
+        key: "TOKEN",
+        kind: "secret",
+        constraint: "secret",
+        status: "missing",
+        previewStatus: "missing",
+        message: "no store gives it",
+        previewMessage: "no store gives it",
+        source: null,
+        candidates: [],
+      },
+    ]);
+  });
+
+  it("names no key of the card in the answer of a deploy that may not read it, also for a param", async () => {
+    const object = await seedOwn("TOKEN");
+    const asked = { env: { TOKEN: secret }, given: { params: ["TOKEN"], bagged: [] } };
+    expect((await env(object, shop, asked))["reasons"]).toEqual({ TOKEN: NOT_USED });
+    await inDb(object, (sql) => {
+      repoWire(sql, ["stores.*"]);
+      deleteWire(sql, "w-shop-stores");
+      putWire(
+        sql,
+        wire("w-shop-store", { targetKind: "card", targetId: "web-secrets", who: "repo:acme/shop" }),
+      );
+    });
+    expect(await env(object, shop, asked)).toMatchObject({ missing: ["TOKEN"], reasons: {} });
+  });
+
+  it("keeps an optional key of a vault before the card in the check, as the deploy does", async () => {
+    const object = await seedOwn("AMB", "OWN");
+    const optional = { ...secret, optional: true };
+    const keys = { AMB: optional, OWN: optional };
+    await save(object, { env: keys, stores: ["shared"] });
+    const map = await data(object, ana, "stores.check", { cardId: "web" });
+    const given = { params: [], bagged: ["AMB"] };
+    const cli = await data(object, ana, "stores.check", { cardId: "web", env: keys, given });
+    for (const check of [map, cli])
+      expect(check["keys"]).toMatchObject([
+        { key: "AMB", status: "optional", source: null },
+        { key: "OWN", status: "valid", source: { via: "own" } },
+      ]);
+  });
+
   it("is a source in stores.check and a reader in stores.consumers, never with the value", async () => {
     const object = await seedOwn("TOKEN");
-    const save = (app: object) =>
-      data(object, shop, "deploy.recipe_save", {
-        source: { commit: "abc", sha256: "f".repeat(64) },
-        inputs: {
-          zone: "example.com",
-          zones: ["example.com"],
-          repo: { owner: "acme", name: "shop", slug: "shop" },
-        },
-        apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" }, ...app } },
-        cards: { app: "web" },
-      });
-    await save({ env: { TOKEN: secret, NEW: secret } });
+    await save(object, { env: { TOKEN: secret, NEW: secret } });
     const check = await data(object, ana, "stores.check", { cardId: "web" });
     expect(check["keys"]).toMatchObject([
       { key: "TOKEN", status: "valid", source: { storeId: "web", storeKey: "TOKEN", via: "own" } },
@@ -718,13 +813,13 @@ describe("a key on the card of the app itself", () => {
     expect(statuses(await candidate("TOKEN", null))).toMatchObject({ TOKEN: "missing/missing" });
 
     // With previews, the check says that they do not get the key.
-    await save({ env: { TOKEN: secret }, previews: {} });
+    await save(object, { env: { TOKEN: secret }, previews: {} });
     expect(await data(object, ana, "stores.check", { cardId: "web" })).toMatchObject({
       blocksDeploy: [],
       breaksPreviews: ["TOKEN"],
     });
     // An app that takes every key of its card is named as such, so no key of it counts as unused.
-    await save({ secrets: true });
+    await save(object, { secrets: true });
     expect(await data(object, ana, "stores.consumers", { cardId: "web" })).toEqual({
       consumers: [],
       wanted: [],

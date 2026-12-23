@@ -49,6 +49,7 @@ import {
   checkAppEnv,
   envStoreIds,
   type EnvCheckInput,
+  type Given,
   envValues,
   storeConsumers,
   type StoreView,
@@ -185,6 +186,16 @@ export interface StoresConfig {
     readonly cause: { readonly deliveryId: string; readonly depth: number } | null;
   }) => void;
 }
+
+/** What the deploy has already, so the card of the app does not give it. Without it, that card gives no key. */
+const GivenKeys = Schema.Struct({
+  /** The names of its `KITSHN_<KEY>` params. */
+  params: Schema.Array(Key),
+  /** The keys of the cards of which the app takes every key. */
+  bagged: Schema.Array(Key),
+});
+const givenKeys = (given: Given | undefined) =>
+  [...new Set([...(given?.params ?? []), ...(given?.bagged ?? [])])].map((key) => said`${key}`);
 
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
 
@@ -338,9 +349,9 @@ function valueAccess(
   /**
    * The production values that an app card gets from its stored recipe: its `env` keys (with the defaults of value
    * keys) and every key of its `secrets` cards and `stores` bags. `required`: the keys that nothing gives, which have
-   * no default and are not optional, and the keys that only a `KITSHN_<KEY>` param of the last deploy gives, so a deploy
-   * needs the workflow for them. `reasons`: why the card of the app does not give one of them. `denied`: a problem is a key that the caller may not read. Null for a card with no
-   * stored recipe.
+   * no default and are not optional, and the keys that only a `KITSHN_<KEY>` param of the last deploy gives
+   * (`fromParams`), so a deploy needs the workflow for them. `reasons`: why one of them is missing. `denied`: a problem
+   * is a key that the caller may not read. Null for a card with no stored recipe.
    */
   async function prodEnv(
     cardId: CardId,
@@ -350,6 +361,7 @@ function valueAccess(
     /** The keys of `values` that come from encrypted rows: what a process masks in its output (K-1834). */
     readonly secretKeys: readonly string[];
     readonly required: readonly string[];
+    readonly fromParams: readonly string[];
     readonly reasons: Readonly<Record<string, string>>;
     readonly problems: readonly string[];
     readonly denied: boolean;
@@ -384,15 +396,19 @@ function valueAccess(
     }
     const params = stored.params ?? [];
     // As the CLI does: a param wins over the card of the app, and a bag wins for a key that needs no typed source.
-    const given = new Set([
-      ...params,
-      ...Object.keys(stored.env).filter((key) => givenByBag(stored.env[key]!, key, values)),
-    ]);
+    const bagged = Object.keys(stored.env).filter((key) => givenByBag(stored.env[key]!, key, values));
     const resolved = await envValues(
-      { cardId, env: stored.env, bindings, previewSwap: {}, previewCard: apps.isPreview(cardId) },
+      {
+        cardId,
+        env: stored.env,
+        bindings,
+        previewSwap: {},
+        previewCard: apps.isPreview(cardId),
+        given: { params, bagged },
+        bags: [],
+      },
       stores,
       false,
-      given,
     );
     Object.assign(values, resolved.values);
     for (const key of Object.keys(resolved.values))
@@ -418,7 +434,16 @@ function valueAccess(
       required.push(key);
     }
     const { reasons } = resolved;
-    return { values, secretKeys: [...secretKeys], required, reasons, problems, denied, bindings };
+    return {
+      values,
+      secretKeys: [...secretKeys],
+      required: [...new Set(required)],
+      fromParams,
+      reasons,
+      problems,
+      denied,
+      bindings,
+    };
   }
 
   const exists = (cardId: string) => cards.get(cardId as CardId) !== null;
@@ -850,6 +875,11 @@ export async function checkStoredEnvs(
   return results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
 }
 
+type StoredEnv = ReturnType<StoreApps["envOf"]>;
+/** The params of the last deploy, of which kitshn stores the names. `bagsOf` gives the rest. */
+const storedGiven = (stored: StoredEnv): Given => ({ params: stored?.params ?? [], bagged: [] });
+const bagsOf = (stored: StoredEnv) => [...(stored?.secrets ?? []), ...(stored?.stores ?? [])];
+
 /** The env ops of app cards (K-808). */
 function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typeof valueAccess>): Plugin {
   const viewFor = (context: OpContext): StoreView => {
@@ -889,6 +919,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           candidate: Schema.optionalKey(Candidate),
           /** The `previews.stores` of the recipe that `env` comes from, as `stores.env` takes it. */
           previewStores: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+          given: Schema.optionalKey(GivenKeys),
         }),
         output: AppEnvCheck,
         ...onCard("view"),
@@ -899,6 +930,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           bindings: details("As if the app took its keys so", bindingText),
           candidate: details("As if this key changed", candidateText),
           previewStores: details("Previews take", swapText),
+          given: details("Has already", givenKeys),
         },
         after: READS,
         async run(context, input) {
@@ -918,6 +950,9 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
               env,
               bindings: input.bindings ?? bindings,
               previewSwap: input.previewStores ?? stored?.previewStores ?? {},
+              // An env of the caller is that of a deploy, which kitshn does not know. For the stored one it does.
+              given: input.given ?? (input.env === undefined ? storedGiven(stored) : null),
+              bags: input.env === undefined ? bagsOf(stored) : [],
               candidate: input.candidate ?? null,
             },
             viewFor(context),
@@ -932,15 +967,17 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           cardId: CardIdSchema,
           env: EnvSchema,
           previewStores: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
-          /** The keys that the deploy has already, so the card of the app does not give them. Without it, it gives none. */
-          given: Schema.optionalKey(Schema.Array(Key)),
+          given: Schema.optionalKey(GivenKeys),
         }),
         output: Schema.Struct({
           values: Schema.Record(Schema.String, Schema.String),
           /** The keys of `values` of `secret` kind, which only encrypted rows give: what a deploy masks (K-1834). */
           secretKeys: Schema.Array(Schema.String),
           missing: Schema.Array(Schema.String),
-          /** Why the card of the app does not give a missing key. */
+          /**
+           * Why a key is missing. For a key of `given.params`: that the card of the app holds it too and is not used.
+           * The CLI reads from its presence that the server takes keys from that card.
+           */
           reasons: Schema.Record(Schema.String, Schema.String),
           problems: Schema.Array(Schema.Struct({ key: Schema.String, message: Schema.String })),
         }),
@@ -950,9 +987,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           cardId: TARGET,
           env: decides("Reads the keys", envKeys),
           previewStores: details("Previews take", swapText),
-          given: details("Has already", (keys: readonly string[] | undefined) =>
-            (keys ?? []).map((key) => said`${key}`),
-          ),
+          given: details("Has already", givenKeys),
         },
         after: KEEPS,
         async run(context, input) {
@@ -966,10 +1001,11 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
               bindings,
               previewSwap: input.previewStores ?? {},
               previewCard: apps.isPreview(cardId),
+              given: input.given ?? null,
+              bags: [],
             },
             viewFor(context),
             context.caller.preview,
-            input.given === undefined ? null : new Set(input.given),
           );
           return {
             values,
@@ -1052,7 +1088,8 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
                     previewSwap: stored.previewStores,
                     previewCard: false,
                     previews: stored.previews,
-                    bags: [...(stored.secrets ?? []), ...(stored.stores ?? [])],
+                    given: storedGiven(stored),
+                    bags: bagsOf(stored),
                   },
                 ];
           });

@@ -736,9 +736,11 @@ function EnvRow(props: EnvRowProps) {
           <span className="env-src none">
             {status === "default"
               ? "recipe default"
-              : status === "ambiguous"
-                ? `${entry.candidates.length} stores`
-                : "no source"}
+              : status === "given"
+                ? `KITSHN_${entry.key}`
+                : status === "ambiguous"
+                  ? `${entry.candidates.length} stores`
+                  : "no source"}
           </span>
         )}
         {spec.kind !== "literal" && status !== "ambiguous" && (
@@ -883,15 +885,18 @@ function AmbiguousPick(props: EnvRowProps) {
 
 /**
  * Where a new value goes: the source of the key, its alias store, its convention store, the card of the app, else the
- * first wired store, which other apps may read too. A key that the recipe or the map gives a source, or that has a
- * default, never comes from the card of the app.
+ * first wired store, which other apps may read too. A key that the recipe, the map or the workflow gives a source, or
+ * that has a default, never comes from the card of the app.
  */
 function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
   // Any card holds a key of either kind, so every reaching card fits.
   const fit = props.reaching.filter((id) => props.graph.cards.has(id as CardId));
   const aliased = props.bindings.aliases?.[props.entry.key];
   const elsewhere =
-    spec.from !== undefined || aliased !== undefined || (spec.kind === "value" && spec.default !== undefined);
+    props.entry.status === "given" ||
+    spec.from !== undefined ||
+    aliased !== undefined ||
+    (spec.kind === "value" && spec.default !== undefined);
   if (!elsewhere && !fit.includes(props.card.id)) fit.unshift(props.card.id);
   const first =
     props.entry.source?.storeId ??
@@ -951,10 +956,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
     return (
       <div className="env-edit">
         <p>
-          <strong>
-            No {storeKindFor(spec.kind)} reaches {cardFace(card).title}.
-          </strong>{" "}
-          A {spec.kind} lives only in a {storeKindFor(spec.kind)}: attach one above, or use another key.
+          <strong>No store reaches {cardFace(card).title}.</strong> Attach one above, or use another key.
         </p>
         <Button size="sm" onClick={() => onEdit("map")}>
           Use another key

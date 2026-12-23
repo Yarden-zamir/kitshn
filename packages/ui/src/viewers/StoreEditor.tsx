@@ -62,6 +62,8 @@ interface Edit {
 
 type Consumer = StoreConsumers["consumers"][number];
 
+/** Whether the app takes the key from here: a param of its workflow (`given`) wins over a key of its own card. */
+const takes = (each: Consumer) => each.status !== "given";
 /** A consumer that a candidate value would break: it passes now and would not then. */
 const breaks = (now: readonly Consumer[], then: readonly Consumer[]) =>
   then.filter((each) => {
@@ -318,7 +320,7 @@ export function StoreEditor({
         offerUndo(`Deleted ${key}.`, () => change(() => stores.set(card.id, key, old, false, sealed)));
     });
   const askDelete = async (key: string) => {
-    const readers = usage?.consumers.filter((each) => each.storeKey === key) ?? [];
+    const readers = usage?.consumers.filter((each) => takes(each) && each.storeKey === key) ?? [];
     if (readers.length === 0) {
       deleteKey(key);
       return;
@@ -363,7 +365,11 @@ export function StoreEditor({
   const readers =
     usage === null
       ? []
-      : [...new Set([...usage.consumers, ...usage.all, ...usage.wanted].map((each) => each.cardId))];
+      : [
+          ...new Set(
+            [...usage.consumers.filter(takes), ...usage.all, ...usage.wanted].map((each) => each.cardId),
+          ),
+        ];
   const affectedApps = (apps: readonly Consumer[]) =>
     [...new Set(apps.map((each) => each.cardId))].map((id) => cardReference(graph, id)).join(", ");
   const appChip = (cardId: string, onClick: () => void) =>
@@ -474,14 +480,16 @@ export function StoreEditor({
                       usage.all.length === 0 && <Tag tone="stone">unused</Tag>
                     ) : failing.length > 0 ? (
                       <Tag tone="coral">fails {affectedApps(failing)}</Tag>
+                    ) : !refs.some(takes) ? (
+                      <Tag tone="warning">not used</Tag>
                     ) : ambiguous ? (
                       <Tag tone="warning">ambiguous</Tag>
                     ) : hidden ? (
                       <Tag tone="stone">not checked</Tag>
                     ) : (
                       <Tag tone="green">
-                        ok for {new Set(refs.map((each) => each.cardId)).size}{" "}
-                        {new Set(refs.map((each) => each.cardId)).size === 1 ? "app" : "apps"}
+                        ok for {new Set(refs.filter(takes).map((each) => each.cardId)).size}{" "}
+                        {new Set(refs.filter(takes).map((each) => each.cardId)).size === 1 ? "app" : "apps"}
                       </Tag>
                     ))}
                   {secret &&
@@ -539,7 +547,7 @@ export function StoreEditor({
                           {[
                             ref.kind,
                             ref.constraint === ref.kind ? null : ref.constraint,
-                            ref.via === "own" ? ownVia : ref.via,
+                            ref.status === "given" ? null : ref.via === "own" ? ownVia : ref.via,
                           ]
                             .filter((part) => part !== null)
                             .join(" · ")}
@@ -552,6 +560,8 @@ export function StoreEditor({
                               Make this win
                             </Button>
                           </>
+                        ) : ref.status === "given" ? (
+                          <span className="muted">{ref.message}</span>
                         ) : ref.status === "hidden" ? (
                           <Tag tone="stone">not checked</Tag>
                         ) : ref.status === "valid" ? (
@@ -616,14 +626,20 @@ export function StoreEditor({
                         <span>
                           {broken.length > 0
                             ? `Saving this breaks ${affectedApps(broken)}:`
-                            : `Every app that reads ${key} takes this value:`}
+                            : guard.some(takes)
+                              ? `Every app that reads ${key} takes this value:`
+                              : `No app takes this value:`}
                         </span>
                         <ul className="env-checks">
                           {guard.map((each) => (
                             <li
                               key={`${each.cardId}.${each.envKey}`}
                               className={
-                                each.status === "valid" ? "ok" : each.status === "hidden" ? "idle" : "bad"
+                                each.status === "valid"
+                                  ? "ok"
+                                  : each.status === "hidden" || each.status === "given"
+                                    ? "idle"
+                                    : "bad"
                               }
                             >
                               {cardReference(graph, each.cardId)} · {each.envKey} · {each.constraint}

@@ -2154,8 +2154,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
     if (env.required.length > 0) {
       const named = env.required.map((key) => (env.reasons[key] ? `${key} (${env.reasons[key]})` : key));
+      // A key on the card does not help while the workflow has a param for it.
+      const add = env.required.some((key) => !env.fromParams.includes(key))
+        ? "Add each key where the recipe takes it from, by default the card of the app, or run"
+        : "Run";
       return {
-        elsewhere: `No store gives ${named.join(", ")} of ${cardId}. Put them on the card of the app, or run kitshn rollback from its workflow.`,
+        elsewhere: `No store gives ${named.join(", ")} of ${cardId}. ${add} kitshn rollback from its workflow.`,
       };
     }
     return { values: env.values, secretKeys: env.secretKeys };

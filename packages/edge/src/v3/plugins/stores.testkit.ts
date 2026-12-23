@@ -13,11 +13,16 @@ import type { EnvSchema } from "../../../../kitshn/src/v3/env.ts";
 import type { StoreValue } from "../db/store.ts";
 import { card } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
+import { NO_REPO_CARD, deriveAppCardId } from "../kernel/placement.ts";
 import { createRegistry } from "./registry.ts";
 import { valuesPlugins } from "./stores.ts";
 
-/** Runs an op as the repo that controls the app card `appId`. `stored`: the env of its last deploy. */
-export function storeOps(appId: string, stored: EnvSchema) {
+/** The card of an app of a repo as `deploy.ensure_card` finds it: by the number of the repo, which only its runs have. */
+export const ensuredCard = (repo: { readonly id: string; readonly name: string } | null, key: string) =>
+  repo === null ? { refusal: NO_REPO_CARD } : { cardId: deriveAppCardId(repo.id, repo.name, key) as string };
+
+/** Runs an op as the repo that controls the app card `appId`. `stored`, `params`: of its last deploy. */
+export function storeOps(appId: string, stored: EnvSchema, params: readonly string[] = []) {
   const rows = new Map<string, StoreValue>();
   const id = (cardId: string, key: string) => `${cardId}/${key}`;
   const app = toCard(
@@ -68,7 +73,7 @@ export function storeOps(appId: string, stored: EnvSchema) {
       apps: {
         bindings: (cardId) => (cardId === appId ? {} : null),
         setBindings: () => {},
-        envOf: () => ({ appKey: "shop", env: stored, previewStores: {}, previews: false }),
+        envOf: () => ({ appKey: "shop", env: stored, previewStores: {}, previews: false, params }),
         isPreview: () => false,
         appCards: () => [appId as CardId],
       },

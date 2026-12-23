@@ -370,6 +370,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "stores.check.bindings",
     "stores.check.candidate",
     "stores.check.env",
+    "stores.check.given",
     "stores.check.previewStores",
     "stores.consumers.candidate",
     "stores.env.given",

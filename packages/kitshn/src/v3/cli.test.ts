@@ -956,7 +956,7 @@ describe("kitshn deploy", () => {
         LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info" },
         BUILT: { kind: "literal", value: "now" },
       },
-      given: [],
+      given: { params: [], bagged: [] },
       previewStores: { flags: null },
     });
     expect(op("compose.deploy")?.input).toEqual({
@@ -1909,9 +1909,85 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     );
     expect(code, err.join("\n")).toBe(EXIT.ok);
     // A key that the app needs takes a source of its own, never only a bag (K-808).
-    expect(op("stores.env")?.input).toMatchObject({ given: ["PARAM", "BAG"] });
+    expect(op("stores.env")?.input).toMatchObject({ given: { params: ["PARAM"], bagged: ["BAG"] } });
     expect(op("compose.deploy")?.input).toMatchObject({
       env: { PARAM: "param", BAG: "bag", NEEDED: "card", OWN: "card" },
+    });
+  });
+
+  describe("a key of the app in stores.env", () => {
+    const env = (body: string, more = "") => ({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "compose.yml", hostname: "web", env: { ${body} }${more} }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const params = (secrets: Record<string, string>) => {
+      const file = join(dir, "params.json");
+      writeFileSync(file, JSON.stringify({ vars: {}, secrets }));
+      return { KITSHN_PARAMS_JSON: file };
+    };
+    const answers = (data: object) => (call: Recorded) =>
+      run(call.path === "/op/stores.env" ? { values: {}, missing: [], problems: [], ...data } : {});
+
+    it("says in one line that the param wins over the card, and how to use the card", async () => {
+      files(env("API_KEY: secret.string(), OTHER: secret.string()"));
+      const API_KEY = "KITSHN_API_KEY of the workflow gives it, so API_KEY of web is not used";
+      const code = await cli(
+        ["deploy"],
+        answers({ missing: ["API_KEY", "OTHER"], reasons: { API_KEY } }),
+        params({ KITSHN_API_KEY: "from-param", KITSHN_OTHER: "other-param" }),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(err.filter((line) => line.startsWith("kitshn:") && /API_KEY|OTHER/.test(line))).toEqual([
+        `kitshn: web: API_KEY: ${API_KEY}.`,
+      ]);
+      expect(op("compose.deploy")?.input).toMatchObject({ env: { API_KEY: "from-param" } });
+    });
+
+    it("gives the advice of an older server, which takes no key from the card of the app", async () => {
+      files(env("TOKEN: secret.string()"));
+      expect(await cli(["deploy"], answers({ missing: ["TOKEN"] }))).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain(
+        "TOKEN is missing. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.",
+      );
+      expect(err.join("\n")).not.toMatch(/#card|vault set|deploy again/);
+    });
+
+    it("names the card and the key of from, and the app card only for the other keys", async () => {
+      files(
+        env(
+          'STRIPE_KEY: secret.string({ from: "shop", key: "OTHER" }), MODE: value.string({ from: "flags" }), OWN: secret.string()',
+        ),
+      );
+      const reasons = { STRIPE_KEY: "shop has no key OTHER", MODE: "flags has no key MODE" };
+      expect(await cli(["deploy"], answers({ missing: ["STRIPE_KEY", "MODE", "OWN"], reasons }))).toBe(
+        EXIT.failed,
+      );
+      const [, ...help] = err.join("\n").split("\n");
+      expect(help).toEqual([
+        `Add OTHER under "Secrets & values" on the card shop, then deploy again: ${server.url}/#card/shop`,
+        "For OTHER you can also pipe the value into: kitshn vault set shop OTHER",
+        `Add MODE under "Secrets & values" on the card flags, then deploy again: ${server.url}/#card/flags`,
+        `Add OWN under "Secrets & values" on the card of the app, then deploy again: ${server.url}/#card/web`,
+        "For OWN you can also pipe the value into: kitshn vault set web OWN",
+      ]);
+    });
+
+    it("reads the env of a Worker before its build, its storage and its assets", async () => {
+      files({
+        "kitshn.recipe.ts": recipe(
+          `{ web: cfApp({ card: "web", main: "worker.js", compatibilityDate: "2026-10-20", hostname: "web", build: "touch built", kv: ["CACHE"], assets: "public", env: { TOKEN: secret.string() } }) }`,
+        ),
+        "worker.js": "export default {};\n",
+        "public/index.html": "hi",
+      });
+      expect(await cli(["deploy"], answers({ missing: ["TOKEN"], reasons: {} }))).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("TOKEN is missing");
+      expect(existsSync(join(dir, "built"))).toBe(false);
+      expect(server.calls.map((call) => call.path).filter((path) => path.startsWith("/op/cf-app."))).toEqual(
+        [],
+      );
     });
   });
 

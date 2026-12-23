@@ -99,6 +99,20 @@ describe("Store editor consumers", () => {
     );
   });
 
+  it("says that a key of the card is not used while the workflow gives it, also before a save", async () => {
+    renderStore("notes-api");
+    const mailer = await key("MAILER_TOKEN");
+    expect(await within(mailer).findByText("not used")).toBeTruthy();
+    expect(within(mailer).queryByText(/^ok for/)).toBeNull();
+    expect(within(mailer).getByRole("list", { name: "Apps that read MAILER_TOKEN" }).textContent).toContain(
+      "KITSHN_MAILER_TOKEN of the workflow gives it, so MAILER_TOKEN of notes-api is not used",
+    );
+    await userEvent.click(within(mailer).getByRole("button", { name: "Edit" }));
+    await userEvent.type(within(mailer).getByLabelText("Value"), "mail_new_value");
+    expect(await within(mailer).findByText("No app takes this value:")).toBeTruthy();
+    expect(within(mailer).getByRole("button", { name: "Save" })).toBeTruthy();
+  });
+
   it("calls no key unused on a card whose every key an app takes, and names that app", async () => {
     const { consumers } = renderStore("unused-secrets", (answer) => ({
       ...answer,

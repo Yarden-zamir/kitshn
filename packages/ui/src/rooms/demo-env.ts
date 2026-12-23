@@ -100,7 +100,7 @@ export const DEMO_ENV_VALUES: Readonly<Record<string, Readonly<Record<string, st
   flags: { MAX_UPLOAD: "25", UPSTREAM: "https://api.notes.internal/v2", THEME: "paper" },
   "notes-api-values": { CACHE_TTL: "86400" },
   // On the card of the app itself, with no mention of it in the recipe.
-  "notes-api": { WEBHOOK_SECRET: "whsec_demo_5f1c" },
+  "notes-api": { WEBHOOK_SECRET: "whsec_demo_5f1c", MAILER_TOKEN: "mail_demo_77b0" },
   "unused-secrets": { MAIL_PASS: "legacy-mail-pass-01", DB_PASSWORD: "old-db-pass-123456789" },
 };
 export const DEMO_ENV_PREVIEW_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -129,6 +129,8 @@ const notesEnv = (before: boolean): EnvSchema => ({
 
 const apiEnv = (before: boolean): EnvSchema => ({
   WEBHOOK_SECRET: { kind: "secret", minLength: 8, description: "Signs the calls of the payment service" },
+  // The workflow gives it (`params`), so the key on the card is not used.
+  MAILER_TOKEN: { kind: "secret" },
   UPSTREAM: { kind: "value", type: "url" },
   MAX_UPLOAD: { kind: "value", type: "int", min: 1, max: 50, default: "10" },
   CACHE_TTL: { kind: "value", type: "int", min: 1, max: 3600, default: "300" },
@@ -175,6 +177,7 @@ const snapshot = (before: boolean): RecipeSnapshot => ({
     },
   },
   cards: { web: "notes", api: "notes-api" },
+  params: ["MAILER_TOKEN"],
   at: Date.now() - (before ? 50 : 2) * 60 * 60 * 1000,
 });
 
@@ -259,6 +262,8 @@ export function demoEnvOps({
     const previews = isRecord(app?.fields.previews) ? app.fields.previews : null;
     return {
       previewCard: false,
+      given: { params: DEMO_RECIPE.current.params ?? [], bagged: [] },
+      bags: [],
       previews: previews !== null,
       previewSwap: (isRecord(previews?.stores) ? previews.stores : {}) as Record<string, string | null>,
     };
@@ -322,7 +327,6 @@ export function demoEnvOps({
                 env: app.env,
                 bindings: bindingsOf(found),
                 ...previewsOf(app.key),
-                bags: [],
               },
             ];
       });

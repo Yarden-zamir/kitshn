@@ -49,8 +49,18 @@ export interface Resolved {
   } | null;
   /** No other place gives the key, and the caller may not read it on the card of the app, so it may be there. */
   readonly unread: boolean;
-  /** What to know about the card of the app when it gives nothing. */
+  /** A param of the deploy gives the key when no store does. */
+  readonly param: boolean;
+  /** What to know about the card of the app, or about the param, when that card gives nothing. */
   readonly note: string | null;
+}
+
+/** What a deploy has already, before it looks at the card of the app. */
+export interface Given {
+  /** The names of its `KITSHN_<KEY>` params. */
+  readonly params: readonly string[];
+  /** The keys of the cards of which the app takes every key (`secrets` and `stores` of the recipe). */
+  readonly bagged: readonly string[];
 }
 
 /** The card of the app itself, where a key is looked for last. */
@@ -58,6 +68,27 @@ interface OwnCard {
   readonly cardId: CardId;
   /** Previews look at their own card only, never at the one of the production app. */
   readonly closed: boolean;
+  /** What gives the key before this card does. */
+  readonly given: "param" | "bag" | null;
+}
+
+/** null: nobody says what the deploy has already, so this card may not give a key that a param gives in truth. */
+function ownCardFor(
+  input: Pick<EnvCheckInput, "cardId" | "previewCard" | "given" | "bags">,
+  key: string,
+  spec: Exclude<EnvSpec, { kind: "literal" }>,
+  preview: boolean,
+  stores: StoreView,
+): OwnCard | null {
+  const { cardId, previewCard, given, bags } = input;
+  if (given === null) return null;
+  const own = { cardId, closed: preview && !previewCard };
+  // Only a preview value in a store gives such a key to a preview.
+  if (preview && spec.kind === "secret" && spec.preview === "override") return { ...own, given: null };
+  if (given.params.includes(key)) return { ...own, given: "param" };
+  // A key that the app needs must have a source of its own (`givenByBag`).
+  const bagged = given.bagged.includes(key) || bags.some((bag) => stores.has(bag, key));
+  return { ...own, given: spec.optional === true && bagged ? "bag" : null };
 }
 
 /**
@@ -70,13 +101,26 @@ function onOwnCard(
   own: OwnCard,
   stores: StoreView,
 ): Resolved {
-  const none = { source: null, candidates: [], trouble: null, unread: false, note: null };
+  const none = { source: null, candidates: [], trouble: null, unread: false, param: false, note: null };
   const { cardId } = own;
+  if (own.given === "param") {
+    const unused = !own.closed && stores.readable(cardId, key) && stores.keyKind(cardId, key) === spec.kind;
+    const gives = `KITSHN_${key} of the workflow gives it`;
+    return {
+      ...none,
+      param: true,
+      candidates: unused ? [cardId] : [],
+      note: unused
+        ? `${gives}, so ${key} of ${cardId} is not used: remove the parameter to take it from the card`
+        : gives,
+    };
+  }
   if (own.closed) {
     const falls = spec.kind === "value" && spec.default !== undefined;
     const note = `no store gives it, and a preview takes no key from ${cardId}, the card of the production app`;
     return { ...none, note: falls ? null : note };
   }
+  if (own.given === "bag") return none;
   const found = stores.keyKind(cardId, key);
   const source = { storeId: cardId, storeKey: key, via: "own" } as const;
   // The default is one of the places before the card, so a recipe with one keeps the value that it has.
@@ -103,7 +147,7 @@ function onOwnCard(
 
 /**
  * The store and key that give `key`, before any value check. `swap` replaces stores in previews (`previews.stores`).
- * `own`: null when the deploy has the key from its params, which come before the card of the app.
+ * `own`: null when the card of the app is no place to look at.
  */
 export function resolveKey(
   cardId: CardId,
@@ -117,7 +161,12 @@ export function resolveKey(
   const resolved = resolveStore(cardId, key, spec, bindings, stores, swap);
   const named = spec.from !== undefined || bindings.aliases?.[key] !== undefined;
   return own === null || named || resolved.source !== null || resolved.trouble !== null
-    ? { ...resolved, unread: false, note: null }
+    ? {
+        ...resolved,
+        unread: false,
+        param: own?.given === "param",
+        note: own?.given === "param" ? `KITSHN_${key} of the workflow gives it` : null,
+      }
     : onOwnCard(key, spec, own, stores);
 }
 
@@ -129,7 +178,7 @@ function resolveStore(
   bindings: EnvBindings,
   stores: StoreView,
   swap: Readonly<Record<string, string | null>> | null,
-): Omit<Resolved, "unread" | "note"> {
+): Omit<Resolved, "unread" | "param" | "note"> {
   const kind = spec.kind;
   const swapped = (storeId: string) =>
     swap !== null && Object.hasOwn(swap, storeId) ? swap[storeId]! : storeId;
@@ -234,7 +283,11 @@ async function checkMode(
     return { status: resolved.trouble.status, message: resolved.trouble.message, value: null };
   if (resolved.unread) return { status: "hidden", message: resolved.note, value: null };
   const source = resolved.source;
+  const given: ModeResult | null = resolved.param
+    ? { status: "given", message: resolved.note, value: null }
+    : null;
   if (source === null) {
+    if (given !== null) return given;
     if (spec.kind === "value" && spec.default !== undefined)
       return { status: "default", message: resolved.note, value: spec.default };
     return optionalOr("missing", resolved.note ?? "no store gives it");
@@ -244,8 +297,9 @@ async function checkMode(
   // A key that the caller may not read is hidden whether or not the card has it, so a check probes no key name.
   if (!isCandidate && !stores.readable(source.storeId, source.storeKey))
     return { status: "hidden", message: null, value: null };
-  // Only a `from` or an alias names a store that may lack the key: as with no store, the default stands in.
+  // Only a `from` or an alias names a store that may lack the key: as with no store, the param or default stands in.
   if (isCandidate ? candidate.value === null : !stores.has(source.storeId, source.storeKey)) {
+    if (given !== null) return given;
     if (spec.kind === "value" && spec.default !== undefined)
       return { status: "default", message: null, value: spec.default };
     return optionalOr(
@@ -311,6 +365,10 @@ export interface EnvCheckInput {
   readonly previewCard: boolean;
   /** The recipe makes previews. Without them, no key breaks one. */
   readonly previews: boolean;
+  /** null: the caller does not say, such as a CLI from before the card of the app was a place. */
+  readonly given: Given | null;
+  /** The cards of which the app takes every key (`secrets` and `stores` of the recipe). */
+  readonly bags: readonly string[];
   readonly candidate: {
     readonly storeId: string;
     readonly key: string;
@@ -324,7 +382,8 @@ export function envStoreIds({
   env,
   bindings,
   previewSwap,
-}: Pick<EnvCheckInput, "cardId" | "env" | "bindings" | "previewSwap">) {
+  bags,
+}: Pick<EnvCheckInput, "cardId" | "env" | "bindings" | "previewSwap" | "bags">) {
   const ids = new Set<string>();
   // Every key without a named store may come from the card itself.
   const add = (id: string) => {
@@ -339,6 +398,7 @@ export function envStoreIds({
       for (const id of bindings.stores ?? []) add(id);
       if (!bindings.noConvention) add(conventionStore(cardId, spec.kind));
       ids.add(cardId);
+      if (spec.optional === true) for (const id of bags) ids.add(id);
     }
   }
   return ids;
@@ -383,9 +443,9 @@ export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Prom
     }
     const view = withCandidate(stores, input.candidate, spec.kind);
     const { cardId, bindings, previewSwap, candidate } = input;
-    const prod = resolveKey(cardId, key, spec, bindings, view, null, { cardId, closed: false });
-    const closed = !input.previewCard;
-    const previewResolved = resolveKey(cardId, key, spec, bindings, view, previewSwap, { cardId, closed });
+    const own = (preview: boolean) => ownCardFor(input, key, spec, preview, view);
+    const prod = resolveKey(cardId, key, spec, bindings, view, null, own(false));
+    const previewResolved = resolveKey(cardId, key, spec, bindings, view, previewSwap, own(true));
     const now = await checkMode(spec, prod, view, false, candidate);
     const later = await checkMode(spec, previewResolved, view, true, candidate);
     keys.push({
@@ -419,15 +479,13 @@ export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Prom
 /**
  * The values that a deploy gives an app (`stores.env`): every key that a store gives, checked; `missing` for the CLI's
  * `KITSHN_<KEY>` fallback and the defaults; `problems` for every key that stops the deploy. `denied`: the caller may
- * not see or use the store of the key, as opposed to a value or a binding that is wrong. `given`: the keys that the
- * deploy has from elsewhere, such as its params, so the card of the app does not give them. null: the caller does not
- * say, so that card gives nothing. `reasons`: why it gives a missing key not.
+ * not see or use the store of the key, as opposed to a value or a binding that is wrong. `reasons`: why a key is
+ * missing, or for a key of a param, that the card of the app holds it too and is not used.
  */
 export async function envValues(
   input: Omit<EnvCheckInput, "candidate" | "appKey" | "previews">,
   stores: StoreView,
   preview: boolean,
-  given: ReadonlySet<string> | null,
 ): Promise<{
   readonly values: Record<string, string>;
   readonly missing: string[];
@@ -443,10 +501,6 @@ export async function envValues(
       values[key] = spec.value;
       continue;
     }
-    // A preview never takes a param for a key with `preview: "override"`, so there it counts as not given.
-    const elsewhere =
-      given === null ||
-      (given.has(key) && !(preview && spec.kind === "secret" && spec.preview === "override"));
     const resolved = resolveKey(
       input.cardId,
       key,
@@ -454,7 +508,7 @@ export async function envValues(
       input.bindings,
       stores,
       preview ? input.previewSwap : null,
-      elsewhere ? null : { cardId: input.cardId, closed: preview && !input.previewCard },
+      ownCardFor(input, key, spec, preview, stores),
     );
     // A binding that names a store which is missing, hidden, of the other kind or ambiguous stops the deploy, as it does
     // in `stores.check`, instead of falling back to the params.
@@ -482,9 +536,13 @@ export async function envValues(
     }
     const result = await checkMode(spec, resolved, stores, preview, null);
     if (result.value !== null && result.status !== "default") values[key] = result.value;
-    else if (result.status === "missing" || result.status === "default" || result.status === "optional") {
+    else if (["missing", "default", "optional", "given"].includes(result.status)) {
       missing.push(key);
-      if (resolved.note !== null) reasons[key] = resolved.note;
+      const unused = resolved.param && resolved.source === null && resolved.candidates.includes(input.cardId);
+      // A `from` or an alias names a store that lacks the key, which no other text of the CLI can tell.
+      const lacks = result.status === "missing" && resolved.source !== null ? result.message : null;
+      const reason = resolved.param && !unused ? null : (resolved.note ?? lacks);
+      if (reason !== null) reasons[key] = reason;
     } else if (result.status === "preview-off") {
       if (breaksPreview(spec, result.status))
         problems.push({ key, message: result.message ?? "is not for previews", denied: false });
@@ -497,8 +555,6 @@ export async function envValues(
 /** One app card that `storeConsumers` checks: its stored env and the bindings of the map. */
 export interface ConsumerApp extends Omit<EnvCheckInput, "candidate"> {
   readonly appKey: string;
-  /** The cards of which the app takes every key (`secrets` and `stores` of the recipe). */
-  readonly bags: readonly string[];
 }
 
 /**
@@ -535,11 +591,12 @@ export async function storeConsumers(
         previewStatus: each.previewStatus,
         message: each.message,
       };
-      // A candidate that a resolver no longer finds still names this store as the source it had.
-      const own = { cardId, closed: false };
-      const source =
-        each.source ?? resolveKey(cardId, each.key, spec, app.bindings, stores, null, own).source;
-      if (source?.storeId === storeId) consumers.push({ ...row, storeKey: source.storeKey, via: source.via });
+      const { source } = each;
+      // The card holds the key too, and a param of the workflow wins: the app is no reader of it.
+      if (each.status === "given" && source === null && each.candidates.includes(storeId))
+        consumers.push({ ...row, storeKey: each.key, via: "own" });
+      else if (source?.storeId === storeId)
+        consumers.push({ ...row, storeKey: source.storeKey, via: source.via });
       // A key that this store and another wired store both give, with no pin: the map offers a pin here.
       else if (each.status === "ambiguous" && each.candidates.includes(storeId))
         consumers.push({ ...row, storeKey: each.key, via: "wired" });

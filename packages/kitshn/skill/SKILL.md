@@ -70,9 +70,11 @@ pbpaste | kitshn vault set shop STRIPE_KEY
 # In the recipe: env: { STRIPE_KEY: secret.string() }
 ```
 
-A new app has no Card yet. Deploy it first: the deploy makes the Card, names each missing key and prints the link and the command for it. Add the keys and deploy again.
+A new app has no Card yet. In GitHub Actions the first deploy makes it, and so does `kitshn apply` for a service. From a laptop, `kitshn deploy` needs a Card that exists: name it with `card` in the recipe. When a key is missing, the deploy stops and prints the link and the command for it. Add the key and deploy again.
 
-Name a Card with `secret.string({ from: "<card>" })` only for a key that several apps share, or that pull request previews get too. Without `from`, a preview never reads the Card of the production app.
+A `KITSHN_<KEY>` GitHub secret or variable wins over the Card. When both hold a key, the deploy and `kitshn check --server` say that the key on the Card is not used.
+
+Name a Card with `secret.string({ from: "<card>" })` only for a key that several apps share, or that pull request previews get too. In the short form, a preview takes no key from the Card of the production app.
 
 A Compose app also names the key under `environment` in its Compose file. A Site takes no keys.
 

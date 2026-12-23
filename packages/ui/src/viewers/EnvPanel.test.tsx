@@ -151,6 +151,19 @@ describe("Env & Stores panel", () => {
     expect(await screen.findByRole("listitem", { name: "WEBHOOK_SECRET: Valid" })).toBeTruthy();
   });
 
+  it("says that the workflow gives a key, and offers no write to the card of the app, which loses", async () => {
+    renderEnv("notes-api");
+    const mailer = await row("MAILER_TOKEN");
+    expect(mailer.getAttribute("aria-label")).toBe("MAILER_TOKEN: From workflow");
+    expect(mailer.textContent).toContain("so MAILER_TOKEN of notes-api is not used: remove the parameter");
+    expect(within(mailer).queryByText("on this card")).toBeNull();
+    // It stops no deploy, so it is no key that needs the viewer.
+    expect((await screen.findByRole("status")).textContent).not.toContain("MAILER_TOKEN");
+    await userEvent.click(within(mailer).getByRole("button", { name: "Set" }));
+    const editor = screen.getByRole("group", { name: "Set MAILER_TOKEN" });
+    expect(within(editor).queryByRole("button", { name: "Save to notes-api" })).toBeNull();
+  });
+
   it("detaches a convention store by turning the convention off, after a dialog that lists the keys", async () => {
     const { setBindings } = renderEnv("notes-api");
     await row("CACHE_TTL");
