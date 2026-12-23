@@ -80,7 +80,7 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, BUCKET_BYTES_KEY, backupAccess } from "../src/v3/kernel/backup.ts";
 import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
+import { accessToken, devEnv, publishedKeys, strangerKeys, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { received, watchBackground } from "./background.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
@@ -3204,6 +3204,110 @@ describe("hosts of the production Worker", () => {
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
     expect(winJoin.status).toBe(200);
     expect(await winJoin.text()).toBe("# ps1 join\n");
+  });
+});
+
+describe("keys of Cloudflare Access that do not load", () => {
+  const TEAM = "outage.example.com";
+  const outage = () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("down", { status: 503 }));
+  };
+  // A team of its own, because an isolate keeps the keys that it loaded.
+  const outageEnv = (more: Partial<V3Env> = {}): V3Env => ({ ...v3Env, ACCESS_TEAM_DOMAIN: TEAM, ...more });
+  const signed = (audience: string, claims: Parameters<typeof accessToken>[1]) =>
+    accessToken(audience, claims, { issuer: `https://${TEAM}` });
+  const owner = { email: "owner@example.com" };
+  const unchecked = "could not check your login with Cloudflare. You are still signed in.";
+
+  it("signs nobody out: each route that needs a login says that it could not check it", async () => {
+    outage();
+    const cookies = { "cf-access-jwt-assertion": await signed("admin-aud", owner) };
+    const machine = {
+      "cf-access-jwt-assertion": await signed("connect-aud", { common_name: MACHINE_CLIENT_ID }),
+    };
+    const post = { method: "POST", body: "{}" };
+    for (const [path, headers, init] of [
+      ["/api/state", cookies, {}],
+      ["/op/room.create", cookies, post],
+      ["/op/passkey/room.create", cookies, post],
+      ["/mcp", cookies, post],
+      ["/proxy/keys/v1", cookies, {}],
+      ["/stop", cookies, {}],
+      ["/connect", machine, {}],
+      ["/connect/backups/vps-1/config", machine, {}],
+      ["/connect/drops", machine, {}],
+    ] as const) {
+      const request = new Request(`https://${HOST}${path}`, {
+        ...init,
+        headers: { ...headers, "content-type": "application/json" },
+      });
+      const response = await worker.fetch(request, outageEnv());
+      expect(response.status, path).toBe(503);
+      expect(response.headers.get("retry-after"), path).toBe("10");
+      expect(await response.json(), path).toMatchObject({
+        ok: false,
+        error: { code: "login-unchecked", message: expect.stringContaining(unchecked) },
+      });
+    }
+  });
+
+  it("still refuses a wrong token once the keys load, and no token at all during the outage", async () => {
+    outage();
+    const env = outageEnv();
+    const state = (token?: string) =>
+      worker.fetch(
+        new Request(`https://${HOST}/api/state`, {
+          headers: token === undefined ? {} : { "cf-access-jwt-assertion": token },
+        }),
+        env,
+      );
+    expect((await state()).status).toBe(401);
+    expect((await state(await signed("admin-aud", owner))).status).toBe(503);
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(publishedKeys()));
+    expect((await state(await signed("admin-aud", owner))).status).toBe(200);
+    for (const wrong of [
+      await signed("other-aud", owner),
+      await accessToken("admin-aud", owner, { issuer: `https://${TEAM}`, expiresAt: 1 }),
+      await accessToken("admin-aud", owner, { issuer: `https://${TEAM}`, key: strangerKeys.privateKey }),
+      // It names an algorithm that no key set has.
+      "eyJhbGciOiJub3BlIn0.e30.AA",
+      "a.b.c",
+    ])
+      expect((await state(wrong)).status).toBe(401);
+  });
+
+  it("keeps public files open, and never calls a visitor of a private address or an app nobody", async () => {
+    outage();
+    await v3Env.BUCKET!.put("outage/hello.txt", "hello");
+    const site = (answer: object) => {
+      const activeSite = vi.fn();
+      const stub = {
+        importStatus: async () => ({ state: "none" }),
+        publicHost: async () => ({ kind: "private" }),
+        contentAuth: async () => ({ audiences: { login: ["site-aud"], passkey: [] }, signedOutAt: 0 }),
+        content: async () => answer,
+        activeSite,
+      };
+      const env = outageEnv({ KITSHN: { getByName: () => stub } as unknown as V3Env["KITSHN"] });
+      const open = async (path: string) =>
+        worker.fetch(
+          new Request(`https://${crypto.randomUUID()}.example.com${path}`, {
+            headers: { accept: "text/html", cookie: `CF_Authorization=${await signed("site-aud", owner)}` },
+          }),
+          env,
+        );
+      return { open, activeSite };
+    };
+    const file = { kind: "objects", keys: ["outage/hello.txt"], fallbackKey: null, revision: null };
+    const open = await site({ ...file, public: true }).open("/hello.txt");
+    expect([open.status, await open.text()]).toEqual([200, "hello"]);
+    const closed = await site({ kind: "private" }).open("/");
+    expect([closed.status, await closed.text()]).toEqual([503, expect.stringContaining(unchecked)]);
+    const app = site({ kind: "private" });
+    expect((await app.open("/_kitshn/me")).status).toBe(503);
+    expect(app.activeSite).not.toHaveBeenCalled();
   });
 });
 

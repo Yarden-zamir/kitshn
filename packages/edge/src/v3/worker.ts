@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
 import { dailyLimit, limitResponse } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
@@ -1241,6 +1242,8 @@ export async function serveHost(
   const tokens = contentTokens(request);
   // K-415: when choosing between different logins, a newly issued audience must win immediately.
   const reuseAuth = host?.kind === "private" && new Set(tokens).size === 1;
+  // A login that kitshn cannot check opens what everybody can read, and nothing else says that it is no login.
+  let unchecked: LoginUnchecked | null = null;
   const { viewer, service } = await contentViewer(
     tokens,
     url,
@@ -1249,7 +1252,12 @@ export async function serveHost(
     stub,
     reuseAuth ? cache.auth : cache.freshAuth,
     ctx,
-  );
+  ).catch((error: unknown) => {
+    // An Active Site call can write in the name of its visitor, so it never runs as nobody.
+    if (active || !(error instanceof LoginUnchecked)) throw error;
+    unchecked = error;
+    return { viewer: null, service: null };
+  });
   // Active Sites: only a site that turns on a runtime feature takes `/_kitshn/*`; any other host serves as before.
   if (active) {
     const anonymousRead =
@@ -1332,6 +1340,7 @@ export async function serveHost(
     return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
   }
   if (answer.kind === "private") {
+    if (unchecked !== null) throw unchecked;
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
       const next = safeNext(`${url.pathname}${url.search}`, url.origin) ?? "/";
@@ -1785,8 +1794,10 @@ export default {
     try {
       return await routes.fetch(request, env, ctx);
     } catch (error) {
-      if (!dailyLimit(error)) throw error;
-      return limitResponse(request);
+      if (dailyLimit(error)) return limitResponse(request);
+      if (!(error instanceof LoginUnchecked)) throw error;
+      console.error("v3 login not checked", error.cause);
+      return uncheckedResponse(request);
     }
   },
 } satisfies ExportedHandler<V3Env>;

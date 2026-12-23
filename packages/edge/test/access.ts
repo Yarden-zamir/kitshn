@@ -25,11 +25,14 @@ export const accessToken = (
     .setExpirationTime(changes.expiresAt ?? "5m")
     .sign(changes.key ?? keys.privateKey);
 
+/** The key set that the team publishes. */
+export const publishedKeys = () => ({ keys: [jwk] });
+
 /** The Worker fetches only the team keys; any other outbound request fails the test. */
 export function stubAccessCerts() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url === `${TEAM}/cdn-cgi/access/certs`) return Response.json({ keys: [jwk] });
+    if (url === `${TEAM}/cdn-cgi/access/certs`) return Response.json(publishedKeys());
     throw new Error(`Unexpected fetch: ${url}`);
   });
 }
