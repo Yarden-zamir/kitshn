@@ -2628,6 +2628,8 @@ describe("hosts of the production Worker", () => {
     expect(miss.headers.get("cache-control")).toBe("no-store");
     expect(miss.headers.get("x-kitshn-release")).toBe("rev1");
     expect(await (await get("/foo")).text()).toBe("shell.html");
+    const passedOn = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "empty" };
+    expect(await (await get("/foo", passedOn)).text(), "through a service worker").toBe("shell.html");
     for (const path of ["//", "/%2f"]) expect((await get(path)).status).toBe(404);
     const shell = await get("/tasks/1.2?a=b");
     expect(await shell.text()).toBe("shell.html");

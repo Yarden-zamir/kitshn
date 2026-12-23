@@ -11,7 +11,8 @@
     "typecheck": "bun check --no-script -p tsconfig.json",
     "test": "bun test --parallel=4 --timeout=15000",
     "capture": "node scripts/capture.ts",
-    "overflow": "node scripts/overflow.ts"
+    "overflow": "node scripts/overflow.ts",
+    "site-worker": "node scripts/site-worker.ts"
   },
   "dependencies": {
     "@kitshn/core": "workspace:*",

@@ -14,6 +14,7 @@ Run these additional release checks from the repository root.
 bun test scripts/delivery.test.ts
 pnpm --filter @kitshn/ui exec playwright install chromium
 pnpm --filter @kitshn/ui overflow
+pnpm --filter @kitshn/ui site-worker
 pnpm --filter @kitshn/edge run build
 pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
 (cd packages/kitshn && pnpm run build && pnpm pack --out dist/kitshn.tgz)
