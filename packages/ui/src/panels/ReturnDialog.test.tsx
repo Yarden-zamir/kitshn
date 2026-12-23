@@ -368,7 +368,7 @@ describe("how to take somebody out", () => {
     expect(out("t3-studio")).toEqual({
       refusal: "You have full control through the same group. Change the group after Resume.",
     });
-    expect(out("you")).toHaveProperty("refusal");
+    expect(out("you")).toEqual({ refusal: "This can only change after Resume." });
   });
 
   it("ends only the control of a person who approves for others", async () => {
