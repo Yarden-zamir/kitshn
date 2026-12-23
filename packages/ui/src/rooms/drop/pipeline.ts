@@ -12,13 +12,14 @@ import {
 import type { PluginsList } from "@kitshn/edge/reads";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import { cardFace } from "../face.ts";
-import { DropFailed } from "./deploy.ts";
+import { DropFailed, DropPaused } from "./deploy.ts";
 import { canRunImmediately, dropMachinesOf, matchDropPayload, otherFormats } from "./matchers.ts";
 import { normalizeTaken } from "./normalize.ts";
 import type { TakenDrop } from "./take.ts";
 import type { DropCandidate, DropFormat, DropOps, MatchContext } from "./types.ts";
 
-export { httpDropOps } from "./deploy.ts";
+export { deployVersion, httpDropOps, versionPages } from "./deploy.ts";
+export { normalizeTaken } from "./normalize.ts";
 export { defaultInput } from "./matchers.ts";
 
 /** What a drop does: nothing takes it, the person picks or settles a choice, or its one choice runs at once. */
@@ -46,6 +47,9 @@ export async function planDrop(
     ? { kind: "choose", candidates, formats: otherFormats(ctx, candidates) }
     : { kind: "run", choice };
 }
+
+/** A drop that can go on, or undefined. */
+export const pausedOf = (error: unknown) => (error instanceof DropPaused ? error : undefined);
 
 /** The cards that a failed drop made and could not take back. */
 export const leftCardsOf = (error: unknown): readonly CardId[] =>

@@ -898,11 +898,13 @@ export function demoRoomsSource({
         revision: "20261201134000000-239b468ac1f0b6774de752",
         state: "routing",
         active: "20261201134000000-239b468ac1f0b6774de752",
+        page: true,
       },
       handbook: {
         revision: "20261129125700000-66b4828751e90c716edd1c",
         state: "confirmed",
         active: "20261129125700000-66b4828751e90c716edd1c",
+        page: true,
       },
     },
     cardAlerts: demoAlerts(graph0, Date.now()),
@@ -1630,9 +1632,10 @@ export function demoRoomsSource({
         return found ? cardFace(found).address : null;
       }, wait),
     ),
-    async upload() {
-      // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
+    async upload(cardId) {
+      // The demo keeps no bytes: the panel previews the files and shows how a new version ends.
       await wait();
+      return { cardIds: [cardId] };
     },
   };
 }

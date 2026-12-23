@@ -75,9 +75,12 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: invalid card issues`);
   if (body.liveMachines !== undefined && !isLiveMachines(body.liveMachines))
     throw new Error(`${where}: invalid live machines`);
-  for (const sites of [body.emptySites, body.reservedSites])
-    if (sites !== undefined && (!Array.isArray(sites) || !sites.every((id) => typeof id === "string")))
-      throw new Error(where + ": invalid Sites without a file");
+  const { emptySites } = body;
+  if (
+    emptySites !== undefined &&
+    !(Array.isArray(emptySites) && emptySites.every((id) => typeof id === "string"))
+  )
+    throw new Error(where + ": invalid Sites without a file");
   if (
     body.placements !== undefined &&
     (!isRecord(body.placements) ||

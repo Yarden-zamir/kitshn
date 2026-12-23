@@ -17,7 +17,7 @@ import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
 import { DropPreview } from "./DropPreview.tsx";
 import "./make-it.css";
-import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
+import { DropFailed, DropPaused } from "./deploy.ts";
 import type { DropCandidate, DropField, DropFormat, DropInput, DropOps, DropResult } from "./types.ts";
 import { RoomSelect } from "../RoomDirectory.tsx";
 import { selectedPath } from "../../primitives/room-path.tsx";
@@ -34,6 +34,8 @@ export interface DropDialogProps {
   readonly demo?: boolean;
   readonly formats?: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
+  /** A drop that ran without this dialog and stopped on the way. */
+  readonly paused?: DropPaused;
   /** The dialog of `+` that chose the file. */
   readonly heading?: string;
   /** The Room under the drop. */
@@ -102,6 +104,7 @@ export function DropDialog({
   rooms,
   publicRooms,
   audienceComplete,
+  paused,
   ops,
   onDone,
   onClose,
@@ -120,14 +123,16 @@ export function DropDialog({
   const [roomId, setRoomId] = useState(dropRoomId);
   const [sending, setSending] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [alert, setAlert] = useState<string | UploadNotice | null>(null);
+  const [alert, setAlert] = useState<string | UploadNotice | null>(
+    paused ? (uploadNotice(paused) ?? paused.message) : null,
+  );
   /** Shows the problems only after a first Deploy, so a fresh dialog is not all red. */
   const [tried, setTried] = useState(false);
   /** The person typed a name, so another choice keeps it instead of its own default. */
   const [titleEdited, setTitleEdited] = useState(false);
   /** Pending or unconfirmed work must not restart from card creation. */
-  const [approval, setApproval] = useState<DropApproval | null>(null);
-  const [stuck, setStuck] = useState(false);
+  const [approval, setApproval] = useState<DropPaused | null>(paused ?? null);
+  const [stuck, setStuck] = useState(paused !== undefined);
 
   const choice = candidates.find((each) => each.id === chosenId) ?? first;
   if (choice === undefined) return null;
@@ -212,12 +217,8 @@ export function DropDialog({
       onDone(result, choice);
       onClose();
     } catch (error) {
-      setApproval(error instanceof DropApproval ? error : null);
-      setAlert(
-        error instanceof DropReview
-          ? error
-          : (uploadNotice(error) ?? (error instanceof Error ? error.message : String(error))),
-      );
+      setApproval(error instanceof DropPaused ? error : null);
+      setAlert(uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)));
       setStuck(error instanceof DropFailed);
       setProgress(null);
     } finally {
@@ -244,7 +245,13 @@ export function DropDialog({
             variant="primary"
             disabled={sending || (stuck && !approval) || choice.unavailable !== undefined}
           >
-            {sending ? "Deploying…" : approval ? "Check approval" : `Deploy ${choice.label}`}
+            {sending
+              ? "Deploying…"
+              : approval
+                ? approval.askId
+                  ? "Check approval"
+                  : "Try again"
+                : `Deploy ${choice.label}`}
           </Button>
         </>
       }

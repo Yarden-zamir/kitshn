@@ -17,7 +17,7 @@ const LIST: PluginsList = {
       looks: ["file", "site"],
       ops: [
         { name: "files.list", level: "view", mode: "call" },
-        { name: "files.publish", level: "control", mode: "call" },
+        { name: "files.delete", level: "control", mode: "call" },
       ],
     },
     {
@@ -110,9 +110,9 @@ describe("PluginsPanel", () => {
     expect(within(files).queryByRole("list", { name: "Ops of files" })).toBeNull();
     await userEvent.click(within(files).getByRole("button", { name: "2 ops" }));
     const ops = within(files).getByRole("list", { name: "Ops of files" });
-    const publish = within(ops).getByRole("listitem", { name: "files.publish" });
-    expect(within(publish).getByText("control")).toBeTruthy();
-    expect(within(publish).getByText("call")).toBeTruthy();
+    const remove = within(ops).getByRole("listitem", { name: "files.delete" });
+    expect(within(remove).getByText("control")).toBeTruthy();
+    expect(within(remove).getByText("call")).toBeTruthy();
     await userEvent.click(within(files).getByRole("button", { name: "Hide ops" }));
     expect(within(files).queryByRole("list", { name: "Ops of files" })).toBeNull();
     expect(screen.getByText("2 of 3 machines connected")).toBeTruthy();

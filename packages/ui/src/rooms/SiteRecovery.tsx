@@ -169,8 +169,8 @@ function ReleaseRow({
   const ops = { ...props, progress: setProgress };
   const [review, setReview] = useState<Awaited<ReturnType<typeof selectedPages>>>();
   useHold(busy || review !== undefined);
-  const folder = source === "folder" || source === "dist";
-  const map = folder || source === "html" || source === "markdown";
+  const map = ["folder", "dist", "html", "markdown"].includes(source);
+  const folder = (source === "folder" || source === "dist") && row.total !== 1;
   const stopped = state === "denied" || state === "changed" || state === "expired" || state === "superseded";
   const waiting = !revision && askId && !stopped;
   const needFiles = !!left || (map && state === "deploy" && !waiting);

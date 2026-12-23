@@ -227,9 +227,16 @@ describe("files", () => {
     expect(site.label).toBe("Active Site");
     const { ops, calls } = fakeOps();
     await site.run(input(site), ops);
-    expect(calls.map((c) => c.name)).toEqual(["card.create", "site.configure", "files.publish"]);
+    expect(calls.map((c) => c.name)).toEqual([
+      "card.create",
+      "site.configure",
+      "release.deploy",
+      "release.missing",
+      "release.upload",
+      "release.activate",
+    ]);
     expect(calls[1]?.input).toEqual({ cardId: "card1", active: { visitorChoices: true } });
-    expect(await calls[2]?.bytes?.text()).toBe(html);
+    expect(await calls[4]?.bytes?.text()).toBe(html);
     const staticPage = await pick(loose(file("copy.html", "<!--" + html + "-->")), "files:site");
     expect(staticPage.label).toBe("Site");
     const failed = fakeOps({ "site.configure": new Error("Lost reply") });
@@ -300,7 +307,7 @@ describe("files", () => {
     expect(canRunImmediately([choice])?.id).toBe("files:files");
     const { ops, calls } = fakeOps();
     expect(await choice.run(input(choice), ops)).toEqual({ cardIds: ["card1", "card2"] });
-    expect(calls.filter((each) => each.name === "files.publish")).toHaveLength(2);
+    expect(calls.filter((each) => each.name === "release.activate")).toHaveLength(2);
     const many = loose(...Array.from({ length: 51 }, (_, index) => file(`f${index}.txt`)));
     const capped = await pick(many, "files:files");
     expect(capped.unavailable).toContain("at most 50");
@@ -319,11 +326,12 @@ describe("files", () => {
     expect(calls[1]?.input).toMatchObject({
       roomId: "folder1",
       name: "a.jpg",
-      capabilities: { workload: { file: "a.jpg" } },
+      siteDrop: { source: "folder", files: [{ path: "a.jpg" }] },
     });
-    expect(calls[3]?.input).toMatchObject({
+    expect(calls.filter((each) => each.name === "card.create")[1]?.input).toMatchObject({
+      roomId: "folder1",
       name: "trip/b.jpg",
-      capabilities: { workload: { file: "b.jpg" } },
+      siteDrop: { source: "folder", files: [{ path: "b.jpg" }] },
     });
   });
 
@@ -856,7 +864,7 @@ describe("external plugins", () => {
     const choice = await pick(payload, "files:folder");
     const { ops } = fakeOps({
       "room.delete": new Error("no"),
-      "files.publish": new Error("boom"),
+      "card.create": new Error("boom"),
     });
     await expect(choice.run(input(choice), ops)).rejects.toMatchObject({
       leftCardIds: [],

@@ -59,7 +59,8 @@ export interface V3State {
   readonly emptySites: readonly CardId[];
   readonly placements: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<
-    Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
+    /** `page`: files that a person or `kitshn publish` put there, not a recipe. */
+    Record<string, { revision: string; state: SiteReleaseState; active: string | null; page: boolean }>
   >;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];
@@ -308,7 +309,13 @@ export function visibleReleases(
   const summaries = new Map<string, V3State["siteReleases"][string]>();
   for (const { id } of cards) {
     const row = releases.get(id)?.[0];
-    if (row) summaries.set(id, { revision: row.revision, state: row.state, active: row.active });
+    if (row)
+      summaries.set(id, {
+        revision: row.revision,
+        state: row.state,
+        active: row.active,
+        page: row.page === 1,
+      });
   }
   return Object.fromEntries(summaries);
 }

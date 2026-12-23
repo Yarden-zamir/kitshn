@@ -116,6 +116,11 @@
   background: var(--tint);
   border-style: solid;
 }
+.file-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .file-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -135,6 +140,7 @@
 }
 .file-text {
   max-height: 12rem;
+  list-style: none;
   margin: 0;
   padding: 8px;
   overflow: auto;
