@@ -927,26 +927,31 @@ describe("the oldest jq that the installer supports", () => {
   afterEach(() => vi.unstubAllEnvs());
   // CI has to name it.
   it.skipIf(!oldest && !process.env["CI"]).each([
-    ["a new account", freshRoutes],
-    ["an installed kitshn", migratedRoutes],
-    // An earlier run made the Access applications and stopped before the Worker.
+    ["a new account", freshRoutes, [HOST, "pages.example.com", "files.example.com"]],
+    ["an installed kitshn", migratedRoutes, []],
+    // An earlier run made the Access applications and the bucket, and stopped before the Worker.
     [
       "an account where a run stopped",
       {
         ...migratedRoutes,
+        "GET /accounts/acc/workers/domains": freshRoutes["GET /accounts/acc/workers/domains"],
         "GET /accounts/acc/workers/scripts": freshRoutes["GET /accounts/acc/workers/scripts"],
         "GET /accounts/acc/workers/scripts/kitshn/settings":
           freshRoutes["GET /accounts/acc/workers/scripts/kitshn/settings"],
       },
+      [HOST, "pages.example.com", "files.example.com"],
     ],
   ])(
     "finishes on %s",
-    (_, routes) => {
+    (_, routes, addresses) => {
       vi.stubEnv("PATH", `${oldest}:${process.env["PATH"]}`);
       expect(spawnSync("jq", ["--version"], { encoding: "utf8" }).stdout).toBe("jq-1.6\n");
-      const { run, metadata } = bootstrap(routes);
+      const { run, metadata, bodies } = bootstrap(routes);
       expect(run.status, run.stderr).toBe(0);
       expect(run.stderr).not.toContain("jq: error");
+      expect(
+        bodies("PUT", "/accounts/acc/workers/domains").map((x) => (x as { hostname: string }).hostname),
+      ).toEqual(addresses);
       expect(metadata.bindings).toContainEqual({ type: "plain_text", name: "KITSHN_HOST", text: HOST });
     },
     60_000,

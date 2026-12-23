@@ -429,6 +429,7 @@ running() {
   for pause in 2 2 last; do
     if answer=$(curl -sS --max-time 10 "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT/deployments" \
       -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 2>/dev/null) &&
+      [ -n "$answer" ] && # `jq -e` of 1.6 says yes to nothing.
       printf '%s' "$answer" | jq -re 'select(.success == true) | .result.deployments[0].versions |
         if length > 1 then "several" else .[0].version_id | strings end' 2>/dev/null; then
       return
