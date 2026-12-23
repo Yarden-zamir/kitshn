@@ -57,7 +57,7 @@ Select **Turn off…** in the same section. It takes effect at once and also wor
 
 You can start something on one device and verify it on any other device where you are signed in. The request names the login that it comes from, such as "Chrome on a Mac", and when that login began. The login names itself, so take it as a hint.
 
-If you did not start the request, select **This wasn't me** and confirm. kitshn closes the request and signs that login out. History records it under Access. This works on every open request that another login of yours started, whoever still has to answer it. If both logins use the same Cloudflare sign-in, you are signed out here too, and kitshn says so before you confirm. The button does not show in the login that sent the request.
+If you did not start the request, select **This wasn't me** and confirm. kitshn closes the request and signs that login out. History records under Access that you closed a request, without the name of the login. This works on every open request that another login of yours started, whoever still has to answer it. If both logins use the same Cloudflare sign-in, you are signed out here too, and kitshn says so before you confirm. The button does not show in the login that sent the request.
 
 If you do not know that login, somebody else may be able to sign in as you. Change the password of the account that you sign in with too.
 

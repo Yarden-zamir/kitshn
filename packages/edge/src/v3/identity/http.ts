@@ -373,17 +373,19 @@ export async function identityHttp(
       const id = string(body.requestId);
       const message = s.store.transactionSync(() => {
         const { name, ended, here } = actions.disown(id);
-        if (!ended) return `The request is closed. ${name} was signed out already.`;
+        // Every owner reads History, and only this person may read the name of their login.
         addChange(s.sql, {
           at: s.now(),
           member: actor.member as MemberId,
-          summary: "login.end " + name,
+          summary: "request.disown",
           patch: encodePatch([]),
           undoes: null,
-          undoBlocked: "Sign in there again instead.",
+          undoBlocked: "The request is closed. Send it again instead.",
         });
+        if (!ended) return `The request is closed. ${name} was signed out already.`;
         return `${name} is signed out, and the request is closed.${here ? " You are signed out here too." : ""}`;
       });
+      changed();
       return json({ message });
     }
     let reply: Response;

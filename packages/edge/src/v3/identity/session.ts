@@ -33,6 +33,19 @@ export function steady(condition: unknown): asserts condition {
 }
 export const accessWindow = 600_000;
 
+/** What `jose` finds wrong with a token itself. Any other error says nothing about it, such as keys that did not load. */
+const TOKEN_ERRORS: ReadonlySet<string> = new Set(
+  [
+    errors.JWTExpired,
+    errors.JWTClaimValidationFailed,
+    errors.JWTInvalid,
+    errors.JWSInvalid,
+    errors.JWSSignatureVerificationFailed,
+    errors.JOSEAlgNotAllowed,
+    errors.JWKSNoMatchingKey,
+  ].map((each) => each.code),
+);
+
 export interface Authority {
   readonly installation: string;
   readonly origin: string;
@@ -139,8 +152,7 @@ export class Sessions {
       currentDate: new Date(this.now()),
       requiredClaims: ["iat", "exp", "email"],
     }).catch((error: unknown) => {
-      // Any other failure is no answer about this login, such as keys that did not load.
-      if (error instanceof errors.JOSEError) throw new Refused(ended);
+      if (error instanceof errors.JOSEError && TOKEN_ERRORS.has(error.code)) throw new Refused(ended);
       throw error;
     });
     const signature = token.split(".")[2];

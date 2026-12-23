@@ -375,9 +375,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "sharing.update":
     case "identity.trust":
+    case "request.disown":
       return [CHANGE_WORDS[op]!];
-    case "login.end":
-      return [`Signed out ${parts.slice(1).join(" ")}, which sent a request that they did not start`];
     case "site.go_back":
     case "site.went_back":
       if (parts.length === 3)

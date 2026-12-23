@@ -192,7 +192,11 @@ function Review(props: RequestPromptProps) {
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
   // An open request that another login of this person started, whoever has to answer it.
-  const foreign = !ended && onDisown !== undefined && request.login?.current === false;
+  const foreign =
+    ["pending", "ready"].includes(request.state) &&
+    now < request.expiresAt &&
+    onDisown !== undefined &&
+    request.login?.current === false;
   const text = ended ?? (submission === "sent" ? "Response sent. Waiting for an update." : null);
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>

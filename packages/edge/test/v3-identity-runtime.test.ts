@@ -168,7 +168,24 @@ async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
-    return { post, op, inbox, action, legacy, state };
+    async function listen() {
+      const { cookie, ...login } = headers;
+      const reply = await worker.fetch(
+        new Request(origin + "/api/identity/events", {
+          headers: {
+            upgrade: "websocket",
+            "cf-access-jwt-assertion": token,
+            ...login,
+            ...(cookie ? { cookie } : {}),
+          },
+        }),
+        bindings,
+      );
+      const socket = reply.webSocket!;
+      socket.accept();
+      return socket;
+    }
+    return { post, op, inbox, action, legacy, state, listen };
   }
   const admin = await login("owner");
   const snapshot = async () =>
@@ -1600,7 +1617,7 @@ for (const requirements of [[approval], [approval, verification]])
       expect((await thief.post("inbox")).status).toBe(403);
       expect((await thief.post("capabilities", { version: 1 }, {}, false)).status).toBe(403);
       const change = sql.exec("SELECT member,summary FROM changes ORDER BY id DESC LIMIT 1").one();
-      expect(change).toEqual({ member: "sam", summary: "login.end Chrome on a Mac" });
+      expect(change).toEqual({ member: "sam", summary: "request.disown" });
     },
   );
 
@@ -1612,11 +1629,59 @@ scenario("a request of a login that ended still closes, and nothing else ends", 
   named(f);
   const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
   expect((await thief.post("logout")).status).toBe(200);
-  const changes = sql.exec("SELECT id FROM changes").toArray();
   const message = "The request is closed. Chrome on a Mac was signed out already.";
   expect(await disown(sam, askId)).toEqual([200, { message }]);
   expect(await sam.inbox(askId)).toMatchObject([{ state: "cancelled" }]);
-  expect(sql.exec("SELECT id FROM changes").toArray()).toEqual(changes);
+  // One entry for each closed request, and it names no device: every owner reads it.
+  const [entry, ...rest] = sql.exec("SELECT * FROM changes WHERE summary LIKE 'request.disown%'").toArray();
+  expect(rest).toEqual([]);
+  expect(entry).toMatchObject({ member: "sam", summary: "request.disown" });
+  expect(JSON.stringify(entry)).not.toContain("Chrome");
+});
+
+scenario("a request that goes on in another login still belongs to the one that started it", async (f) => {
+  const { login, grant } = f;
+  await grant([approval, verification]);
+  const laptop = await login("sam", false, 9);
+  const phone = await login("sam", true);
+  named(f);
+  const { askId } = await (await laptop.op("room.rename", input)).json<{ askId: string }>();
+  expect((await laptop.post("logout")).status).toBe(200);
+  expect(await (await phone.op("room.rename", input, askId)).json()).toMatchObject({ askId });
+  expect((await phone.inbox(askId))[0]).toMatchObject({
+    originDevice: "Chrome on a Mac",
+    login: { current: false, shared: false },
+  });
+  const message = "The request is closed. Chrome on a Mac was signed out already.";
+  expect(await disown(phone, askId)).toEqual([200, { message }]);
+});
+
+scenario("the approver and the ended login hear at once that a request was closed", async (f) => {
+  const { login, grant, admin } = f;
+  await grant([approval]);
+  const thief = await login("sam", false, 9);
+  const sam = await login("sam", true);
+  const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+  const [approver, ended] = [await admin.listen(), await thief.listen()];
+  const heard = new Promise((resolve) => approver.addEventListener("message", (e) => resolve(e.data)));
+  const closed = new Promise((resolve) => ended.addEventListener("close", (e) => resolve(e.code)));
+  expect((await disown(sam, askId))[0]).toBe(200);
+  expect(await heard).toBe('{"type":"changed"}');
+  expect(await closed).toBe(4001);
+  expect(await admin.inbox()).toEqual([]);
+});
+
+scenario("a request that is ready can still be closed, and then nothing runs", async (f) => {
+  const { login, grant, admin, room } = f;
+  await grant([approval]);
+  const thief = await login("sam", false, 9);
+  const sam = await login("sam", true);
+  const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
+  await admin.post("respond", { response: await admin.action(askId, "approve") });
+  expect((await sam.inbox(askId))[0]).toMatchObject({ state: "ready", login: { current: false } });
+  expect((await disown(sam, askId))[0]).toBe(200);
+  expect((await sam.op("room.rename", input, askId)).ok).toBe(false);
+  expect(room()).toBe("Garden");
 });
 
 scenario(

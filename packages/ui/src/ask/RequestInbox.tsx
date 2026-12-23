@@ -193,7 +193,9 @@ function Inbox({ source, opened, children }: Props) {
       select(undefined);
       setNotice(message + " If you don't know that login, change your password too.");
     } catch (error) {
-      setNotice(reasonFor(error, "Could not sign that login out. Check your connection and try again."));
+      setNotice(
+        reasonFor(error, "kitshn did not answer, so this may have worked. The request shows its state."),
+      );
     }
     refresh();
   }

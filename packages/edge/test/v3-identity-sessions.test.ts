@@ -1,11 +1,11 @@
 import { trackSql } from "../src/v3/db/cost.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { SignJWT, base64url, generateKeyPair } from "jose";
-import { expect, it } from "vitest";
+import { SignJWT, base64url, createRemoteJWKSet, errors, exportJWK, generateKeyPair } from "jose";
+import { expect, it, vi } from "vitest";
 import type { V3Env } from "../src/v3/worker.ts";
 import { identitySchema } from "../src/v3/db/identity-schema.ts";
-import { digest, Sessions, type Authority } from "../src/v3/identity/session.ts";
+import { digest, Refused, Sessions, type Authority } from "../src/v3/identity/session.ts";
 import { issue, pending } from "../src/v3/identity/challenge.ts";
 import {
   bindNative,
@@ -455,4 +455,36 @@ test("renewed authority can re-enroll the same key with fresh proof, while curre
   expect(() => s.current(old)).toThrow();
   s.revokeKey(fresh, id);
   await expect(enroll()).rejects.toThrow();
+});
+test("only a wrong token signs a person out, never keys that did not load", async ({ s, login, token }) => {
+  const other = await generateKeyPair("RS256");
+  const published = { keys: [{ ...(await exportJWK(other.publicKey)), alg: "RS256", kid: "other" }] };
+  // Each try gets its own key loader, because a loader keeps what it loaded.
+  const attempt = async (assertion: string, answer: () => Promise<Response>) => {
+    const fetching = vi.spyOn(globalThis, "fetch").mockImplementation(answer);
+    const keys = createRemoteJWKSet(new URL("https://team.example.com/cdn-cgi/access/certs"));
+    try {
+      const sessions = new Sessions(s.store, { ...s.auth, keys }, s.now);
+      return await sessions.authenticate(assertion).then(
+        () => "in",
+        (error: unknown) => (error instanceof Refused ? error.refusal.reason : "unknown"),
+      );
+    } finally {
+      fetching.mockRestore();
+    }
+  };
+  for (const outage of [
+    async () => new Response(null, { status: 503 }),
+    async () => new Response("<html>", { status: 200 }),
+    async () => Response.json({ nothing: true }),
+    async () => Promise.reject(new errors.JWKSTimeout()),
+    async () => Promise.reject(new TypeError("network")),
+  ])
+    expect(await attempt(login, outage)).toBe("unknown");
+  const loaded = async () => Response.json(published);
+  // Signed by somebody else, expired, for another app, and no token at all.
+  for (const wrong of [login, await token("admin", "a@example.com", -1), await token("other"), "a.b.c"])
+    expect(await attempt(wrong, loaded)).toBe("signed-out");
+  for (const wrong of [await token("admin", "a@example.com", -1), await token("other")])
+    await expect(s.authenticate(wrong)).rejects.toMatchObject({ refusal: { reason: "signed-out" } });
 });

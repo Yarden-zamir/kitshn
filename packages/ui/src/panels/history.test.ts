@@ -210,7 +210,7 @@ describe("CHANGE_WORDS", () => {
       "pause.set": "pause.set off",
       "sharing.update": "sharing.update",
       "identity.trust": "identity.trust",
-      "login.end": "login.end Chrome on a Mac",
+      "request.disown": "request.disown",
       "ask.answer": "ask.answer a1 1h",
       "ask.revoke": "ask.revoke a1",
       "change.undo": "change.undo 4",

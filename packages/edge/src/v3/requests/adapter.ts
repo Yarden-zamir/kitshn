@@ -287,11 +287,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     if ("refusal" in result) throw new Refused(result.refusal);
     return result.value;
   }
-  /** Whether the login in use started this request, or is the one that verifies it. */
+  /** Whether the login in use started this request. */
   const current = (review: Review) =>
-    login !== null &&
-    (review.attempt?.sessionRef === login.sessionRef ||
-      review.startedBy?.login === s.starter(login.sessionRef).login);
+    login !== null && review.startedBy?.login === s.starter(login.sessionRef).login;
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
       steady(!continuation);
