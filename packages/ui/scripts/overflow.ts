@@ -1,7 +1,7 @@
 // Checks that no page, panel, dialog or Access Matrix of the v3 UI scrolls or spills sideways, on phones and in the
 // default 26rem panel of a desktop:
 //
-//   pnpm --filter @kitshn/ui overflow [--port <n>] [--only <check>,…] [--out <dir>] [--themes light,dark]
+//   pnpm --filter @kitshn/ui overflow [--port <n>] [--only <check>,…] [--out <dir>] [--themes light,dark] [--shard <i>/<n>]
 //
 // It runs the `?demo=1` UI from one static build with longer Member, repo and host names than the demo has,
 // opens every view and fails with the elements that stick out. It also proves that every kind of request shows its
@@ -1132,12 +1132,15 @@ const { values } = parseArgs({
     only: { type: "string" },
     out: { type: "string" },
     themes: { type: "string" },
+    shard: { type: "string" },
   },
   strict: true,
 });
 const port = values.port === undefined ? 0 : Number(values.port);
 const only = values.only === undefined ? null : values.only.split(",");
 const themes = (values.themes ?? "light").split(",") as Theme[];
+const [shard = 1, shards = 1] = (values.shard ?? "1/1").split("/").map(Number);
+if (!(shard >= 1 && shard <= shards)) throw new Error("--shard takes <i>/<n>, such as 1/2.");
 const here = process.env["INIT_CWD"] ?? process.cwd();
 const out = values.out === undefined ? null : resolve(here, values.out);
 if (out !== null) mkdirSync(out, { recursive: true });
@@ -1195,7 +1198,7 @@ try {
             (check) => ({ viewport, theme, check }),
           ),
         ),
-      );
+      ).filter((_, i) => i % shards === shard - 1);
       async function run() {
         for (let job = jobs.shift(); job; job = jobs.shift()) {
           const { viewport, theme, check } = job;

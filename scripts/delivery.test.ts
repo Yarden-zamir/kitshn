@@ -303,7 +303,7 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
     edge.jobs.browser!.steps.flatMap((step) => (step.run?.startsWith("pnpm --filter") ? [step.run] : [])),
   ).toEqual([
     "pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
-    "pnpm --filter @kitshn/ui overflow",
+    "pnpm --filter @kitshn/ui overflow --shard ${{ matrix.shard }}/${{ strategy.job-total }}",
     "pnpm --filter @kitshn/ui site-worker",
   ]);
 });

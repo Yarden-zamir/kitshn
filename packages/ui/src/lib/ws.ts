@@ -3,7 +3,6 @@
 // reaches its maximum, and connects again at once when it comes back into view.
 import { isRecord } from "@kitshn/core/client";
 import { checkPlan } from "./op.ts";
-import { useEffect, useEffectEvent, useState } from "react";
 import { checkVersionSoon } from "./reload.ts";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
@@ -100,16 +99,4 @@ export function connectLive(options: LiveOptions): LiveConnection {
       onStatus?.("closed");
     },
   };
-}
-
-/** Keeps a live socket open while the component is mounted and `enabled` is true. */
-export function useLive(onMessage: (message: unknown) => void, enabled = true): LiveStatus {
-  const [status, setStatus] = useState<LiveStatus>(enabled ? "connecting" : "closed");
-  const handle = useEffectEvent(onMessage);
-  useEffect(() => {
-    if (!enabled) return;
-    const connection = connectLive({ url: liveUrl(window.location), onMessage: handle, onStatus: setStatus });
-    return connection.close;
-  }, [enabled]);
-  return status;
 }

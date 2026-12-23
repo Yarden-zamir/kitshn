@@ -24,7 +24,7 @@ If the result is unclear, choose **Check again** before repeating a change. If t
 
 ## Keep a copy of kitshn
 
-kitshn keeps copies of itself in the bucket for 30 days: one a day if something changed, and one before an update changes its data. A copy holds people, Rooms, access, cards, settings and encrypted secrets. It holds no files of pages, no data of apps, no logins and no open requests. Text that you wrote yourself stands in it as you wrote it: notes, addresses, commands and plain values. So keep each key in a secret.
+kitshn keeps copies of itself in the bucket for 30 days: one a day if something changed, and one before an update changes its data. A copy holds people, Rooms, access, cards, settings and encrypted secrets. It holds no files of pages, no data of apps, no logins and no open requests. Text that you wrote yourself stands in it as you wrote it: notes, addresses, commands and plain values. So keep each key in a secret. It also has the email addresses of your people, and with it somebody can test whether an address belongs to a visitor of your Sites. Give a copy only to somebody who may know that.
 
 Keep one outside of Cloudflare too. As an owner, open **Settings → Copies**:
 

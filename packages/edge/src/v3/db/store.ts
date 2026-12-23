@@ -163,9 +163,6 @@ export const getRoom = (sql: SqlStorage, id: string): Room | null => {
   return row === null ? null : room(row);
 };
 
-export const listRooms = (sql: SqlStorage): ReadonlyArray<Room> =>
-  sql.exec<RoomRow>("SELECT * FROM rooms ORDER BY id").toArray().map(room);
-
 export const deleteRoom = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM rooms WHERE id = ?", id);
 };
@@ -339,15 +336,6 @@ export const getCard = (sql: SqlStorage, id: string): Card | null => {
   );
   return row === null ? null : loadCard(sql, row);
 };
-
-export const cardsInRoom = (sql: SqlStorage, roomId: string): ReadonlyArray<Card> =>
-  sql
-    .exec<CardRow>(
-      "SELECT id, place_id, room_id, name, icon, notes FROM cards WHERE room_id = ? ORDER BY id",
-      roomId,
-    )
-    .toArray()
-    .map((row) => loadCard(sql, row));
 
 /** Read each relation once. Joining independent collections multiplies the rows of a card. */
 function cardRows(sql: SqlStorage) {
@@ -1193,12 +1181,6 @@ export const getJobCause = (sql: SqlStorage, jobId: string): JobCause | null => 
   );
   return row === null ? null : { deliveryId: row.delivery_id, depth: row.depth };
 };
-
-export const jobsAt = (sql: SqlStorage, placeId: string, state: JobState): ReadonlyArray<Job> =>
-  sql
-    .exec<JobRow>("SELECT * FROM jobs WHERE place_id = ? AND state = ? ORDER BY created_at", placeId, state)
-    .toArray()
-    .map(job);
 
 /** The jobs of one card and of these kinds, newest first. */
 export const jobsOfCard = (

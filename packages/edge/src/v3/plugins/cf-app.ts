@@ -93,7 +93,6 @@ const Script = Schema.String.check(Schema.isPattern(WORKER_SCRIPT_PATTERN));
 const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
 
-export const CfAppData = Schema.Struct({ script: Script, hostnames: Schema.Array(Hostname) });
 /**
  * A `cf-worker` workload config as `card.create` may hold it before its first deploy, such as a drop on the map: no `script`
  * yet (it defaults to `defaultScriptName`, and `onDeploy` writes it back) and maybe no `hostnames`.
