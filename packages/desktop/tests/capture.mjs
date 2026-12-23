@@ -85,7 +85,8 @@ try {
                       {
                         installation: "studio",
                         caller: verify ? "Lee" : "Alex",
-                        originDevice: "Laptop",
+                        originDevice: verify ? "Chrome on a Mac" : null,
+                        ...(verify && { login: { since: deadline - 5400000, current: false } }),
                         id: "abc",
                         text: "Publish the garden notes",
                         state: "pending",
@@ -170,6 +171,11 @@ try {
     await first.getByRole("button", { name: "Review", exact: true }).click();
     await shown(first.getByRole("button", { name: "Verify", exact: true }));
     await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: false });
+    await first.getByRole("button", { name: "This wasn’t me" }).click();
+    await shown(first.getByRole("button", { name: "Sign it out" }));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
+    await page.screenshot({ path: out + "/disown-" + colorScheme + ".png", fullPage: false });
+    await first.getByRole("button", { name: "Keep it" }).click();
     await first.getByRole("button", { name: "Verify", exact: true }).click();
     await first.getByText("All caught up.").waitFor();
     assert.equal(await page.evaluate(() => window.response.response.action), "verify");

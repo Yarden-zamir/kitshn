@@ -87,26 +87,32 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
-const since = (at: number) =>
-  new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+function since(at: number) {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString(undefined, { timeStyle: "short" });
+  return date.toDateString() === new Date().toDateString()
+    ? "today at " + time
+    : "on " + date.toLocaleDateString(undefined, { dateStyle: "medium" }) + " at " + time;
+}
 
 /** Asks once, and names the login, because it can be the person's own browser. */
-function Disown({ device, act }: { readonly device: string; readonly act: () => Promise<void> }) {
-  const [asking, ask] = useState(false);
+function Disown({
+  device,
+  act,
+  onKeep,
+}: {
+  readonly device: string;
+  readonly act: () => Promise<void>;
+  readonly onKeep: () => void;
+}) {
   const [busy, wait] = useState(false);
-  if (!asking)
-    return (
-      <Button size="sm" className="quiet" onClick={() => ask(true)}>
-        This wasn’t me
-      </Button>
-    );
   return (
-    <div className="request-disown" role="group" aria-label="This wasn’t me">
+    <div role="group" aria-label="This wasn’t me">
       <p>
         Close this request and sign out <RequestText value={device} />?
       </p>
       <div className="request-actions">
-        <Button size="sm" disabled={busy} onClick={() => ask(false)}>
+        <Button size="sm" disabled={busy} onClick={onKeep}>
           Keep it
         </Button>
         <Button
@@ -144,6 +150,7 @@ function Review(props: RequestPromptProps) {
   const { request, onRespond, onClose, onDisown, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
+  const [disowning, disown] = useState(false);
   const locked = useRef(false);
   const ended =
     request.state !== "pending"
@@ -268,6 +275,7 @@ function Review(props: RequestPromptProps) {
           label: labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
+          disabled: disowning,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
       )}
@@ -318,9 +326,18 @@ function Review(props: RequestPromptProps) {
         </>
       }
     >
-      {verifies && <p className="decision-note">Only verify a request that you started.</p>}
-      {!ended && onDisown && request.login?.current === false && (
-        <Disown device={request.originDevice ?? "that login"} act={onDisown} />
+      {verifies && !disowning && (
+        <p className="decision-note request-line">
+          Only verify a request that you started.
+          {onDisown && request.login?.current === false && (
+            <Button size="sm" onClick={() => disown(true)}>
+              This wasn’t me
+            </Button>
+          )}
+        </p>
+      )}
+      {disowning && !ended && onDisown && (
+        <Disown device={request.originDevice ?? "that login"} act={onDisown} onKeep={() => disown(false)} />
       )}
     </Decision>
   );
