@@ -99,8 +99,14 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
+.files-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
 .drop {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;

@@ -114,7 +114,8 @@ export function FileViewer({ title, onUpload }: FileViewerProps) {
 
   return (
     <section className="files" aria-label="New version">
-      <p>
+      <span className="label">New version</span>
+      <p className="files-hint">
         A new version holds exactly the files that you choose. Files that you leave out go offline. The
         address and the access stay.
       </p>
