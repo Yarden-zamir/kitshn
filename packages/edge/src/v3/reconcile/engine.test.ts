@@ -187,6 +187,57 @@ describe("reconcile", () => {
     expect(store.get("access_app", "site:site.example.com")?.error).toBeNull();
   });
 
+  describe("a write with no clear answer, before the plan goes back to what kitshn knows", () => {
+    const alice = wire("a", { room: "work" }, "alice");
+    const wider = world([alice, wire("b", { room: "work" }, "bob")]);
+    /** A run that wants something else and fails for `match`, then each status of `later` for the plan from before. */
+    const lost = async (
+      change: (run: ReturnType<typeof setup>["run"]) => Promise<unknown>,
+      match: string,
+      status: number,
+      later: readonly number[] = [],
+    ) => {
+      const { cf, run } = setup();
+      await run();
+      cf.fail((call) => call.op !== "revoke" && `${call.op} ${call.kind}` === match, status);
+      await change(run);
+      cf.heal();
+      cf.take();
+      let now = T0 + 1000;
+      for (const status of later) {
+        cf.fail((call) => call.op === "put", status);
+        expect((await run(undefined, undefined, now)).settled).toBe(false);
+        cf.heal();
+        now += 60 * BACKOFF_BASE_MS;
+      }
+      cf.take();
+      const again = await run(undefined, undefined, now);
+      expect(again).toMatchObject({ settled: true, nextRetryAt: null });
+      const calls = cf.take();
+      expect((await run(undefined, undefined, now)).calls).toBe(0);
+      return calls;
+    };
+
+    it("goes out again, because Cloudflare can hold the body in between", async () => {
+      expect(await lost((run) => run(wider), "put access_policy", 503)).toEqual(["put access_policy"]);
+      const other = { ...tunnel(false), target: { ...tunnel(false).target, service: "http://localhost:1" } };
+      expect(await lost((run) => run(undefined, [other as Exposure]), "put tunnel_ingress", 0)).toEqual([
+        "put tunnel_ingress",
+      ]);
+      expect(await lost((run) => run(undefined, []), "remove dns", 500)).toEqual([
+        "put tunnel_ingress",
+        "put dns",
+      ]);
+    });
+
+    it("still goes out when the next try is refused, and not at all after a refusal alone", async () => {
+      expect(await lost((run) => run(wider), "put access_policy", 503, [403, 429])).toEqual([
+        "put access_policy",
+      ]);
+      expect(await lost((run) => run(wider), "put access_policy", 403)).toEqual([]);
+    });
+  });
+
   it("refuses to change or delete an Access object whose name lacks the kitshn prefix", async () => {
     const foreign = (id: string, domain: string) => ({
       id,

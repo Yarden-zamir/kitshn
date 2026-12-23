@@ -149,6 +149,8 @@ const RowError = Schema.fromJsonString(
     message: Schema.String,
     attempts: Schema.Number,
     refused: Schema.optionalKey(Schema.Literal(true)),
+    /** A write got no clear answer since the last one that succeeded: Cloudflare can hold its body, or `applied`. */
+    unclear: Schema.optionalKey(Schema.Literal(true)),
     /** When the failure began. An older kitshn stored neither this nor the effect. */
     since: Schema.optionalKey(Schema.Number),
     effect: Schema.optionalKey(Schema.Literals(PROBLEM_EFFECTS)),
@@ -412,10 +414,11 @@ export async function reconcile({
   for (const row of rows.values()) {
     if (row.held) continue;
     const body = row.desired === null ? null : asJson(row.desired.body);
-    // K-407: a change of the plan clears the failure and its backoff, so the new body goes out at once.
+    // K-407: a change of the plan clears the failure and its backoff, so the new body goes out at once. An unclear
+    // answer stays until a write succeeds: the plan can be back at `applied` while Cloudflare holds the body in between.
     if (!sameJson(row.storedDesired, body)) {
       row.storedDesired = body;
-      row.error = null;
+      row.error = row.error?.unclear ? { ...row.error, attempts: 0 } : null;
       row.retryAt = null;
       row.dirty = true;
     }
@@ -451,8 +454,11 @@ export async function reconcile({
     row.retryAt = retryAt;
     row.dirty = true;
   };
-  /** One step of one row. A step that waits for its retry time, or for a call budget, does nothing. */
-  const attempt = async (row: Row, step: () => Promise<void>) => {
+  /**
+   * One step of one row. A step that waits for its retry time, or for a call budget, does nothing. `writes`: it changes
+   * the object in Cloudflare, so nobody knows what is there when the answer gets lost.
+   */
+  const attempt = async (row: Row, step: () => Promise<void>, writes = true) => {
     if (row.broken || outOfCalls || (row.retryAt !== null && row.retryAt > now)) return;
     // K-408: kitshn never changes, deletes or revokes an Access object that it did not name.
     if (isAccess(row.kind) && row.applied !== null && !isKitshnName(row.applied.body)) {
@@ -481,10 +487,12 @@ export async function reconcile({
       // No answer says nothing about who holds the address, unless kitshn may have detached it just now.
       const unheard = isTransient(error.status) && error.retry !== "soon";
       const holder = error.holder ?? (unheard ? row.error?.holder : undefined);
+      const refused = refusedStatuses.has(error.status);
       row.error = {
         message: error.message,
         attempts,
-        ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
+        ...(refused ? { refused: true as const } : {}),
+        ...(row.error?.unclear || (writes && !refused) ? { unclear: true as const } : {}),
         ...began(row),
         ...(holder ? { holder } : {}),
         ...(row.gone ? { gone: true as const } : {}),
@@ -612,6 +620,8 @@ export async function reconcile({
       return { kind: "tunnel_ingress", key: object.key, body: resolveIngress(object.body).body };
     return object;
   };
+  /** Whether Cloudflare holds `body` for sure. */
+  const holds = (row: Row, body: unknown) => !row.error?.unclear && sameJson(body, row.applied?.body);
   // Only an applied path to this target counts, never one that Cloudflare still has to accept.
   function serves(request: CfRequest) {
     if (request.kind !== "dns") return false;
@@ -622,15 +632,15 @@ export async function reconcile({
       route?.desired?.kind === "worker_route" &&
       route.desired.body.zoneId === zoneId &&
       route.desired.body.pattern === name + "/*" &&
-      sameJson(route.desired.body, route.applied?.body)
+      holds(route, route.desired.body)
     )
       return true;
     return ofKind("tunnel_ingress").some(
-      ({ desired, applied }) =>
-        desired?.kind === "tunnel_ingress" &&
-        content === desired.body.tunnelId + ".cfargotunnel.com" &&
-        desired.body.ingress.some((rule) => rule.hostname === name && rule.path === undefined) &&
-        sameJson(resolveIngress(desired.body).body, applied?.body),
+      (row) =>
+        row.desired?.kind === "tunnel_ingress" &&
+        content === row.desired.body.tunnelId + ".cfargotunnel.com" &&
+        row.desired.body.ingress.some((rule) => rule.hostname === name && rule.path === undefined) &&
+        holds(row, resolveIngress(row.desired.body).body),
     );
   }
   /** What Cloudflare holds of a row. Nothing, once it said that the object is gone. */
@@ -654,7 +664,7 @@ export async function reconcile({
   // Creates and updates: policies, then apps, then what makes a hostname reachable.
   for (const row of ofKind("access_policy")) {
     const object = row.desired;
-    if (object?.kind !== "access_policy" || sameJson(object.body, row.applied?.body)) continue;
+    if (object?.kind !== "access_policy" || holds(row, object.body)) continue;
     await attempt(row, async () => {
       const before = row.applied;
       const result = await put(row, object);
@@ -676,7 +686,7 @@ export async function reconcile({
     const object = row.desired;
     if (object?.kind !== "access_app") continue;
     const body = resolve(object);
-    if (body === null || sameJson(body, row.applied?.body)) continue;
+    if (body === null || holds(row, body)) continue;
     await attempt(row, async () => {
       const before = row.applied;
       // Adopted and existing apps change in place, so the id and the audience tag (AUD) stay (section 7).
@@ -700,7 +710,7 @@ export async function reconcile({
       const object = row.desired;
       if (object === null || object.kind === "access_app") continue;
       const request = requestOf(object);
-      if (request === null || sameJson(request.body, row.applied?.body)) continue;
+      if (request === null || holds(row, request.body)) continue;
       // A hostname becomes reachable only once its Access application exists (fails closed). Ingress alone reaches
       // nothing without its DNS record.
       if (kind !== "tunnel_ingress" && !guarded.has(row.key)) continue;
@@ -743,18 +753,15 @@ export async function reconcile({
       const body = resolve(object);
       const policiesDone = object.body.policyKeys.every((key) => {
         const policy = policyRow(key);
-        return (
-          policy?.desired !== undefined &&
-          policy.desired !== null &&
-          sameJson(policy.desired.body, policy.applied?.body)
-        );
+        return policy?.desired !== undefined && policy.desired !== null && holds(policy, policy.desired.body);
       });
       if (body === null || !sameJson(body, applied.body) || !policiesDone) continue;
     }
-    await attempt(row, async () => {
+    const revoke = async () => {
       await call(() => client.revokeSessions(applied.id));
       row.applied = { ...applied, revoke: false };
-    });
+    };
+    await attempt(row, revoke, false);
   }
 
   // What a failure does to people follows from what Cloudflare holds now, not from the step that failed.
@@ -762,7 +769,7 @@ export async function reconcile({
   const mayHold = (row: Row | undefined): readonly (Json | null)[] => {
     if (row === undefined) return [null];
     const held = heldBody(row);
-    if (row.error === null || row.error.refused) return [held];
+    if (row.error === null || (row.error.refused && !row.error.unclear)) return [held];
     const wanted = row.desired === null ? null : asJson(requestOf(row.desired)?.body ?? null);
     return sameJson(held, wanted) ? [held] : [held, wanted];
   };
@@ -896,7 +903,7 @@ export async function reconcile({
     if (
       !row.held &&
       ((row.desired === null) !== (row.applied === null) ||
-        (row.applied && (row.applied.revoke || !sameJson(body, row.applied.body))))
+        (row.applied && (row.applied.revoke || !holds(row, body))))
     ) {
       if (row.kind === "dns" || row.kind === "worker_route") pendingHosts.add(row.key);
       else sharedReady = false;

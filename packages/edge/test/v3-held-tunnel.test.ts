@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deleteCard, deleteCfObject, getCfObject } from "../src/v3/db/store.ts";
+import { CfApiError } from "../src/v3/reconcile/engine.ts";
 import type { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { HOST, onMachine, START } from "./tunnel-machine.ts";
 
@@ -97,6 +98,64 @@ describe("an app that never started (#783)", () => {
         expect(live().filter((rule) => rule.hostname === HOST("late"))).toEqual(before);
       }
       expect(cf.tunnelReads).toEqual(["tun-mac"]);
+    });
+  });
+
+  it("changes nothing about another app when it reads the tunnel, also when the answer is an old one", async () => {
+    await onMachine(async ({ cf, card, report, run, port, live }) => {
+      card("app");
+      card("late");
+      report({ app: 8080, late: 8081 });
+      await run();
+      const old = cf.liveTunnels.get("tun-mac")!;
+      report({ app: 8080, late: 8082 });
+      await run();
+      card("never");
+      report({ app: 9090 });
+      const part = { ...live().find((rule) => rule.hostname === HOST("late"))!, path: "^/api" };
+      for (const answer of [old, { config: { ingress: [part, { service: "http_status:404" }] } }]) {
+        cf.readTunnel = async () => answer;
+        await run();
+        expect([port("app"), port("late")]).toEqual(["http://localhost:9090", "http://localhost:8082"]);
+      }
+    });
+  });
+
+  it("keeps the address of an instance on another machine, which its own card names", async () => {
+    await onMachine(async ({ place, card, report, run, edit, live, port }) => {
+      place("box");
+      const v2 = {
+        addresses: [HOST("money"), HOST("money-eu")],
+        instances: [{ machine: "box", address: HOST("money-eu") }],
+      };
+      card("money", { body: { address: HOST("money"), v2 } });
+      report({ money: 8000 });
+      card("never", { on: "box" });
+      edit(() => [{ hostname: HOST("money-eu"), service: "http://localhost:8100" }], "tun-box");
+      await run();
+      expect([port("money"), port("money-eu")]).toEqual(["http://localhost:8000", undefined]);
+      expect(live("tun-box").map((rule) => rule.service)).toEqual(["http://localhost:8100"]);
+    });
+  });
+
+  it("serves the port of an app that went back to its last release after a write with no answer", async () => {
+    await onMachine(async ({ cf, card, report, run, port }) => {
+      card("app");
+      card("never");
+      report({ app: 8080 });
+      await run();
+      const put = cf.put.bind(cf);
+      cf.put = async (request, id) => {
+        const answer = await put(request, id);
+        if (request.kind === "tunnel_ingress") throw new CfApiError(0, "no answer");
+        return answer;
+      };
+      report({ app: 9090 });
+      expect(await run()).toMatchObject({ settled: false, nextRetryAt: START + 60_000 });
+      cf.put = put;
+      report({ app: 8080 });
+      expect(await run(START + 1000)).toMatchObject({ settled: true, nextRetryAt: null });
+      expect(port("app")).toBe("http://localhost:8080");
     });
   });
 

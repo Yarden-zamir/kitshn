@@ -219,22 +219,22 @@ const V2Instances = Schema.Struct({
 });
 const decodeInstances = Schema.decodeUnknownOption(V2Instances);
 
-/**
- * The hostnames that the tunnel of the place of a card serves for it: those of its body that a daemon exposure could
- * claim too (`tunnelHostProblem`), so no outside URL or host of kitshn gets an Access application.
- */
-function placedHostnames(card: Card, config: CloudflareConfig): string[] {
-  const instances = Option.match(decodeInstances(runtimeConfig(card)), {
+const instancesOf = (card: Card) =>
+  Option.match(decodeInstances(runtimeConfig(card)), {
     onNone: () => [],
     onSome: (config) => config.v2.instances,
   });
-  const elsewhere = new Set(
-    instances.filter((each) => each.machine !== card.placeId).map((each) => each.address.toLowerCase()),
-  );
+
+/**
+ * The hostnames that the tunnel of a place serves for a card: those of its body that a daemon exposure could claim too
+ * (`tunnelHostProblem`), so no outside URL or host of kitshn gets an Access application.
+ */
+function placedHostnames(card: Card, config: CloudflareConfig, placeId = card.placeId): string[] {
+  const machineOf = new Map(instancesOf(card).map((each) => [each.address.toLowerCase(), each.machine]));
   const extraZoneNames = (config.extraZones ?? []).map((zone) => zone.name);
   return cardHostnames(card).filter(
     (hostname) =>
-      !elsewhere.has(hostname) &&
+      (machineOf.get(hostname) ?? card.placeId) === placeId &&
       tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,
   );
 }
@@ -339,6 +339,11 @@ function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
   }
 }
 
+interface KnownTunnel extends PlacedTunnel {
+  /** The part of `applied` that the reconciler wrote, or took along from the tunnel before (`carryIngress`). */
+  readonly written: readonly CloudflaredRule[];
+}
+
 /**
  * #348: per tunnel, the hostnames of every card that its place holds, of any kind (a site, a T3 app, a plugin card),
  * and the rules that it holds now: those that the reconciler wrote, then the kitshn 2 rules of hostnames that it did
@@ -349,25 +354,27 @@ export function placedTunnels(
   sql: SqlStorage,
   graph: Graph,
   config: CloudflareConfig,
-): Map<string, PlacedTunnel> {
+): Map<string, KnownTunnel> {
   const placed = new Map<string, { placeId: CardId; hosts: Map<string, CardId> }>();
   const claimed = new Set<string>();
   for (const card of graph.cards.values()) {
     if (machinePlace(card) === null || card.placeId === null || card.placeId === card.id) continue;
-    // A lan place routes nothing through its tunnel, and a LAN workload nothing through its shared machine's (section 2.2).
-    const place = graph.cards.get(card.placeId);
-    if (place === undefined || workloadIngress(graph, card) === "lan") continue;
-    const tunnelId = config.tunnelOf(card.placeId);
-    if (tunnelId === null) continue;
-    const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Map<string, CardId>() };
-    for (const hostname of placedHostnames(card, config))
-      if (!claimed.has(hostname)) {
-        claimed.add(hostname);
-        entry.hosts.set(hostname, card.id);
-      }
-    placed.set(tunnelId, entry);
+    const machines = new Set([card.placeId, ...instancesOf(card).map((each) => each.machine as CardId)]);
+    for (const placeId of machines) {
+      // A lan place routes nothing through its tunnel, and a LAN workload nothing through its shared machine's (section 2.2).
+      if (!graph.cards.has(placeId) || workloadIngress(graph, { ...card, placeId }) === "lan") continue;
+      const tunnelId = config.tunnelOf(placeId);
+      if (tunnelId === null) continue;
+      const entry = placed.get(tunnelId) ?? { placeId, hosts: new Map<string, CardId>() };
+      for (const hostname of placedHostnames(card, config, placeId))
+        if (!claimed.has(hostname)) {
+          claimed.add(hostname);
+          entry.hosts.set(hostname, card.id);
+        }
+      placed.set(tunnelId, entry);
+    }
   }
-  const tunnels = new Map<string, PlacedTunnel>();
+  const tunnels = new Map<string, KnownTunnel>();
   for (const [tunnelId, { placeId, hosts }] of placed) {
     const own = writtenRules(sql, tunnelId);
     const blob = own === null ? store.getPluginKv(sql, CARRIED_INGRESS_KIND, tunnelId) : null;
@@ -375,27 +382,29 @@ export function placedTunnels(
     const older = v2Rules(sql, placeId);
     tunnels.set(tunnelId, {
       placed: hosts,
-      applied: written === null && older === null ? null : withOlder(written ?? [], older ?? []),
+      written: written ?? [],
+      applied: written === null && older === null ? null : filled(written ?? [], older ?? []),
     });
   }
   return tunnels;
 }
 
-/** `rules`, then the `older` rules of the hostnames that `rules` does not serve. */
-function withOlder(rules: readonly CloudflaredRule[], older: readonly CloudflaredRule[]): CloudflaredRule[] {
+/** `rules`, then those of `more` for the hostnames that `rules` does not serve. */
+function filled(rules: readonly CloudflaredRule[], more: readonly CloudflaredRule[]): CloudflaredRule[] {
   const hosts = new Set(rules.map((rule) => rule.hostname.toLowerCase()));
-  return [...rules, ...older.filter((rule) => !hosts.has(rule.hostname.toLowerCase()))];
+  return [...rules, ...more.filter((rule) => !hosts.has(rule.hostname.toLowerCase()))];
 }
 
 /** A run has calls for this many tunnels beside its writes (K-406). */
 const TUNNEL_READS = 10;
 
 /**
- * #348: puts the live rules into each of `tunnels` that names an address with no known rule. `retryIn`: when to try
- * the tunnels again that it could not read, or Infinity.
+ * #348: reads each of `tunnels` that names an address with no known rule, and adds the live rules of the addresses that
+ * kitshn did not write. So the read for one app never changes another one, also when the answer is older than the last
+ * write. `retryIn`: when to try the tunnels again that it could not read, or Infinity.
  */
 async function readTunnels(
-  tunnels: Map<string, PlacedTunnel>,
+  tunnels: Map<string, KnownTunnel>,
   unknown: readonly string[],
   client: CfApiClient,
   now: number,
@@ -422,7 +431,7 @@ async function readTunnels(
       continue;
     }
     const tunnel = tunnels.get(tunnelId)!;
-    tunnels.set(tunnelId, { ...tunnel, applied: withOlder(rules, tunnel.applied ?? []), live: true });
+    tunnels.set(tunnelId, { ...tunnel, applied: filled(tunnel.written, rules), live: true });
   }
   return { reads: turn.length, retryIn };
 }
@@ -745,7 +754,7 @@ export async function reconcileCloudflare(input: {
   const pending = input.pending ?? pendingSiteRoutes(sql);
   const reports = publishing ? daemonTunnels(sql, graph) : [];
   const exposures = publishing ? exposuresOf(graph, registry, config, reports) : [];
-  const tunnels = publishing ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
+  const tunnels = publishing ? placedTunnels(sql, graph, config) : new Map<string, KnownTunnel>();
   const serviceTokenId = serviceTokenIds(sql, graph);
   const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
   // Every exposure and every placed card may need an Access application, which the engine may adopt. `sessions.hostnames`
