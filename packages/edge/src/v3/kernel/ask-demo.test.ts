@@ -11,6 +11,7 @@ import {
   type AnyShows,
   type AskNames,
   type AskTemplate,
+  labelOf,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
@@ -144,7 +145,7 @@ describe("the demo requests", () => {
   it.each(asks)("$id says what the Worker says", (ask) => {
     const op = ops[ask.op]!;
     const input = Schema.decodeUnknownSync(op.input)({ cardId: ask.card!.id, ...CALLS[ask.id] });
-    const shown = `"${ask.card!.name}" (${ask.card!.id})`;
+    const shown = labelOf(ask.card!.name, ask.card!.id);
     const render = (card: string) => renderAsk(op.ask!, input, { card });
     const { text, spots } = op.ask
       ? askText(render(shown), [{ shown, is: "card", render }])

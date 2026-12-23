@@ -253,6 +253,10 @@ export const saysValue = ({ text, secret = [] }: AskTemplate, name: string, valu
     (part) => placeholdersOf(part.text).includes(name) && !(part.optional && isEmpty(value)),
   );
 
+/** How a text names a card. The title is caller data, so it is quoted when it is no plain word, and cannot fake a line. */
+export const labelOf = (title: string, id: string): string =>
+  title === id ? id : `${showValue(title)} (${id})`;
+
 /** Where a text says the card or the Room of the call by its id, or a card by its label `Name (id)`. */
 export interface AskSpot {
   readonly at: number;

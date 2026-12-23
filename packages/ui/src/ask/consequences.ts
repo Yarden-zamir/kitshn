@@ -1,7 +1,7 @@
 // What the first screen of a request says, from the fields that the Worker sends (`AskDecision` of
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
-import { showValue, type Access, type AskDecision, type RequestView } from "@kitshn/core/client";
+import { labelOf, type Access, type AskDecision, type RequestView } from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
@@ -104,7 +104,7 @@ function named({ command, spots = [], card, room }: AskView): string {
   for (const { at, length, is } of spots) {
     const target = is === "card" ? card : room;
     const shown = command.slice(at, at + length);
-    if (!target || (shown !== target.id && shown !== `${showValue(target.name)} (${target.id})`)) continue;
+    if (!target || (shown !== target.id && shown !== labelOf(target.name, target.id))) continue;
     text += command.slice(from, at) + target.name;
     from = at + length;
   }

@@ -15,6 +15,7 @@ import { renderAsk } from "../../../core/src/ask.ts";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import { accessText, changesOf, merged, mustsOf, revisionOf, sentenceOf, undoable } from "./consequences.ts";
+import { demoCallAsks } from "./demo-calls.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 import { makeAsk, NOW } from "./fixture.ts";
 import { initialChoice, type AskView } from "./model.ts";
@@ -224,6 +225,11 @@ it("counts a machine that lost its guard as another request", () => {
   expect(revisionOf(ask({ composeGuard: false }))).not.toBe(revisionOf(ask({})));
   // Whether it is online now changes nothing that the approver decides.
   expect(revisionOf(ask({ online: false }))).toBe(revisionOf(ask({})));
+});
+
+it("says the name of the app alone in the title of each demo request", () => {
+  for (const ask of demoCallAsks(NOW))
+    expect(sentenceOf(ask).text, ask.id).not.toContain(`(${ask.card!.id})`);
 });
 
 it("puts a name in place of an id only where kitshn put the target", () => {

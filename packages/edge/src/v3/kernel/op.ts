@@ -121,6 +121,7 @@ import {
   renderAsk,
   type AskSpot,
   type AskText,
+  labelOf,
   showValue,
   type Aftermath,
   type AskLine,
@@ -2192,15 +2193,10 @@ async function withJob(
   return output;
 }
 
-/**
- * The title and id of a card as an Ask text shows it. The title is caller data, so it shows as a quoted value when it
- * is no plain word, and cannot fake a line.
- */
+/** The title and id of a card as an Ask text shows it. */
 export function cardLabel(graph: Graph, cardId: CardId): string {
   const card = graph.cards.get(cardId);
-  if (card === undefined) return cardId;
-  const title = cardTitle(card);
-  return title === card.id ? card.id : `${showValue(title)} (${card.id})`;
+  return card === undefined ? cardId : labelOf(cardTitle(card), card.id);
 }
 
 /** The input without the fields that an approval does not bind (`OpBase.unbound`, the Session key of exec ops). */

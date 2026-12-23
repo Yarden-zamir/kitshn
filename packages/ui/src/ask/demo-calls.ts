@@ -1,6 +1,7 @@
 // The requests of `?demo=1` for calls whose operation has no sentence of its own: what they send says what happens.
 // packages/edge/src/v3/kernel/ask-demo.test.ts holds the calls and checks these texts against the Worker.
 import {
+  labelOf,
   line,
   type AskDecision,
   type AskId,
@@ -26,7 +27,7 @@ const CALLS: readonly Call[] = [
     "control",
     ["shop", "Shop"],
     "I moved the report into the app, so that it no longer runs from my laptop.",
-    'set the Actions of "Shop" (shop)',
+    "set the Actions of Shop (shop)",
     {
       headline: null,
       lines: [
@@ -200,7 +201,7 @@ const CALLS: readonly Call[] = [
     "control",
     ["importer", "Importer"],
     "Each part of the import gets a button.",
-    'set the Actions of "Importer" (importer)',
+    "set the Actions of Importer (importer)",
     {
       headline: null,
       lines: [
@@ -288,7 +289,7 @@ export const demoCallAsks = (now: number): AskView[] =>
     op,
     level,
     command,
-    ...spotOf(command, `"${name}" (${cardId})`),
+    ...spotOf(command, labelOf(name, cardId)),
     decision,
     intent,
     requested: "once",
