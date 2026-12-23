@@ -126,6 +126,8 @@ export interface DaemonOptions {
   readonly data: string;
   readonly publicAddresses: () => Promise<PublicAddresses>;
   readonly update: (version: string, sessions: UpdateSessions) => Promise<{ ok: boolean; output: string }>;
+  /** Resolves once the last update counts (`UpdateWatch`). Missing: none waits for that. */
+  readonly updateConfirmed?: Promise<void>;
   readonly log: (text: string) => void;
   readonly runner?: Runner;
   /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows (main.ts). */
@@ -984,7 +986,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
 
   const stopping = new AbortController();
-  const updates = new UpdateHub(recovery, log, sessions);
+  const updates = new UpdateHub(recovery, log, sessions, options.updateConfirmed);
   metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
   void connectLoop(
     {
@@ -1219,6 +1221,7 @@ export async function startMachine(
       { binary: process.execPath, version, os: config.os, arch: process.arch },
       () => watch.pending,
     ),
+    updateConfirmed: watch.confirmed,
     log,
     pluginSocket: config.pluginSocket,
     pluginSocketAccess: access,
