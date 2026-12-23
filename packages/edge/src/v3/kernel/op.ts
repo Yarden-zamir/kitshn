@@ -210,6 +210,7 @@ import {
 } from "./changes.ts";
 import { chosenRelease, inputsOf, type Inputs } from "./ask-names.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -3804,6 +3805,11 @@ function undo(
     if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
     writer.restore(entry);
   }
+  awaitRoutesAgain(
+    sql,
+    change.patch.flatMap((entry) => (entry.table === "cards" && entry.before !== null ? [entry.id] : [])),
+    now,
+  );
   const lost = lostApprovals(sql, graph, loadGraph(sql), now, change.patch);
   if (lost.length > 0)
     throw new OpFailure(

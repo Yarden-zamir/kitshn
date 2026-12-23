@@ -286,7 +286,7 @@ These changes protect visitors’ data and files. Sites written for earlier rele
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
 - A named query runs one read-only `SELECT` or `WITH` statement over `rows`, `kv` and `uploads` with `:name` parameters. The transaction always rolls back. It returns at most 500 rows. Check the query’s own level and filters before making a Site public. Its default `view` audience can read everything the SQL returns, even from author-only collections.
 - `site.export` returns the keys, the rows and the list of uploads as JSON. `site.import` replaces the keys or rows that its input holds, all or nothing. `site.upload_add` stores one file and `site.upload_read` reads one, without a browser. To move or copy a whole Site with a script, see [Copy a Site with its files](copy-site.md).
-- When you delete an edge Site, kitshn keeps its data and uploads for seven days. Use Undo before the purge starts. Once the purge starts, Undo cannot restore the Site, even if deletion stops partway through. The kernel retries unfinished deletion.
+- When you delete an edge Site, kitshn keeps its files, data and uploads for seven days. Undo brings the Site back as it was: the same version with its `spa`, `_headers` and `_redirects`, at the same address, for the same people. Use Undo before the purge starts. Once the purge starts, Undo cannot restore the Site, even if deletion stops partway through. The kernel retries unfinished deletion.
 
 ## Go back to an earlier time
 

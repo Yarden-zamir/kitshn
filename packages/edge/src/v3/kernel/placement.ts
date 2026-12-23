@@ -210,6 +210,9 @@ const fnv1a = (text: string): string => {
   return hash.toString(16).padStart(8, "0");
 };
 
+/** What `deploy.ensure_card` answers a call with no card and no repo, such as one from a laptop. */
+export const NO_REPO_CARD = "Name a cardId, or call from a GitHub Actions run of the repo.";
+
 /**
  * Derives the deterministic production card ID for a GitHub repo + app key (`app-<slug>-<repoId>[-<key>]-prod`).
  * Matches every migrated v2 card ID so recipes never need raw numeric repo IDs.

@@ -191,8 +191,8 @@ function choose(
     // A release from before kitshn stored the version before it: that is the newest one that was live.
     const before = live.previous_type === null ? versions[0]?.revision : live.previous;
     gone.push(...versions.map((row) => row.revision).filter((revision) => revision !== before));
-    // Files without a row: a crash left them, or Undo restored the Card without its releases. They can be the version
-    // before as long as that one is not known.
+    // Files without a row: a crash left them, or Undo restored the Card with its live release only. They can be the
+    // version before as long as that one is not known.
     const known = new Set([live, ...versions, ...drafts.map(({ row }) => row)].map((row) => row.revision));
     if (before !== undefined)
       gone.push(...[...stored].filter((revision) => !known.has(revision) && revision !== before));

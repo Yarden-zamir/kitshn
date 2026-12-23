@@ -159,6 +159,7 @@ export function envConstraint(spec: EnvSpec): string {
  * - `hidden`: it comes, or may come, from a store that the caller may not use or see, so kitshn checks nothing of it and
  *   tells nothing of a store that the caller does not see.
  * - `preview-off`: previews get no value (`preview: false`, or the store keeps it out with no preview value).
+ * - `given`: no store gives it, and a `KITSHN_<KEY>` param of the deploy does, whose value kitshn does not hold.
  */
 export const KEY_STATUSES = [
   "valid",
@@ -171,11 +172,19 @@ export const KEY_STATUSES = [
   "wrong-kind",
   "hidden",
   "preview-off",
+  "given",
 ] as const;
 export type KeyStatus = (typeof KEY_STATUSES)[number];
 
-/** How a key found its store. */
-export const KEY_VIA = ["from", "alias", "pin", "wired", "convention"] as const;
+/**
+ * A bag of the recipe gives an optional key today, so the card of the app does not. A key that the app needs must have
+ * a source of its own (K-808), so a bag does not count for it.
+ */
+export const givenByBag = (spec: EnvSpec, key: string, bags: Readonly<Record<string, string>>) =>
+  spec.kind !== "literal" && spec.optional === true && Object.hasOwn(bags, key);
+
+/** How a key found its store. `own`: on the Card of the app itself, the last place. */
+export const KEY_VIA = ["from", "alias", "pin", "wired", "convention", "own"] as const;
 
 /** A key status that stops a deploy of that mode. */
 export const blocks = (status: KeyStatus) =>
