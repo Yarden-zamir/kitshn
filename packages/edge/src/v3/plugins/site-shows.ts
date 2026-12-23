@@ -1,40 +1,49 @@
-// The Active Site features of a site on the page of a request (`site.configure`): who may do what, which app or address
-// a hook calls, and what starts by itself stand on the first screen. Limits and storage details stand in Details.
+// The Active Site features of a site on the page of a request (`site.configure` and a release): who may do what, which app
+// or address a hook calls, and what starts by itself stand on the first screen. A call that changes a site shows what
+// differs (`differenceOf`). Limits and storage details of a new feature stand in Details.
 import {
+  Said,
   addressText,
   deciding,
-  decides,
-  detail,
-  details,
   fieldsOf,
-  inside,
-  leftOut,
+  hiddenText,
+  joined,
+  lower,
   namesOf,
   parts,
   said,
   sizeText,
+  sorted,
   spanText,
   targetOf,
   type AskLine,
   type AskNames,
-  type Said,
-  type Shows,
 } from "@kitshn/core";
 import {
+  ActiveConfigSchema,
+  DEFAULT_HOOK_BODY_BYTES,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_NOTIFY_RATE_LIMIT,
+  DEFAULT_PUBLIC_RATE_LIMIT,
+  MAX_VALUE_BYTES,
+  envelopeOf,
   queryLevel,
   rulesOf,
+  uploadLimitsOf,
   uploadRulesOf,
   type ActiveConfig,
   type CollectionConfig,
+  type CronConfig,
   type HookConfig,
   type InboundConfig,
+  type NotifyConfig,
   type OpButtonConfig,
   type QueryConfig,
+  type RateLimit,
   type UploadsConfig,
 } from "@kitshn/core/active-site";
-
-const IN_LINE = leftOut("The line of the feature says it.");
-const MADE_HERE = leftOut("kitshn writes it itself and ignores what a caller sends.");
+import { Option, Schema } from "effect";
+import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
 const WHO = {
   view: said`Whoever may open the app`,
@@ -44,236 +53,462 @@ const WHO = {
   author: said`Whoever added it`,
   "author | control": said`Whoever added it or controls the app`,
 };
+type Who = keyof typeof WHO;
+/** Who can do something now. The sentence starts with them, and the words for before stand inside of it. */
+const who = <E>(value: (entry: E) => Who, can: Said): Part<E> => ({
+  at: "line",
+  value,
+  words: (entry) => lower(WHO[value(entry)]),
+  says: (words) => said`${words} can now ${can}`,
+});
 type SecretRef = { readonly storeId: string; readonly key: string };
 const keyOf = ({ storeId, key }: SecretRef, names: AskNames) =>
   said`the key ${key} of ${names.card(storeId)}`;
-const rate = (limit: HookConfig["rateLimit"]) =>
-  limit === undefined
-    ? null
-    : limit === false
-      ? said`none`
-      : said`${limit.max} in ${spanText(limit.windowSec * 1000)}`;
-const size = (bytes: number | undefined) => (bytes === undefined ? null : sizeText(bytes));
+const rate = ({ max, windowSec }: RateLimit) => said`${max} in ${spanText(windowSec * 1000)}`;
+/** `usual`: the limit of a config that sets none. */
+const limit = <E extends { readonly rateLimit?: RateLimit | false }>(
+  whose: Said,
+  usual: Said | RateLimit,
+): readonly Part<E>[] => [
+  part(
+    "detail",
+    ({ rateLimit }: E) => rateLimit ?? (usual instanceof Said ? null : usual),
+    (each) => (each === null ? (usual as Said) : each === false ? said`no limit` : rate(each)),
+    whose,
+  ),
+];
+const size = <E>(label: Said, value: (entry: E) => number): readonly Part<E>[] => [
+  part("detail", value, sizeText, label),
+];
+/** `site.configure` and a release write the caller here, and the entry reads its keys and apps with their access. */
+const works = <E extends { readonly grantedBy?: string }>(reads: (entry: E) => boolean = () => true) =>
+  part(
+    "detail",
+    (entry: E) => (reads(entry) ? (entry.grantedBy ?? null) : null),
+    (id, names) => (id === null ? said`whoever calls it` : names.member(id)),
+    said`Works with the access of`,
+  );
 
-function hookLine(name: string, { target, level = "use" }: HookConfig, names: AskNames): Said {
-  const where =
+const sendsTo = ({ target }: HookConfig, names: AskNames) =>
+  said`a ${target.method ?? "POST"} to ${
     target.kind === "card"
       ? said`${names.card(target.cardId)} at the path ${addressText(target.path)}`
-      : said`the address that ${keyOf(target.urlStore, names)} holds`;
-  return said`Hook ${name}: ${WHO[level]} can make it send a ${target.method ?? "POST"} to ${where}`;
-}
-const hookShows: Shows<HookConfig> = {
-  target: IN_LINE,
-  level: IN_LINE,
-  envelope: details("Sends", (what: HookConfig["envelope"]) =>
-    what === undefined ? null : what === "raw" ? said`the data as it came` : said`the data with who sent it`,
-  ),
-  delivery: details("When the call fails", (how: HookConfig["delivery"]) =>
-    how === undefined ? null : how === "queue" ? said`kitshn tries again` : said`the visitor sees it`,
-  ),
-  maxAttempts: details("Tries at most"),
-  rateLimit: details("Calls of one visitor at most", rate),
-  maxBodyBytes: details("Data at most", size),
-  turnstile: details(
-    "Checks visitors with Turnstile",
-    (check: HookConfig["turnstile"], _input: unknown, names) =>
-      check === undefined ? null : check === false ? said`no` : said`with ${keyOf(check.secretStore, names)}`,
-  ),
-  grantedBy: MADE_HERE,
-};
-
-function inboundLine(name: string, { auth, target }: InboundConfig, names: AskNames): Said {
-  const who =
-    auth === "wire" ? WHO.use : said`Whoever knows ${keyOf(auth.secretStore, names)}, also without a login,`;
-  const what =
-    target.kind === "collection"
-      ? said`add entries to the collection ${target.collection}`
-      : target.mode === "patch"
-        ? said`change the key ${target.key}`
-        : said`replace the key ${target.key}`;
-  return said`Webhook ${name}: ${who} can ${what}`;
-}
-const inboundShows: Shows<InboundConfig> = {
-  auth: IN_LINE,
-  target: IN_LINE,
-  maxBodyBytes: details("Data at most", size),
-  rateLimit: details("Calls of one sender at most", rate),
-  grantedBy: MADE_HERE,
-};
-
-const buttonLine = (name: string, { cardId, op, level = "use" }: OpButtonConfig, names: AskNames): Said =>
-  said`Button ${name}: ${WHO[level]} and has the access for it can run ${op} on ${names.card(cardId)}`;
-const buttonShows: Shows<OpButtonConfig> = {
-  cardId: IN_LINE,
-  op: IN_LINE,
-  level: IN_LINE,
-  // On the first screen: it is what the button does, and the names say which part is set.
-  fixedInput: parts((input: OpButtonConfig["fixedInput"]) =>
-    fieldsOf("Always sends", input).map((line) => deciding(line)),
-  ),
-  allowInputKeys: decides("The visitor chooses"),
-  grantedBy: MADE_HERE,
-};
-
-function collectionLine(name: string, collection: CollectionConfig): Said {
-  const { read, create, update, delete: remove } = rulesOf(collection);
-  return said`Collection ${name}: ${WHO[read]} can read an entry. ${WHO[create]} can add one. ${WHO[update]} can change one. ${WHO[remove]} can delete one.`;
-}
-const collectionShows: Shows<CollectionConfig> = {
-  rules: IN_LINE,
-  shape: details("Fields", (shape: CollectionConfig["shape"]) =>
-    shape === undefined
-      ? null
-      : said`${[
-          ...Object.keys(shape.fields)
-            .sort()
-            .map((name) => said`${name}`),
-          ...(shape.allowExtra === true ? [said`and any other`] : []),
-        ]}`,
-  ),
-  indexes: details("Sorts fast by"),
-  compoundIndexes: details("Finds fast by", (indexes: CollectionConfig["compoundIndexes"]) =>
-    (indexes ?? []).map(({ where }) => said`${where}`),
-  ),
-  createRateLimit: details("New entries of one visitor at most", rate),
-  maxCreateBodyBytes: details("Entry at most", size),
-};
-
-const queryLine = (name: string, query: QueryConfig): Said =>
-  said`Query ${name}: ${WHO[queryLevel(query)]} can run it and read what it finds`;
-const queryShows: Shows<QueryConfig> = {
-  level: IN_LINE,
-  params: details("Params"),
-  sql: details("SQL"),
-};
-
-const uploadShows: Shows<UploadsConfig> = {
-  enabled: IN_LINE,
-  read: IN_LINE,
-  create: IN_LINE,
-  delete: IN_LINE,
-  maxBytes: details("File at most", size),
-  maxTotalBytes: details("All files at most", size),
-};
-
-/** One line for each entry of a record of features, and its other settings in Details. */
-const each = <V extends object>(
-  noun: Said,
-  main: (name: string, value: V, names: AskNames) => Said,
-  shows: Shows<V>,
-) =>
-  parts((record: Readonly<Record<string, V>> | undefined, _input: unknown, names) => {
-    const all = Object.keys(record ?? {}).sort();
-    return [
-      ...all.map((name) => deciding(main(name, record![name]!, names))),
-      ...all.flatMap((name) => inside(said`${noun} ${name}`, shows, record![name]!, names)),
-    ];
-  });
-
-/** The features that a call only turns on or off, with who can do what then (`site-router.ts` checks the same). */
-const SWITCHES = {
-  state: {
-    on: said`Shared document: ${WHO.view} can read it. ${WHO.use} can change it.`,
-    off: said`The app keeps no shared document.`,
-  },
-  kv: {
-    on: said`Named values: ${WHO.view} can read the shared ones. ${WHO.use} can change them and keep some of their own.`,
-    off: said`The app keeps no named values.`,
-  },
-  live: {
-    on: said`Live pages: ${WHO.view} sees changes at once, and who else has the page open.`,
-    off: said`The pages do not show changes at once.`,
-  },
-  visitorChoices: {
-    on: said`Choices: ${WHO.view} can share a choice with the others on a page.`,
-    off: said`Visitors cannot share a choice with each other.`,
-  },
-};
-const onOff = (feature: keyof typeof SWITCHES) =>
-  decides.line((on: boolean | undefined) => (on === undefined ? null : SWITCHES[feature][on ? "on" : "off"]));
-
-const activeShows: Shows<ActiveConfig> = {
-  hooks: each(said`Hook`, hookLine, hookShows),
-  crons: parts((crons: ActiveConfig["crons"]) =>
-    Object.keys(crons ?? {})
-      .sort()
-      .flatMap((name) => {
-        const { schedule, hook, payload } = crons![name]!;
-        return [
-          deciding(said`Schedule ${name}: kitshn calls the hook ${hook} at ${schedule} (UTC)`),
-          ...fieldsOf("Data that the schedule sends", payload).map((line) => detail(line)),
-        ];
-      }),
-  ),
-  inbound: each(said`Webhook`, inboundLine, inboundShows),
-  ops: each(said`Button`, buttonLine, buttonShows),
-  notify: parts((notify: ActiveConfig["notify"], _input: unknown, names) => {
-    if (notify === undefined) return [];
-    if (!notify.enabled) return [deciding(said`The app sends no notifications.`)];
-    const limit = rate(notify.rateLimit);
-    return [
-      deciding(
-        said`${WHO[notify.level ?? "use"]} can send notifications to: ${notify.recipients.map((id) => names.member(id))}`,
+      : said`the address that ${keyOf(target.urlStore, names)} holds`
+  }`;
+const hooks: Kind<HookConfig> = {
+  called: (name) => said`Hook ${name}`,
+  line: (name, hook, names) =>
+    said`Hook ${name}: ${WHO[hook.level ?? "use"]} can make it send ${sendsTo(hook, names)}`,
+  parts: {
+    level: [who(({ level = "use" }) => level, said`start it`)],
+    target: [
+      {
+        at: "line",
+        value: ({ target }) => ({ ...target, method: target.method ?? "POST" }),
+        words: sendsTo,
+        says: (words) => said`It now sends ${words}`,
+      },
+    ],
+    envelope: [
+      part(
+        "detail",
+        ({ envelope }) => envelopeOf(envelope),
+        (what) => (what === "raw" ? said`the data as it came` : said`the data with who sent it`),
+        said`Sends`,
       ),
-      ...(limit === null ? [] : [detail(said`Notifications of one visitor at most: ${limit}`)]),
-    ];
-  }),
-  collections: each(said`Collection`, collectionLine, collectionShows),
-  queries: each(said`Query`, queryLine, queryShows),
-  uploads: parts((uploads: ActiveConfig["uploads"], _input: unknown, names) => {
-    if (uploads === undefined) return [];
-    if (!uploads.enabled) return [deciding(said`The app takes no uploads.`)];
-    const { read, create, delete: remove } = uploadRulesOf(uploads);
-    return [
-      deciding(
-        said`Uploads: ${WHO[read]} can read a file. ${WHO[create]} can add one. ${WHO[remove]} can delete one.`,
+    ],
+    delivery: [
+      part(
+        "detail",
+        ({ delivery = "sync" }) => delivery,
+        (how) => (how === "queue" ? said`kitshn tries again` : said`the visitor sees it`),
+        said`When the call fails`,
       ),
-      ...inside(said`Uploads`, uploadShows, uploads, names),
-    ];
-  }),
-  state: onOff("state"),
-  kv: onOff("kv"),
-  live: onOff("live"),
-  visitorChoices: onOff("visitorChoices"),
+    ],
+    maxAttempts: [
+      part(
+        "detail",
+        ({ maxAttempts = DEFAULT_MAX_ATTEMPTS }) => maxAttempts,
+        (most) => said`${most}`,
+        said`Tries at most`,
+      ),
+    ],
+    rateLimit: limit(
+      said`Calls of one visitor at most`,
+      said`${rate(DEFAULT_PUBLIC_RATE_LIMIT)} while Everyone may use the app`,
+    ),
+    maxBodyBytes: size(said`Data at most`, ({ maxBodyBytes = DEFAULT_HOOK_BODY_BYTES }) => maxBodyBytes),
+    turnstile: [
+      part(
+        "detail",
+        ({ turnstile = false }) => turnstile,
+        (check, names) => (check === false ? said`no` : said`with ${keyOf(check.secretStore, names)}`),
+        said`Checks visitors with Turnstile`,
+      ),
+    ],
+    grantedBy: [works()],
+  },
 };
 
-const NAMED = {
-  hooks: said`hooks`,
-  crons: said`schedules`,
-  inbound: said`webhooks`,
-  ops: said`buttons`,
-  collections: said`collections`,
-  queries: said`queries`,
+const callerOf = ({ auth }: InboundConfig, names: AskNames) =>
+  auth === "wire" ? WHO.use : said`Whoever knows ${keyOf(auth.secretStore, names)}, also without a login,`;
+const writes = ({ target }: InboundConfig) =>
+  target.kind === "collection"
+    ? said`add entries to the collection ${target.collection}`
+    : target.mode === "patch"
+      ? said`change the key ${target.key}`
+      : said`replace the key ${target.key}`;
+const inbound: Kind<InboundConfig> = {
+  called: (name) => said`Webhook ${name}`,
+  line: (name, webhook, names) => said`Webhook ${name}: ${callerOf(webhook, names)} can ${writes(webhook)}`,
+  parts: {
+    auth: [
+      {
+        at: "line",
+        value: ({ auth }) => auth,
+        words: (webhook, names) => lower(callerOf(webhook, names)),
+        says: (words) => said`${words} can now call it`,
+      },
+    ],
+    target: [
+      {
+        at: "line",
+        value: ({ target }) => (target.kind === "kv" ? { ...target, mode: target.mode ?? "put" } : target),
+        words: writes,
+        says: (words) => said`its calls now ${words}`,
+      },
+    ],
+    maxBodyBytes: size(said`Data at most`, ({ maxBodyBytes = DEFAULT_HOOK_BODY_BYTES }) => maxBodyBytes),
+    rateLimit: limit(said`Calls of one sender at most`, DEFAULT_PUBLIC_RATE_LIMIT),
+    grantedBy: [works(({ auth }) => auth !== "wire")],
+  },
 };
-/** The call names the whole set of features, so say what goes with it. */
+
+const runs = ({ op, cardId }: OpButtonConfig, names: AskNames) => said`${op} on ${names.card(cardId)}`;
+const ops: Kind<OpButtonConfig> = {
+  called: (name) => said`Button ${name}`,
+  line: (name, button, names) =>
+    said`Button ${name}: ${WHO[button.level ?? "use"]} and has the access for it can run ${runs(button, names)}`,
+  parts: {
+    level: [who(({ level = "use" }) => level, said`use it`)],
+    cardId: [
+      {
+        at: "line",
+        value: ({ cardId, op }) => ({ cardId, op }),
+        words: runs,
+        says: (words) => said`it now runs ${words}`,
+      },
+    ],
+    // The part of the card says it.
+    op: [],
+    // On the first screen: it is what the button does, and the names say which part is set.
+    fixedInput: [
+      part(
+        "decides",
+        ({ fixedInput = {} }) => fixedInput,
+        (input) => (Object.keys(input).length === 0 ? null : hiddenText(input)),
+        said`Always sends (values hidden)`,
+      ),
+    ],
+    allowInputKeys: [
+      part(
+        "decides",
+        ({ allowInputKeys = [] }) => sorted(allowInputKeys),
+        (keys) => (keys.length === 0 ? null : said`${keys}`),
+        said`The visitor chooses`,
+      ),
+    ],
+    // The button runs with the access of whoever presses it.
+    grantedBy: [],
+  },
+};
+
+const shapeOf = ({ shape }: CollectionConfig) =>
+  shape === undefined
+    ? null
+    : {
+        extra: shape.allowExtra === true,
+        fields: Object.fromEntries(
+          Object.entries(shape.fields).map(([name, { type, optional, nullable }]) => [
+            name,
+            { type, optional: optional === true, nullable: nullable === true },
+          ]),
+        ),
+      };
+const collections: Kind<CollectionConfig> = {
+  called: (name) => said`Collection ${name}`,
+  line(name, collection) {
+    const { read, create, update, delete: remove } = rulesOf(collection);
+    return said`Collection ${name}: ${WHO[read]} can read an entry. ${WHO[create]} can add one. ${WHO[update]} can change one. ${WHO[remove]} can delete one.`;
+  },
+  parts: {
+    rules: [
+      who((collection) => rulesOf(collection).read, said`read an entry`),
+      who((collection) => rulesOf(collection).create, said`add an entry`),
+      who((collection) => rulesOf(collection).update, said`change an entry`),
+      who((collection) => rulesOf(collection).delete, said`delete an entry`),
+    ],
+    shape: [
+      part(
+        "detail",
+        shapeOf,
+        (shape) =>
+          shape === null
+            ? said`any`
+            : said`${[
+                ...sorted(Object.keys(shape.fields)).map((name) => {
+                  const { type, optional, nullable } = shape.fields[name]!;
+                  return said`${name} (${type}${optional ? said`, may be missing` : said``}${nullable ? said`, may be empty` : said``})`;
+                }),
+                ...(shape.extra ? [said`and any other`] : []),
+              ]}`,
+        said`Fields`,
+      ),
+    ],
+    indexes: [
+      part(
+        "detail",
+        ({ indexes = [] }) => sorted(indexes),
+        (fields) => (fields.length === 0 ? null : said`${fields}`),
+        said`Sorts fast by`,
+      ),
+    ],
+    compoundIndexes: [
+      part(
+        "detail",
+        ({ compoundIndexes = [] }) => compoundIndexes,
+        (indexes) =>
+          indexes.length === 0
+            ? null
+            : joined(
+                indexes.map(
+                  ({ where, sort }) =>
+                    said`${where}, by the time of ${sort === "createdAt" ? said`adding` : said`the last change`}`,
+                ),
+                "; ",
+              ),
+        said`Finds fast by`,
+      ),
+    ],
+    // `false` and no limit are the same here (`site-router.ts`).
+    createRateLimit: [
+      part(
+        "detail",
+        ({ createRateLimit = false }) => createRateLimit,
+        (each) => (each === false ? said`no limit` : rate(each)),
+        said`New entries of one visitor at most`,
+      ),
+    ],
+    maxCreateBodyBytes: size(
+      said`Entry at most`,
+      ({ maxCreateBodyBytes = MAX_VALUE_BYTES }) => maxCreateBodyBytes,
+    ),
+  },
+};
+
+const queries: Kind<QueryConfig> = {
+  called: (name) => said`Query ${name}`,
+  line: (name, query) => said`Query ${name}: ${WHO[queryLevel(query)]} can run it and read what it finds`,
+  parts: {
+    level: [who(queryLevel, said`run it and read what it finds`)],
+    params: [
+      part(
+        "detail",
+        ({ params = [] }) => sorted(params),
+        (params) => (params.length === 0 ? null : said`${params}`),
+        said`Params`,
+      ),
+    ],
+    sql: [
+      part(
+        "detail",
+        ({ sql }) => sql,
+        (sql) => said`${sql}`,
+        said`The SQL`,
+      ),
+    ],
+  },
+};
+
+const crons: Kind<CronConfig> = {
+  called: (name) => said`Schedule ${name}`,
+  line: (name, { hook, schedule }) =>
+    said`Schedule ${name}: kitshn calls the hook ${hook} at ${schedule} (UTC)`,
+  parts: {
+    hook: [
+      part(
+        "line",
+        ({ hook }) => hook,
+        (hook) => said`${hook}`,
+        said`Calls the hook`,
+      ),
+    ],
+    schedule: [
+      part(
+        "line",
+        ({ schedule }) => schedule,
+        (schedule) => said`${schedule}`,
+        said`Starts (UTC) at`,
+      ),
+    ],
+    payload: [
+      part(
+        "detail",
+        ({ payload = null }) => payload,
+        (payload) => (payload === null ? null : hiddenText(payload)),
+        said`Data that the schedule sends (values hidden)`,
+      ),
+    ],
+  },
+};
+
+const recipients = ({ recipients: ids }: NotifyConfig, names: AskNames) =>
+  said`${sorted(ids).map((id) => names.member(id))}`;
+const notify: Kind<NotifyConfig> = {
+  called: () => said`Notifications`,
+  line: (_name, config, names) =>
+    said`${WHO[config.level ?? "use"]} can send notifications to: ${recipients(config, names)}`,
+  parts: {
+    // One that is off is no entry (`on`).
+    enabled: [],
+    level: [who(({ level = "use" }) => level, said`send them`)],
+    recipients: [
+      {
+        at: "line",
+        value: (config) => sorted(new Set(config.recipients)),
+        words: recipients,
+        says: (words) => said`They now go to: ${words}`,
+      },
+    ],
+    rateLimit: limit(said`Of one visitor at most`, DEFAULT_NOTIFY_RATE_LIMIT),
+  },
+};
+
+const uploads: Kind<UploadsConfig> = {
+  called: () => said`Uploads`,
+  line(_name, config) {
+    const { read, create, delete: remove } = uploadRulesOf(config);
+    return said`Uploads: ${WHO[read]} can read a file. ${WHO[create]} can add one. ${WHO[remove]} can delete one.`;
+  },
+  parts: {
+    // Uploads that are off are no entry (`on`).
+    enabled: [],
+    read: [who((config) => uploadRulesOf(config).read, said`read a file`)],
+    create: [who((config) => uploadRulesOf(config).create, said`add a file`)],
+    delete: [who((config) => uploadRulesOf(config).delete, said`delete a file`)],
+    maxBytes: size(said`File at most`, (config) => uploadLimitsOf(config).file),
+    maxTotalBytes: size(said`All files at most`, (config) => uploadLimitsOf(config).total),
+  },
+};
+
+interface FeatureChange {
+  readonly lines: readonly AskLine[];
+  /** What stays, for the line of Details. */
+  readonly same: readonly Said[];
+}
+type Feature<K extends keyof ActiveConfig> = (
+  before: ActiveConfig[K],
+  after: ActiveConfig[K],
+  names: AskNames,
+) => FeatureChange;
+
+/** A feature with a name for each of its entries. */
+const set =
+  <E extends object>(plural: Said, kind: Kind<E>) =>
+  (
+    before: Readonly<Record<string, E>> | undefined,
+    after: Readonly<Record<string, E>> | undefined,
+    names: AskNames,
+  ): FeatureChange => {
+    const { lines, gone, same } = differenceOf(kind, before, after, names);
+    return {
+      lines: [...lines, ...(gone.length === 0 ? [] : [deciding(said`Removes the ${plural}: ${gone}`)])],
+      same: same.length === 0 ? [] : [said`the ${plural} ${same}`],
+    };
+  };
+const on = <E extends { readonly enabled: boolean }>(config: E | undefined) =>
+  config?.enabled === true ? { on: config } : {};
+/** A feature with one config, which is there while it is on. */
+const one =
+  <E extends { readonly enabled: boolean }>(called: Said, off: Said, kind: Kind<E>) =>
+  (before: E | undefined, after: E | undefined, names: AskNames): FeatureChange => {
+    const { lines, gone, same } = differenceOf<E>(kind, on(before), on(after), names);
+    return {
+      lines: [...lines, ...(gone.length === 0 ? [] : [deciding(off)])],
+      same: same.length === 0 ? [] : [called],
+    };
+  };
+/** A feature that is only on or off. The words say who can do what then (`site-router.ts` checks the same). */
+const onOff =
+  (called: Said, starts: Said, off: Said) =>
+  (before: boolean = false, after: boolean = false): FeatureChange =>
+    before === after
+      ? { lines: [], same: after ? [called] : [] }
+      : { lines: [deciding(after ? starts : off)], same: [] };
+
+const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
+  hooks: set(said`hooks`, hooks),
+  crons: set(said`schedules`, crons),
+  inbound: set(said`webhooks`, inbound),
+  ops: set(said`buttons`, ops),
+  notify: one(said`the notifications`, said`The app sends no notifications.`, notify),
+  collections: set(said`collections`, collections),
+  queries: set(said`queries`, queries),
+  uploads: one(said`the uploads`, said`The app takes no uploads.`, uploads),
+  state: onOff(
+    said`the shared document`,
+    said`Shared document: ${WHO.view} can read it. ${WHO.use} can change it.`,
+    said`The app keeps no shared document.`,
+  ),
+  kv: onOff(
+    said`the named values`,
+    said`Named values: ${WHO.view} can read the shared ones. ${WHO.use} can change them and keep some of their own.`,
+    said`The app keeps no named values.`,
+  ),
+  live: onOff(
+    said`the live pages`,
+    said`Live pages: ${WHO.view} sees changes at once, and who else has the page open.`,
+    said`The pages do not show changes at once.`,
+  ),
+  visitorChoices: onOff(
+    said`the shared choices`,
+    said`Choices: ${WHO.view} can share a choice with the others on a page.`,
+    said`Visitors cannot share a choice with each other.`,
+  ),
+};
+
+const decodeActive = Schema.decodeUnknownOption(ActiveConfigSchema);
+/** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call. */
+const stored = (active: ActiveConfig, by: string): ActiveConfig => {
+  const stamped = <E extends object>(entries: Readonly<Record<string, E>>) =>
+    Object.fromEntries(Object.entries(entries).map(([name, each]) => [name, { ...each, grantedBy: by }]));
+  return {
+    ...active,
+    ...(active.hooks && { hooks: stamped(active.hooks) }),
+    ...(active.ops && { ops: stamped(active.ops) }),
+    ...(active.inbound && { inbound: stamped(active.inbound) }),
+  };
+};
+/** What a call changes about the features of a Site. `undefined`: it names none, so all of them stay. */
+export function featureLines(
+  active: ActiveConfig | undefined,
+  cardId: string,
+  names: AskNames,
+): readonly AskLine[] {
+  const before = Option.getOrElse(decodeActive(names.config(cardId, "data") ?? {}), (): ActiveConfig => ({}));
+  const after = active === undefined ? before : stored(active, names.caller());
+  const all = (Object.keys(FEATURES) as (keyof ActiveConfig)[]).map((key) =>
+    (FEATURES[key] as Feature<never>)(before[key] as never, after[key] as never, names),
+  );
+  return [...all.flatMap(({ lines }) => lines), ...stays(all.flatMap(({ same }) => same))];
+}
+/** The call names the whole set of features (`site.configure`). */
 export const siteFeatures = parts((active: ActiveConfig, input: unknown, names) => {
-  const workload = names.config(targetOf(input), "workload");
-  const before = (workload?.["active"] ?? {}) as ActiveConfig;
-  const gone = (Object.keys(NAMED) as (keyof typeof NAMED)[]).flatMap((feature) => {
-    const removed = Object.keys(before[feature] ?? {})
-      .filter((name) => !Object.hasOwn(active[feature] ?? {}, name))
-      .sort();
-    return removed.length === 0 ? [] : [deciding(said`Removes the ${NAMED[feature]}: ${removed}`)];
-  });
-  const switched = (["notify", "uploads"] as const).flatMap((feature) =>
-    before[feature]?.enabled === true && active[feature] === undefined
-      ? [
-          deciding(
-            feature === "notify" ? said`The app sends no notifications.` : said`The app takes no uploads.`,
-          ),
-        ]
-      : [],
-  );
-  const off = (Object.keys(SWITCHES) as (keyof typeof SWITCHES)[]).flatMap((feature) =>
-    before[feature] === true && active[feature] === undefined ? [deciding(SWITCHES[feature].off)] : [],
-  );
-  const lines: readonly AskLine[] = [
-    ...inside(null, activeShows, active, names),
-    ...gone,
-    ...switched,
-    ...off,
-  ];
-  return lines.length > 0 ? lines : [deciding(said`The site keeps no feature: it only shows its files.`)];
+  const lines = featureLines(active, targetOf(input), names);
+  if (lines.some(({ kind }) => kind !== "detail")) return lines;
+  return lines.length > 0
+    ? [deciding(said`Changes nothing: the features of the app stay as they are.`), ...lines]
+    : [deciding(said`The site keeps no feature: it only shows its files.`)];
 });
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>

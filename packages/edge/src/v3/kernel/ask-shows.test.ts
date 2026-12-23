@@ -36,12 +36,18 @@ function inputsIn(ast: SchemaAST.AST): readonly string[] {
 }
 const fieldsOf = (op: Contract) => [...new Set(inputsIn(Schema.toType(op.input).ast))].sort();
 
+const stamped = <A extends object>(actions: Readonly<Record<string, A>>) =>
+  Object.fromEntries(
+    Object.entries(actions).map(([name, action]) => [name, { ...action, grantedBy: "alice" }]),
+  );
 /** Names that no reader could mistake: the id of each thing in angle brackets. */
 const NAMES: AskNames = {
   card: (id) => said`${id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
   author: () => "bob",
+  caller: () => "alice",
+  storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
   config: () => null,
   hostnames: () => [],
@@ -126,13 +132,23 @@ describe("the page of a request", () => {
   });
 
   // Each text of the caller tries to pose as a line of kitshn, and each switch, number and form gets its turn.
+  // A call that sends a whole set also meets the set of another turn, so each part of an entry differs once.
   it.each(asking.filter(([, op]) => op.shows !== undefined))("says each input of %s in words", (name, op) => {
     for (let turn = 0; turn < TURNS; turn++) {
       const value = sample(Schema.toType(op.input).ast, name, turn);
-      for (const titled of [true, false]) {
-        const lines = inputLines({ shows: op.shows!, ask: op.ask }, value, NAMES, titled);
+      const old = sample(Schema.toType(op.input).ast, name, turn + 1) as Readonly<Record<string, never>>;
+      const had = {
+        ...NAMES,
+        config: (_id: string, what: string) => old[what === "data" ? "active" : what] ?? null,
+      };
+      for (const [titled, names] of [
+        [true, NAMES],
+        [false, NAMES],
+        [true, had],
+      ] as const) {
+        const lines = inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled);
         // The same call gives the same request.
-        expect(inputLines({ shows: op.shows!, ask: op.ask }, value, NAMES, titled)).toEqual(lines);
+        expect(inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled)).toEqual(lines);
         for (const { text } of lines) {
           expect(text).toMatch(/^(kitshn|[A-Z])/);
           expect(text).not.toContain(PRIVATE);
@@ -269,7 +285,8 @@ const KEEPS: AskNames = {
   ...NAMES,
   hostnames: () => ["a.example.com"],
   proxies: () => ["prices-api"],
-  config: (_id, capability) => (capability === "actions" ? { sync: {} } : { hostAccess: ["devices"] }),
+  config: (_id, capability) =>
+    capability === "actions" ? { sync: { run: ["bin/sync"] } } : { hostAccess: ["devices"] },
 };
 /** Every optional input whose place says nothing when it is left out, and why the page needs no line for it. */
 const SILENT: Readonly<Record<string, readonly string[]>> = {
