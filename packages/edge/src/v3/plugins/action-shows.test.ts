@@ -61,9 +61,10 @@ describe.each(["actions.configure", "compose.deploy", "deploy.start"])("the Acti
       notify: "never",
       concurrency: "forbid",
       secrets: [],
-      params: {},
+      params: { name: { type: "string", pattern: "[a-z]+", maxLength: 256 } },
     };
-    expect(page(op, { sync: spelled }, { sync })).toEqual({
+    const before = { ...sync, params: { name: { type: "string", pattern: "[a-z]+" } } };
+    expect(page(op, { sync: spelled }, { sync: before })).toEqual({
       first: ["Changes no Action."],
       details: ["Stays as it is: the Actions sync"],
     });
@@ -76,6 +77,16 @@ describe.each(["actions.configure", "compose.deploy", "deploy.start"])("the Acti
     });
     expect(page(op, {}, { sync }).first).toEqual(["Removes the Actions: sync"]);
     expect(page(op, {}).first).toEqual(["The app has no Actions after this."]);
+  });
+
+  it("say which store wins when two hold the same name", () => {
+    const from = (...secrets: string[]) => ({ sync: { ...sync, secrets } });
+    expect(page(op, from("live", "test")).first.join()).toContain(
+      "It gets every key of live, test (a later one wins a name that both have).",
+    );
+    expect(page(op, from("test", "live"), from("live", "test")).first).toEqual([
+      "Action sync: it gets every key of: test, live (a later one wins a name that both have) (before: live, test (a later one wins a name that both have))",
+    ]);
   });
 
   it("say whose access an Action of its own start gets, also when nothing else differs", () => {

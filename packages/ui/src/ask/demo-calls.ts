@@ -35,7 +35,7 @@ const CALLS: readonly Call[] = [
           "Action clear_cache runs in the service web, in its own folder. Whoever may use the app can start it. Command: bin/cache clear --all",
         ),
         line.decides(
-          'Action nightly_report runs in the service worker, in its own folder. Whoever controls the app can start it. It also starts on the schedule "0 3 * * *" (UTC). It gets every key of "Shop keys". Command: node report.js --mail team@example.com',
+          'Action nightly_report runs in the service worker, in its own folder. Whoever controls the app can start it. It also starts on the schedule "0 3 * * *" (UTC). It gets every key of "Shop keys", "Backup keys" (a later one wins a name that both have). Command: node report.js --mail team@example.com',
         ),
         line.decides(
           "Action reindex runs in the service web, in its own folder. Whoever may use the app can start it. It also starts when somebody calls its webhook with its token. Command: bin/reindex",

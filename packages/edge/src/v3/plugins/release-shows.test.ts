@@ -1,5 +1,5 @@
-import { inputLines, said, type AnyShows, type AskLine, type AskNames } from "@kitshn/core";
-import { DEFAULT_ROW_RULES, type ActiveConfig } from "@kitshn/core/active-site";
+import { inputLines, said, sizeText, type AnyShows, type AskLine, type AskNames } from "@kitshn/core";
+import { DEFAULT_ROW_RULES, MAX_BODY_BYTES, type ActiveConfig } from "@kitshn/core/active-site";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
 import { contracts } from "../../../scripts/operations.ts";
@@ -13,14 +13,14 @@ const { fields } = input as unknown as { readonly fields: { readonly manifest: S
 const manifestAst = Schema.toType(fields.manifest).ast;
 
 type Manifest = ReleaseView["manifest"] & { readonly hostnames?: readonly string[] };
-const names = (features: ActiveConfig = {}): AskNames => ({
+const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   card: (id) => said`${id}`,
   room: (id) => said`${id}`,
   member: (id) => said`${id}`,
   author: () => "bob",
   caller: () => "alice",
   storedActions: (_cardId, actions) => actions,
-  open: () => false,
+  open: () => open,
   features: () => features,
   config: () => null,
   hostnames: () => [],
@@ -44,7 +44,7 @@ function page(manifest: Manifest, before: Manifest | null = null, machine: strin
     artifactDigest: "f00d",
   };
   const stored = before?.active && JSON.parse(JSON.stringify(before.active));
-  for (const kind of ["hooks", "inbound"])
+  for (const kind of ["hooks", "inbound", "ops"])
     for (const each of Object.values((stored?.[kind] ?? {}) as Record<string, { grantedBy?: string }>))
       each.grantedBy = "alice";
   return releaseLines(view, names(stored));
@@ -222,8 +222,9 @@ describe("the page of a release", () => {
     ]);
     // kitshn itself uses neither, and shows "Not found" again once a release names no page.
     expect(texts(now as Manifest, old as Manifest, null)).toContain(
-      'Has no effect, because the app runs on no machine: the list of files of a folder, the header X-Frame-Options: SAMEORIGIN, the header X-New: "a b"',
+      "Has no effect, because the app runs on no machine: the list of files of a folder, the header X-Frame-Options (value hidden), the header X-New (value hidden)",
     );
+    expect(texts(now as Manifest, old as Manifest, null).join()).not.toMatch(/SAMEORIGIN|a b/);
     expect(first(plain, old as Manifest, null)).toEqual([
       'An address without a file now shows "Not found" (before: the page index.html).',
     ]);
@@ -248,10 +249,62 @@ describe("the page of a release", () => {
     ]);
   });
 
-  const configure = (active: ActiveConfig, before: ActiveConfig = {}) =>
-    inputLines({ shows: all["site.configure"]!.shows! }, { cardId: "report", active }, names(before), true);
+  const configure = (active: ActiveConfig, before: ActiveConfig = {}, open = false) =>
+    inputLines(
+      { shows: all["site.configure"]!.shows! },
+      { cardId: "report", active },
+      names(before, open),
+      true,
+    );
   const deciding = (lines: readonly AskLine[]) =>
     lines.flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
+
+  it("says that everybody can open the app, once and only when a feature or an address changes", () => {
+    const warning = "Anyone on the internet can open this app. Everyone may view it.";
+    const notes = { collections: { notes: {} } };
+    const times = (lines: readonly AskLine[]) => lines.filter(({ text }) => text === warning).length;
+    expect(times(configure(notes, {}, true))).toBe(1);
+    expect(times(configure(notes, notes, true))).toBe(0);
+    expect(times(configure(notes))).toBe(0);
+    const release = (hostnames: readonly string[], active?: ActiveConfig) => {
+      const known = { files: plain.files, serves: SERVES_NOTHING };
+      const manifest = { ...plain, ...(active && { active }) };
+      const view = { cardId: "report", machine: null, moves: false, before: known, serves: SERVES_NOTHING };
+      return releaseLines(
+        { ...view, hostnamesBefore: [], hostnames, manifest, artifactDigest: "f00d" },
+        names({}, true),
+      );
+    };
+    expect(times(release(["new.example.com"], notes))).toBe(1);
+    expect(times(release([], notes))).toBe(1);
+    expect(times(release([]))).toBe(0);
+  });
+
+  it("shows which key a hook uses for Turnstile, on the first screen", () => {
+    const hook = (key?: string) =>
+      ({
+        hooks: {
+          pay: {
+            target: { kind: "card", cardId: "bank", path: "/in" },
+            ...(key && { turnstile: { secretStore: { storeId: "vault", key } } }),
+            grantedBy: "alice",
+          },
+        },
+      }) as unknown as ActiveConfig;
+    expect(deciding(configure(hook("NEW")))).toEqual([
+      "Hook pay: Whoever may use the app can make it send a POST to bank at the path /in. It checks visitors with Turnstile, with the key NEW of vault",
+    ]);
+    expect(deciding(configure(hook("NEW"), hook("OLD")))).toEqual([
+      "Hook pay: it checks visitors with Turnstile: yes, with the key NEW of vault (before: yes, with the key OLD of vault)",
+    ]);
+  });
+
+  it("shows the largest entry that the app takes without a limit of its own", () => {
+    const limit = (maxCreateBodyBytes: number) => ({ collections: { notes: { maxCreateBodyBytes } } });
+    expect(deciding(configure(limit(1000), { collections: { notes: {} } }))).toEqual([
+      `Collection notes: entry at most: ${sizeText(1000).text} (before: ${sizeText(MAX_BODY_BYTES).text})`,
+    ]);
+  });
 
   it("gives one line to one changed collection among thirty, also in site.configure", () => {
     const lists = Object.fromEntries(

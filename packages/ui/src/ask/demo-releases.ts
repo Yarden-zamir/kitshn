@@ -104,6 +104,50 @@ const RELEASES: readonly Call[] = [
       access: "none",
     },
   ],
+  [
+    "ask-release-open",
+    "release.deploy",
+    "control",
+    ["guest-book", "Guest book"],
+    "Fewer fake sign-ups, and the newest entries say who wrote them.",
+    'release a new version of "Guest book" (guest-book) at https://guests.example.com',
+    {
+      headline: null,
+      lines: [
+        line.detail('control on "Guest book" · release.deploy'),
+        line.detail('control on "Guest book" · site.configure'),
+        line.detail("use on api · site.configure"),
+        line.detail('control on "Guest book" · secrets.read.TURNSTILE'),
+        line.decides(
+          'Hook newsletter: it checks visitors with Turnstile: yes, with the key TURNSTILE of "Guest book" (before: no)',
+        ),
+        line.decides("Button announce: works only while claude-laptop may do it too (before: dana)"),
+        line.decides(
+          "Query latest: it now runs the SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\" (before: \"SELECT data_json FROM rows WHERE collection = 'entries'\")",
+        ),
+        line.open("Anyone on the internet can open this app. Everyone may view it."),
+        line.detail(
+          'After this: Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TURNSTILE of "Guest book"',
+        ),
+        line.detail(
+          "After this: Button announce: Whoever may use the app and has the access for it can run events.publish on api",
+        ),
+        line.detail(
+          "After this: Query latest: Whoever may open the app can run it and read what it finds. SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\"",
+        ),
+        line.detail(
+          "Stays as it is: the collections entries; the address guests.example.com; all files; where it runs, on kitshn itself",
+        ),
+        line.detail("Commit: 4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812"),
+        line.detail("Name in its recipe: site"),
+        line.detail(
+          "Checksum of the files: 9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
+        ),
+      ],
+      undo: "call",
+      access: "none",
+    },
+  ],
 ];
 /** An approval of a release counts once. */
 export const demoReleaseAsks = (now: number): AskView[] =>

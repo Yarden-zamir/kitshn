@@ -7,7 +7,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { merged, type Must } from "./consequences.ts";
+import { WHOLE, merged, type Must } from "./consequences.ts";
 import "./decision.css";
 
 /** Buttons that just appeared rest this long, so the second of two quick taps never lands on something new. */
@@ -106,9 +106,6 @@ const piecesOf = ({ render }: Must, line: string) =>
   render ? [line] : (line.match(/[^\n]{1,80}\n?|\n/gu) ?? []);
 const pieceId = (must: Must, line: number, at: number, piece: string) =>
   JSON.stringify([must.title, line, at, piece]);
-/** The part of a piece that must be on screen at once. */
-const WHOLE = 0.9;
-
 function MustLine({ must, index }: { readonly must: Must; readonly index: number }) {
   return piecesOf(must, must.lines[index]!).map((piece, at) => (
     <span key={at} data-must={pieceId(must, index, at, piece)}>

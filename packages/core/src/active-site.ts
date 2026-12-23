@@ -266,6 +266,8 @@ export const MAX_QUERY_ROWS = 500;
 export const MAX_ROWS_PER_COLLECTION = 10_000;
 /** The largest stored value or row, in UTF-8 bytes of its JSON. */
 export const MAX_VALUE_BYTES = 256 * 1024;
+/** A request body holds at most a value and its JSON overhead; a larger one is refused before it is read. */
+export const MAX_BODY_BYTES = MAX_VALUE_BYTES + 1024;
 export const MAX_WHERE_FILTERS = 8;
 export const MAX_LIST_LIMIT = 200;
 /** A page boundary also has to fit the site.rows_list input and an ordinary URL. */

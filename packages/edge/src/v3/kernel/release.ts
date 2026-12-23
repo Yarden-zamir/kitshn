@@ -212,10 +212,11 @@ const isPage = (manifest: Manifest) =>
 /** What the live release serves. A release from before kitshn kept its files has none here. */
 function servedBy(live: ReleaseRow | undefined): NonNullable<ReleaseView["before"]> {
   if (live === undefined) return { files: null, serves: {} };
-  const { placeId, fallback = null, serves = {} } = planOf(live);
+  const { placeId, only, fallback = null, serves = {} } = planOf(live);
   return {
     files: live.files === null ? null : (JSON.parse(live.files) as Manifest["files"]),
-    serves: placeId === PLACE_EDGE_ID ? { ...SERVES_NOTHING, spa: fallback } : serves,
+    // A page of one file shows it at each address.
+    serves: placeId === PLACE_EDGE_ID ? { ...SERVES_NOTHING, spa: only ?? fallback } : serves,
   };
 }
 function validateFiles(files: Manifest["files"]) {

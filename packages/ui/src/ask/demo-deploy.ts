@@ -173,13 +173,12 @@ export function demoDeployAsks(now: number): AskView[] {
           line.detail("control on blog · cf-app.teardown"),
           line.detail("control on Sites · release.deploy"),
           line.decides(
-            "Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe",
+            "Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TOKEN of blog",
           ),
           line.decides(
             "Collection comments: Whoever may open the app can read an entry. Whoever may use the app can add one. Whoever added it can change one. Whoever added it can delete one.",
           ),
           line.decides("Publishes 3 files."),
-          line.detail("Hook newsletter · Checks visitors with Turnstile: with the key TOKEN of blog"),
           line.detail("Hook newsletter · Works with the access of: example/team-with-a-long-name/blog"),
           line.detail("Files: assets/app.js, assets/style.css, index.html"),
           line.detail("Stays as it is: the address blog.example.com"),

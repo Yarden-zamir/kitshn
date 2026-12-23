@@ -23,6 +23,7 @@ import { demoCallAsks } from "../../../../ui/src/ask/demo-calls.ts";
 import { demoDeployAsks } from "../../../../ui/src/ask/demo-deploy.ts";
 import { demoReleaseAsks } from "../../../../ui/src/ask/demo-releases.ts";
 import { contracts } from "../../../scripts/operations.ts";
+import { configureNeeds } from "../plugins/site-config.ts";
 import { SERVES_NOTHING, releaseLines, releaseTitle, type ReleaseView } from "../plugins/release-shows.ts";
 import { classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
 
@@ -73,7 +74,7 @@ const CALLS: Readonly<Record<string, object>> = {
         service: "worker",
         run: ["node", "report.js", "--mail", "team@example.com"],
         schedule: "0 3 * * *",
-        secrets: ["shop-keys"],
+        secrets: ["shop-keys", "backup-keys"],
         timeoutMs: 600_000,
       },
       reindex: {
@@ -194,12 +195,28 @@ const TRIP = [
 const trip = (notes: typeof view | typeof control): ActiveConfig => ({
   collections: Object.fromEntries(TRIP.map((name) => [name, { rules: name === "notes" ? notes : control }])),
 });
+/** A guest book whose newest entries stand on its first page. `more`: what the release adds to its hook. */
+const guests = (columns: string, more: object = {}): ActiveConfig => ({
+  collections: { entries: { rules: control } },
+  hooks: {
+    newsletter: {
+      target: { kind: "card", cardId: "api" as CardId, path: "/subscribe" },
+      grantedBy: AGENT,
+      ...more,
+    },
+  },
+  ops: { announce: { cardId: "api" as CardId, op: "events.publish", grantedBy: "dana" } },
+  queries: { latest: { sql: `SELECT ${columns} FROM rows WHERE collection = 'entries'` } },
+});
 const PAGES = { "assets/app.js": "1", "assets/style.css": "1", "index.html": "1" };
 const COMMIT = "4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812";
 
+const AGENT = M("agent");
 /** What each release sends, and the app before it. */
 type Release = Pick<ReleaseView, "before" | "hostnames"> & {
   readonly features?: ActiveConfig;
+  /** Everyone may open the app. */
+  readonly open?: true;
   readonly manifest: Omit<ReleaseView["manifest"], "key" | "commit">;
 };
 const live = (all: Readonly<Record<string, string>>) => ({ files: files(all), serves: SERVES_NOTHING });
@@ -249,6 +266,18 @@ const RELEASES: Readonly<Record<string, Release>> = {
     features: trip(control),
     manifest: { files: files(PAGES), active: trip(view) },
   },
+  "ask-release-open": {
+    before: live(PAGES),
+    hostnames: ["guests.example.com"],
+    features: guests("data_json"),
+    open: true,
+    manifest: {
+      files: files(PAGES),
+      active: guests("data_json, created_by", {
+        turnstile: { secretStore: { storeId: "guest-book" as CardId, key: "TURNSTILE" } },
+      }),
+    },
+  },
   "ask-move-to-site": {
     before: null,
     hostnames: ["blog.example.com"],
@@ -278,6 +307,7 @@ const graph = buildGraph(
     cards: [
       named("report", "Report", "home-lab"),
       named("trip-planner", "Trip planner", "home-lab"),
+      named("guest-book", "Guest book", "home-lab"),
       named("blog-prod", "blog", "sites"),
       named("api", "api", "sites"),
       { ...card("place-edge", "private", { place: true }), name: "Cloudflare edge" },
@@ -295,7 +325,7 @@ describe("the demo releases", () => {
   });
 
   it.each(releases)("$id says what the Worker says", (ask) => {
-    const { features = {}, before, hostnames, manifest } = RELEASES[ask.id]!;
+    const { features = {}, before, hostnames, manifest, open = false } = RELEASES[ask.id]!;
     const transition = ask.deploy?.transition;
     const cardId = (transition?.cardId ?? ask.card!.id) as string;
     const release: ReleaseView = {
@@ -309,23 +339,16 @@ describe("the demo releases", () => {
       manifest: { key: "site", commit: COMMIT, ...manifest },
       artifactDigest: "9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
     };
-    const need = (op: string, on: string = cardId, level: "use" | "control" = "control") => ({
-      ...onCard(on),
-      level,
-      op,
-    });
+    const need = (op: string) => ({ ...onCard(cardId), level: "control", op });
     const spec = {
       op: "release.deploy",
       requirements: [
         need("release.deploy"),
-        ...(manifest.active === undefined ? [] : [need("site.configure")]),
+        ...configureNeeds({ cardId: cardId as CardId, active: manifest.active ?? {} })
+          .slice(manifest.active === undefined ? 1 : 0)
+          .map((each) => ({ op: "site.configure", ...each })),
         ...(transition
-          ? [
-              need("site.configure", "api", "use"),
-              need("secrets.read.TOKEN"),
-              need("cf-app.teardown"),
-              { ...onRoom("sites"), level: "control", op: "release.deploy" },
-            ]
+          ? [need("cf-app.teardown"), { ...onRoom("sites"), level: "control", op: "release.deploy" }]
           : []),
       ],
       ...(transition ? { deploy: { transition } } : {}),
@@ -334,9 +357,9 @@ describe("the demo releases", () => {
       ...names,
       card: (id) => said`${graph.cards.get(id as never)?.name ?? id}`,
       features: () => features,
-      caller: () => M("agent"),
-      member: () => said`${ask.caller.name}`,
-      open: () => false,
+      caller: () => AGENT,
+      member: (id) => said`${id === AGENT ? ask.caller.name : id}`,
+      open: () => open,
     };
     const lines = [...proposedEffects(graph, spec, 1).lines, ...releaseLines(release, says)];
     const { undo, access } = ask.decision;

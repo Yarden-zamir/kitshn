@@ -320,15 +320,13 @@ export function inputLines(
 
 /** The card of the call, for a place whose own part of the contract does not name it. */
 export const targetOf = (input: unknown): string => (input as { readonly cardId: string }).cardId;
-/** Where an app answers, and whether that is the open internet: who may open it comes from its Wires, not from the call. */
+/** Who may open an app comes from its Wires and not from the call, so a page says when that is everybody. */
+const OPEN_APP = line.open("Anyone on the internet can open this app. Everyone may view it.");
+export const openApp = (cardId: string, names: AskNames): Lines => (names.open(cardId) ? [OPEN_APP] : []);
+/** Where an app answers, and whether that is the open internet. */
 export const addresses = parts(
   (hosts: string | readonly string[] | undefined, input: unknown, names): readonly AskLine[] => {
     const list = hosts === undefined ? [] : typeof hosts === "string" ? [hosts] : hosts;
-    return [
-      deciding(said`Address: ${list}`),
-      ...(list.length > 0 && names.open(targetOf(input))
-        ? [line.open("Anyone on the internet can open this app. Everyone may view it.")]
-        : []),
-    ];
+    return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );

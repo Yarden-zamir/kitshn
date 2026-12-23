@@ -10,6 +10,7 @@ import {
   joined,
   lower,
   namesOf,
+  openApp,
   parts,
   said,
   sizeText,
@@ -24,7 +25,7 @@ import {
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_NOTIFY_RATE_LIMIT,
   DEFAULT_PUBLIC_RATE_LIMIT,
-  MAX_VALUE_BYTES,
+  MAX_BODY_BYTES,
   envelopeOf,
   queryLevel,
   rulesOf,
@@ -93,10 +94,15 @@ const sendsTo = ({ target }: HookConfig, names: AskNames) =>
       ? said`${names.card(target.cardId)} at the path ${addressText(target.path)}`
       : said`the address that ${keyOf(target.urlStore, names)} holds`
   }`;
+const turnstileKey = ({ turnstile }: HookConfig, names: AskNames) =>
+  turnstile ? said`with ${keyOf(turnstile.secretStore, names)}` : null;
 const hooks: Kind<HookConfig> = {
   called: (name) => said`Hook ${name}`,
-  line: (name, hook, names) =>
-    said`Hook ${name}: ${WHO[hook.level ?? "use"]} can make it send ${sendsTo(hook, names)}`,
+  line(name, hook, names) {
+    const key = turnstileKey(hook, names);
+    const checks = key === null ? said`` : said`. It checks visitors with Turnstile, ${key}`;
+    return said`Hook ${name}: ${WHO[hook.level ?? "use"]} can make it send ${sendsTo(hook, names)}${checks}`;
+  },
   parts: {
     level: [who(({ level = "use" }) => level, said`start it`)],
     target: [
@@ -137,12 +143,15 @@ const hooks: Kind<HookConfig> = {
     ),
     maxBodyBytes: size(said`Data at most`, ({ maxBodyBytes = DEFAULT_HOOK_BODY_BYTES }) => maxBodyBytes),
     turnstile: [
-      part(
-        "detail",
-        ({ turnstile = false }) => turnstile,
-        (check, names) => (check === false ? said`no` : said`with ${keyOf(check.secretStore, names)}`),
-        said`Checks visitors with Turnstile`,
-      ),
+      {
+        at: "line",
+        value: ({ turnstile = false }) => turnstile,
+        words(hook, names) {
+          const key = turnstileKey(hook, names);
+          return key === null ? said`no` : said`yes, ${key}`;
+        },
+        says: said`It checks visitors with Turnstile`,
+      },
     ],
     grantedBy: [works()],
   },
@@ -216,8 +225,16 @@ const ops: Kind<OpButtonConfig> = {
         said`The visitor chooses`,
       ),
     ],
-    // The button runs with the access of whoever presses it.
-    grantedBy: [],
+    // A press runs with the access of whoever presses it, and only while this one holds the call too
+    // (`siteButtonRefusal`).
+    grantedBy: [
+      part(
+        "detail",
+        ({ grantedBy = null }) => grantedBy,
+        (id, names) => (id === null ? said`nobody` : names.member(id)),
+        (words) => said`Works only while ${words} may do it too`,
+      ),
+    ],
   },
 };
 
@@ -299,14 +316,16 @@ const collections: Kind<CollectionConfig> = {
     ],
     maxCreateBodyBytes: size(
       said`Entry at most`,
-      ({ maxCreateBodyBytes = MAX_VALUE_BYTES }) => maxCreateBodyBytes,
+      ({ maxCreateBodyBytes = MAX_BODY_BYTES }) => maxCreateBodyBytes,
     ),
   },
 };
 
 const queries: Kind<QueryConfig> = {
   called: (name) => said`Query ${name}`,
-  line: (name, query) => said`Query ${name}: ${WHO[queryLevel(query)]} can run it and read what it finds`,
+  // The rules of a collection do not filter it, so its SQL says what its readers get. Last, as the command of an Action.
+  line: (name, query) =>
+    said`Query ${name}: ${WHO[queryLevel(query)]} can run it and read what it finds. SQL: ${query.sql}`,
   parts: {
     level: [who(queryLevel, said`run it and read what it finds`)],
     params: [
@@ -319,10 +338,10 @@ const queries: Kind<QueryConfig> = {
     ],
     sql: [
       part(
-        "detail",
+        "line",
         ({ sql }) => sql,
         (sql) => said`${sql}`,
-        said`The SQL`,
+        said`It now runs the SQL`,
       ),
     ],
   },
@@ -497,7 +516,11 @@ export function featureChanges(
   const all = (Object.keys(FEATURES) as (keyof ActiveConfig)[]).map((key) =>
     (FEATURES[key] as Feature<never>)(before[key] as never, after[key] as never, names),
   );
-  return { lines: all.flatMap(({ lines }) => lines), same: all.flatMap(({ same }) => same) };
+  const lines = all.flatMap(({ lines }) => lines);
+  return {
+    lines: lines.length === 0 ? [] : [...lines, ...openApp(cardId, names)],
+    same: all.flatMap(({ same }) => same),
+  };
 }
 /** The call names the whole set of features (`site.configure`). */
 export const siteFeatures = parts((active: ActiveConfig, input: unknown, names) => {

@@ -20,6 +20,7 @@ import {
   type Said,
 } from "@kitshn/core";
 import {
+  ACTION_TEXT_MAX,
   HTTP_ACTION_TIMEOUT_MS,
   type ActionParam,
   type RecipeAction,
@@ -52,26 +53,31 @@ const startsAlone = ({ schedule, trigger }: RecipeAction) => [
   ...(schedule === undefined ? [] : [said`on the schedule ${schedule} (UTC)`]),
   ...(trigger === undefined ? [] : [STARTS[trigger]]),
 ];
-const cardsOf = ({ secrets = [] }: RecipeAction, names: AskNames) =>
-  sorted(secrets).map((id) => names.card(id));
+/** In their order: a later store wins a key, and with it whether the key is a secret (`injectStores`). */
+const storesOf = ({ secrets = [] }: RecipeAction, names: AskNames) =>
+  secrets.length === 0
+    ? null
+    : said`${secrets.map((id) => names.card(id))}${secrets.length > 1 ? said` (a later one wins a name that both have)` : said``}`;
 
 function mainLine(name: string, action: RecipeAction, names: AskNames, supervised: boolean): Said {
   const alone = startsAlone(action);
-  const cards = cardsOf(action, names);
+  const stores = storesOf(action, names);
   const keys = keysOf(action);
   const also = alone.length === 0 ? said`` : said` It also starts ${alone}.`;
-  const gets = cards.length === 0 ? said`` : said` It gets every key of ${cards}.`;
+  const gets = stores === null ? said`` : said` It gets every key of ${stores}.`;
   const sends = keys.length === 0 ? said`` : said` It sends the keys ${keys}.`;
   const what = isHttp(action) ? said`Call` : said`Command`;
   return said`Action ${name} ${whereRuns(action, supervised)}. ${whoStarts(action)} can start it.${also}${gets}${sends} ${what}: ${whatRuns(action)}`;
 }
 
-const paramText = (param: ActionParam): Said =>
+const withLimit = (param: ActionParam) =>
+  param.type === "string" ? { ...param, maxLength: param.maxLength ?? ACTION_TEXT_MAX } : param;
+const paramText = (param: ReturnType<typeof withLimit>): Said =>
   param.type === "int"
     ? said`a number from ${param.min} to ${param.max}`
     : param.type === "enum"
       ? said`one of ${param.values}`
-      : said`text like ${param.pattern}, at most ${param.maxLength ?? 256} characters`;
+      : said`text like ${param.pattern}, at most ${param.maxLength} characters`;
 
 /** `supervised`: the app is a program of the machine itself. */
 const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
@@ -107,11 +113,8 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
     secrets: [
       {
         at: "line",
-        value: ({ secrets = [] }) => sorted(secrets),
-        words: (action, names) => {
-          const cards = cardsOf(action, names);
-          return cards.length === 0 ? null : said`${cards}`;
-        },
+        value: ({ secrets = [] }) => secrets,
+        words: storesOf,
         says: said`It gets every key of`,
       },
     ],
@@ -161,7 +164,8 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
     params: [
       part(
         "detail",
-        ({ params = {} }) => params,
+        ({ params = {} }) =>
+          Object.fromEntries(Object.entries(params).map(([name, param]) => [name, withLimit(param)])),
         (params) => {
           const all = sorted(Object.keys(params)).map((name) => said`${name}: ${paramText(params[name]!)}`);
           return all.length === 0 ? null : joined(all, "; ");

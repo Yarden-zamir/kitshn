@@ -228,7 +228,8 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
   const hosts = addressChanges(release, names);
   const serves = serveChanges(release);
   const all = fileChanges(release);
-  const what = [...features.lines, ...hosts.lines, ...serves.lines, ...ruleChanges(release)];
+  // The features and the addresses can both bring the one line that says that everybody can open the app.
+  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...ruleChanges(release)])];
   const decides = what.filter(({ kind }) => kind !== "detail");
   const rest = said`What the app does and who can open it stay the same.`;
   const summary =
@@ -240,15 +241,15 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
           ? [...all.lines, deciding(rest)]
           : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
   const place = machine === null ? said`kitshn itself` : said`the machine ${names.card(machine)}`;
-  // Only a machine applies these settings of a recipe.
+  // Only a machine applies these settings of a recipe. Nobody gets such a header, so its value can be a secret.
   const unused =
     machine !== null
       ? []
       : [
           ...(manifest.autoindex === true ? [said`the list of files of a folder`] : []),
-          ...Object.entries(manifest.headers ?? {}).map(
-            ([name, value]) => said`the header ${name}: ${value}`,
-          ),
+          ...Object.keys(manifest.headers ?? {})
+            .sort()
+            .map((name) => said`the header ${name} (value hidden)`),
         ];
   return [
     ...decides,

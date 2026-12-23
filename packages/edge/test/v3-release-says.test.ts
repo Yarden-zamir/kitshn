@@ -165,6 +165,46 @@ describe("the page of a release", () => {
     expect((await asks(site, PAGE, { active })).first).toEqual([line]);
   });
 
+  it("names who a button needs and what a query reads, and says that everybody can open the app", async () => {
+    const site = await seed();
+    const { data } = await op(site.object, ana, "card.create", {
+      name: "Board",
+      capabilities: {},
+      roomId: "team",
+      placeId: null,
+    });
+    const board = data.cardId;
+    await inDb(site.object, (sql) =>
+      putWire(
+        sql,
+        wire("open", { targetKind: "card", targetId: site.cardId, who: "everyone", level: "view" }),
+      ),
+    );
+    const active = (columns: string) => ({
+      ops: { status: { cardId: board, op: "site.kv_set", level: "control" } },
+      queries: { newest: { sql: `SELECT ${columns} FROM rows` } },
+    });
+    await live(site, PAGE, { active: active("id") });
+    const open = "Anyone on the internet can open this app. Everyone may view it.";
+    // The same release from somebody else.
+    const button = "Button status: works only while Agent may do it too (before: Ana)";
+    expect((await asks(site, PAGE, { active: active("id") })).first).toEqual([button, open]);
+    expect((await asks(site, PAGE, { active: active("id, created_by") })).first).toEqual([
+      button,
+      'Query newest: it now runs the SQL: "SELECT id, created_by FROM rows" (before: "SELECT id FROM rows")',
+      open,
+    ]);
+  });
+
+  it("says that a page of one file no longer shows it at each address", async () => {
+    const site = await seed();
+    const only = { "report.html": "one" };
+    await live(site, only, { key: "site", hostnames: undefined });
+    expect((await asks(site, only)).first).toEqual([
+      'An address without a file now shows "Not found" (before: the page report.html).',
+    ]);
+  });
+
   it("says everything once for a first version", async () => {
     const site = await seed();
     const { view, first } = await asks(site, PAGE, { active: { collections: { notes: {} } }, spa: true });
