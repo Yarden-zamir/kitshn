@@ -104,7 +104,7 @@ jobs:
         env: &oldest-jq
           KITSHN_OLDEST_JQ: ${{ runner.temp }}/oldest-jq
       - if: matrix.of == 'edge'
-        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=3
+        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
         env: *oldest-jq
 
   workers:
