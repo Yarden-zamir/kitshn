@@ -357,8 +357,9 @@ export class UpdateWatch {
     if (step.kind === "report") {
       // Known limit: the v3 Worker takes no late job result, so the reason goes to the log only.
       this.io.log(`the update to edge-${marker.to} failed: ${step.reason}`);
+      this.#confirmed.resolve();
       this.io.remove();
-      return this.#confirmed.resolve();
+      return;
     }
     this.#marker = marker;
     this.#deadline(marker);
@@ -400,8 +401,9 @@ export class UpdateWatch {
     const marker = this.#marker;
     if (marker === null) return;
     this.#marker = null;
-    this.io.remove();
+    // First, because no later update would ever run if the marker did not go.
     this.#confirmed.resolve();
+    this.io.remove();
     this.io.log(`edge-${marker.to} stayed connected; edge-${marker.from} stays at ${marker.previous}`);
   }
 
@@ -414,8 +416,8 @@ export class UpdateWatch {
     } catch (error) {
       // This daemon keeps running, so the marker goes and the next update can run.
       this.io.log(`the previous daemon could not come back: ${errorText(error)}`);
-      this.io.remove();
       this.#confirmed.resolve();
+      this.io.remove();
       return;
     }
     // After the swap, as in `runGate`.
