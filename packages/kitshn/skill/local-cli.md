@@ -57,7 +57,6 @@ Run `kitshn ready` to list the checks this CLI knows. Check an operation by exac
 A check exits 0 for `ready` or `complete`, 1 for every other decision, and 2 for invalid arguments. For `complete`, the operation already succeeded. Do not repeat it.
 
 ~~~sh
-kitshn ready files.publish menu index.html
 kitshn ready exec.run kitchen
 kitshn ready exec.forward kitchen 8080
 kitshn ready wire.set menu alex --level use --until 2099-01-01T12:00Z
@@ -65,7 +64,6 @@ kitshn ready wire.delete wire-id
 kitshn ready release.activate menu revision-id --json
 ~~~
 
-- **Static Site** checks an existing edge Site, path, content type, direct access and storage binding. A successful write and a working public or private address still need verification. Use a release for immutable Sites.
 - **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check again** on the machine Card or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
 - **Wire** checks the proposed grant or removal by Wire ID. Specify the level and either `--until` or `--permanent`. Use the same conditions and exact Member IDs as the intended `access grant`. Use the Wire editor or `kitshn access` to review the exact terms and audience.
 - **Activation** checks the original caller and the stored release plan. Continue the same revision in the original client. Never send a manifest or artifact to this check.
