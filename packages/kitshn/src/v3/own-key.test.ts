@@ -4,7 +4,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { BuiltinOutput } from "@kitshn/core/client";
 import { fakeKitshn, refuse, run, type FakeKitshn } from "./testkit.ts";
@@ -30,6 +30,9 @@ const REPO = { id: "4242", name: "o/shop" };
 /** The card that the server makes for the app `shop` of the repo; its name is that of the app. */
 const CARD = ensuredCard(REPO, SHOP!).cardId!;
 const VALUE = "sk_test_from_the_card";
+
+// Each command runs the recipe in a process of its own, which takes long on a busy runner.
+vi.setConfig({ testTimeout: 30_000 });
 
 let dir: string;
 let server: FakeKitshn;

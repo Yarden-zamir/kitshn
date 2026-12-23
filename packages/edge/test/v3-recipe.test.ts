@@ -590,7 +590,7 @@ describe("a key on the card of the app itself", () => {
     });
     // A CLI from before this rule sends no `given`, so the card cannot win over a param that the CLI has.
     const before = await data(object, shop, "stores.env", { cardId: "web", env: { PARAM: secret } });
-    expect(before).toMatchObject({ values: {}, missing: ["PARAM"], reasons: {} });
+    expect(before).toEqual({ values: {}, secretKeys: [], missing: ["PARAM"], reasons: {}, problems: [] });
   });
 
   it("gives a preview no key of the card of the production app, and keeps preview override and false", async () => {
@@ -667,10 +667,8 @@ describe("a key on the card of the app itself", () => {
         }),
       ),
     );
-    expect(await env(object, shop, { env: keys })).toMatchObject({
-      values: {},
-      missing: ["TOKEN", "NOWHERE"],
-    });
+    const used = await env(object, shop, { env: keys });
+    expect([used["values"], used["missing"]]).toEqual([{}, ["TOKEN", "NOWHERE"]]);
     expect(
       (await op(object, bob, "stores.env", { cardId: "web", env: keys, given: { params: [], bagged: [] } }))
         .body.error?.code,
@@ -770,7 +768,8 @@ describe("a key on the card of the app itself", () => {
         wire("w-shop-store", { targetKind: "card", targetId: "web-secrets", who: "repo:acme/shop" }),
       );
     });
-    expect(await env(object, shop, asked)).toMatchObject({ missing: ["TOKEN"], reasons: {} });
+    const answer = await env(object, shop, asked);
+    expect([answer["missing"], answer["reasons"]]).toEqual([["TOKEN"], {}]);
   });
 
   it("keeps an optional key of a vault before the card in the check, as the deploy does", async () => {

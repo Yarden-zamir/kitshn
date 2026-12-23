@@ -30,7 +30,7 @@ export const STATUS: Record<KeyStatus, { readonly text: string; readonly tone: T
   "wrong-kind": { text: "Wrong kind", tone: "coral" },
   hidden: { text: "Hidden", tone: "stone" },
   "preview-off": { text: "Preview off", tone: "stone" },
-  given: { text: "From workflow", tone: "info" },
+  given: { text: "Workflow", tone: "info" },
 };
 
 export const statusIn = (key: KeyCheck, mode: EnvMode): KeyStatus =>
