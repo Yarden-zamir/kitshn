@@ -397,8 +397,6 @@ interface Plan {
   readonly text: AskText;
   /** The input that an approval binds (K-1714). */
   readonly bound: unknown;
-  /** What the approval binds besides the text, because the text hides it: the exact address of an `http` Action. */
-  readonly hidden?: string;
   readonly read: boolean;
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
@@ -452,7 +450,7 @@ export async function runExec(
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    askBinding(plugins.askKey, plan.text.text, plan.hidden === undefined ? bound : [bound, plan.hidden]),
+    askBinding(plugins.askKey, plan.text.text, bound),
   ]);
   const command = approved === null ? plugins.command : undefined;
   const replay = command?.replay();
@@ -978,7 +976,6 @@ function httpActionPlan(
     requirements,
     text,
     bound: requested,
-    hidden: action.url,
     read: false,
     lowersAccess: false,
     runsOnApproval: null,

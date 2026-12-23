@@ -406,7 +406,7 @@ it("says where the command of an Action runs, with the folder that the machine g
       putCard(sql, withCapability(shop, "actions", { sync: { ...run, ...action } }));
     });
     const input = { cardId: "shop", detach: true, ...(cwd === undefined ? {} : { cwd }) };
-    return texts(await ask("action.sync", input), "decides").filter((text) => /^Runs/.test(text));
+    return texts(await ask("action.sync", input), "decides").filter((text) => text.startsWith("Runs"));
   };
   try {
     expect(await where("compose", { service: "web" })).toEqual([

@@ -156,9 +156,10 @@ export async function runHttpCheck(
     // Every key value of the run, in each form that an error may print it (K-1834).
     return fail(
       scrubSecrets(
-        `The call failed: ${error instanceof Error ? error.message : String(error)}`
-          .replaceAll(parsed.href, addressText(parsed.href).text)
-          .replaceAll(action.url, addressText(action.url).text),
+        `The call failed: ${error instanceof Error ? error.message : String(error)}`.replaceAll(
+          parsed.href,
+          addressText(parsed.href).text,
+        ),
         expandSecretVariants(secrets),
       ),
     );

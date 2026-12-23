@@ -302,7 +302,7 @@ describe("the address of an http Action", () => {
     expect(spec).toContain("kitshn makes the call itself, not a machine.");
     expect(await written(object)).not.toContain("first-key");
     expect((await approve(first)).ok).toBe(true);
-    // The page reads the same, but the call is another one.
+    // The page reads the same, but the approval holds for the Action as it was (`reviewKey`).
     expect((await configure(object, ping("second-key"))).ok).toBe(true);
     const second = await ask();
     expect(second).toBeTruthy();
