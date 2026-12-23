@@ -150,41 +150,6 @@ describe("what cannot be undone", () => {
   });
 });
 
-describe("the inputs of a call", () => {
-  const inputs = [
-    line.decides("Command: node server.js"),
-    line.detail("Starts again: always"),
-    line.change("The app gets an address."),
-  ];
-  const bare = { op: "service.apply", command: "service.apply control on card:riffle" };
-
-  it("stand among what must be read, in full and apart from what kitshn found", () => {
-    const many = Array.from({ length: 12 }, (_, at) => line.decides(`Command ${at}: ${"x".repeat(400)}`));
-    const ask = decided({ lines: [...inputs, ...many] }, bare);
-    expect(blocks(ask)).toMatchObject([
-      { title: "What it asks for", tone: "plain", lines: [inputs[0]!.text, ...many.map(({ text }) => text)] },
-    ]);
-    // The other lines fold after three. An input that does not decide stands in Details only.
-    expect(changesOf(ask.decision)).toEqual(["The app gets an address."]);
-  });
-
-  it("show also under a title of its own", () => {
-    const ask = decided({ headline: "Take the data back", lines: inputs }, bare);
-    expect(sentenceOf(ask).text).toBe("Take the data back");
-    expect(titles(ask)).toEqual(["What it asks for"]);
-  });
-
-  it("take the place of a text that names only the access, and of no other text", () => {
-    expect(titles(decided({ lines: inputs }, bare))).toEqual(["What it asks for"]);
-    expect(titles(decided({ lines: [] }, bare))).toEqual(["Exactly this"]);
-    const text = `service.apply ${"y".repeat(120)}`;
-    expect(titles(decided({ lines: inputs }, { ...bare, command: text }))).toEqual([
-      "Exactly this",
-      "What it asks for",
-    ]);
-  });
-});
-
 it("says what an operation does and never its name", () => {
   const long = `x\n${"y".repeat(120)}`;
   const said = (over: Partial<AskView>) => sentenceOf(decided({}, { command: long, ...over })).text;
@@ -202,8 +167,6 @@ it("gives an access time only to a request that changes access", () => {
   expect(accessText({ ms: 30 * DAY })).toBe("Access for 30 days");
   expect(accessText({ ms: DAY / 24 })).toBe("Access for 1 hour");
   expect(accessText({ ms: 10 * 60_000 })).toBe("Access for 10 minutes");
-  // What the device may do comes from its group, so only its login has this time.
-  expect(accessText({ ms: 365 * DAY }, "device.invite")).toBe("Login for 365 days");
 });
 
 it("shows blocks of one title as one, and no line twice", () => {

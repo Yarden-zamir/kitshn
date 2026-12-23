@@ -61,15 +61,6 @@ import {
   type Aftermath,
   SIGNED_IN_LINE,
   isRecord,
-  PLUMBING,
-  TARGET,
-  addresses,
-  decides,
-  details,
-  inside,
-  leftOut,
-  parts,
-  said,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -109,7 +100,6 @@ import {
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { bundlePlace, deployExtras, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -774,7 +764,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         level: "control",
         // The handler gates itself with `gateDeployEnsure`: what it needs depends on whether the card exists yet.
         gate: "handler",
-        ownScreen: "The first deploy of an app has a screen of its own.",
         requires: () => [],
         async run(context, input) {
           const { caller, now } = context;
@@ -1230,14 +1219,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ cardId: CardIdSchema, skipped: Schema.Array(Schema.String) }),
         ...onCard("control"),
-        shows: {
-          cardId: TARGET,
-          pr: decides("Pull request"),
-          hostname: addresses,
-          suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) =>
-            suggest == null ? [] : inside(null, suggestShows, suggest, names),
-          ),
-        },
         after: BY_CALL,
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);
@@ -1444,7 +1425,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ removed: Schema.Boolean, cardId: CardIdSchema }),
         ...onCard("control"),
-        shows: { cardId: TARGET, pr: decides("Pull request") },
         after: lost("The preview goes for good. A new run can make another one."),
         async run(context, input) {
           const previewId = previewCardId(input.cardId, input.pr);
@@ -1524,13 +1504,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],
-        shows: {
-          cardId: TARGET,
-          key: PLUMBING,
-          hostnames: addresses,
-          bundle: bundlePlace,
-          ...deployExtras,
-        },
         after: BY_CALL,
         async run(context, input) {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
@@ -1690,7 +1663,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: composeOps["deploy.redeploy"].output,
         ...onCard("control"),
         ask: composeOps["deploy.redeploy"].ask,
-        shows: composeOps["deploy.redeploy"].shows,
         after: composeOps["deploy.redeploy"].after,
         async run(context, input) {
           if (context.caller.preview)
@@ -1758,11 +1730,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           offset: Schema.Int,
         }),
         ...onCard("use"),
-        shows: {
-          cardId: TARGET,
-          jobId: details("Job"),
-          since: leftOut("It only names the place where the last read ended."),
-        },
         after: READS,
         async run(_context, input) {
           const job = store.getJob(sql, input.jobId);
@@ -1867,26 +1834,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...cardTarget(cardId),
             level: "control" as const,
           }));
-        },
-        shows: {
-          source: details.line(({ commit, sha256 }: RecipeSnapshot["source"]) => [
-            ...(commit === null ? [] : [said`Commit: ${commit}`]),
-            said`SHA-256 of the recipe: ${sha256}`,
-          ]),
-          inputs: details.line(({ repo, zone, zones }: RecipeSnapshot["inputs"]) => [
-            said`Repository: ${repo.slug}`,
-            said`Domains: ${[...new Set([zone, ...zones])]}`,
-          ]),
-          apps: details(
-            "Apps of the recipe",
-            (apps: RecipeSnapshot["apps"]) => said`${Object.keys(apps).sort()}`,
-          ),
-          cards: decides(
-            "Stores the recipe for",
-            (cards: RecipeSnapshot["cards"], _input: unknown, names) =>
-              said`${[...new Set(Object.values(cards))].sort().map((id) => names.card(id))}`,
-          ),
-          params: details("Keys that only the workflow knows"),
         },
         after: BY_CALL,
         async run(context, input) {

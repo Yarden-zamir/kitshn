@@ -2,6 +2,7 @@
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KERNEL_SETS,
+  KITSHN_ROOM_ID,
   type CardHealth,
   type CardIssue,
   type SiteReleaseState,
@@ -28,6 +29,7 @@ import {
   type MemberId,
   type PauseMode,
   type PlaceLive,
+  type Requirement,
   type Room,
   type Target,
   type Wire,
@@ -36,7 +38,6 @@ import { Schema } from "effect";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
-import { READ_MAP, holdsTopRoom, topRoomGrants } from "./top-room.ts";
 import { pageStatus } from "./public-pages.ts";
 import { pauseModeOf } from "./op.ts";
 import { digest } from "../identity/session.ts";
@@ -104,13 +105,38 @@ export interface V3State {
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
 }
 
-export { READ_MAP, holdsTopRoom, onTopRoom, topRoomGrants } from "./top-room.ts";
-
 /** The map is for people. Tokens, repos, places and `everyone` call ops through `/op`, `/mcp` and `/public/op`. */
 export const canReadState = (graph: Graph, memberId: MemberId) => {
   const member = graph.members.get(memberId);
   return member?.kind === "leaf" && member.verifier === "person";
 };
+
+/** The requirement of what only an owner does: `control` on the top Room, which every Room and card inherits. */
+export const onTopRoom = (op: string): Requirement => ({
+  ...roomTarget(KITSHN_ROOM_ID),
+  level: "control",
+  op,
+});
+
+/**
+ * The grants that let the viewer do `op` on the whole map: `control` on the top Room for that op, with no Ask. The
+ * check always names an op, never the full level, so a Wire with `ops: ["*"]` counts: such a Member manages the map
+ * and opens no site. A check that belongs to a kernel route with no op names the op that gives the same thing, or a
+ * name of its own in the shape of an op name. The passkey is the caller's to check (`topRoomRefusal`).
+ */
+export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: number) {
+  const need = onTopRoom(op);
+  const leaves = callerLeaves(graph, viewer);
+  return effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.filter(
+    (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, need, true),
+  );
+}
+
+export const holdsTopRoom = (graph: Graph, viewer: MemberId, op: string, now: number): boolean =>
+  topRoomGrants(graph, viewer, op, now).length > 0;
+
+/** The op whose holder on the top Room reads the whole map: every Room, card, Wire and Member. */
+export const READ_MAP = "state.read";
 
 /** Whether a viewer sees a card or Room: a reader of the whole map, or a Member that `effectiveAudience` gives it. */
 export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {

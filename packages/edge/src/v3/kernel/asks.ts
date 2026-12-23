@@ -3,7 +3,6 @@
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
-  isInputLine,
   canonicalJson,
   line,
   DecisionSchema,
@@ -88,7 +87,6 @@ import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { isPerson } from "./person-gate.ts";
-import { READ_MAP, holdsTopRoom } from "./top-room.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
@@ -1568,21 +1566,11 @@ export function decisionDetails(
         throw error;
       }
     });
-  // Whoever decides reads what the call sends, whatever else they may see. Its names are those that the approver sees
-  // (`askNames`), so another reader needs the whole map for them.
-  const decides =
-    viewer !== undefined &&
-    (mine ||
-      ((viewer !== ask.caller || requestedGrant(spec) !== undefined) &&
-        answersAsk(graph, ask, viewer, now)) ||
-      (privileged && holdsTopRoom(graph, viewer, READ_MAP, now)));
-  const full = decisionOf(withKnownRepo(graph, spec));
-  const lines = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
-  const decision = { ...full, lines };
+  const decision = decisionOf(withKnownRepo(graph, spec));
   return {
-    effects: lines.map(({ text }) => text),
+    effects: privileged ? decision.lines.map(({ text }) => text) : [],
     /** Who may not see the effects still learns that nothing brings them back. */
-    decision: privileged ? decision : { ...decision, headline: null, access: null },
+    decision: privileged ? decision : { ...decision, headline: null, lines: [], access: null },
     grants: mine || privileged ? grantStatus(graph, spec, now) : null,
     job: spec.run && ask.state === "approved" ? (spec.job ?? UNCONFIRMED_JOB) : null,
     byYou: mine,

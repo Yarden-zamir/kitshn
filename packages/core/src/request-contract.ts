@@ -1,6 +1,5 @@
 // The same projection goes to mobile, Desktop, CLI and web. A notification only asks them to refresh.
 import { Schema } from "effect";
-import { LINE_KINDS } from "./ask.ts";
 
 export const RequestAction = Schema.Literals(["approve", "deny", "verify", "attest"]);
 export type RequestAction = typeof RequestAction.Type;
@@ -23,7 +22,7 @@ export const RequestState = Schema.Literals([
 ]);
 export type RequestState = typeof RequestState.Type;
 
-export const LineKindSchema = Schema.Literals(LINE_KINDS);
+export const LineKindSchema = Schema.Literals(["change", "public", "final"]);
 /** `AskDecision` of ask.ts on the wire. */
 export const DecisionSchema = Schema.Struct({
   headline: Schema.NullOr(Schema.String),

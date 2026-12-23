@@ -204,7 +204,7 @@ describe("the run that waits for an approval", () => {
   it("tells the repository nothing", async () => {
     const { object, askId } = await approved((github) => github.failures.push(refusal));
     expect(await view(object, askId, run(1))).toMatchObject({ state: "approved", run: null });
-    expect(JSON.stringify(await op(object, run(1), "ask.read", { askId }))).not.toMatch(/\b403\b|accessible/);
+    expect(JSON.stringify(await op(object, run(1), "ask.read", { askId }))).not.toMatch(/403|accessible/);
   });
 
   it("starts each run once for several apps", async () => {

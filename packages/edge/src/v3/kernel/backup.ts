@@ -2,17 +2,7 @@
 // `backup.restore` record a `jobs` row and send the job to the daemon of the card's place over `/connect`. The daemon
 // runs the backup hook of the card's plugin (capability 7) and answers with `jobResult`, which ends the row
 // (connect.ts). `backup.list` reads those rows back. The alarm of the Durable Object starts the daily run (K-1817).
-import {
-  BY_CALL,
-  READS,
-  TARGET,
-  decides,
-  machinePlace,
-  said,
-  timeText,
-  type CardId,
-  type Graph,
-} from "@kitshn/core";
+import { machinePlace, type CardId, type Graph, BY_CALL, READS } from "@kitshn/core";
 import type { StorageKind, StorageParts } from "@kitshn/core/usage";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
@@ -347,7 +337,6 @@ export function backups(config: BackupConfig): Backups {
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Started,
         ...onCard("control"),
-        shows: { cardId: TARGET },
         after: BY_CALL,
         run: (context, input) =>
           backup(
@@ -368,16 +357,6 @@ export function backups(config: BackupConfig): Backups {
         }),
         output: Started,
         ...onCard("control"),
-        shows: {
-          cardId: TARGET,
-          runId: decides("Backup of", (id: string, { cardId }: { readonly cardId: string }, names) => {
-            const at = names.backupTime(cardId, id);
-            return at === null
-              ? said`a time that kitshn does not know (${id})`
-              : said`${timeText(at)} (${id})`;
-          }),
-          paths: decides("Replaces what is there now at"),
-        },
         after: BY_CALL,
         async run(context, input) {
           // K-1820: the daemon first keeps the current state as this run, so the restore can be undone.
@@ -410,7 +389,6 @@ export function backups(config: BackupConfig): Backups {
         output: Schema.Struct({ points: Schema.Array(RestorePoint) }),
         ...onCard("use"),
         read: "rule",
-        shows: { cardId: TARGET },
         after: READS,
         async run(_context, input) {
           if (store.getCard(sql, input.cardId) === null)

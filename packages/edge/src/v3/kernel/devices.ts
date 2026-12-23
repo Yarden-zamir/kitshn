@@ -24,8 +24,6 @@ import {
   type SetMember,
   machinePlace,
   lost,
-  decides,
-  leftOut,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -276,11 +274,6 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           const { identity, set } = deviceHome(loadGraph(sql), memberId, input);
           return [identity, set].flatMap((home) => (home === null ? [] : [home.id]));
         },
-        shows: {
-          name: decides("Device"),
-          memberSetId: leftOut("A line of its own says what the device joins."),
-          identityId: leftOut("A line of its own says who the device counts as."),
-        },
         after: { undo: "call", access: { ms: 365 * 24 * 60 * 60_000 } },
         async run(context, input) {
           if (config.account() === null)
@@ -327,7 +320,6 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         oneTimeReview: ({ memberId }) => [
           line.change(`${showValue(nameOf(loadGraph(sql), memberId))} loses its access.`),
         ],
-        shows: { memberId: leftOut("A line of its own names the device.") },
         after: lost("The token stops for good. The device must pair again."),
         async run(context, input) {
           const graph = loadGraph(sql);

@@ -20,17 +20,7 @@ import {
   type MemberId,
   type SessionGrant,
   BY_CALL,
-  PLUMBING,
-  TARGET,
-  decides,
-  deciding,
-  details,
-  leftOut,
-  inside,
   lost,
-  parts,
-  said,
-  type Shows,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -100,21 +90,6 @@ const SlotId = Schema.String.check(Schema.isPattern(ACCOUNT_SLOT_ID));
 const SessionKey = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/));
 
 const ConfigureInput = Schema.Struct({ cardId: CardIdSchema, accounts: AccountsConfigSchema });
-const slotShows: Shows<AccountsConfig["slots"][number]> = {
-  label: leftOut("The line of the accounts names it."),
-  provider: leftOut("The line of the accounts names it."),
-  id: details("ID"),
-  required: details.when("The app does not work without it."),
-  staleAfterDays: details("Has to sign in again after days"),
-};
-const accountShows: Shows<AccountsConfig> = {
-  slots: parts((slots: AccountsConfig["slots"], _input: unknown, names) => [
-    deciding(said`Accounts: ${slots.map(({ label, provider }) => said`${label} of ${provider}`)}`),
-    ...slots.flatMap((slot) => inside(said`Account ${slot.label}`, slotShows, slot, names)),
-  ]),
-  loginOp: decides("Signs them in with"),
-  authOrigins: decides("A sign-in may open"),
-};
 const LoginInput = Schema.Struct({ cardId: CardIdSchema, slotId: SlotId, key: SessionKey });
 const LogoutInput = Schema.Struct({ cardId: CardIdSchema, slotId: SlotId });
 
@@ -204,12 +179,6 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
         ask: { text: "configure the account slots of {card}" },
-        shows: {
-          cardId: TARGET,
-          accounts: parts((accounts: AccountsConfig, _input: unknown, names) =>
-            inside(null, accountShows, accounts, names),
-          ),
-        },
         after: BY_CALL,
         async run(context, input) {
           signedIn(context.caller, "configures accounts");
@@ -231,7 +200,6 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         // Each call opens its own Session; the Pass binds the key instead of an approval (K-1714).
         unbound: ["key"],
         ask: { text: "sign in the account slot {slotId} of {card}" },
-        shows: { cardId: TARGET, slotId: decides("Account"), key: PLUMBING },
         after: BY_CALL,
         async run(context, input) {
           signedIn(context.caller, "signs in an account");
@@ -257,7 +225,6 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         ...onCard("control"),
         // Not `lowersAccess`: it calls the code of an external plugin, which a Pause never does (K-1504).
         ask: { text: "sign out the account slot {slotId} of {card}" },
-        shows: { cardId: TARGET, slotId: decides("Account") },
         after: lost("The slot stays signed out until someone signs in again."),
         async run(context, input) {
           signedIn(context.caller, "signs out an account");

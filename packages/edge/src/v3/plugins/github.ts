@@ -14,14 +14,6 @@ import {
   BY_CALL,
   READS,
   lost,
-  type AskNames,
-  type Said,
-  TARGET,
-  decides,
-  details,
-  leftOut,
-  pairsOf,
-  said,
 } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
@@ -566,55 +558,6 @@ function runLogsError(error: unknown, repo: string, runId: number): unknown {
   }
 }
 
-type LinkInput = {
-  readonly repo: string | null;
-  readonly cardId: string;
-} & RepoPreviewPolicy;
-type Annotation = typeof CheckAnnotation.Type;
-/**
- * A link again of the same repository keeps what the call leaves out, and every other link starts with the defaults. So
- * the page says what holds afterwards, whoever set it.
- */
-function linkShows(fallback: PreviewTrustMode = "same-repo") {
-  const setting =
-    <K extends keyof RepoPreviewPolicy>(
-      key: K,
-      show: (value: RepoPreviewPolicy[K] | undefined) => Said | null,
-    ) =>
-    (value: RepoPreviewPolicy[K] | undefined, { repo, cardId }: LinkInput, names: AskNames) => {
-      if (repo === null) return null;
-      const now = names.config(cardId, "repo");
-      const same =
-        typeof now?.["repo"] === "string" && now["repo"].toLowerCase() === repo.trim().toLowerCase();
-      return show(value ?? (same ? (now![key] as RepoPreviewPolicy[K]) : undefined));
-    };
-  const list = (logins: readonly string[] | undefined) =>
-    logins === undefined || logins.length === 0 ? null : said`${logins}`;
-  return {
-    cardId: TARGET,
-    repo: decides.line((repo: string | null) =>
-      repo === null
-        ? said`Removes the repository. Its workflows can no longer deploy the app.`
-        : said`Workflows of this repository can deploy the app: ${repo.trim()}`,
-    ),
-    previewTrust: decides(
-      "Previews deploy without a question for",
-      setting("previewTrust", (mode) =>
-        (mode ?? fallback) === "strict"
-          ? said`the owner of the repository`
-          : said`everyone who can push to the repository`,
-      ),
-    ),
-    trustedActors: decides("Previews also deploy without a question for", setting("trustedActors", list)),
-    blockedActors: decides("Accounts whose previews always need a question", setting("blockedActors", list)),
-    trustedRefs: decides(
-      "The app itself is deployed only from",
-      setting("trustedRefs", (refs) => said`${refs ?? DEFAULT_TRUSTED_REFS}`),
-    ),
-    expectedRepoId: details("Only when the repository has the ID"),
-  };
-}
-
 export function githubPlugin(config: GithubConfig): Plugin {
   const repoOf = (cardId: typeof CardIdSchema.Type) => {
     try {
@@ -642,14 +585,6 @@ export function githubPlugin(config: GithubConfig): Plugin {
         requires: (input) => [
           { ...cardTarget(input.cardId), level: input.permission === "read" ? "use" : "control" },
         ],
-        shows: {
-          cardId: TARGET,
-          permission: decides.line((permission: "read" | "write") =>
-            permission === "read"
-              ? said`Whoever asks can read the code of the repository for an hour.`
-              : said`Whoever asks can read and change the code of the repository for an hour.`,
-          ),
-        },
         after: {
           undo: { lost: "Nothing ends the token before its hour is over." },
           access: { ms: 60 * 60_000 },
@@ -667,13 +602,6 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({}),
         // A rerun gives the code of an untrusted pull request the repo's previews and secrets.
         ...onCard("control"),
-        shows: {
-          cardId: TARGET,
-          runId: decides.line(
-            (id: string) =>
-              said`Starts again, with the previews and secrets of the repository, the run: ${id}`,
-          ),
-        },
         after: lost("Undo cannot take back what the run does."),
         async run(_context, input) {
           const repo = repoOf(input.cardId);
@@ -701,8 +629,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
           { ...cardTarget(input.cardId), level: "control" },
         ],
-        shows: linkShows(config.verify.previewTrust),
-        after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: "forever" }),
+        after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: null }),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview names no repo.");
@@ -775,28 +702,6 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({ checkRunId: Schema.Int, url: Schema.String }),
         // A Check Run can satisfy a required check of a pull request, as a push could: `control`, as a write token.
         ...onCard("control"),
-        shows: {
-          cardId: TARGET,
-          name: decides("Check"),
-          status: decides(
-            "Result",
-            (status: string, { conclusion }: { readonly conclusion?: string }) =>
-              said`${(conclusion ?? status).replaceAll("_", " ")}`,
-          ),
-          conclusion: leftOut("The result says it."),
-          headSha: decides("Commit"),
-          checkRunId: details("Changes the check run"),
-          title: details("Title"),
-          summary: details("Summary"),
-          text: details.content("Text"),
-          annotations: details("Notes on lines", (notes: readonly Annotation[] | undefined) =>
-            (notes ?? []).map(
-              ({ path, startLine, level, title, message }) =>
-                said`${level} at ${path}, line ${startLine}: ${title === undefined ? message : [title, message]}`,
-            ),
-          ),
-          detailsUrl: details("Links to"),
-        },
         after: BY_CALL,
         async run(context, input) {
           // A pull request run would mark its own commit as passed.
@@ -858,18 +763,6 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({ repo: Schema.String, branch: Schema.String, url: Schema.String }),
         // A workflow runs with the secrets of the repo: `control`, as a write token.
         ...onCard("control"),
-        shows: {
-          cardId: TARGET,
-          workflow: decides("Workflow"),
-          ref: decides(
-            "Branch or tag",
-            (ref: string | undefined) => said`${ref ?? said`the default branch`}`,
-          ),
-          // GitHub shows the inputs of a run to whoever can read the repository.
-          inputs: decides.line((inputs: Readonly<Record<string, string>> | undefined) =>
-            pairsOf("Input", inputs),
-          ),
-        },
         after: lost("Undo cannot take back what the run does."),
         async run(context, input) {
           if (context.caller.preview)
@@ -894,7 +787,6 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({ repo: Schema.String, runId: Schema.Int, changeId: Schema.String }),
         // K-1836: logs are the record of what a run did, so removing them is `control`, as a write token.
         ...onCard("control"),
-        shows: { cardId: TARGET, runId: decides("Deletes the logs of the run") },
         after: lost("GitHub deletes the logs for good."),
         async run(context, input) {
           // A run of a repo, a pull request run above all, would wipe the trace of what it did.
@@ -934,7 +826,6 @@ export function githubPlugin(config: GithubConfig): Plugin {
         level: "use",
         read: "rule",
         requires: () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "use" }],
-        shows: { repo: decides("Repository") },
         after: READS,
         async run(_context, input) {
           const repo = input.repo.trim();

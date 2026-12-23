@@ -15,17 +15,6 @@ import {
   RELEASE_TAG,
 } from "./deploys.ts";
 import { BY_CALL, type After, type AskTemplate } from "./ask.ts";
-import {
-  MASKS,
-  TARGET,
-  always,
-  decides,
-  releaseText,
-  said,
-  type AskNames,
-  type Said,
-  type Shows,
-} from "./ask-inputs.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
 
@@ -97,23 +86,12 @@ const RedeployOutput = Schema.Union([
   Schema.Struct({ mode: Schema.Literal("cli-required"), command: Text }),
 ]);
 
-/** The release that a rollback starts, also when the call names none and the machine takes the one before. */
-export function releaseLine(tag: string | undefined, cardId: string, names: AskNames): Said {
-  if (tag !== undefined) return said`Starts the release of: ${releaseText(tag)}`;
-  const before = names.previousRelease(cardId);
-  return before === null
-    ? said`Starts the release before this one. kitshn does not know which one that is.`
-    : said`Starts the release of: ${releaseText(before)}`;
-}
-
 export interface ComposeOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
   readonly level: Level;
   readonly description: string;
   readonly ask: AskTemplate;
-  /** Where each input stands on the page of the request. */
-  readonly shows: Shows<I["Type"]>;
   /** What an approval leaves behind. */
   readonly after: After<I["Type"]>;
 }
@@ -131,7 +109,6 @@ export const composeOps = {
     description:
       "Restart the running containers of a Compose app card (its active slot), or only one service. No rebuild.",
     ask: COMPOSE_RESTART_ASK,
-    shows: { cardId: TARGET, service: decides("Service") },
     after: BY_CALL,
   }),
   "compose.rollback": defineComposeOp({
@@ -156,16 +133,6 @@ export const composeOps = {
     description:
       "Start a release that the machine kept (default: the one before the active release) with no rebuild. A blue-green app switches only after its health check passes.",
     ask: COMPOSE_ROLLBACK_ASK,
-    shows: {
-      cardId: TARGET,
-      releaseTag: always(
-        decides.line((tag: string | undefined, { cardId }: { readonly cardId: string }, names) =>
-          releaseLine(tag, cardId, names),
-        ),
-      ),
-      env: decides.names("Variables"),
-      secretKeys: MASKS,
-    },
     after: BY_CALL,
   }),
   "deploy.redeploy": defineComposeOp({
@@ -175,7 +142,6 @@ export const composeOps = {
     description:
       "Redeploy an app card with its current store values: on its machine from the active release when kitshn holds every key, else through its GitHub workflow, else it answers the CLI command to run.",
     ask: DEPLOY_REDEPLOY_ASK,
-    shows: { cardId: TARGET, rebuild: decides.when("Builds it again from its source.") },
     after: BY_CALL,
   }),
 };

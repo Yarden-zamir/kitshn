@@ -1,6 +1,5 @@
-import { COMPOSE_HOST_ACCESS_MAX, PLUMBING, TARGET, type AnyShows } from "@kitshn/core";
-import { Option, Schema } from "effect";
-import { deployExtras } from "./deploy-shows.ts";
+import { COMPOSE_HOST_ACCESS_MAX } from "@kitshn/core";
+import { Schema } from "effect";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
   COMPOSE_PROXIES_MAX,
@@ -38,33 +37,7 @@ export const ComposeDeployFields = Schema.Struct({
 // The edge supplies the preview group. Callers can request limits but cannot choose the group.
 const deploy = machineOps["compose.deploy"];
 const { previewGroup: _group, ...fields } = deploy.input.fields;
-const { previewGroup: _place, ...shows } = deploy.shows;
 export const machineContracts = {
   ...machineOps,
-  "compose.deploy": {
-    ...deploy,
-    input: Schema.Struct({ ...fields, ...ComposeDeployFields.fields }),
-    shows: { ...shows, ...deployExtras },
-  },
+  "compose.deploy": { ...deploy, input: Schema.Struct({ ...fields, ...ComposeDeployFields.fields }) },
 };
-
-/**
- * What a call to a machine sends, for the page of its request. The machine gets every field that the caller sent, so one
- * that the contract does not know shows by its name (`inputLines`). So does each input of an outside plugin: kitshn
- * cannot tell what it does, or that its value is no secret.
- */
-export function passesOn(
-  name: string,
-  external: boolean,
-  session: boolean,
-  sent: unknown,
-): { readonly shows: AnyShows; readonly input: unknown } {
-  const contract =
-    external || !Object.hasOwn(machineContracts, name)
-      ? undefined
-      : machineContracts[name as keyof typeof machineContracts];
-  const input = contract && Schema.decodeUnknownOption(contract.input as Schema.Decoder<object>)(sent);
-  return contract && input && Option.isSome(input)
-    ? { shows: contract.shows as AnyShows, input: { ...(sent as object), ...input.value } }
-    : { shows: { cardId: TARGET, ...(session ? { key: PLUMBING } : {}) }, input: sent };
-}

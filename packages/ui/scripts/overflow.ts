@@ -92,21 +92,6 @@ const ASKS = [
   "ask-move-many",
   "ask-go-back",
   "ask-connect-again",
-  "ask-ten-actions",
-  "ask-long-command",
-];
-/** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
-const CALLS = [
-  "ask-actions",
-  "ask-service",
-  "ask-link-repo",
-  "ask-all-keys",
-  "ask-open-door",
-  "ask-remove-app",
-  "ask-proxy-token",
-  "ask-site-rollback",
-  "ask-dispatch",
-  "ask-files",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = ["ask-run-starts", "ask-run-waits", "ask-run-failed", "ask-run-by-hand", "ask-app-exists"];
@@ -878,15 +863,6 @@ const CHECKS: readonly Check[] = [
     name: `ask-${id}`,
     path: `ask/${id}?demo=1`,
     open: firstScreen,
-  })),
-  ...CALLS.map((id): Check => ({
-    name: `ask-${id}`,
-    path: `ask/${id}?demo=1`,
-    open: async (page) => {
-      await firstScreen(page);
-      if (await page.locator(".decision-unread").isVisible())
-        throw new Error("what decides does not fit on the first screen");
-    },
   })),
   ...ANSWERED.map((id): Check => ({
     name: id,

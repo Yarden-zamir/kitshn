@@ -15,9 +15,6 @@ import {
   WAIT_TIMEOUT_MS,
   actionAfter,
   actionAsk,
-  actionShows,
-  paramWords,
-  said,
   actionOp,
   actionOpInput,
   DeployMetaSchema,
@@ -82,7 +79,6 @@ import {
   type PluginRun,
   withoutFields,
 } from "./op.ts";
-import { inputsOf } from "./ask-names.ts";
 import {
   SERVICE_ACTION_UPDATE,
   preparePass,
@@ -488,13 +484,6 @@ export async function runExec(
         hash,
         requirements: plan.requirements,
         after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
-        inputs: inputsOf(
-          sql,
-          graph,
-          now,
-          isExecOpName(plan.op) ? execOps[plan.op] : { shows: actionShows, ask: actionAsk },
-          bound,
-        ),
         ...(run === undefined ? {} : { run }),
       },
       paused,
@@ -893,9 +882,6 @@ function actionPlan(
   const text = renderText(actionAsk, input, {
     card: cardLabel(graph, card.id),
     action: showValue(actionName),
-    ...(Object.keys(requested.params).length === 0
-      ? {}
-      : { params: said`${paramWords(requested.params)}`.text }),
     argv: showValue(built.argv),
   });
   return launchPlan({

@@ -1,4 +1,4 @@
-import { READS, TARGET, decodeOpInput, line } from "@kitshn/core";
+import { READS, decodeOpInput, line } from "@kitshn/core";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { cfAccessPlugin } from "./cf-access.ts";
@@ -16,7 +16,6 @@ const noop = callOp({
   description: "Does nothing.",
   level: "use",
   requires: (input) => [{ targetKind: "card", targetId: input.cardId as never, level: "use" }],
-  shows: { cardId: TARGET },
   after: READS,
   run: async () => ({}),
 });

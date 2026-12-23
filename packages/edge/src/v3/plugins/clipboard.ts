@@ -12,11 +12,6 @@ import {
   BY_CALL,
   READS,
   lost,
-  decides,
-  details,
-  said,
-  sizeText,
-  spanText,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
@@ -100,10 +95,6 @@ const clipboardNeeds = (input: Scoped): readonly Need[] =>
 
 const ownSlotOnly = (input: Scoped) => input.cardId === undefined;
 
-/** The page names the machine. Without one, the caller uses the clipboard that all its own devices share. */
-const ownClipboard = decides.line((id: string | undefined) =>
-  id === undefined ? said`Uses the clipboard of whoever asks.` : null,
-);
 const Scope = { cardId: Schema.optionalKey(CardIdSchema) };
 
 export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
@@ -155,14 +146,6 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
           text: "write to the clipboard[ of {card}][, burnt on its first read{once}]",
           secret: ["text"],
         },
-        shows: {
-          cardId: ownClipboard,
-          text: decides("Text (kitshn does not show it)", (text: string) => sizeText(utf8Bytes(text))),
-          once: decides.when("The text goes after its first read."),
-          ttlSeconds: details("The text goes after", (seconds: number | undefined) =>
-            spanText((seconds ?? CLIPBOARD_DEFAULT_TTL_SECONDS) * 1000),
-          ),
-        },
         after: BY_CALL,
         async run(context, input) {
           const { key, slot } = slotOf(context.caller, input);
@@ -204,7 +187,6 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
         requires: clipboardNeeds,
         ownSlotOnly,
         ask: { text: "read the clipboard[ of {card}][ and clear it{clear}]" },
-        shows: { cardId: ownClipboard, clear: decides.when("Clears the clipboard after this read.") },
         after: ({ clear }) => (clear === true ? lost("The clipboard is empty after this read.") : READS),
         async run(context, input) {
           const { key } = slotOf(context.caller, input);
@@ -226,7 +208,6 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
         // Deleting text only takes it away, so it also runs during a Pause (K-1504).
         lowersAccess: true,
         ask: { text: "clear the clipboard[ of {card}]" },
-        shows: { cardId: ownClipboard },
         after: lost("The text on the clipboard goes for good."),
         async run(context, input) {
           const { key } = slotOf(context.caller, input);

@@ -260,7 +260,6 @@ export function demoKindAsks(now: number): AskView[] {
           line.change(
             "These machines may stay offline and keep their current rules until they reconnect: attic, nas.",
           ),
-          line.decides("Turns on combined approvals and trusted devices."),
         ],
         undo: { lost: ONE_WAY },
         access: "none",
