@@ -139,7 +139,7 @@ try {
     await page.screenshot({ path: out + "/single-" + colorScheme + ".png" });
     await page.goto("https://desktop.invalid/");
     const first = page.getByRole("region", { name: "lee@example.org" });
-    await first.getByRole("heading", { name: "Publish on Garden notes" }).waitFor();
+    await first.getByRole("heading", { name: "Change Garden notes" }).waitFor();
     await page.getByText("All caught up.").waitFor();
     await first.getByRole("button", { name: "Close", exact: true }).click();
     await page.screenshot({ path: out + "/inbox-" + colorScheme + ".png", fullPage: false });
@@ -168,21 +168,16 @@ try {
       window.dispatchEvent(new Event("focus"));
     });
     await first.getByRole("button", { name: "Review", exact: true }).click();
-    const code = first.getByLabel("Code from the requesting device");
-    assert.ok(await first.getByRole("button", { name: "Verify", exact: true }).isDisabled());
-    await code.fill("A101FE09");
-    await shown(code);
     await shown(first.getByRole("button", { name: "Verify", exact: true }));
     await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: false });
     await first.getByRole("button", { name: "Verify", exact: true }).click();
     await first.getByText("All caught up.").waitFor();
-    assert.equal(await page.evaluate(() => window.response.code), "a101fe09");
-    assert.equal(await page.evaluate(() => "code" in window.response.response), false);
+    assert.equal(await page.evaluate(() => window.response.response.action), "verify");
     await page.evaluate(() => {
       window.mode = "pending";
       window.dispatchEvent(new Event("focus"));
     });
-    await first.getByText("Publish the garden notes").waitFor();
+    await first.getByText("Publish the garden notes").first().waitFor();
     // More than the window holds: Approve waits until all of it was on screen.
     await page.evaluate(() => {
       window.mode = "long";
@@ -203,7 +198,7 @@ try {
       window.mode = "pending";
       window.dispatchEvent(new Event("focus"));
     });
-    await first.getByText("Publish the garden notes").waitFor();
+    await first.getByText("Publish the garden notes").first().waitFor();
     await first.getByRole("button", { name: "Manage access" }).click();
     await page.screenshot({ path: out + "/manage-" + colorScheme + ".png" });
     await first.getByText("Temporary access").click();

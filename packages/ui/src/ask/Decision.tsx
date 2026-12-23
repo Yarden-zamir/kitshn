@@ -90,8 +90,6 @@ export interface DecisionProps {
   /** Why Approve cannot work yet. Details open on it. */
   readonly blocked?: string | null;
   readonly notice?: ReactNode;
-  /** What the person must enter before an action works. */
-  readonly field?: ReactNode;
   readonly actions: readonly DecisionAction[];
   /** Takes the place of the buttons: sent, decided, expired or changed. `key` names the state. */
   readonly outcome?: {
@@ -350,7 +348,6 @@ export function Decision(props: DecisionProps) {
                 )}
               </div>
             )}
-            {props.field}
             <div className="decision-actions">
               {props.actions.map((action, index) => (
                 <Button

@@ -38,7 +38,6 @@ export interface VerificationSettings {
 export interface PolicyCall {
   readonly caller: MemberId;
   readonly requirements: readonly Requirement[];
-  readonly floors?: readonly VerificationRow[];
   readonly requestedWire?: PolicyGrant;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
   readonly answerGrants?: readonly PolicyGrant[];
@@ -126,14 +125,12 @@ export function buildWirePolicy(
     )
       return { verdict: "refuse", reason: "missing" };
     if (answers.size && !frozen) return { verdict: "refuse", reason: "infeasible" };
-    const floors = unionRequirements(call.floors ?? []);
-    if (floors.some((row) => row.kind !== "verification")) throw new Error("Invalid verification floor");
     // Verification is checked against each row and its own proof context below.
     const scope = ruleScope(graph, requirements, now, "defer");
     const paths = (ids: Set<WireId>) => {
       const choices: WirePath[] = [];
       for (const wireId of ids) {
-        const rows = unionRequirements([...conditions.get(wireId)!, ...floors]);
+        const rows = unionRequirements(conditions.get(wireId)!);
         const pending: WireRequirement[] = [];
         let available = true;
         for (const row of rows) {
@@ -168,7 +165,6 @@ export function buildWirePolicy(
           leaf,
           canGrant(leaf, proof) &&
             (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof)) &&
-            floors.every((row) => row.kind === "verification" && verifiedBy(leaf, row, proof)) &&
             scope.canRun(leaf, ({ source }) => viable(leaf, source.wireId, proof)),
         );
       return immediate.get(leaf)!;

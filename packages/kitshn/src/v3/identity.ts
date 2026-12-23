@@ -197,7 +197,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     async function commit() {
       try {
         const data = await sharing("commit", review);
-        return { ...receipt(data), code: data.code };
+        return receipt(data);
       } catch (error) {
         // A missing or malformed reply permits only a receipt read, never another write.
         let limit = error instanceof DailyLimitError ? error.message + " " : "";
@@ -214,7 +214,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
     let result = await commit();
     if (result.state === "pending") {
-      await wait(op, result.parent, result.code, AbortSignal.timeout(15 * 60_000));
+      await wait(op, result.parent, AbortSignal.timeout(15 * 60_000));
       const prior = await status(requestId);
       if (prior.state === "committed") return;
       if (prior.state !== "pending" || prior.parent !== result.parent)
@@ -309,12 +309,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
   }
 
-  async function wait(name: string, id: string, code: unknown, stop: AbortSignal) {
-    if (
-      !REQUEST_ID.test(id) ||
-      (code !== undefined && (typeof code !== "string" || !/^[a-f0-9]{8}$/.test(code)))
-    )
-      return invalid();
+  async function wait(name: string, id: string, stop: AbortSignal) {
+    if (!REQUEST_ID.test(id)) return invalid();
     let shown = false;
     for (;;) {
       if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
@@ -331,11 +327,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
         return fail(`Request ${id} is ${view.state}. Check the target before acting again.`);
       if (!shown) {
         io.err(safeText(`${person.email} · ${name} · ${requestLink(origin, id)}`));
-        const verifying = view.rows.some((row) => row.kind === "verification" && !row.answered);
-        if (verifying && !code)
-          return fail("No matching code for this login. Check the request before acting again.");
-        if (code && verifying)
-          io.err(`Verify this request on your signed-in device with code ${code}. Never share this code.`);
+        if (view.rows.some((row) => row.kind === "verification" && !row.answered))
+          io.err("Verify this request on a device where you are signed in.");
         shown = true;
       }
       await (io.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(2000);

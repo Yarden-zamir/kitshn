@@ -215,7 +215,7 @@ test("checks recipient capability again and reports lost external routes", async
   expect(api.commit(review).state).toBe("stale");
   expect(count()).toBe(0);
 });
-test("refuses private keys, malformed keys, unauthorized pins and trust without independent proof", async ({
+test("refuses private keys, malformed keys and unauthorized pins, and names a new pin in the review", async ({
   api,
   state,
   base,
@@ -238,7 +238,8 @@ test("refuses private keys, malformed keys, unauthorized pins and trust without 
   state.allowed = true;
   await expect(api.review(proposal({ ...pin.publicKey, d: "private" }))).rejects.toThrow();
   await expect(api.review(proposal({ ...pin.publicKey, n: "abc" }))).rejects.toThrow();
-  await expect(api.review(proposal())).rejects.toThrow();
+  const { effects } = await api.review(proposal());
+  expect(effects).toContain("Trust ci · ci.example.org · built · app");
 });
 test("requests fresh proof again after Access expiry and consumes only on exact retry", async ({
   actions,

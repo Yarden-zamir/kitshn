@@ -59,7 +59,6 @@ export type Operation = {
   spec: AskSpec & Classified;
   target: string;
   completion: FrozenAsk["completion"];
-  floors: NonNullable<PolicyCall["floors"]>;
   requestedWire?: PolicyGrant;
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
@@ -151,7 +150,7 @@ export function index(source: Source, trustVersion: string) {
           p.revision,
       );
   function plan(locator: Locator, operation: Operation, now: number, frozen?: readonly string[]) {
-    const { spec, target, completion, floors, revision } = operation;
+    const { spec, target, completion, revision } = operation;
     const { op, origin } = locator;
     const providers = (row: SignedCheckRow) => trusted(row, locator);
     const caller = origin.caller as MemberId;
@@ -161,7 +160,6 @@ export function index(source: Source, trustVersion: string) {
     const base = {
       caller,
       requirements: spec.requirements,
-      floors,
       ...(requestedWire ? { requestedWire } : {}),
       verified: () => false,
       answerVerified: () => false,
@@ -173,7 +171,6 @@ export function index(source: Source, trustVersion: string) {
     if (
       operation.allowDuration &&
       !frozen &&
-      !floors.length &&
       decision.verdict === "pending" &&
       decision.singleApproval &&
       settings.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
@@ -204,7 +201,6 @@ export function index(source: Source, trustVersion: string) {
       .map((r) => providers(r).map((p) => [p, actor(p.leaf), reviewMember(graph.members.get(p.leaf))]));
     const verificationRules = wires
       .flatMap(normalizeWireRequirements)
-      .concat(floors)
       .filter((r) => r.kind === "verification");
     const assurance = verificationRules.length
       ? [
@@ -241,7 +237,6 @@ export function index(source: Source, trustVersion: string) {
       paths,
       wires,
       decision.rows,
-      floors,
       checks,
       eligible,
       assurance,

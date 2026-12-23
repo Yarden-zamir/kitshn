@@ -157,7 +157,7 @@ export function opClient(
   headers: Credentials,
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
-  waitForRequest?: (name: string, id: string, code: unknown, signal: AbortSignal) => Promise<void>,
+  waitForRequest?: (name: string, id: string, signal: AbortSignal) => Promise<void>,
 ): OpClient {
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
@@ -227,7 +227,7 @@ export function opClient(
           return null;
         });
         checkPlan(response, raw);
-        if (isRecord(raw) && ("identityRequest" in raw || ("code" in raw && "askId" in raw))) {
+        if (isRecord(raw) && "identityRequest" in raw) {
           if (
             parent ||
             raw["identityRequest"] !== true ||
@@ -240,8 +240,7 @@ export function opClient(
             "data" in raw
           )
             return fail("Cannot continue this identity request. Check the request before acting again.");
-          if (service && !("code" in raw) && !("handle" in raw))
-            return { ok: false, askId: raw["askId"], identityRequest: true };
+          if (service && !("handle" in raw)) return { ok: false, askId: raw["askId"], identityRequest: true };
           if (!personal || !waitForRequest)
             return fail("Cannot continue this identity request. Check the request before acting again.");
           const wait = options.requestWait;
@@ -250,7 +249,7 @@ export function opClient(
           if (wait?.signal) signals.push(wait.signal);
           const stop = AbortSignal.any(signals);
           await wait?.pending?.();
-          await waitForRequest(name, raw["askId"], raw["code"], stop);
+          await waitForRequest(name, raw["askId"], stop);
           if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
           return send(raw["askId"]);
         }

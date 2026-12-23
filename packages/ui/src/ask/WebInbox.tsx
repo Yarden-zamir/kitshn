@@ -44,7 +44,6 @@ export function WebInbox({ connection, opened }: { connection: IdentityState; op
 
 interface Choice {
   purpose: string;
-  code: string;
   providerId: string;
   attestation: string;
 }
@@ -59,7 +58,6 @@ interface Prompt {
 }
 
 function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) {
-  const [code, setCode] = useState("");
   const [providerId, provider] = useState("");
   const [attestation, token] = useState("");
   const [waiting, wait] = useState(false);
@@ -67,7 +65,7 @@ function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) 
     wait(true);
     try {
       if (purpose === "access") await passkeyLogin(prompt.signal);
-      prompt.resolve({ purpose, code, providerId, attestation });
+      prompt.resolve({ purpose, providerId, attestation });
     } catch {
       prompt.reject();
     }
@@ -109,21 +107,7 @@ function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) 
         ) : (
           <>
             {prompt.action === "verify" ? (
-              <>
-                <p>
-                  Enter the code shown where you started this request. Leave it blank only if you started
-                  here.
-                </p>
-                <Field
-                  label="Request code"
-                  value={code}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  maxLength={8}
-                  onChange={(event) => setCode(event.target.value)}
-                />
-              </>
+              <p>Only verify a request that you started.</p>
             ) : (
               <p>Verify your account, then review the request again before answering.</p>
             )}
@@ -230,7 +214,6 @@ function Connected({
       } else
         await prove(client, response, active, {
           purpose: choice.purpose,
-          code: choice.code,
           ...(isRecord(requirement) && typeof requirement.id === "string" && { requirement: requirement.id }),
         });
     }

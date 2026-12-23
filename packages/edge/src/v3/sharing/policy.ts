@@ -369,9 +369,6 @@ export function prepare(
     },
     target,
     completion: "retry",
-    floors: p.trust
-      ? [{ kind: "verification", methods: [methods.native, methods.browser], maxAgeMs: 0 }]
-      : [],
     ...(wire ? { requestedWire: wire } : {}),
     revision: fingerprint(reviewOwner, [
       snapshot.trust.revision,

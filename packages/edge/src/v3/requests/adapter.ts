@@ -287,10 +287,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       visit(review, row, authority.plan(review), actor),
     );
   }
-  function matchingCode(review: Review) {
-    requireValid(review.attempt);
-    return fingerprint(review.attempt.attemptId, [review.id, review.scopeDigest]).slice(0, 8);
-  }
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
       requireValid(!continuation);
@@ -343,10 +339,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         requireValid(kernel.reserve(locator) === undefined);
         requests.create({ ...plan.ask, expiresAt: now + ASK_TTL_MS }, plan.requirements, login, now);
       }
-      let code: string | undefined;
       let answered = false;
       let result = requests.retry(id, origin, login, now, (review, rows) => {
-        code = matchingCode(review);
         const plan = authority.plan(review);
         for (const row of rows) {
           const rule = plan.rows.get(row.id);
@@ -371,7 +365,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       return {
         id,
         ...result,
-        ...(code && result.state === "pending" ? { code } : {}),
         ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
@@ -392,15 +385,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     const result = plan.evaluate(answers, proofs.verified);
     return { proofs, ready: result.verdict !== "refuse" };
   }
-  function binding(response: RequestResponse, requirement?: string, code?: string) {
+  function binding(response: RequestResponse, requirement?: string) {
     return inspect(response, (review, row, plan, actor) => {
       requireValid(login);
       if (row.kind === "verification") {
         const rule = plan.rows.get(row.id);
         requireValid(rule?.kind === "verification" && review.attempt);
-        requireValid(
-          login.sessionRef === review.attempt.sessionRef || (code && code === matchingCode(review)),
-        );
         return verification(plan, review, row, rule, actor.leaf, review.attempt.sessionRef);
       }
       const { proofs, ready } = approval(response.action, review, row, plan, actor);
@@ -409,9 +399,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       return verification(plan, review, row, rule, actor.leaf, login.sessionRef);
     });
   }
-  function issueProof(response: RequestResponse, method: Method, requirement?: string, code?: string) {
+  function issueProof(response: RequestResponse, method: Method, requirement?: string) {
     return s.store.transactionSync(() => {
-      const a = binding(response, requirement, code);
+      const a = binding(response, requirement);
       requireValid(a);
       if (method === "access") {
         requireValid(a.methods.includes("access"));
@@ -427,9 +417,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     nonce: string,
     evidence: Submission,
     requirement?: string,
-    code?: string,
   ) {
-    const a = binding(response, requirement, code);
+    const a = binding(response, requirement);
     requireValid(a && login);
     if (evidence.method === "browser") requireValid(kernel.browser);
     const checked: Evidence =
@@ -446,7 +435,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             return proofs.proofs.has(id);
           }) === true
         );
-      const current = binding(response, requirement, code);
+      const current = binding(response, requirement);
       if (!current || canonicalJson(current) !== canonicalJson(a)) return false;
       return requests.answer(
         response,

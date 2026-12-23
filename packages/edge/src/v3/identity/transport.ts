@@ -24,14 +24,12 @@ export interface RequestActions {
     response: RequestResponse,
     method: "access" | { keyId: string },
     requirement?: string,
-    code?: string,
   ): { nonce: string; expires: number };
   submitProof(
     response: RequestResponse,
     nonce: string,
     evidence: Submission,
     requirement?: string,
-    code?: string,
   ): Promise<void>;
   signedChallenge(response: RequestResponse, providerId: string): CheckChallenge | null | undefined;
   attest(response: RequestResponse, providerId: string, jwt: string): Promise<boolean>;

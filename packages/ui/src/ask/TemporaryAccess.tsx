@@ -59,8 +59,7 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
   const [busy, setBusy] = useState(false);
   const [notice, message] = useState("");
   const [pending, setPending] = useState(false);
-  const [code, setCode] = useState("");
-  useHold(review !== undefined || code !== "");
+  useHold(review !== undefined);
   const generation = useRef(0);
   const committing = useRef(false);
   const key = scope + ".pending";
@@ -106,7 +105,6 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
         valid(localStorage.getItem(key) === saved);
         localStorage.removeItem(key);
         setPending(false);
-        setCode("");
         message(
           status.state === "committed"
             ? "Map change saved. External access may still be updating."
@@ -186,9 +184,7 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
             localStorage.getItem(key) === saved,
         );
       } else localStorage.setItem(key, saved);
-      const result = await call("commit", { ...change, binding });
-      if (result.state === "pending" && typeof result.code === "string" && /^[\w-]{8}$/.test(result.code))
-        setCode(result.code);
+      await call("commit", { ...change, binding });
     } catch {
       message("Change unconfirmed. Checking the receipt.");
     } finally {
@@ -200,11 +196,6 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
   return (
     <div className="request-account">
       {notice && <div role="status">{notice}</div>}
-      {pending && code && (
-        <strong>
-          Matching code <span className="mono">{code}</span>
-        </strong>
-      )}
       {busy ? (
         <span role="status">Checking temporary access…</span>
       ) : review ? (

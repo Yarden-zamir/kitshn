@@ -20,7 +20,7 @@ import { IdentityUnavailable, type Sessions } from "../identity/session.ts";
 import { classified } from "./asks.ts";
 import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
-import { LegacyApproval, type Operation, type Source } from "../requests/planning.ts";
+import { LegacyApproval, type Source } from "../requests/planning.ts";
 import {
   currentIdentity,
   operationReference,
@@ -49,7 +49,6 @@ export interface OperationHooks {
   keyAuthority?(leaf: MemberId): string | null;
   /** Resolve only explicitly authorized provider Members for these exact parameters. */
   providerLeaf?(id: string, ...args: Parameters<Source["providers"]>): MemberId | null;
-  floors?(op: LocalCall["op"]): Operation["floors"];
 }
 export interface OperationRequest extends OperationHooks {
   login: Authenticated["login"];
@@ -179,7 +178,6 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         if (review.op === "card.set_tags") add("Replace tags " + showValue(card.tags));
       }
       const requirements = scope.requirements(review);
-      const floors = hooks.floors?.(review.op) ?? [];
       const text = renderText(
         kernelOps[review.op].ask!,
         review.input,
@@ -189,7 +187,6 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         allowDuration: !saved,
         target: targetKey(requirements[0]!),
         completion: "retry",
-        floors,
         revision: "metadata-v1",
         spec: {
           op,
@@ -261,7 +258,7 @@ export function runOperationRequest(
     plugins.command?.legacyAsk() ||
     (caller.memberId === EVERYONE_MEMBER_ID && caller.ask.continuation?.length === 36)
   ) {
-    if (hooks.parentId !== undefined || hooks.floors?.(call.op).length)
+    if (hooks.parentId !== undefined)
       throw new OpFailure("refused", "This command already has a legacy Ask.");
     return;
   }
@@ -290,7 +287,6 @@ export function runOperationRequest(
             ok: false,
             identityRequest: true,
             askId: outcome.id as AskId,
-            ...(outcome.code ? { code: outcome.code } : {}),
             ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
           },
           events: [],
