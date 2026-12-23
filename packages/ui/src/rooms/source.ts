@@ -75,6 +75,8 @@ export interface RoomsSnapshot {
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
+  /** kitshn came back from a copy: it waits for the first Resume, or something is left to do after it. */
+  readonly returned?: KernelState["returned"];
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room: only then the map saves its layout and offers owner panels. */
@@ -235,6 +237,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   pauseMode: state.pauseMode,
   pageClosures: state.pageClosures ?? [],
   ...(state.pageStop ? { pageStop: state.pageStop } : {}),
+  ...(state.returned ? { returned: state.returned } : {}),
   viewer: state.viewer,
   admin: state.admin,
   canSwitchIdentity: state.canSwitchIdentity === true,

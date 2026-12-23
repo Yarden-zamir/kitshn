@@ -58,6 +58,9 @@ export function useHealth(props: HealthReadProps) {
     when(owner, async () => (await panels.installation()).copies),
     `${viewer} ${owner} ${seen.opened} ${Math.floor((now - start) / DAY)}`,
   );
+  // After Resume only: before it, the dialog holds the list.
+  const left = owner && snapshot?.returned === "left";
+  const returned = useLoad(when(left, panels.returned.read), `${viewer} ${left} ${seen.opened}`, systemTick);
   const mutes = useLoad(when(snapshot !== null, mutesSource.read), key, tick);
   // These never need somebody now, so only the view reads them.
   const shown = open && snapshot !== null;
@@ -73,6 +76,7 @@ export function useHealth(props: HealthReadProps) {
     ["Machines and Cloudflare", diagnostics],
     ["Free plan", usage],
     ["Copies", copies],
+    ["What is left after the return", returned],
     ["Failed jobs", failures],
     ["Waiting runs", runs],
     ["Ignored issues", mutes],
@@ -88,6 +92,7 @@ export function useHealth(props: HealthReadProps) {
           diagnostics: admin ? dataOf(diagnostics.state) : null,
           usage: admin ? dataOf(usage.state) : null,
           copies: owner ? dataOf(copies.state) : null,
+          returned: left ? dataOf(returned.state) : null,
           failures: dataOf(failures.state) ?? [],
           waitingRuns: (dataOf(runs.state) ?? []).filter((run) => !allowed.has(run.runId)),
         });

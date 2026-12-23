@@ -77,6 +77,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "runtime_unconfigured",
   "reconcile_off",
   "copies_failing",
+  "return_left",
   "edge_plugin_off",
   "daemon_legacy",
   "usage_quota",

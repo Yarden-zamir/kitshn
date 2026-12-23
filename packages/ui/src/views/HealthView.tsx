@@ -42,6 +42,8 @@ interface HealthViewProps {
   readonly onOpenSettings: () => void;
   /** Settings, at its section "Copies". */
   readonly onOpenCopies: () => void;
+  /** What is left to do after kitshn came back from a copy. */
+  readonly onOpenReturn: () => void;
   readonly onResume: () => void;
   /** Offers Connect again on a machine when it answers. */
   readonly onConnectAgain: (placeId: CardId) => (() => void) | undefined;
@@ -290,6 +292,8 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
       return open("Settings", props.onOpenSettings);
     case "copies":
       return open("Open copies", props.onOpenCopies);
+    case "return":
+      return open("Open the list", props.onOpenReturn);
     case "resume":
       return open("Resume…", props.onResume);
     case "take-over":
