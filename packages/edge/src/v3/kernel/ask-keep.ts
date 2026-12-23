@@ -43,7 +43,8 @@ export function keepApprovals(
       // Each half has an index of its own, so the approvals that ran cost nothing. An approval of new versions of a page
       // goes on for a day after the answer.
       `SELECT * FROM asks INDEXED BY asks_waiting WHERE ${WAITING_APPROVALS} AND expires_at>?1 AND id<>?2 AND shape IN (${SAYS_WHO_OPENS})
-       UNION SELECT * FROM asks INDEXED BY asks_versions WHERE ${VERSION_APPROVALS} AND ${APPROVED_UNTIL}>?1 AND id<>?2`,
+       UNION ALL SELECT * FROM asks INDEXED BY asks_versions WHERE ${VERSION_APPROVALS} AND ${APPROVED_UNTIL}>?1 AND id<>?2
+         AND NOT (${WAITING_APPROVALS} AND expires_at>?1)`,
       now,
       askId,
     )
