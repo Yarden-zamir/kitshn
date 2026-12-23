@@ -40,6 +40,8 @@ interface HealthViewProps {
   readonly gateOptions: GateOptions;
   readonly onOpenActivity: (cardId: CardId) => void;
   readonly onOpenSettings: () => void;
+  /** Settings, at its section "Copies". */
+  readonly onOpenCopies: () => void;
   readonly onResume: () => void;
   /** Offers Connect again on a machine when it answers. */
   readonly onConnectAgain: (placeId: CardId) => (() => void) | undefined;
@@ -286,6 +288,8 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
       return open("Show Room", () => props.onOpenRoom(fix.roomId));
     case "settings":
       return open("Settings", props.onOpenSettings);
+    case "copies":
+      return open("Open copies", props.onOpenCopies);
     case "resume":
       return open("Resume…", props.onResume);
     case "take-over":

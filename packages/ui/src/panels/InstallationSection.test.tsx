@@ -15,6 +15,7 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
   const { panels } = demoRoomsSource({ latencyMs: 0, live: false });
   const plugins = await panels.plugins();
   const onBackups = vi.fn();
+  const copies = { missing: null, last: null, problem: null, keySeen: false };
   render(
     <InstallationSection
       source={{
@@ -31,12 +32,12 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
             ...runtime,
           },
         }),
-        installation: async () => {
-          if (read instanceof Error) throw read;
-          const copies = { missing: null, last: null, problem: null, keySeen: false };
-          return { version: OLD, newest: OLD, backups: [], copies, ...read };
-        },
       }}
+      read={
+        read instanceof Error
+          ? { status: "failed", message: read.message, locked: false }
+          : { status: "ready", data: { version: OLD, newest: OLD, backups: [], copies, ...read } }
+      }
       now={NOW}
       cardName={(cardId) => NAMES[cardId] ?? cardId}
       onBackups={onBackups}

@@ -435,8 +435,9 @@ describe("the daily copy", () => {
       await late;
     });
     vi.useRealTimers();
+    // It counts from the first failure.
     expect(await settings(object)).toMatchObject({
-      problem: { at: NOW + DAY, message: "The storage did not answer within 10 seconds." },
+      problem: { at: NOW + DAY, since: NOW, message: "The storage did not answer within 10 seconds." },
     });
     // The write itself went on, and its end counts.
     bucket.go();
@@ -471,7 +472,7 @@ describe("the daily copy", () => {
     await vi.waitFor(async () =>
       expect(await settings(object)).toMatchObject({
         last: { at: NOW + 4 * DAY },
-        problem: { at: NOW + 5 * DAY, message: "The storage refused the copy." },
+        problem: { at: NOW + 5 * DAY, since: NOW + 5 * DAY, message: "The storage refused the copy." },
       }),
     );
 

@@ -26,22 +26,29 @@ If the result is unclear, choose **Check again** before repeating a change. If t
 
 kitshn keeps copies of itself in the bucket for 30 days: one a day if something changed, and one before an update changes its data. A copy holds people, Rooms, access, cards, settings and encrypted secrets. It holds no files of pages, no data of apps, no logins and no open requests. Text that you wrote yourself stands in it as you wrote it: notes, addresses, commands and plain values. So keep each key in a secret.
 
-Keep one outside of Cloudflare too. As an owner, sign in with `kitshn login`, then run:
+Keep one outside of Cloudflare too. As an owner, open **Settings → Copies**:
+
+- **Download** saves the last copy. **Older copies** has the others, and **Make a copy now** makes a new one.
+- **Show** gives the recovery key. The secrets in a copy open only with it. Keep it in your password manager, never next to the copy.
+
+Each download and each look at the key asks for your passkey, and every owner gets a message about it.
+
+The section also says when a copy did not work and what to do. After more than two days without a working one, Health says so too.
+
+You can do the same in a terminal. Sign in with `kitshn login`, then run:
 
 ```sh
 kitshn export > kitshn.json
 ```
 
-Each export asks for your passkey in the browser. Approve it only if you started it yourself. Every owner gets a message about it.
-
-The secrets in the file open only with the recovery key, `KITSHN_STORES_KEY`. Keep that key in your password manager, never next to the copy. An owner can read it from the running kitshn:
+Each export asks for your passkey in the browser. Approve it only if you started it yourself. The recovery key is `KITSHN_STORES_KEY`:
 
 ```sh
 kitshn login --passkey
 kitshn op copies.recovery_key '{}' --passkey
 ```
 
-This works while [combined approvals](combined-approvals.md) are off.
+The terminal gives the key only while [combined approvals](combined-approvals.md) are off.
 
 The installer cannot bring a copy back yet. [#759](https://github.com/Yarden-zamir/kitshn/issues/759) tracks that step.
 

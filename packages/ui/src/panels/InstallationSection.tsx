@@ -19,6 +19,7 @@ const PUBLISHED = /^[0-9a-f]{12}$/;
 
 export interface InstallationSectionProps {
   readonly source: PanelsSource;
+  readonly read: Load<InstallationRead>;
   readonly now: number;
   readonly cardName: (cardId: CardId) => string;
   readonly onBackups: () => void;
@@ -182,9 +183,8 @@ function states(
 }
 
 export function InstallationSection(props: InstallationSectionProps) {
-  const { source, now, onInspectPlugins } = props;
+  const { source, read, now, onInspectPlugins } = props;
   const plugins = useLoad(source.plugins);
-  const { state: read } = useLoad(source.installation);
   const [open, setOpen] = useState<string | null>(null);
   return (
     <section className="ops-group" aria-label="This installation">
