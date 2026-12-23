@@ -126,9 +126,9 @@ If the installer itself is killed before it can check, run it again.
 | Where it stopped | An empty kitshn | A kitshn with data |
 | --- | --- | --- |
 | Before the upload of the Worker | Nothing changed. The file in the bucket goes within two days. | The same. |
-| Between the upload of the Worker and its address | It stays shut. The same command goes on, also when the address does not answer yet. | It runs on. When it does not answer, the installer stops before any change, because nobody knows what it holds. |
+| Between the upload of the Worker and its address | It stays shut. The same command goes on. | It runs on with its data. The same command goes on. |
 | While the object reads the file | It stays shut. It tries again by itself only when the storage did not answer. | It runs on with its data, and this request never runs again. |
-| While it keeps the present state first | Does not apply. | It runs on with its data. |
+| While it keeps the present state first | It stays shut and tries again by itself. | It runs on with its data. |
 | In the transaction | It stays shut and holds nothing. | It runs on with its data. |
 | While it deletes the file | The copy is back. The next start deletes the file. | The same. |
 | After the copy is back, before the last line of the installer | The copy is back and waits for Resume. The same command says so and changes nothing. | The same. |
@@ -142,6 +142,6 @@ If the installer itself is killed before it can check, run it again.
 | `waiting` | The storage or the new version does not answer yet. |
 | `failed` | An empty kitshn, shut until another run. The code says why. |
 | `refused` | kitshn kept its data. The code says why. |
-| `done` | The copy came back. |
+| `done` | The copy came back, and kitshn is closed until Resume. |
 
-The log of the Worker has the details. To give up on a copy and start a new kitshn, run the installer with `KITSHN_IMPORT=none`. It works only while kitshn holds nothing.
+No run changes the recovery key of a kitshn, whatever the state is. The log of the Worker has the details. To give up on a copy and start a new kitshn, run the installer with `KITSHN_IMPORT=none`. It works only while kitshn holds nothing.

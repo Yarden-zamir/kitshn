@@ -1045,6 +1045,8 @@ describe("a kitshn with data", () => {
       sql.exec("DELETE FROM card_capabilities WHERE capability = 'actions'");
       sql.exec("DELETE FROM cards WHERE id = 'page'");
     });
+    // Its key is still the same, and an owner saved it already.
+    await inside(object, (sql) => store.putMeta(sql, "recovery_key_seen", "1"));
     await install(older.bytes, { replace: true });
     await evictDurableObject(stub(object));
     expect(await status(object)).toEqual(DONE);
@@ -1392,6 +1394,7 @@ describe("the list after Resume", () => {
       webhooks: [{ cardId: "shop", action: "hook" }],
       secrets: [{ cardId: "vault", keys: ["TOKEN"] }],
       sites: [{ cardId: "page" }],
+      keySeen: false,
     });
 
     // Each entry goes when somebody did it, or deleted what it is about.
@@ -1417,6 +1420,12 @@ describe("the list after Resume", () => {
       store.deleteCard(sql, "page");
       store.deleteCard(sql, "site");
       store.deleteCard(sql, "nas");
+    });
+    // Without its new key, no later copy of this kitshn would come back.
+    expect(await review(object)).toMatchObject({ machines: [], webhooks: [], secrets: [], sites: [] });
+    expect(await mapSays(object)).toBe("left");
+    expect((await op(object, "ana", "copies.recovery_key", {}, true)).data).toEqual({
+      key: testInstaller.key,
     });
     expect((await op(object, "ana", "copies.returned")).data).toEqual({ returned: null });
     expect(await mapSays(object)).toBeUndefined();
@@ -1447,6 +1456,7 @@ describe("the list after Resume", () => {
     await status(object);
     await quiet(object);
     await heard(object, null, false);
+    await inside(object, (sql) => store.putMeta(sql, "recovery_key_seen", "1"));
     await resume(object);
     await quiet(object);
     // No list without an entry, and kitshn did not forget the question.

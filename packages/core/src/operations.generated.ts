@@ -409,6 +409,7 @@ export type AdapterOperations = {
           readonly action: string;
           readonly title: string;
         }>;
+        readonly keySeen: boolean;
         readonly combinedApprovals: "on" | "off" | "unknown";
         readonly secrets: globalThis.ReadonlyArray<{
           readonly cardId: string;

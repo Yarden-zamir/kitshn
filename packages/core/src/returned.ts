@@ -44,6 +44,8 @@ export interface ReturnedCopy {
     readonly action: string;
     readonly title: string;
   }[];
+  /** An owner looked at the recovery key of this kitshn. The key of the kitshn before does not open its copies. */
+  readonly keySeen: boolean;
   /** `on`: they were on in the copy, and are off now. */
   readonly combinedApprovals: "on" | "off" | "unknown";
   /** The keys that kept their name and lost their value. */

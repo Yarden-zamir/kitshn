@@ -137,6 +137,7 @@ export const ReturnedCopyView = Schema.Struct({
     }),
   ),
   webhooks: Schema.Array(Schema.Struct({ ...CardName, action: Schema.String, title: Schema.String })),
+  keySeen: Schema.Boolean,
   combinedApprovals: Schema.Literals(["on", "off", "unknown"]),
   secrets: Schema.Array(Schema.Struct({ ...CardName, keys: Schema.Array(Schema.String) })),
   sites: Schema.Array(Schema.Struct(CardName)),

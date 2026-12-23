@@ -663,7 +663,10 @@ const namer = (graph: Graph) => (cardId: string) => {
   return { cardId: cardId as CardId, name: card === undefined ? cardId : cardTitle(card) };
 };
 
-type Work = Pick<ReturnedCopy, "machines" | "webhooks" | "secrets" | "sites" | "combinedApprovals">;
+type Work = Pick<
+  ReturnedCopy,
+  "machines" | "webhooks" | "secrets" | "sites" | "keySeen" | "combinedApprovals"
+>;
 
 /**
  * What needs a hand, worked out from the present state, so an entry goes away when somebody did it or deleted its card,
@@ -712,6 +715,7 @@ function workOf({ sql, heard }: ReviewSource, graph: Graph, returned: Returned):
     sites: [...siteHeads(sql)]
       .filter(([id, revision]) => revision === "" && graph.cards.has(id as CardId))
       .map(([id]) => card(id)),
+    keySeen: store.getMeta(sql, RECOVERY_KEY_SEEN) !== null,
     // After Resume it matters only while a share needs it.
     combinedApprovals: resumed && (identitySwitchedOn(sql) || !holdsCombined(graph)) ? "off" : combined,
   };
@@ -731,6 +735,7 @@ export function returnState(source: ReviewSource): ReturnedState | undefined {
   const machines = work.machines.filter(({ state, sshAgain }) => state === "connect-again" || sshAgain);
   if (
     machines.length + work.webhooks.length + work.secrets.length + work.sites.length > 0 ||
+    !work.keySeen ||
     work.combinedApprovals === "on"
   )
     return "left";

@@ -97,7 +97,7 @@ Apps on machines keep running the whole time.
    | A Site without files | Publish it again. |
    | Combined approvals are off | [Turn them on](combined-approvals.md) again. Until then, shares that need them give nothing. |
 
-7. Save the recovery key of this kitshn, and [export a new copy](infrastructure.md#keep-a-copy-of-kitshn).
+7. This kitshn has a recovery key of its own. Save it under **Settings → Copies**, and [export a new copy](infrastructure.md#keep-a-copy-of-kitshn). Keep the earlier key as long as you keep an earlier copy.
 
 Without the map, use a terminal. `copies.returned` shows the list, and the last two commands resume:
 
@@ -115,15 +115,17 @@ kitshn closes an address in Cloudflare that the copy does not know, and keeps it
 
 ### Without the recovery key
 
-The installer stops, because it would lose something. If the key is gone for good, add `KITSHN_IMPORT_WITHOUT_KEY=1`. People, access, cards and settings come back. Every secret keeps its name and needs a new value. Nobody can tell whether somebody changed the file, so check each owner and each Action before Resume. This kitshn has another recovery key than the copy.
+The installer stops, because it would lose something. If the key is gone for good, add `KITSHN_IMPORT_WITHOUT_KEY=1`. People, access, cards and settings come back. Every secret keeps its name and needs a new value. Nobody can tell whether somebody changed the file, so check each owner and each Action before Resume.
 
-### Take a running kitshn back to its own copy
+### Take a running kitshn back to an older copy
 
-This replaces everything that changed after the copy. It takes only a copy that this kitshn made itself. Download one under **Settings → Copies**. Then run the installer with it and one more setting:
+This replaces everything that changed after the copy. It takes only a copy from the same Cloudflare account. Download one under **Settings → Copies**. Then run the installer with it and one more setting:
 
 ```sh
 KITSHN_IMPORT=kitshn.json KITSHN_IMPORT_REPLACE=1 KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh kitshn-install.sh
 ```
+
+When it asks for the recovery key, press Enter if this kitshn made the copy. An earlier kitshn had another key.
 
 kitshn first keeps a copy of its present state. If that fails, nothing changes. Its name ends with `-return.json`, and the same command with that file takes you back again. As long as that copy is there, kitshn also keeps the files that the Sites had, also of Sites that the older copy does not know. Go on with step 3 above. Machines, SSH and the recovery key stay as they are now.
 
