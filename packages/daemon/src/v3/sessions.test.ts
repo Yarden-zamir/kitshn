@@ -21,12 +21,12 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { UpdateHub } from "./update.ts";
-import { recoveryFiles } from "./connect.ts";
+import { type Connection, recoveryFiles } from "./connect.ts";
 import { selfCommand } from "./self.ts";
 import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
-import { type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
+import { type JobCommand, type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
 
@@ -619,6 +619,105 @@ describe("the session endpoint", () => {
     expect(hub.waits()).toBeNull();
   });
 
+  /** What the hub sends to kitshn. */
+  const listener = () => {
+    const sent: object[] = [];
+    const sendJobMessage = (message: object) => sent.push(message) > 0;
+    return { sent, connection: { sendJobMessage } as unknown as Connection };
+  };
+
+  it("goes back to its wait when something opens during the download, and other jobs run meanwhile", async () => {
+    const { server, port } = endpoint(() => ({ jobId: J("late"), spec: { kind: "forward", ports: [80] } }));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, () => {}, server);
+    const { sent, connection } = listener();
+    hub.attach(connection);
+    let late: Awaited<ReturnType<typeof client>> | undefined;
+    let downloads = 0;
+    const update = {
+      run: async () => {
+        const gate = hub.admission();
+        downloads++;
+        if (downloads === 1) {
+          late = await client(port);
+          await late.ready();
+        }
+        return { ok: gate.reserveUpdate(), output: "" };
+      },
+    };
+    hub.enqueue(update, 1, { kind: "update", version: "aaaaaaaaaaaa" });
+    await until(() => downloads === 1 && server.size === 1, "the first download");
+    let backups = 0;
+    const backup = { run: async () => ({ ok: ++backups > 0, output: "" }) };
+    hub.enqueue(backup, 2, { kind: "backup" } as unknown as JobCommand);
+    await until(() => backups === 1, "another job");
+    expect(hub.waits()).toMatchObject({ count: 1, open: [{ jobId: "late" }] });
+    expect(downloads).toBe(1);
+    late!.ws.close();
+    await until(() => hub.waits() === null, "the update");
+    expect(downloads).toBe(2);
+    // kitshn hears no failure of the first try.
+    expect(sent).toMatchObject([
+      { type: "jobProgress", id: 1 },
+      { type: "jobResult", id: 2, result: { ok: true } },
+      { type: "jobResult", id: 1, result: { ok: true } },
+    ]);
+  });
+
+  it("waits until the last update is confirmed, while other jobs run, and takes only the newest release", async () => {
+    const { server } = endpoint(() => new Error("unused"));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const confirmed = Promise.withResolvers<void>();
+    const hub = new UpdateHub(files, () => {}, server, confirmed.promise);
+    const { sent, connection } = listener();
+    hub.attach(connection);
+    const ran: string[] = [];
+    const run = async (command: JobCommand) => {
+      ran.push(command.kind === "update" ? command.version : command.kind);
+      return { ok: true, output: "" };
+    };
+    hub.enqueue({ run }, 1, { kind: "update", version: "aaaaaaaaaaaa" });
+    hub.enqueue({ run }, 2, { kind: "backup" } as unknown as JobCommand);
+    await until(() => ran.length === 1, "another job");
+    hub.enqueue({ run }, 3, { kind: "update", version: "bbbbbbbbbbbb" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ran).toEqual(["backup"]);
+    expect(hub.waits()).toMatchObject({ count: 0 });
+    confirmed.resolve();
+    await until(() => hub.waits() === null, "the newest update");
+    expect(ran).toEqual(["backup", "bbbbbbbbbbbb"]);
+    expect(sent).toMatchObject([
+      { type: "jobProgress", id: 1 },
+      { type: "jobResult", id: 2, result: { ok: true } },
+      { type: "jobProgress", id: 3 },
+      { type: "jobResult", id: 1, result: { ok: false } },
+      { type: "jobResult", id: 3, result: { ok: true } },
+    ]);
+  });
+
+  it("says at once that it has an update, and again on each new connection until the update ends", async () => {
+    const { server, port } = endpoint(() => ({ jobId: J("open"), spec: { kind: "forward", ports: [80] } }));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, () => {}, server);
+    const open = await client(port);
+    await open.ready();
+    const [first, second, third] = [listener(), listener(), listener()];
+    hub.attach(first.connection);
+    expect(first.sent).toEqual([]);
+    const update = { run: async () => ({ ok: true, output: "" }) };
+    hub.enqueue(update, 7, { kind: "update", version: "aaaaaaaaaaaa" });
+    const has = { type: "jobProgress", id: 7, chunk: "", updateVersion: "aaaaaaaaaaaa" };
+    expect(first.sent).toEqual([has]);
+    hub.attach(second.connection);
+    // A connection that repeats its reports attaches again.
+    hub.attach(second.connection);
+    expect(second.sent).toEqual([has]);
+    open.ws.close();
+    await until(() => hub.waits() === null, "the update");
+    hub.attach(third.connection);
+    expect(third.sent).toEqual([]);
+  });
+
   it("a superseded download cannot reserve the idle server or erase its replacement", async () => {
     const { server } = endpoint(() => new Error("unused"));
     const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
@@ -643,8 +742,14 @@ describe("the session endpoint", () => {
     hub.enqueue(
       {
         run: async () => {
-          expect(JSON.parse(readFileSync(join(files.folder, "waiting-update.json"), "utf8")).id).toBe(2);
-          reserved.push(hub.admission().reserveUpdate());
+          const waiting = () =>
+            JSON.parse(readFileSync(join(files.folder, "waiting-update.json"), "utf8")).id;
+          expect(waiting()).toBe(2);
+          const gate = hub.admission();
+          reserved.push(gate.reserveUpdate());
+          // Until the way back is there, a restart has to find it, else kitshn never sends it again.
+          expect(waiting()).toBe(2);
+          gate.installed();
           return { ok: true, output: "installed" };
         },
       },
@@ -675,9 +780,8 @@ describe("the session endpoint", () => {
       100,
       { kind: "update", version: "bbbbbbbbbbbb" },
     );
-    expect(await server.waitForIdle(1)).toBe(false);
     expect(server.size).toBe(1);
-    const waiting = server.waitForIdle(null);
+    const waiting = server.waitForIdle();
     server.stop();
     expect(await waiting).toBe(false);
     await c.ended;

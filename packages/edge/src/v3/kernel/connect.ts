@@ -78,6 +78,7 @@ import {
   isRelease,
   speaksDrops,
   speaksEventFiles,
+  speaksUpdateReceipt,
   speaksEvents,
   speaksIdentityProjection,
   speaksPolicy,
@@ -517,14 +518,17 @@ interface Attachment {
    * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
    */
   readonly updateSent: boolean | string;
+  /** The release whose update the daemon said to have failed, until this socket gets it again. */
+  readonly updateFailed?: string;
 }
 
 /**
- * K-627: the `meta` key of the last `update` job sent to a place's v3 daemon (`{ release, id }`). Written on send so
- * a lost `jobResult` after a roll-back (K-629) stops instead of looping, and matched by place so a result arriving
- * after a reconnect still clears the row on failure.
- * Known limit: a lost `jobResult` after a real install failure waits for the next release, and the row stays when its
- * place goes. Revisit if a manual daemon-update op or per-place meta cleanup is added.
+ * K-627: the `meta` key of the last `update` job that a place's v3 daemon has (`{ release, id }`). Written once the
+ * daemon says so, or on send for an older daemon, which cannot say it. So a lost `jobResult` after a roll-back (K-629)
+ * stops instead of looping, and a job that went into a dead connection goes out again. Matched by place, so a result
+ * arriving after a reconnect still clears the row on failure.
+ * Known limit: the row stays when its place goes. Revisit if a manual daemon-update op or per-place meta cleanup is
+ * added.
  */
 const installedKey = (placeId: CardId) => `daemon-update:${placeId}` as const;
 /** Another computer took the place of this machine, so an update that the old one got says nothing about it. */
@@ -576,9 +580,10 @@ const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as At
  * accepts.
  */
 function keep(socket: WebSocket, report: Attachment): Attachment {
-  const { update, plugins } = report;
-  const unnamed = update ? { ...report, update: { ...update, open: [] } } : report;
-  const smaller = [unnamed, { ...unnamed, plugins: stripAccepts(plugins) }];
+  const smaller: ((report: Attachment) => Attachment)[] = [
+    (each) => (each.update ? { ...each, update: { ...each.update, open: [] } } : each),
+    (each) => ({ ...each, plugins: stripAccepts(each.plugins) }),
+  ];
   for (let next = report; ;) {
     try {
       socket.serializeAttachment(next);
@@ -587,7 +592,7 @@ function keep(socket: WebSocket, report: Attachment): Attachment {
       const less = smaller.shift();
       if (less === undefined) throw error;
       console.warn("The report of a machine passes the socket attachment budget; storing less of it", error);
-      next = less;
+      next = less(next);
     }
   }
 }
@@ -862,16 +867,16 @@ export class ConnectBridge {
     if (!this.ctx.getWebSockets(placeTag(placeId)).some((socket) => older(attachmentOf(socket)))) return null;
     const attachment = this.socketOf(placeId)?.attachment;
     if (!attachment || !older(attachment)) return null;
-    const { update, updateSent } = attachment;
+    const { update, updateFailed, protocol = "" } = attachment;
     if (update) return { why: update.count > 0 ? "open" : "starting", ...update };
+    const failed = { why: "failed", since: null, count: 0, open: [] } as const;
+    if (updateFailed === release) return failed;
     const sent = readUpdateAttempt(this.ctx.storage.sql, placeId);
-    // The daemon said that the update failed, which takes the attempt away (`updateResult`).
-    if (sent === null && updateSent === release) return { why: "failed", since: null, count: 0, open: [] };
     // The daemon says each minute what it does, and a download takes a moment.
     if (sent?.release !== release || now - sent.id < UPDATE_STARTS_MS) return null;
-    return update === null
-      ? { why: "failed", since: null, count: 0, open: [] }
-      : { why: "unsaid", since: sent.id, count: 0, open: [] };
+    // For an older daemon, an update that went back looks like one that never arrived.
+    if (!speaksUpdateReceipt(protocol)) return { why: "unsaid", since: sent.id, count: 0, open: [] };
+    return update === null ? failed : null;
   }
 
   /**
@@ -1270,13 +1275,13 @@ export class ConnectBridge {
         if (message.updateVersion !== undefined) {
           // Failed installs replay before status. A delayed receipt never clears a newer installation guard.
           if (!message.result.ok && attempt?.id === message.id && attempt.release === message.updateVersion)
-            this.updateResult(attachment.placeId, attempt.release, message.result);
+            this.updateResult(socket, attachment, attempt.release, message.result);
           await this.ctx.storage.sync();
           if (socket.readyState === WebSocket.OPEN) send(socket, { type: "result-ack", id: message.id });
           return;
         }
         if (attempt !== null && message.id === attempt.id)
-          return this.updateResult(attachment.placeId, attempt.release, message.result);
+          return this.updateResult(socket, attachment, attempt.release, message.result);
         this.jobResult(attachment, message);
         return this.acknowledge(socket, attachment, message.id);
       }
@@ -1595,6 +1600,8 @@ export class ConnectBridge {
 
   private jobProgress(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobProgress" }>) {
     const sql = this.ctx.storage.sql;
+    if (message.updateVersion !== undefined)
+      return this.updateReceived(attachment.placeId, message.updateVersion, message.id);
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
     appendJobOutput(sql, job.id, message.chunk);
@@ -1622,25 +1629,42 @@ export class ConnectBridge {
     if (version === null || version === "dev" || version === release) return;
     if (attachment.updateSent === release) return;
     const sql = this.ctx.storage.sql;
-    // Already sent for this release (in progress, or installed and rolled back): wait for an explicit failure or the
-    // next release rather than looping on reconnect.
+    // The machine has the update of this release (in progress, or installed and rolled back): wait for an explicit
+    // failure or the next release rather than looping on reconnect.
     if (readUpdateAttempt(sql, placeId)?.release === release) return;
     const id = Date.now();
-    store.putMeta(sql, installedKey(placeId), JSON.stringify({ release, id }));
-    socket.serializeAttachment({ ...attachment, updateSent: release });
+    if (!speaksUpdateReceipt(attachment.protocol ?? "")) this.updateReceived(placeId, release, id);
+    const { updateFailed: _failed, ...rest } = attachment;
+    keep(socket, { ...rest, updateSent: release });
     send(socket, { type: "job", id, command: { kind: "update", version: release } });
   }
 
-  /** The end of the `update` job of `updateV3`. On failure, clears the guard so the next status or reconnect retries. */
+  /** From here on the machine ends the update by itself, so no new connection gets it again. */
+  private updateReceived(placeId: CardId, release: string, id: number) {
+    const sql = this.ctx.storage.sql;
+    if (release === this.config.release && readUpdateAttempt(sql, placeId)?.id !== id)
+      store.putMeta(sql, installedKey(placeId), JSON.stringify({ release, id }));
+  }
+
+  /**
+   * The end of the `update` job of `updateV3`. A failure clears the guard, so the next connection gets the update again.
+   * That is this one when the job went out on an earlier one.
+   */
   private updateResult(
-    placeId: CardId,
+    socket: WebSocket,
+    attachment: Attachment,
     release: string,
     result: { readonly ok: boolean; readonly output: string },
   ) {
     console.log(
-      `v3 daemon update of ${placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
+      `v3 daemon update of ${attachment.placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
     );
-    if (!result.ok) store.deleteMeta(this.ctx.storage.sql, installedKey(placeId));
+    if (result.ok) return;
+    store.deleteMeta(this.ctx.storage.sql, installedKey(attachment.placeId));
+    // Nothing waits any more, so from here on nobody closes their work for it.
+    const { update: _ended, ...rest } = attachment;
+    this.publishConnection(keep(socket, { ...rest, updateFailed: release }));
+    this.updateV3(socket);
   }
 
   /**

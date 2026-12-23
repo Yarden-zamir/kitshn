@@ -1368,11 +1368,88 @@ describe("K-627 v3 daemon update", () => {
     expect(await kept()).toBe(true);
   }
 
-  async function v3Daemon(key: Awaited<ReturnType<typeof newMachineKey>>) {
+  async function v3Daemon(key: Awaited<ReturnType<typeof newMachineKey>>, protocol: string = V3_PROTOCOL) {
     const daemon = await connect();
-    await answer(daemon, key, V3_PROTOCOL);
+    await answer(daemon, key, protocol);
     return daemon;
   }
+
+  /** The daemon says that it has the update, and the Worker keeps that. */
+  async function receive(daemon: Daemon, job: Message, version = NEW) {
+    daemon.send({ type: "jobProgress", id: job["id"], chunk: "", updateVersion: version });
+    await vi.waitFor(async () => expect((await attempt())?.id).toBe(job["id"]));
+  }
+  const attempt = () =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+      const kept = getMeta(durable.storage.sql, "daemon-update:vps-1");
+      return kept === null ? null : (JSON.parse(kept) as { release: string; id: number });
+    });
+
+  it("sends the update again when it went into a dead connection, until the machine says that it has it", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      for (const os of ["asleep", "asleep again"]) {
+        const dead = await v3Daemon(key);
+        await report(dead, OLD, os);
+        await dead.next("job");
+        // The machine never read it.
+        await report(dead, OLD, `${os}, with another status`);
+        expect(jobsOf(dead)).toHaveLength(1);
+        expect(await attempt()).toBeNull();
+        dead.socket.close();
+      }
+      const awake = await v3Daemon(key);
+      await report(awake, OLD, "awake");
+      const job = await awake.next("job");
+      expect(job["command"]).toEqual({ kind: "update", version: NEW });
+      await receive(awake, job);
+      awake.socket.close();
+      const back = await v3Daemon(key);
+      // The machine says it on each new connection, before its status. A release that is over counts for nothing.
+      await receive(back, job);
+      back.send({ type: "jobProgress", id: 5, chunk: "", updateVersion: "000000000000" });
+      await report(back, OLD, "still downloads");
+      expect(jobsOf(back)).toHaveLength(0);
+      expect(await attempt()).toEqual({ release: NEW, id: job["id"] });
+      back.socket.close();
+    });
+  });
+
+  it("sends the update of the next release after one that went back", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      await receive(daemon, await daemon.next("job"));
+      daemon.socket.close();
+    });
+    // `withBridge` forgets the attempts, so this one is what the machine had.
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+      putMeta(durable.storage.sql, "daemon-update:vps-1", JSON.stringify({ release: NEW, id: 7 })),
+    );
+    const next = "222222222222";
+    await withBridge({ ...onRelease(), release: next }, async () => {
+      const back = await v3Daemon(key);
+      await report(back, OLD, "rolled-back");
+      expect((await back.next("job"))["command"]).toEqual({ kind: "update", version: next });
+      back.socket.close();
+    });
+  });
+
+  it("sends an older daemon one update per release, because it cannot say that it has it", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key, "4.9.0");
+      await report(daemon, OLD, "older");
+      const job = await daemon.next("job");
+      expect(await attempt()).toEqual({ release: NEW, id: job["id"] });
+      daemon.socket.close();
+      const back = await v3Daemon(key, "4.9.0");
+      await report(back, OLD, "older, back");
+      expect(jobsOf(back)).toHaveLength(0);
+      back.socket.close();
+    });
+  });
 
   it("keeps a current daemon through a Worker-only release and updates an older one", async () => {
     const key = await seedWithMachine();
@@ -1396,6 +1473,7 @@ describe("K-627 v3 daemon update", () => {
       await report(daemon, OLD, "second");
       expect(jobsOf(daemon)).toHaveLength(1);
       expect(await updatesSent()).toEqual([NEW]);
+      await receive(daemon, job);
 
       // The daemon installed the release, restarted, rolled back (K-629) and connects on its old release again.
       daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "Installed." } });
@@ -1412,13 +1490,21 @@ describe("K-627 v3 daemon update", () => {
       const daemon = await v3Daemon(key);
       await report(daemon, OLD, "first");
       const job = await daemon.next("job");
+      await receive(daemon, job);
       // The first socket drops before the failure arrives; the reconnected socket delivers the first job's result.
       daemon.socket.close();
       const again = await v3Daemon(key);
       // While the first attempt has no result yet, a reconnect does not loop or duplicate the job.
       await report(again, OLD, "before-result");
       expect(jobsOf(again)).toHaveLength(0);
-      again.send({ type: "jobResult", id: job["id"], result: { ok: false, output: "No download." } });
+      const fail = (id: unknown) =>
+        again.send({ type: "jobResult", id, result: { ok: false, output: "No download." } });
+      fail(job["id"]);
+      // This connection has not tried yet, so it does at once. After that it waits for the next one.
+      const retry = await again.next("job");
+      await receive(again, retry);
+      fail(retry["id"]);
+      await vi.waitFor(async () => expect(await attempt()).toBeNull());
       await report(again, OLD, "after-failure");
       expect(jobsOf(again)).toHaveLength(1);
       again.socket.close();
@@ -1430,7 +1516,9 @@ describe("K-627 v3 daemon update", () => {
     await withBridge(onRelease(), async () => {
       const first = await v3Daemon(key);
       await report(first, OLD, "failed");
-      const id = (await first.next("job"))["id"];
+      const job = await first.next("job");
+      const { id } = job;
+      await receive(first, job);
       first.socket.close();
       const back = await v3Daemon(key);
       const failure = {
@@ -1442,8 +1530,10 @@ describe("K-627 v3 daemon update", () => {
       back.send(failure);
       expect((await back.next("result-ack"))["id"]).toBe(id);
       await report(back, OLD, "retry");
-      const retry = (await back.next("job"))["id"];
+      const second = await back.next("job");
+      const retry = second["id"];
       expect(retry).not.toBe(id);
+      await receive(back, second);
       back.send(failure);
       await back.next("result-ack");
       back.send({ ...failure, id: retry, updateVersion: OLD });
@@ -1461,7 +1551,7 @@ describe("K-627 v3 daemon update", () => {
     await withBridge(onRelease(), async () => {
       const daemon = await v3Daemon(key);
       await report(daemon, OLD, "first");
-      await daemon.next("job");
+      await receive(daemon, await daemon.next("job"));
       // Disconnects before jobResult reaches the Worker, then rolls back and reconnects on OLD.
       daemon.socket.close();
       const back = await v3Daemon(key);

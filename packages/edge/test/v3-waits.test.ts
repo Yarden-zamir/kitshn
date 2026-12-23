@@ -4,7 +4,7 @@ import type { CardWaits, MemberId, UpdateWait } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
 import * as store from "../src/v3/db/store.ts";
-import { UPDATE_REASON } from "../../daemon/src/v3/protocol.ts";
+import { UPDATE_REASON, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { endJob, requestJobStop } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -64,10 +64,10 @@ async function shown(id: string, email?: string) {
 }
 
 /** A connected machine on `version`. `report` sends what its daemon says each minute. */
-async function connected(id: string, version = OLD) {
+async function connected(id: string, version = OLD, protocol = "4.9.0") {
   const box = await machine(id);
   await offers(NEW);
-  const daemon = await box.daemon("4.9.0");
+  const daemon = await box.daemon(protocol);
   const report = async (fields: Record<string, unknown>) => {
     const observedAt = Date.now();
     daemon.socket.send(
@@ -177,15 +177,35 @@ describe("why the update of a machine waits", () => {
     expect((await shown("wait-c")).update).toBeUndefined();
     await sentAgo("wait-c", 10 * 60_000);
     expect((await shown("wait-c")).update).toMatchObject({ why: "unsaid", count: 0, open: [] });
-    // A daemon that says that nothing waits took the update, and it did not hold.
+    // It cannot say either whether the update arrived, so nobody says that it did not work.
     await report({ update: null });
-    expect((await shown("wait-c")).update).toMatchObject({ why: "failed" });
+    expect((await shown("wait-c")).update).toMatchObject({ why: "unsaid" });
     // The next version is not there yet, so nothing is wrong.
     await offers("222222222222");
     expect((await shown("wait-c")).update).toBeUndefined();
     await offers(NEW);
     await report(waiting([]));
     expect((await shown("wait-c")).update).toMatchObject({ why: "starting" });
+    daemon.socket.close();
+  });
+
+  it("says that an update did not work only when the machine had it, and nothing when it never arrived", async () => {
+    const { report, daemon } = await connected("wait-g", OLD, V3_PROTOCOL);
+    const job = await daemon.until("job");
+    await report({ update: null });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + HOUR);
+    onTestFinished(() => void vi.restoreAllMocks());
+    expect((await shown("wait-g")).update).toBeUndefined();
+    vi.restoreAllMocks();
+    // Now it arrived, and the machine still runs its old version long after.
+    daemon.socket.send(
+      JSON.stringify({ type: "jobProgress", id: job!["id"], chunk: "", updateVersion: NEW }),
+    );
+    const kept = () => inSql((sql) => store.getMeta(sql, "daemon-update:wait-g"));
+    await vi.waitFor(async () => expect(await kept()).not.toBeNull());
+    expect((await shown("wait-g")).update).toBeUndefined();
+    await sentAgo("wait-g", 10 * 60_000);
+    expect((await shown("wait-g")).update).toMatchObject({ why: "failed" });
     daemon.socket.close();
   });
 
@@ -198,13 +218,14 @@ describe("why the update of a machine waits", () => {
     const result = { ok: false, output: "The download failed." };
     daemon.socket.send(JSON.stringify({ type: "jobResult", id: sent!["id"], result, updateVersion: NEW }));
     await daemon.until("result-ack");
-    // Something is still open there. The daemon says that no update waits for it.
-    await report({ update: null });
+    // Something is still open there. Nobody closes it for this update, also before the next report.
     expect((await shown("wait-e")).update).toEqual({ why: "failed", since: null, count: 0, open: [] });
     expect((await op("place.update", { cardId: "wait-e", jobIds: ["wait-e-ssh"] })).error?.message).toBe(
       "No update waits on this machine.",
     );
     expect(await stopped("wait-e-ssh")).toBe(false);
+    await report({ update: null });
+    expect((await shown("wait-e")).update).toMatchObject({ why: "failed" });
     daemon.socket.close();
   });
 
