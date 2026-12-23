@@ -103,7 +103,10 @@ async function seed() {
           version: "3.0.0",
           external: false,
           capability: { workload: ["compose"] },
-          ops: [{ name: "compose.rollback", mode: "call", level: "control" }],
+          ops: [
+            { name: "compose.rollback", mode: "call", level: "control" },
+            { name: "compose.deploy", mode: "call", level: "control" },
+          ],
         },
         {
           plugin: "site",
@@ -353,6 +356,42 @@ it("tells the page where its text says the card, and not where the caller wrote 
       text: "set the Actions of Shop (shop)",
       spots: [{ at: 19, length: 11, is: "card" }],
     });
+  } finally {
+    daemon.socket.close();
+  }
+});
+
+it("names what a deploy keeps when the call does not name it", async () => {
+  const { daemon } = await seed();
+  const lines = async (name: string, input: object) => {
+    const asked = await ask(name, { cardId: "shop", ...input });
+    return asked.decision.lines.map(({ text }) => text);
+  };
+  try {
+    await inDb((sql) => {
+      const vault = getCard(sql, "vault-7" as CardId)!;
+      const proxy = { ...vault, id: "prices-api" as CardId, name: "Prices API" };
+      putCard(sql, withCapability(proxy, "proxy", { baseUrl: "https://api.example.org" }));
+      const shop = getCard(sql, "shop")!;
+      const workload = { ...shop.capabilities.workload!.config, hostAccess: ["devices", "bind:/data/media"] };
+      const linked = { ...shop, links: [{ relation: "uses" as const, toCardId: "prices-api", config: {} }] };
+      putCard(
+        sql,
+        withCapability(withCapability(linked, "workload", workload), "actions", {
+          sync: { title: "Sync", level: "use", run: ["true"], service: "web" },
+        }),
+      );
+    });
+    const deploy = { compose: "services: {}", env: {}, hostname: "shop.example.com", port: null, dump: null };
+    const kept = await lines("compose.deploy", deploy);
+    expect(kept).toContain("Its containers keep what they may use of the machine: devices, bind:/data/media");
+    expect(kept).toContain('Keeps calling outside APIs through: "Prices API"');
+    expect(kept).toContain("Keeps the Actions: sync");
+    const gone = await lines("compose.deploy", { ...deploy, hostAccess: [], proxies: [], actions: {} });
+    expect(gone).toContain("Its containers may use of the machine: nothing more than usual");
+    expect(gone).toContain("Calls outside APIs through: (none)");
+    expect(gone).toContain("Removes the Actions: sync");
+    expect(gone.join("\n")).not.toMatch(/keep/i);
   } finally {
     daemon.socket.close();
   }

@@ -80,7 +80,10 @@ describe("the kind of each effect line", () => {
     expect(kinds(lines, "public")).toEqual([
       "This Wire includes Everyone. Anyone on the internet receives this access.",
     ]);
-    expect(lines).toContainEqual({ text: "Replace bob · view on first", kind: "change" });
+    expect(lines).toContainEqual({
+      text: "Replace the Wire of bob: full view on first permanently",
+      kind: "change",
+    });
   });
   it("keeps a Wire of Everyone that asks for a passkey closed", () => {
     const { lines } = proposedEffects(
@@ -126,10 +129,29 @@ describe("the kind of each effect line", () => {
     const { gained } = proposedEffects(graphOf(until("a", "bob", 200), until("b", "ci", 300)), spec, NOW);
     expect(accessOf(gained)).toEqual({ until: 300 });
   });
+  it("names the ops, the approvals and the end of a Wire that goes or that another one replaces", () => {
+    const old = wire("old", onCard("first"), "bob", {
+      level: "control",
+      ops: ["exec.run"],
+      asks: M("alice"),
+      needsPasskey: true,
+      endsAt: Date.UTC(2026, 11, 24),
+    });
+    const text =
+      "the Wire of bob: control exec.run with passkey with approval from alice until 2026-12-24T00:00:00.000Z on first";
+    const remove = specOf("wire.delete", [need(onCard("first"), "wire.delete")], { wire: "old" });
+    expect(proposedEffects(graphOf(old), remove, NOW).headline).toBe(`Remove ${text}`);
+    const replace = specOf("wire.set", [need(onCard("first"), "wire.set")], { wire: "old" });
+    const next = grant({ wireId: W("old"), who: M("bob") });
+    expect(proposedEffects(graphOf(old), replace, NOW, next).lines).toContainEqual({
+      text: `Replace ${text}`,
+      kind: "change",
+    });
+  });
   it("gives no access with a Wire that goes", () => {
     const spec = specOf("wire.delete", [need(onRoom("work"), "wire.delete")], { wire: "open" });
     const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW);
-    expect(headline).toBe("Remove everyone · view on work");
+    expect(headline).toBe("Remove the Wire of everyone: full view on work permanently");
     expect(accessOf(gained)).toBe("none");
     expect(kinds(lines, "public")).toEqual([]);
   });

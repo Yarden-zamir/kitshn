@@ -1252,9 +1252,12 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
   ]);
 }
 
-export function previousWireEffect(graph: Graph, wire: Wire, verb: "Replace" | "Remove") {
-  return `${verb} ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`;
-}
+/** What a Wire allows and where: its level, ops, approvals and end. The words are the same for a new and an old one. */
+const wireText = (graph: Graph, grant: Permission & Target) =>
+  `${grant.ops === null ? "full " : ""}${permission(graph, grant)} on ${label(graph, grant)}${grant.endsAt === null ? " permanently" : ""}`;
+
+export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "Remove") =>
+  `${verb} the Wire of ${showValue(nameOf(graph, wire.who))}: ${wireText(graph, wire)}`;
 
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
 export function requestedWireEffects(
@@ -1265,9 +1268,7 @@ export function requestedWireEffects(
 ) {
   const grant = { ...wire, requirements };
   const lines: AskLine[] = [];
-  const scope = grant.ops === null ? "full " : "";
-  const lifetime = grant.endsAt === null ? " permanently" : "";
-  const headline = `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`;
+  const headline = `${showValue(nameOf(graph, grant.who))} gains ${wireText(graph, grant)}.`;
   lines.push(line.change(headline));
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));

@@ -415,8 +415,16 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     },
     ["Hook pay: Whoever may use the app can make it send a PUT to bank at the path /in?key=(hidden)"],
   ],
-  ["exec.run", { argv: ["ls"], env: {}, cwd: "/srv" }, ["Runs on the machine itself, in the folder /srv"]],
-  ["exec.run", { argv: ["ls"], env: {}, cwd: null }, ["Runs on the machine itself, in the home folder"]],
+  [
+    "exec.run",
+    { argv: ["ls"], env: {}, secrets: [], cwd: "/srv" },
+    ["Runs on the machine itself, in the folder /srv"],
+  ],
+  [
+    "exec.run",
+    { argv: ["ls"], env: {}, secrets: [], cwd: null },
+    ["Runs on the machine itself, in the home folder"],
+  ],
   [
     "service.apply",
     { command: ["node", "a b.js"], hostnames: ["a.example.com"], env: { TOKEN: "s3cret" } },
