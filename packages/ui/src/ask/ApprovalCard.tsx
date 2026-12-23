@@ -407,7 +407,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </>
       }
       musts={[...mustsOf(ask), ...(parts.musts ?? [])]}
-      changes={parts.changes ?? ask.deploy?.transition?.additionalEffects ?? changesOf(decision)}
+      changes={parts.changes ?? changesOf(decision)}
       detailsLabel={parts.detailsLabel ?? "Details"}
       details={
         <>

@@ -4,6 +4,7 @@
 //
 // Two rules hold by type. An op that leaves out one of its inputs does not compile (`Shows`). And text of the caller
 // reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
+import type { ActiveConfig } from "./active-site.ts";
 import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
 import { storageText } from "./size.ts";
 
@@ -33,6 +34,12 @@ export const said = (words: TemplateStringsArray, ...values: readonly Sayable[])
 /** A command as a shell takes it. It goes last in a line, because its words may be any words. */
 export const command = (argv: readonly string[]): Said =>
   argv.map((word) => said`${word}`).reduce((before, word) => said`${before} ${word}`);
+
+/** Words of kitshn that start a sentence, for the middle of one. */
+export const lower = ({ text }: Said): Said => word(text.charAt(0).toLowerCase() + text.slice(1));
+/** Parts of one line with `between` in between, where a comma would not tell them apart. */
+export const joined = (parts: readonly Said[], between: string): Said =>
+  parts.reduce((all, part) => said`${all}${word(between)}${part}`);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** A time for people. Whoever approves can live in another time zone, so it says which one it is. */
@@ -96,6 +103,15 @@ export interface AskNames {
   member(id: string): Said;
   /** Whom a write of this call records as its author, or null for a caller who did not sign in. */
   author(): string | null;
+  /** The id of whoever sends the call. A hook works with their access from then on. */
+  caller(): string;
+  /** The Actions of the card as kitshn stores them after the call: each with the one whose access its own runs use. */
+  storedActions<A extends object>(
+    cardId: string,
+    actions: Readonly<Record<string, A>>,
+  ): Readonly<Record<string, A>>;
+  /** The Active Site features of the card as kitshn stores them. */
+  features(cardId: string): ActiveConfig;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
   /** The config of a capability of a card, or null. For what the call changes about it. */
@@ -217,7 +233,7 @@ export const saidAs = <V, I>(name: string, place: Shown<V, I>): Shown<V, I> => (
 /** `place`, also when the `ask` text says the input, because the line says more: the time of a release tag. */
 export const always = <V, I>(place: Shown<V, I>): Shown<V, I> => ({ ...place, as: "" });
 
-const sorted = (names: Iterable<string>) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+export const sorted = (names: Iterable<string>) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 export const namesOf = (
   label: string,
   value: Readonly<Record<string, unknown>> | null | undefined,
@@ -234,12 +250,15 @@ function fieldPaths(value: unknown, path = ""): readonly string[] {
   if (entries.length === 0) return path === "" ? [] : [path];
   return entries.flatMap(([name, each]) => fieldPaths(each, path === "" ? name : `${path}.${name}`));
 }
+/** What shows of JSON of the caller: its names, or that there is a value. */
+export const hiddenText = (value: unknown): Said =>
+  typeof value === "object" && value !== null ? said`${sorted(new Set(fieldPaths(value)))}` : word(HIDDEN);
 export const fieldsOf = (label: string, value: unknown): readonly Said[] =>
   value === undefined
     ? []
-    : typeof value === "object" && value !== null
-      ? [said`${word(label)} (values hidden): ${sorted(new Set(fieldPaths(value)))}`]
-      : [said`${word(label)}: ${word(HIDDEN)}`];
+    : [
+        said`${word(label)}${word(typeof value === "object" && value !== null ? " (values hidden)" : "")}: ${hiddenText(value)}`,
+      ];
 /** Names and values, for a record whose contract says that its values are no secret. */
 export const pairsOf = (label: string, value: Readonly<Record<string, Word>> | undefined): readonly Said[] =>
   sorted(Object.keys(value ?? {})).map((name) => said`${word(label)} ${name}: ${value![name]!}`);
@@ -301,15 +320,13 @@ export function inputLines(
 
 /** The card of the call, for a place whose own part of the contract does not name it. */
 export const targetOf = (input: unknown): string => (input as { readonly cardId: string }).cardId;
-/** Where an app answers, and whether that is the open internet: who may open it comes from its Wires, not from the call. */
+/** Who may open an app comes from its Wires and not from the call, so a page says when that is everybody. */
+const OPEN_APP = line.open("Anyone on the internet can open this app. Everyone may view it.");
+export const openApp = (cardId: string, names: AskNames): Lines => (names.open(cardId) ? [OPEN_APP] : []);
+/** Where an app answers, and whether that is the open internet. */
 export const addresses = parts(
   (hosts: string | readonly string[] | undefined, input: unknown, names): readonly AskLine[] => {
     const list = hosts === undefined ? [] : typeof hosts === "string" ? [hosts] : hosts;
-    return [
-      deciding(said`Address: ${list}`),
-      ...(list.length > 0 && names.open(targetOf(input))
-        ? [line.open("Anyone on the internet can open this app. Everyone may view it.")]
-        : []),
-    ];
+    return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );

@@ -132,7 +132,6 @@ export interface SuggestedWire {
 export interface TransitionPart {
   readonly cardId: CardId;
   readonly cardName: string;
-  readonly additionalEffects: readonly string[];
   readonly from: "cf-worker" | "compose";
   readonly fromPlaceId: CardId | null;
   readonly fromPlaceName: string | null;
