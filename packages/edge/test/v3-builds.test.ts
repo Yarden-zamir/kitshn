@@ -414,6 +414,31 @@ it("takes the keys that an app holds itself, and an empty vault", async () => {
 });
 
 describe("its own repository", () => {
+  it("is known again with the next deploy of an app that does not say whose it is", async () => {
+    const other = { ...run(3), externalId: "acme/tools", oidcRepoId: "778" };
+    const config = () =>
+      inDb(object, (sql) => getCard(sql, CARD)!.capabilities["workload"]!.config as Record<string, unknown>);
+    await inDb(object, (sql) => {
+      const {
+        repoId: _repoId,
+        appKey: _appKey,
+        ...old
+      } = getCard(sql, CARD)!.capabilities["workload"]!.config;
+      const shop = getCard(sql, CARD)!;
+      putCard(sql, { ...shop, capabilities: { workload: { version: 1, config: old, grantedBy: null } } });
+    });
+    expect(await sync(object)).toMatchObject(refused("events.run on no machine"));
+    // Neither a preview nor another repository that names the card says it.
+    await deploy(object, { ...run(2), preview: true, oidcEvent: "pull_request", oidcPr: 4 });
+    await deploy(object, other, { cardId: CARD });
+    expect(await config()).not.toHaveProperty("repoId");
+    expect(await deploy(object, run(2))).toMatchObject({ ok: true, data: { cardId: CARD, created: false } });
+    expect(await config()).toMatchObject({ driver: "cf-worker", repoId: "777", appKey: "app" });
+    await yes(object, await asks(object, run(3)));
+    expect(await sync(object, run(3, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+    expect(await stub(object).githubWebhook("d-old", tag("777"))).toMatchObject({ cards: 1 });
+  });
+
   it("sends a tag to the card of its app with no link", async () => {
     await yes(object, await asks(object));
     expect(await sync(object, run(2, 2))).toMatchObject({ ok: true });
