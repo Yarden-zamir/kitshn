@@ -763,6 +763,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     // revision before asking the daemon for a new predecessor.
     if (begun?.state === "activating") verify(caller, begun);
     if (begun && (begun.state === "activating" || (await unchanged(caller, begun)))) return outcome(begun);
+    /** Another client started the same deploy while this one waited. */
+    const startedMeanwhile = () => {
+      const row = startedRow();
+      return row && row.revision !== begun?.revision ? outcome(row) : null;
+    };
     const retire = await predecessor(config, card, caller);
     if (retire) {
       requirements.push(
@@ -908,9 +913,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               now: Date.now(),
               deferUse: true,
               onAsk: (ask: string) => {
-                // Another client started the same deploy while this one waited.
-                const row = startedRow();
-                if (row) throw new AskPendingSignal({ result: { ok: true, data: outcome(row) }, events: [] });
+                const data = startedMeanwhile();
+                if (data) throw new AskPendingSignal({ result: { ok: true, data }, events: [] });
                 if (!reference) return;
                 sql.exec(
                   "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
@@ -1013,9 +1017,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         requirements,
       };
       const binding = await askBinding(key, text, { asked, digest, requestId: id ?? null });
-      // Another client may have started the same deploy meanwhile.
-      const row = startedRow();
-      if (row) return outcome(row);
+      const other = startedMeanwhile();
+      if (other) return other;
       const answer = combined.start(caller, asked, binding, (combinedId) => ({
         result: { ok: true, data: begin(combinedId) },
         events: [],

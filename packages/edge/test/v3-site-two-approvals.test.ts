@@ -3,11 +3,13 @@
 import { KITSHN_ROOM_ID, type MemberId, type RequestView, type WireRequirement } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it, vi } from "vitest";
+import { RELEASE_CHANGED } from "@kitshn/core/publish";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
+import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -35,6 +37,7 @@ type Answer = {
   error?: { code: string; message: string };
 };
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function fixture(state: DurableObjectState) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -48,6 +51,7 @@ async function fixture(state: DurableObjectState) {
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
   putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
   putCard(sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
   const full = { targetKind: "room", level: "control", ops: null, endsAt: null } as const;
   const plain = { ...full, asks: null, needsPasskey: false };
@@ -133,37 +137,58 @@ async function fixture(state: DurableObjectState) {
     return identity(who, "respond", { response });
   }
   const manifest = (files = FILES) => manifestOf(files, { hostnames: [] });
-  const deploy = async (files = FILES, requestId?: string) =>
-    op("bot", "release.deploy", {
+  const deploy = async (files = FILES, requestId?: string, who = "bot") =>
+    op(who, "release.deploy", {
       cardId: "site",
       manifest: await manifest(files),
       ...(requestId === undefined ? {} : { requestId }),
     });
-  const upload = async (revision: string, files = FILES) => {
+  const upload = async (revision: string, files = FILES, who = "bot") => {
     const answers: Answer[] = [];
     for (const [path, text] of Object.entries(files))
-      answers.push(await op("bot", "release.upload", { cardId: "site", revision, path }, text));
+      answers.push(await op(who, "release.upload", { cardId: "site", revision, path }, text));
     return answers;
   };
-  const activate = async (revision: string, files = FILES) =>
-    op("bot", "release.activate", { cardId: "site", revision, manifest: await manifest(files) });
+  const activate = async (revision: string, files = FILES, who = "bot") =>
+    op(who, "release.activate", { cardId: "site", revision, manifest: await manifest(files) });
   return {
     sql,
     flags,
     share,
+    unshare: () =>
+      changeIdentity(
+        state.storage,
+        { revision: identitySnapshot(sql).revision, wires: [{ id: "share", delete: true }] },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      ),
+    /** kim owns kitshn instead of the owner. */
+    dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
+    pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
     view,
     approve,
     deploy,
     upload,
     activate,
-    /** Asks, and both approve. */
+    /** Asks, and everybody approves at the same moment. */
     approved: async (files = FILES, requestId?: string) => {
-      const { askId } = await deploy(files, requestId);
-      for (const who of ["owner", "jo"]) await approve(who, askId);
+      const { askId, identityRequest } = await deploy(files, requestId);
+      if (identityRequest) await Promise.all(["owner", "jo"].map((who) => approve(who, askId)));
+      else
+        expect(
+          await op("owner", "ask.answer", {
+            askId,
+            answer: "approve",
+            duration: "once",
+            targetScope: "card",
+            opScope: "op",
+          }),
+        ).toMatchObject({ ok: true });
       return askId!;
     },
-    live: () => sql.exec("SELECT revision FROM site_heads WHERE card_id='site'").toArray()[0]?.["revision"],
+    rows: () => sql.exec("SELECT revision FROM site_releases WHERE caller='bot'").toArray().length,
+    live: () =>
+      sql.exec("SELECT revision FROM site_heads WHERE card_id='site'").toArray()[0]?.["revision"] ?? null,
     requests: () =>
       sql
         .exec("SELECT closed FROM request_parents")
@@ -174,12 +199,12 @@ async function fixture(state: DurableObjectState) {
     },
   };
 }
-const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
+afterEach(() => vi.restoreAllMocks());
+const scenario = (name: string, test: (f: Fixture) => Promise<void>) =>
   it(name, () =>
     runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
       Object.assign(object, { alarm: async () => {} });
       await test(await fixture(state));
-      vi.restoreAllMocks();
     }),
   );
 
@@ -208,4 +233,127 @@ scenario("both approvers read one request, and the deploy goes live once", async
   expect(f.requests()).toEqual(["consumed"]);
   // Other files are another request.
   expect(await f.deploy({ "index.html": "two" })).toMatchObject({ ok: false, identityRequest: true });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const CHANGED = { ok: false, error: { code: "refused", message: expect.stringContaining(RELEASE_CHANGED) } };
+const asks = { ok: false, askId: expect.any(String) };
+
+// The table "What happens after an interruption" of #728, for a Site that kitshn hosts.
+describe.each([
+  ["one approval", [approval("owner")]],
+  ["two approvals", TWO],
+] as const)("a deploy on %s that stops", (_, requirements) => {
+  const stops = (name: string, test: (f: Fixture) => Promise<void>) =>
+    scenario(name, async (f) => {
+      f.share(requirements);
+      await test(f);
+    });
+
+  stops("before its approval shows the same request, for a day", async (f) => {
+    const { askId } = await f.deploy();
+    f.advance(DAY - 60_000);
+    expect(await f.deploy()).toMatchObject({ ok: false, askId });
+    f.advance(60_001);
+    const again = await f.deploy();
+    expect(again).toMatchObject(asks);
+    expect(again.askId).not.toBe(askId);
+  });
+
+  stops("after its approval starts within that day, and then asks again", async (f) => {
+    const askId = await f.approved();
+    const other = await f.approved({ "index.html": "two" });
+    f.advance(DAY - 60_000);
+    expect(await f.deploy()).toMatchObject({ ok: true });
+    f.advance(60_001);
+    const again = await f.deploy({ "index.html": "two" });
+    expect(again).toMatchObject(asks);
+    expect([askId, other]).not.toContain(again.askId);
+  });
+
+  for (const requestId of ["run-1", undefined])
+    stops(
+      `starts once for two clients at the same moment, ${requestId ? "with" : "without"} a request ID`,
+      async (f) => {
+        await f.approved(FILES, requestId);
+        const all = await Promise.all([1, 2, 3].map(() => f.deploy(FILES, requestId)));
+        expect(new Set(all.map(({ data }) => data?.revision)).size).toBe(1);
+        expect(f.rows()).toBe(1);
+        expect((await f.deploy(FILES, requestId)).data.revision).toBe(all[0]!.data.revision);
+      },
+    );
+
+  stops("during the upload sends only what is missing, for a day after its start", async (f) => {
+    await f.approved();
+    const { revision } = (await f.deploy()).data;
+    await f.upload(revision, { "index.html": "one" });
+    f.advance(DAY - 60_000);
+    // The approval ended long ago. The start used it up.
+    expect((await f.deploy()).data.revision).toBe(revision);
+    const missing = await f.op("bot", "release.missing", { cardId: "site", revision });
+    expect(missing.data).toMatchObject({ count: 1, files: [{ path: "about.html" }] });
+    expect(await f.activate(revision)).toMatchObject({ ok: false });
+    expect(f.live()).toBeNull();
+    await f.upload(revision, { "about.html": "who" });
+    f.advance(60_001);
+    expect(await f.activate(revision)).toMatchObject(CHANGED);
+    expect(await f.deploy()).toMatchObject(asks);
+    expect(f.live()).toBeNull();
+  });
+
+  stops("and comes back with other files is refused, and a new request ID asks", async (f) => {
+    await f.approved(FILES, "run-1");
+    const { revision } = (await f.deploy(FILES, "run-1")).data;
+    const other = { ...FILES, "index.html": "two" };
+    expect(await f.deploy(other, "run-1")).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect((await f.upload(revision, other)).map(({ ok }) => ok)).toEqual([false, true]);
+    expect(await f.activate(revision, other)).toMatchObject(CHANGED);
+    expect(await f.deploy(other, "run-2")).toMatchObject(asks);
+  });
+
+  const meanwhile: Record<string, (f: Fixture) => Promise<unknown>> = {
+    "another version went live": async (f) => {
+      const { revision } = (await f.deploy({ "index.html": "owner" }, undefined, "owner")).data;
+      await f.upload(revision, { "index.html": "owner" }, "owner");
+      expect(await f.activate(revision, { "index.html": "owner" }, "owner")).toMatchObject({ ok: true });
+    },
+    "the Site moved to another Room": (f) => f.op("owner", "card.move", { cardId: "site", toRoomId: "shed" }),
+    "the share was removed": async (f) => f.unshare(),
+    "an approver lost their access": async (f) => f.dropOwner(),
+  };
+  for (const [what, happens] of Object.entries(meanwhile))
+    stops(`while ${what} never goes live`, async (f) => {
+      await f.approved();
+      const { revision } = (await f.deploy()).data;
+      await f.upload(revision);
+      await happens(f);
+      const before = f.live();
+      expect((await f.upload(revision, { "index.html": "one" }))[0]).toMatchObject({ ok: false });
+      expect(await f.activate(revision)).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect((await f.deploy()).ok).toBe(false);
+      expect(f.live()).toBe(before);
+    });
+
+  stops("during a Pause goes on after it", async (f) => {
+    await f.approved();
+    const { revision } = (await f.deploy()).data;
+    await f.upload(revision);
+    f.pause(true);
+    expect(await f.activate(revision)).toMatchObject({ ok: false, error: { code: "paused" } });
+    f.pause(false);
+    expect(await f.activate(revision)).toMatchObject({ ok: true });
+    // Nobody's access stops a version that is live.
+    f.unshare();
+    expect(f.live()).toBe(revision);
+  });
+});
+
+scenario("a call that cannot verify says so, and nobody is asked", async (f) => {
+  const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 } as const;
+  f.share([...TWO, verify], { who: "kim" });
+  expect(await f.deploy(FILES, undefined, "kim")).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("this call can't do that") },
+  });
+  expect(f.requests()).toEqual([]);
 });

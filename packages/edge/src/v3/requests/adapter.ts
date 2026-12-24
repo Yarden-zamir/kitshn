@@ -317,7 +317,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         } else
           steady(!s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length);
       }
-      id ??= requests.pending(call.op, origin) ?? undefined;
+      id ??= requests.pending(call.op, origin, now) ?? undefined;
       if (id === undefined) {
         steady(call.continuation === undefined);
         id = crypto.randomUUID();
