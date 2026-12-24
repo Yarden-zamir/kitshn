@@ -68,6 +68,8 @@ While the machine cannot reach kitshn:
 
 A queued call that kitshn has already goes out without the machine, and so does a cron.
 
+A site that is only on the local network (`ingress: "lan"`) can use hooks and crons, and their content then goes through Cloudflare. Its visitors have no login, so op buttons do not work there, and notifications need a public address.
+
 Known limits:
 
 - `card.set_place` cannot transfer a deployed release or Active Site data. Back up the data with `site.export` on `place-edge` or a machine backup. See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
