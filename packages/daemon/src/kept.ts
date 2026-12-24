@@ -4,8 +4,10 @@
 // between two requests goes along too. Without `bun:ffi`, all of them close and the new version opens them again.
 import { dlopen, ptr } from "bun:ffi";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   fstatSync,
   mkdtempSync,
   openSync,
@@ -18,7 +20,7 @@ import {
 import type { Server as HttpServer, ServerResponse } from "node:http";
 import { type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { OPENING_MS } from "./v3/opening.ts";
 
 export type Place = { readonly path: string } | { readonly port: number; readonly host: string };
@@ -84,6 +86,15 @@ const fdOf = (socket: Server | Socket): number | undefined => {
 /** Closes the file in every child, and in another `execve` (FIOCLEX). */
 const keepPrivate = (fd: number) => void libc()?.ioctl(fd, mac ? 0x20006601 : 0x5451);
 
+/** A file that is closed already must not end the daemon. */
+const drop = (fd: number) => {
+  try {
+    closeSync(fd);
+  } catch {
+    // Nothing is left to do.
+  }
+};
+
 /** What came from the old version and nobody took yet. `unused` also has what this version does not know. */
 const unused = new Set<number>();
 const listeners = new Map<string, number>();
@@ -99,7 +110,6 @@ const going = new Map<Socket, string>();
 /** The servers that take no new connection, while their last requests run. */
 let closing: readonly Door[] = [];
 let leaving: Array<readonly [string, number]> | null = null;
-let count = 0;
 
 /** Takes what the old version left. The first step of a start, before anything can start a child. */
 export function adopt(env: NodeJS.ProcessEnv = process.env): void {
@@ -125,7 +135,7 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
-    for (const fd of unused) closeSync(fd);
+    for (const fd of unused) drop(fd);
     unused.clear();
     listeners.clear();
     resting.clear();
@@ -221,52 +231,93 @@ export const isLeaving = () => leaving !== null;
  * Listens at `place`: on the socket that the old version left, or on a new one. The file of a Unix socket goes when the
  * server closes, except when the next version takes it.
  */
-export function listen(server: Server, place: Place, requests?: Requests): Promise<void> {
-  const inherited = listeners.get(keyOf(place));
-  listeners.delete(keyOf(place));
-  if (inherited !== undefined) unused.delete(inherited);
+export async function listen(server: Server, place: Place, requests?: Requests): Promise<void> {
+  // One caller that it cannot take, such as with too many open files, ends no server.
+  server.on("error", () => {});
   const path = "path" in place ? place.path : null;
-  return new Promise((resolve, reject) => {
-    // It listens under another name first, because the runtime deletes the name that it knows when it closes.
-    const first = path === null || process.platform === "win32" ? null : join(dirname(path), `.k${count++}`);
-    let listens = false;
-    const fail = (error: Error) => {
-      // One caller that it cannot take, such as with too many open files, ends no server.
-      if (listens) return;
-      server.off("error", fail);
-      if (inherited === undefined) return reject(error);
-      closeSync(inherited);
-      resolve(listen(server, place, requests));
-    };
-    server.on("error", fail);
-    const up = () => {
-      listens = true;
-      if (first !== null && inherited === undefined) renameSync(first, path!);
-      const address = server.address();
-      const key =
-        path === null && typeof address === "object" && address !== null
-          ? keyOf({ host: (place as { host: string }).host, port: address.port })
-          : keyOf(place);
-      doors.set(server, { key, requests });
-      const close = server.close.bind(server);
-      server.close = (done) => {
-        doors.delete(server);
-        if (first !== null && leaving === null) rmSync(path!, { force: true });
-        return close(done);
-      };
-      for (const { fd, sent } of resting.get(key) ?? []) {
-        unused.delete(fd);
-        const socket = new Socket({ fd, readable: true, writable: true });
-        if (sent.length > 0) socket.unshift(sent);
-        server.emit("connection", socket);
+  const mask = process.umask();
+  const kept = inherit(server, place);
+  // No `await` without one: the caller sets its umask only for this call.
+  if (kept === false || !(await kept)) {
+    if (path === null || process.platform === "win32") await bind(server, place, mask);
+    else {
+      // Another name first, because the runtime deletes the name that it knows when it closes. The same socket always
+      // gets the same one, so a start clears what a crash left. It is short, because a path has little room (K-607).
+      const id = createHash("sha256").update(basename(path)).digest("hex").slice(0, 4);
+      const first = join(dirname(path), `.k${id}`);
+      rmSync(first, { force: true });
+      await bind(server, { path: first }, mask);
+      try {
+        renameSync(first, path);
+      } catch (error) {
+        await new Promise((done) => server.close(done));
+        rmSync(first, { force: true });
+        throw error;
       }
-      resting.delete(key);
-      resolve();
-    };
-    if (inherited !== undefined) return void server.listen({ fd: inherited }, up);
-    if (first !== null) rmSync(first, { force: true });
-    server.listen(first === null ? place : { path: first }, up);
+    }
+  }
+  const address = server.address();
+  const key =
+    "host" in place && typeof address === "object" && address !== null
+      ? keyOf({ host: place.host, port: address.port })
+      : keyOf(place);
+  doors.set(server, { key, requests });
+  const close = server.close.bind(server);
+  server.close = (done) => {
+    doors.delete(server);
+    if (path !== null && process.platform !== "win32" && leaving === null) rmSync(path, { force: true });
+    return close(done);
+  };
+  for (const { fd, sent } of resting.get(key) ?? []) {
+    unused.delete(fd);
+    let socket: Socket | undefined;
+    try {
+      socket = new Socket({ fd, readable: true, writable: true });
+      if (sent.length > 0) socket.unshift(sent);
+      server.emit("connection", socket);
+    } catch {
+      // It costs this caller its connection, and nobody else theirs.
+      if (socket === undefined) drop(fd);
+      else socket.destroy();
+    }
+  }
+  resting.delete(key);
+}
+
+/** Listens in this call, so the umask of the caller counts. Later, when `inherit` failed, it is `mask`. */
+function bind(server: Server, at: Place | { readonly fd: number }, mask: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    const now = process.umask(mask);
+    try {
+      server.listen(at, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    } finally {
+      process.umask(now);
+    }
   });
+}
+
+/** Goes on with the socket of the old version. False: there is none that works, so the caller opens a new one. */
+function inherit(server: Server, place: Place): Promise<boolean> | false {
+  const fd = listeners.get(keyOf(place));
+  if (fd === undefined) return false;
+  listeners.delete(keyOf(place));
+  unused.delete(fd);
+  // Nobody finds a Unix socket without its file.
+  if ("path" in place && !existsSync(place.path)) {
+    drop(fd);
+    return false;
+  }
+  return bind(server, { fd }, process.umask()).then(
+    () => true,
+    () => {
+      drop(fd);
+      return false;
+    },
+  );
 }
 
 /**

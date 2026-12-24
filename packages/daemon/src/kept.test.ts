@@ -1,6 +1,7 @@
 import { dlopen } from "bun:ffi";
 import { once } from "node:events";
-import { existsSync, openSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, openSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
 import { type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
@@ -58,6 +59,116 @@ describe.skipIf(process.platform === "win32")("listen", () => {
     await expect(listen(createServer(), { host: "127.0.0.1", port })).rejects.toMatchObject({
       code: "EADDRINUSE",
     });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a start that goes wrong", () => {
+  const { dup } = dlopen(process.platform === "darwin" ? "libSystem.dylib" : "libc.so.6", {
+    dup: { args: ["i32"], returns: "i32" },
+  }).symbols;
+  const fdOf = (of: object) => dup((of as { _handle: { fd: number } })._handle.fd);
+  /** What the version before left, read as after an update. */
+  function left(parcel: { files: number[]; listeners?: unknown[]; resting?: unknown[] }) {
+    const file = join(tempFolder(), "kept");
+    writeFileSync(file, JSON.stringify({ listeners: [], resting: [], children: [], ...parcel }));
+    adopt({ KITSHN_KEPT: String(openSync(file, "r")) });
+  }
+  /** An open file that is no socket. */
+  const noSocket = () => {
+    const file = join(tempFolder(), "file");
+    writeFileSync(file, "");
+    return openSync(file, "r");
+  };
+  const here = () => createServer((socket) => void socket.on("error", () => {}).end("here"));
+
+  it("rejects when the socket cannot get its name, and leaves nothing behind", async () => {
+    const folder = tempFolder();
+    const path = join(folder, "app.sock");
+    mkdirSync(path);
+    const server = here();
+    await expect(listen(server, { path })).rejects.toMatchObject({ code: "EISDIR" });
+    expect([server.listening, readdirSync(folder)]).toEqual([false, ["app.sock"]]);
+  });
+
+  it("clears what a crash left before the socket had its name", async () => {
+    const folder = tempFolder();
+    const path = join(folder, "app.sock");
+    const id = createHash("sha256").update("app.sock").digest("hex").slice(0, 4);
+    writeFileSync(join(folder, `.k${id}`), "");
+    const server = here();
+    await listen(server, { path });
+    expect([readdirSync(folder), await answer(path)]).toEqual([["app.sock"], "here"]);
+    server.close();
+  });
+
+  it("opens a new socket when the one from before does not work, as privately as the caller wants", async () => {
+    const path = join(tempFolder(), "app.sock");
+    writeFileSync(path, "");
+    const fd = noSocket();
+    left({ files: [fd], listeners: [[`unix:${path}`, fd]] });
+    const server = here();
+    const before = process.umask(0o077);
+    const listening = listen(server, { path });
+    process.umask(before);
+    await listening;
+    onTestFinished(() => void server.close());
+    expect([await answer(path), statSync(path).mode & 0o777, process.umask()]).toEqual([
+      "here",
+      0o700,
+      before,
+    ]);
+  });
+
+  it("opens a new socket when the file of the one from before is gone", async () => {
+    const path = join(tempFolder(), "app.sock");
+    const old = here();
+    await listen(old, { path });
+    const fd = fdOf(old);
+    old.close();
+    left({ files: [fd], listeners: [[`unix:${path}`, fd]] });
+    const server = here();
+    await listen(server, { path });
+    onTestFinished(() => void server.close());
+    expect(await answer(path)).toBe("here");
+  });
+
+  it("loses only the resting connection that does not work", async () => {
+    const free = here();
+    await listen(free, { host: "127.0.0.1", port: 0 });
+    const { port } = free.address() as { port: number };
+    await new Promise((resolve) => free.close(resolve));
+    const accept = createServer({ pauseOnConnect: true });
+    await listen(accept, { host: "127.0.0.1", port: 0 });
+    onTestFinished(() => void accept.close());
+    const caller = async () => {
+      const client = connect((accept.address() as { port: number }).port, "127.0.0.1");
+      const [inner] = (await once(accept, "connection")) as [Socket];
+      const fd = fdOf(inner);
+      inner.destroy();
+      const seen = { text: "", closed: false };
+      client.on("data", (data) => (seen.text += String(data))).on("close", () => (seen.closed = true));
+      client.on("error", () => {});
+      return { fd, seen };
+    };
+    const [refused, good] = [await caller(), await caller()];
+    const files = [noSocket(), -1, refused.fd, good.fd];
+    left({ files, resting: files.map((fd) => [`tcp:127.0.0.1:${port}`, fd, ""]) });
+    let first = true;
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      if (socket.remotePort !== undefined && first) {
+        first = false;
+        throw new Error("this one is broken");
+      }
+      socket.end("here");
+    });
+    await listen(server, { host: "127.0.0.1", port });
+    onTestFinished(() => void server.close());
+    await until(() => refused.seen.closed && good.seen.closed, "both ends");
+    expect([refused.seen.text, good.seen.text]).toEqual(["", "here"]);
+    const next = connect(port, "127.0.0.1");
+    const [data] = await once(next, "data");
+    expect(String(data)).toBe("here");
   });
 });
 
