@@ -8,6 +8,7 @@ import {
   said,
   startSaid,
   strangersStart,
+  unlimitedSaid,
   type Card,
   type Graph,
   type StartChange,
@@ -28,28 +29,59 @@ export function startedBy(graph: Graph, card: Card, { spec }: SubscriptionView, 
   return start === undefined ? null : `${STRANGERS[start.who]} can start ${THIS[spec.handler.kind]}.`;
 }
 
-/** The same before a change that somebody is about to make. */
-export function UploadStarts(props: {
-  readonly graph: Graph;
-  readonly now: number;
-  /** null: a change that opens nothing to strangers. */
-  readonly change: StartChange | null;
-  readonly lead?: string;
-}) {
-  const { graph, now, change } = props;
-  const source = use(Handlers);
-  return source === null || change === null || openUploads(graph, now, change).size === 0 ? null : (
-    <Starts {...props} change={change} source={source} />
-  );
-}
-
-function Starts(props: {
+interface Change {
   readonly graph: Graph;
   readonly now: number;
   readonly change: StartChange;
   readonly lead?: string;
-  readonly source: EventsSource;
-}) {
+}
+/** The same before a change that somebody is about to make. `change` is null when it opens nothing to strangers. */
+export function UploadStarts({
+  change,
+  ...rest
+}: Omit<Change, "change"> & { readonly change: StartChange | null }) {
+  const source = use(Handlers);
+  if (change === null) return null;
+  return (
+    <>
+      {source !== null && openUploads(rest.graph, rest.now, change).size > 0 && (
+        <Starts {...rest} change={change} source={source} />
+      )}
+      <UnlimitedUploads {...rest} change={change} />
+    </>
+  );
+}
+
+const nameIn = (all: ReadonlyMap<string, { readonly name: string }>) => (id: string) => {
+  const name = all.get(id)?.name;
+  return name === undefined ? null : said`${name}`;
+};
+/** The name of a card, where the reader cannot tell which Site it is. */
+const siteIn = (graph: Graph, change: StartChange) =>
+  "grant" in change && change.grant.targetKind === "room" ? nameIn(graph.cards) : () => null;
+
+const Dangers = ({
+  texts,
+  lead,
+}: {
+  readonly texts: readonly string[];
+  readonly lead?: string | undefined;
+}) =>
+  [...new Set(texts)].map((text) => (
+    <p key={text} className="everyone-danger" role="note">
+      {lead} {text}
+    </p>
+  ));
+
+/** That strangers can fill a Site, because nothing limits all its uploads together. */
+export const UnlimitedUploads = ({ graph, now, change, lead }: Change) => (
+  <Dangers
+    lead={lead}
+    texts={unlimitedSaid(graph, now, change, siteIn(graph, change)).map(({ text }) => text)}
+  />
+);
+
+function Starts(props: Change & { readonly source: EventsSource }) {
   const { graph, now, change, source } = props;
   const { state } = useLoad((call) => source.list(call), "");
   if (state.status === "loading")
@@ -67,21 +99,12 @@ function Starts(props: {
     () => (read?.subscriptions ?? []).map(({ spec }) => spec),
     change,
   );
-  const inRoom = "grant" in change && change.grant.targetKind === "room";
-  const nameIn = (all: ReadonlyMap<string, { readonly name: string }>) => (id: string) => {
-    const name = all.get(id)?.name;
-    return name === undefined ? null : said`${name}`;
-  };
-  const cardName = nameIn(graph.cards);
-  const machine = machineNames(graph, cardName, nameIn(graph.members));
-  const texts = starts.map((start) => startSaid(start, machine, inRoom ? cardName(start.cardId) : null).text);
+  const machine = machineNames(graph, nameIn(graph.cards), nameIn(graph.members));
+  const siteOf = siteIn(graph, change);
+  const texts = starts.map((start) => startSaid(start, machine, siteOf(start.cardId)).text);
   return (
     <>
-      {[...new Set(texts)].map((text) => (
-        <p key={text} className="everyone-danger" role="note">
-          {props.lead} {text}
-        </p>
-      ))}
+      <Dangers texts={texts} lead={props.lead} />
       {(read === null || locked === true) && (
         <p className="matrix-note" role="note">
           kitshn could not read whether an upload to this Site starts a command. Look at Events on the card.

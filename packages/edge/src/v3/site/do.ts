@@ -385,11 +385,7 @@ export class SiteDO extends DurableObject {
     return this.data.runQuery(sql, params);
   }
 
-  async recordUpload(
-    upload: SiteUpload,
-    maxTotalBytes?: number,
-    quota?: string,
-  ): Promise<"ok" | "count" | "quota"> {
+  async recordUpload(upload: SiteUpload, maxTotalBytes?: number, quota?: string): Promise<"ok" | "quota"> {
     return this.announce(upload, (announce) => {
       const recorded = this.data.recordUpload(upload, maxTotalBytes, quota);
       if (recorded === "ok") announce();

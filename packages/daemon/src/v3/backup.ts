@@ -341,10 +341,10 @@ async function forget(restic: Restic, prune: boolean, now: number) {
   return keptRuns(await restic.call("restic snapshots", ["snapshots", "--json"]));
 }
 
-/** K-1818: backups wait while the bucket holds 8 GB or more of the 10 GB free plan. */
+/** K-1818: backups wait while the bucket holds 8 GB or more of the 10 GB free plan, without the files of visitors. */
 export function bucketProblem(bucketBytes: number): string | null {
   return bucketBytes >= BACKUP_LIMIT_BYTES
-    ? `R2 holds ${storageText(bucketBytes)}, and backups wait at ${storageText(BACKUP_LIMIT_BYTES)} (K-1818). Free space, then run the backup again.`
+    ? `Without the uploads of visitors, R2 holds ${storageText(bucketBytes)}, and backups wait at ${storageText(BACKUP_LIMIT_BYTES)} (K-1818). Free space, then run the backup again.`
     : null;
 }
 

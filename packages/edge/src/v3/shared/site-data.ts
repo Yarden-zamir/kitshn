@@ -3,7 +3,6 @@
 // `site` plugin, `bun:sqlite`) run this same code on their own SQLite, so both answer every call the same way. The
 // caller has checked access already: this module trusts every call it gets. It needs no Worker runtime.
 import {
-  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   MAX_EXPORT_BYTES,
   MAX_KEYS_PER_SCOPE,
   MAX_QUERY_ROWS,
@@ -165,8 +164,6 @@ export const DATA_SCHEMAS = [
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
-/** A site holds at most this many uploads. */
-export const MAX_UPLOADS = 10_000;
 const MAX_PENDING_UPLOADS = 32;
 /**
  * Staged transfers use at most 24 of the 32 slots, so 8 always remain for the file removals of owners and authors.
@@ -1054,11 +1051,10 @@ export class SiteData {
    * Reserves the object of a file that an operation stores (`site.upload_add`), or answers the upload that holds its
    * ID. Its bytes count for this attempt alone until it commits, so two calls with one file never refuse each other.
    */
-  stageFile(upload: SiteUpload, maxBytes: number): SiteUpload | "ready" | "busy" | "count" | "quota" {
+  stageFile(upload: SiteUpload, maxBytes: number): SiteUpload | "ready" | "busy" | "quota" {
     const stored = this.getUpload(upload.id);
     if (stored !== null) return stored;
-    const problem = this.#overLimit(upload, maxBytes, upload.r2Key);
-    if (problem !== null) return problem;
+    if (this.#overLimit(upload, maxBytes, upload.r2Key)) return "quota";
     const [staged] = this.sql.all<{ n: number; files: number }>(
       "SELECT COUNT(*) n, COUNT(CASE WHEN actor=object THEN 1 END) files FROM site_receipts_uploads",
     );
@@ -1073,8 +1069,8 @@ export class SiteData {
   }
 
   /** Records a staged file and starts no work. The upload that took its ID first wins. */
-  finishFile(upload: SiteUpload, maxBytes: number): SiteUpload | "ended" | "count" | "quota" {
-    let result: SiteUpload | "ended" | "count" | "quota" = "ended";
+  finishFile(upload: SiteUpload, maxBytes: number): SiteUpload | "ended" | "quota" {
+    let result: SiteUpload | "ended" | "quota" = "ended";
     this.sql.transaction(() => {
       const stored = this.getUpload(upload.id);
       if (stored !== null) {
@@ -1113,20 +1109,14 @@ export class SiteData {
   }
 
   /**
-   * Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. `quota` is
-   * the uploading visitor, whose own unfinished transfers count against it.
+   * Records an upload whose bytes are in the bucket already, or refuses it past `maxTotalBytes`. `quota` is the
+   * uploading visitor, whose own unfinished transfers count against it.
    */
-  recordUpload(
-    upload: SiteUpload,
-    maxTotalBytes: number = DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-    quota?: string,
-  ): "ok" | "count" | "quota" {
+  recordUpload(upload: SiteUpload, maxTotalBytes = Infinity, quota?: string): "ok" | "quota" {
     return this.#record(upload, maxTotalBytes, quota === undefined ? null : actorKey(this.sql, quota));
   }
 
-  #overLimit(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "count" | "quota" | null {
-    const { count, totalBytes } = this.uploadStats();
-    if (count >= MAX_UPLOADS) return "count";
+  #overLimit(upload: SiteUpload, maxTotalBytes: number, actor: string | null): boolean {
     // Charge every outstanding bucket delete, and the caller's own other unfinished transfers. Another visitor's
     // transfer is charged when it commits, so a stalled body cannot exhaust the quota of everyone else.
     const [pending] = this.sql.all<{ bytes: number }>(
@@ -1134,12 +1124,11 @@ export class SiteData {
       upload.r2Key,
       actor,
     );
-    return totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes ? "quota" : null;
+    return this.uploadStats().totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes;
   }
 
-  #record(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "ok" | "count" | "quota" {
-    const problem = this.#overLimit(upload, maxTotalBytes, actor);
-    if (problem !== null) return problem;
+  #record(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "ok" | "quota" {
+    if (this.#overLimit(upload, maxTotalBytes, actor)) return "quota";
     this.sql.all(
       `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1195,7 +1184,8 @@ export class SiteData {
   exportSite(): SiteSnapshot | null {
     const [size] = this.sql.all<{ total: number }>(
       `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
-              (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) AS total`,
+              (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) +
+              (SELECT COALESCE(SUM(length(CAST(id || filename || content_type || COALESCE(created_by, '') AS BLOB)) + 128), 0) FROM uploads) AS total`,
     );
     if ((size?.total ?? 0) > MAX_EXPORT_BYTES) return null;
     const kv = this.sql

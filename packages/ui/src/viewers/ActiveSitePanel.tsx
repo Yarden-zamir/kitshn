@@ -3,9 +3,7 @@
 // `active` config; the card body then changes on the map, and the panel reads the config from it again.
 import {
   type Card,
-  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   type Graph,
-  MAX_TOTAL_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   type MemberId,
   signedInLevel,
@@ -30,7 +28,7 @@ import {
   type SitesSource,
   type UploadStats,
 } from "./active-site.ts";
-import { UploadStarts } from "../rooms/UploadStarts.tsx";
+import { UnlimitedUploads, UploadStarts } from "../rooms/UploadStarts.tsx";
 import { ActiveSiteAutomation } from "./ActiveSiteAutomation.tsx";
 import { ActiveSiteData, ActiveSiteDeliveries } from "./ActiveSiteData.tsx";
 import { ActiveSiteVisitors } from "./ActiveSiteVisitors.tsx";
@@ -398,14 +396,20 @@ function Uploads({
 
   const maxBytes = limitOf(maxFile, uploads?.maxBytes);
   const maxTotalBytes = limitOf(maxTotal, uploads?.maxTotalBytes);
-  const limitProblem = (bytes: number | undefined, saved: number | undefined, max: number): string | null => {
+  const limitProblem = (
+    bytes: number | undefined,
+    saved: number | undefined,
+    max = Infinity,
+  ): string | null => {
     if (bytes === undefined || bytes === saved) return null;
     if (!Number.isFinite(bytes) || bytes < 1) return "A positive number.";
     return bytes > max ? `At most ${mbOf(max)} MB.` : null;
   };
   const fileErr = limitProblem(maxBytes, uploads?.maxBytes, MAX_UPLOAD_BYTES);
-  const totalErr = limitProblem(maxTotalBytes, uploads?.maxTotalBytes, MAX_TOTAL_UPLOAD_BYTES);
-  const limit = uploads?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES;
+  const totalErr = limitProblem(maxTotalBytes, uploads?.maxTotalBytes);
+  const create = uploads?.create ?? "use";
+
+  const { data: _, ...workloadOnly } = card.capabilities;
 
   const saveLimits = () => {
     const { maxBytes: _a, maxTotalBytes: _b, ...rest } = uploads ?? { enabled: true };
@@ -448,7 +452,7 @@ function Uploads({
         <UploadStarts
           graph={graph}
           now={now}
-          change={{ uploads: { cardId: card.id, create: uploads?.create ?? "use" } }}
+          change={{ uploads: { cardId: card.id, create, maxTotalBytes } }}
           lead="If you turn this on:"
         />
       )}
@@ -462,7 +466,7 @@ function Uploads({
                   : "Not counted yet."
                 : "problem" in stats
                   ? stats.problem
-                  : `${stats.count} ${stats.count === 1 ? "file" : "files"} · ${storageText(stats.totalBytes)} of ${storageText(limit)}`}
+                  : `${stats.count} ${stats.count === 1 ? "file" : "files"} · ${storageText(stats.totalBytes)}${uploads.maxTotalBytes === undefined ? "" : ` of ${storageText(uploads.maxTotalBytes)}`}`}
             </span>
             <Button size="sm" onClick={() => void load()}>
               {stats === null && !passive ? "Count uploads" : "Recount"}
@@ -479,7 +483,7 @@ function Uploads({
             <NumberField
               label="Total storage (MB)"
               value={maxTotal}
-              placeholder={mbOf(DEFAULT_MAX_TOTAL_UPLOAD_BYTES)}
+              placeholder="No cap"
               error={totalErr}
               onChange={setMaxTotal}
             />
@@ -492,6 +496,16 @@ function Uploads({
               Save limits
             </Button>
           </div>
+          {/* Compared with this Site without uploads, so it also says what holds already. */}
+          <UnlimitedUploads
+            graph={{
+              ...graph,
+              cards: new Map(graph.cards).set(card.id, { ...card, capabilities: workloadOnly }),
+            }}
+            now={now}
+            change={{ uploads: { cardId: card.id, create, maxTotalBytes } }}
+            lead={uploads.maxTotalBytes === undefined ? "" : "If you save this:"}
+          />
         </>
       )}
     </section>

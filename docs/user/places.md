@@ -45,7 +45,7 @@ kitshn deploy --app docs
 - Browsers and Cloudflare ask the machine before they use a copy of a file, so a new release and a lost access count at once. The machine answers `304` while the file is the same. To let them keep files for longer, set `Cache-Control` in `headers`. It then holds for every file of the Site, also for pages.
 - The machine keeps 3 releases: the live one, the one before it and then the newest. An open page still gets [its scripts and styles](deploy-app.md#release-a-site-while-people-have-it-open) of the one before for a day. Go back with `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 
-An Active Site works on a machine too: give the `site()` its Active Site fields and deploy, and the daemon serves `/_kitshn/*` from `site.db` on the machine, with uploads in a folder beside it. Each backup of the site takes that data.
+An Active Site works on a machine too: give the `site()` its Active Site fields and deploy, and the daemon serves `/_kitshn/*` from `site.db` on the machine, with uploads in a folder beside it. Each backup of the site takes that data. Set `maxTotalBytes` in `uploads` if strangers can upload, or they can fill the disk.
 
 Known limits:
 

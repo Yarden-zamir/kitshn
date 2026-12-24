@@ -3,7 +3,7 @@
 // and free of `effect`.
 import { uploadRulesOf } from "./active-features.ts";
 import type { UploadsConfig } from "./active-site.ts";
-import { joined, said, type Said } from "./ask-inputs.ts";
+import { joined, said, sizeText, type Said } from "./ask-inputs.ts";
 import { effectiveAudience, isFullGrant } from "./audience.ts";
 import { KERNEL_SETS } from "./auto-sets.ts";
 import { capabilityConfig } from "./card.ts";
@@ -24,6 +24,7 @@ import {
 } from "./model.ts";
 import { resolveRunOnRef } from "./run-on.ts";
 import { signedInLevel, takesSignedIn } from "./signed-in.ts";
+import { quotaOf } from "./usage.ts";
 
 /** `everyone` needs no login, so it covers `signed-in` too. */
 export type Strangers = "everyone" | "signed-in";
@@ -53,13 +54,20 @@ export type StartChange =
         readonly level: Level;
       };
     }
-  | { readonly uploads: { readonly cardId: string; readonly create: Level } };
+  | {
+      readonly uploads: {
+        readonly cardId: string;
+        readonly create: Level;
+        readonly maxTotalBytes?: number | undefined;
+      };
+    };
 
 function after(graph: Graph, change: StartChange): Graph {
   if ("uploads" in change) {
-    const card = graph.cards.get(change.uploads.cardId as CardId);
+    const { cardId, create, maxTotalBytes } = change.uploads;
+    const card = graph.cards.get(cardId as CardId);
     if (card === undefined) return graph;
-    const uploads = { enabled: true, create: change.uploads.create };
+    const uploads = { enabled: true, create, ...(maxTotalBytes !== undefined && { maxTotalBytes }) };
     const data = { version: 1, config: { uploads }, grantedBy: null };
     const next = { ...card, capabilities: { ...card.capabilities, data } };
     return { ...graph, cards: new Map(graph.cards).set(card.id, next) };
@@ -85,12 +93,17 @@ function after(graph: Graph, change: StartChange): Graph {
   };
 }
 
-/** The Sites that strangers can upload to, with the widest group of them. Only kitshn itself sends `site.uploaded`. */
-function reached(graph: Graph, now: number): Map<CardId, Strangers> {
+/**
+ * The Sites that strangers can upload to, with the widest group of them. Only kitshn itself sends `site.uploaded`, so
+ * a Site on a machine counts only for `unlimited`: the Sites where nothing limits all uploads together.
+ */
+function reached(graph: Graph, now: number, unlimited: boolean): Map<CardId, Strangers> {
   const sites = new Map<CardId, Strangers>();
   for (const card of graph.cards.values()) {
     const uploads = capabilityConfig(card, "data")?.["uploads"] as UploadsConfig | undefined;
-    if (uploads?.enabled !== true || !takesSignedIn(graph, cardTarget(card.id))) continue;
+    if (uploads?.enabled !== true) continue;
+    if (unlimited ? uploads.maxTotalBytes !== undefined : !takesSignedIn(graph, cardTarget(card.id)))
+      continue;
     const { create } = uploadRulesOf(uploads);
     const may = (level: Level | null) => level !== null && atLeast(level, create);
     const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
@@ -102,10 +115,15 @@ function reached(graph: Graph, now: number): Map<CardId, Strangers> {
 }
 
 /** The Sites that strangers can upload to, or with `change` only the ones that it opens to more of them. */
-export function openUploads(graph: Graph, now: number, change?: StartChange): ReadonlyMap<CardId, Strangers> {
-  if (change === undefined) return reached(graph, now);
-  const before = reached(graph, now);
-  const sites = reached(after(graph, change), now);
+export function openUploads(
+  graph: Graph,
+  now: number,
+  change?: StartChange,
+  unlimited = false,
+): ReadonlyMap<CardId, Strangers> {
+  const before = reached(graph, now, unlimited);
+  if (change === undefined) return before;
+  const sites = reached(after(graph, change), now, unlimited);
   for (const [id, who] of before) if (who === "everyone" || who === sites.get(id)) sites.delete(id);
   return sites;
 }
@@ -206,15 +224,30 @@ export const STRANGERS: Readonly<Record<Strangers, string>> = {
   "signed-in": KERNEL_SETS.signedIn.name,
 };
 
+const people = (who: Strangers) =>
+  who === "everyone" ? said`Anyone on the internet` : said`Anyone who signs in`;
+const toSite = (site: Said | null) => (site === null ? said`` : said` to ${site}`);
 /** One sentence, never shortened. `site`: its name, where the reader cannot tell which Site it is. */
 export function startSaid(
   { who, handler }: Pick<StrangerStart<UploadRun>, "who" | "handler">,
   nameOf: MachineName,
   site: Said | null = null,
 ): Said {
-  const people = who === "everyone" ? said`Anyone on the internet` : said`Anyone who signs in`;
-  return said`${people} can start ${starts(handler, nameOf)}, with a file that they upload${site === null ? said`` : said` to ${site}`}.`;
+  return said`${people(who)} can start ${starts(handler, nameOf)}, with a file that they upload${toSite(site)}.`;
 }
+/** One line for each Site that `change` first lets strangers fill. `siteOf`: as `site` of `startSaid`. */
+export const unlimitedSaid = (
+  graph: Graph,
+  now: number,
+  change: StartChange,
+  siteOf: (id: CardId) => Said | null,
+): readonly Said[] =>
+  [...openUploads(graph, now, change, true)].map(([id, who]) => {
+    const cost = takesSignedIn(graph, cardTarget(id))
+      ? said`Cloudflare charges for storage above ${sizeText(quotaOf("r2Bytes").limit)}.`
+      : said`They can fill the disk of its machine.`;
+    return said`${people(who)} can upload files${toSite(siteOf(id))}, with no limit on all of them together. ${cost}`;
+  });
 /** The same for a handler that a recipe brings, whoever may upload: its first deploy can still change who that is. */
 export const recipeStartSaid = (handler: UploadRun, nameOf: MachineName): Said =>
   said`A file that somebody uploads to this Site can start ${starts(handler, nameOf)}.`;

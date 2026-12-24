@@ -1842,8 +1842,13 @@ describe("backup.run and backup.restore", () => {
     await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
     await v3Env.BUCKET!.put("site-releases/docs/r1/index.html", new Uint8Array(900));
     await v3Env.BUCKET!.put("backups/docs/data/1", new Uint8Array(100));
+    await v3Env.BUCKET!.put("files/docs/_uploads/1/a.jpg", new Uint8Array(700));
     let r2Bytes = 0;
-    for (const object of (await v3Env.BUCKET!.list()).objects) r2Bytes += object.size;
+    let uploads = 0;
+    for (const { key, size } of (await v3Env.BUCKET!.list()).objects) {
+      r2Bytes += size;
+      if (key.includes("/_uploads/")) uploads += size;
+    }
 
     try {
       // A Sunday in the future, so its day differs from the real one.
@@ -1858,11 +1863,12 @@ describe("backup.run and backup.restore", () => {
       expect(job["command"]).toMatchObject({
         kind: "backup",
         cardId: "groceries",
-        bucketBytes: r2Bytes,
+        // The files of visitors never stop a backup.
+        bucketBytes: r2Bytes - uploads,
         prune: true,
       });
       const usage = await runInDurableObject(object, (instance) => instance.usageRead(sunday + 3 * HOUR));
-      expect(usage.storage?.cards).toContainEqual({ id: "docs", bytes: 1000 });
+      expect(usage.storage?.cards).toContainEqual({ id: "docs", bytes: 1700 });
       expect(usage.storage?.kinds.sites).toBeGreaterThanOrEqual(900);
       expect(Object.values(usage.storage!.kinds).reduce((a, b) => a + b, 0)).toBe(r2Bytes);
       expect(await jobOf(String(job["id"]))).toMatchObject({ caller: "kitshn", state: "running" });
@@ -1871,10 +1877,10 @@ describe("backup.run and backup.restore", () => {
       const monday = sunday + 24 * HOUR;
       expect(await row()).toMatchObject({ next_run_at: monday + 3 * HOUR, last_outcome: "started" });
 
-      // "Back up now" sends the same measured size, so the daemon's 8 GB guard sees the real total.
+      // "Back up now" sends the same measured size, so the daemon's 8 GB guard sees the same.
       const now = daemon.messages.length;
       expect((await op("owner", "backup.run", { cardId: "groceries" })).status).toBe(200);
-      expect((await daemon.next("job", now))["command"]).toMatchObject({ bucketBytes: r2Bytes });
+      expect((await daemon.next("job", now))["command"]).toMatchObject({ bucketBytes: r2Bytes - uploads });
 
       await runInDurableObject(object, (_, durable) =>
         putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
@@ -1893,7 +1899,7 @@ describe("backup.run and backup.restore", () => {
       await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off"));
       // The row waits far ahead, so the alarm starts no job in a later test of this shared store.
       await due(Date.UTC(2099, 0, 1));
-      await v3Env.BUCKET!.delete("test/daily-size.bin");
+      await v3Env.BUCKET!.delete(["test/daily-size.bin", "files/docs/_uploads/1/a.jpg"]);
       daemon.socket.close();
     }
   });

@@ -621,7 +621,8 @@ export default defineApp(
 </script>
 ```
 
-- A file holds at most `maxBytes` (and at most 100 MB, about the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MB when you set none, 1 GB at most.
+- A file holds at most `maxBytes` (and at most 100 MB, about the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`, whatever you set. Without it there is no limit.
+- **Set `maxTotalBytes` before you let strangers upload,** which means everyone, or anyone who signs in. Without it they can fill your storage. Cloudflare charges for each GB above the free 10 GB of R2, and each file also takes from the rows that the free plan lets your kitshn write in a day. On a machine they can fill its disk. The request that opens such a Site says so, and so does its page on the map.
 - **A photo or video loses the place where it was taken** before kitshn stores it. The picture, its rotation, the time and the camera stay, and so does the length of the file. It works for JPEG, PNG, WebP, HEIC, AVIF, MP4, MOV and M4A. If your Site needs the place, for example for a map of walks, set `uploads: { enabled: true, keepLocation: true }`.
 - **What kitshn does not remove:** a place that somebody typed as text, notes of the camera maker, a second picture or video inside one file, the route that an action camera or dashcam records during a video, and compressed metadata. DNG and other raw formats stay as they come, and so does a file that kitshn cannot read.
 - A file keeps its name with letters of every language, spaces and emoji, up to 200 bytes. Slashes, quotes, `<`, `>`, `&`, `=`, control characters, marks that turn the reading direction and leading dots go. The name is text of a visitor, so escape it in your page, for example with `textContent`.
@@ -703,6 +704,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 
 These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
 
+- **Uploads have no limit unless you set one.** Earlier releases stopped at 250 MB per Site. If strangers can upload, set `maxTotalBytes` and deploy again.
 - **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](#4-media-gallery-or-drop-box).
 - **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.
 - **Guests no longer follow queued hook calls live.** Live `hook` events go only to the signed-in sender and to Site control. `GET /_kitshn/delivery/<id>` (`kitshn.deliveryStatus(id)`) answers 404 to a guest, as it does for any delivery the caller did not send. On a public Site, `kitshn.hook(...).onStatus(...)` no longer fires for a guest. To show progress to guests, prepare a handle with `kitshn.prepare("hook", name)`, send with `kitshn.submitHook(name, payload, handle)` and poll `kitshn.status(handle)`. It answers with the delivery’s status in the same browser, which holds the recovery cookie. Signed-in senders can keep using `onStatus`.
@@ -716,7 +718,7 @@ These changes protect visitors’ data and files. Sites written for earlier rele
 - On a public site where `everyone` holds `use`, each hook allows each visitor 30 calls in 60 s by default. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
 - A named query runs one read-only `SELECT` or `WITH` statement over `rows`, `kv` and `uploads` with `:name` parameters. The transaction always rolls back. It returns at most 500 rows. Check the query’s own level and filters before making a Site public. Its default `view` audience can read everything the SQL returns, even from author-only collections.
-- `site.export` returns the keys, the rows and the list of uploads as JSON. `site.import` replaces the keys or rows that its input holds, all or nothing. `site.upload_add` stores one file and `site.upload_read` reads one, without a browser. To move or copy a whole Site with a script, see [Copy a Site with its files](copy-site.md).
+- `site.export` returns the keys, the rows and the list of uploads as JSON, at most 16 MiB (some 60,000 files alone fill that). `site.import` replaces the keys or rows that its input holds, all or nothing. `site.upload_add` stores one file and `site.upload_read` reads one, without a browser. To move or copy a whole Site with a script, see [Copy a Site with its files](copy-site.md).
 - When you delete an edge Site, kitshn keeps its files, data and uploads for seven days. Undo brings the Site back as it was: the same version with its `spa`, `_headers` and `_redirects`, at the same address, for the same people. Use Undo before the purge starts. Once the purge starts, Undo cannot restore the Site, even if deletion stops partway through. The kernel retries unfinished deletion.
 
 ## Go back to an earlier time
@@ -744,7 +746,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 | Collections | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
 | List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
 | Queries | 32 per site, 500 rows per answer |
-| Uploads | 10,000 files; `maxBytes` and `maxTotalBytes` above |
+| Uploads | 100 MB per file; together only your own `maxTotalBytes` |
 | Hooks | 32 per site; 256 KiB body by default, 1 MiB at most |
 | Op buttons, inbound webhooks, crons | 32, 16 and 16 per site |
 | Queue | 200 waiting calls per site |
@@ -755,7 +757,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 - The live sockets are hibernatable WebSockets. An idle socket keeps no Durable Object awake, and the SDK keepalive `ping` gets its `pong` without waking it.
 - kitshn counts existing rows once per collection on its first quota check. It also totals the number and size of existing uploads on first use. Each later insert or deletion updates one counter in the same transaction. Import rebuilds the affected counters in bulk.
 - Budget for index writes, pending submission events and alarms as well as the data itself. Presence lives in the socket and writes nothing.
-- Uploads live in R2, which includes 10 GB of storage on the free tier.
+- Uploads live in R2, which includes 10 GB of storage on the free tier. More costs $0.015 per GB a month.
 - Check the current numbers on [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 
 ## Try it locally

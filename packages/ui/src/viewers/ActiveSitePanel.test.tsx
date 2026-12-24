@@ -6,7 +6,7 @@ import {
   type JsonObject,
   type WireId,
 } from "@kitshn/core/client";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
@@ -157,9 +157,29 @@ describe("ActiveSitePanel", () => {
     expect(sent.state).toBe(true);
   });
 
-  it("counts the uploads in R2", async () => {
+  it("says how much the uploads hold, and of how much only with a limit", async () => {
     renderPanel();
-    expect(await screen.findByText("14 files · 38 MB of 262.1 MB")).toBeTruthy();
+    expect(await screen.findByText("14 files · 38 MB")).toBeTruthy();
+    cleanup();
+    renderPanel(graphWith("view", { uploads: { enabled: true, maxTotalBytes: 5_000_000_000 } }));
+    expect(await screen.findByText("14 files · 38 MB of 5 GB")).toBeTruthy();
+  });
+
+  it("says that strangers can fill the Site, also before its limit goes", async () => {
+    const FILLS = /can upload files, with no limit on all of them together/;
+    renderPanel(graphWith("use", { uploads: { enabled: true } }));
+    expect(screen.getByText(FILLS).textContent).toMatch(/^ ?Anyone on the internet/);
+    const total = screen.getByLabelText<HTMLInputElement>("Total storage (MB)");
+    await userEvent.type(total, "500");
+    expect(screen.queryByText(FILLS)).toBeNull();
+    cleanup();
+    renderPanel(graphWith("use", { uploads: { enabled: true, maxTotalBytes: 5_000_000_000 } }));
+    expect(screen.queryByText(FILLS)).toBeNull();
+    await userEvent.clear(screen.getByLabelText("Total storage (MB)"));
+    expect(screen.getByText(FILLS).textContent).toMatch(/^If you save this: Anyone/);
+    cleanup();
+    renderPanel(graphWith("view", { uploads: { enabled: true } }));
+    expect(screen.queryByText(FILLS)).toBeNull();
   });
 
   it("shows a saved upload limit with one decimal and changes only the limit that is edited", async () => {
@@ -168,11 +188,11 @@ describe("ActiveSitePanel", () => {
     const { configure } = renderPanel(graphWith("view", { state: true, uploads }));
     const file = screen.getByLabelText<HTMLInputElement>("Max file size (MB)");
     const total = screen.getByLabelText<HTMLInputElement>("Total storage (MB)");
-    expect([file.value, total.placeholder]).toEqual(["104.9", "262.1"]);
+    expect([file.value, total.placeholder]).toEqual(["104.9", "No cap"]);
     const save = screen.getByRole("button", { name: "Save limits" });
-    await userEvent.type(total, "500");
+    await userEvent.type(total, "20000");
     await userEvent.click(save);
-    expect(configure.mock.calls[0]![1].uploads).toEqual({ ...uploads, maxTotalBytes: 500_000_000 });
+    expect(configure.mock.calls[0]![1].uploads).toEqual({ ...uploads, maxTotalBytes: 20_000_000_000 });
     await userEvent.clear(file);
     await userEvent.type(file, "101");
     expect(screen.getByText("At most 100 MB.")).toBeTruthy();

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
-import { MAX_STAGED_FILES, MAX_UPLOADS } from "../src/v3/shared/site-data.ts";
+import { MAX_STAGED_FILES } from "../src/v3/shared/site-data.ts";
 import { SITE_CLOSED } from "../src/v3/shared/site-closed.ts";
 import { SiteDO } from "../src/v3/site/do.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -67,12 +67,6 @@ describe("site.upload_add", () => {
     expect(problem(await add(file(cardId, "x"), "x"))).toContain("storage quota");
     expect(await objects(cardId)).toHaveLength(6);
     expect(await attempts(cardId)).toEqual([]);
-
-    await sqlOf(cardId, (sql) =>
-      sql.exec("UPDATE site_usage SET bytes = 0, items = ? WHERE scope = ''", MAX_UPLOADS),
-    );
-    expect(problem(await add(file(cardId, "x"), "x"))).toContain(`${MAX_UPLOADS} uploads`);
-    expect(await objects(cardId)).toHaveLength(6);
   });
 
   it("removes a file when the Site filled up while it arrived", async () => {

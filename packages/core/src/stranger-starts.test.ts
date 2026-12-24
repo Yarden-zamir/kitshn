@@ -9,6 +9,7 @@ import {
   recipeStartSaid,
   startSaid,
   strangersStart,
+  unlimitedSaid,
   type MachineName,
   type StartChange,
   type UploadHandler,
@@ -138,6 +139,43 @@ describe("a change", () => {
     const starts = (graph: Graph, change?: StartChange) =>
       strangersStart(graph, NOW, () => all, change).map((each) => all.indexOf(each.handler as UploadHandler));
     expect(starts(map(ON, [[SIGNED_IN, "use"]]))).toEqual([0, 1, 2]);
+  });
+});
+
+describe("a Site that strangers can fill", () => {
+  const says = (graph: Graph, change: StartChange, name = false) =>
+    unlimitedSaid(graph, NOW, change, (id) => (name ? said`${id}` : null)).map(({ text }) => text);
+  const LIMITED = { enabled: true, maxTotalBytes: 5 };
+  const EDGE = "with no limit on all of them together. Cloudflare charges for storage above 10 GB.";
+  const DISK = "with no limit on all of them together. They can fill the disk of its machine.";
+
+  it("is one that a Wire opens and nothing limits", () => {
+    expect(says(map(ON), grant(SIGNED_IN))).toEqual([`Anyone who signs in can upload files, ${EDGE}`]);
+    expect(says(map(ON), grant(EVERYONE_MEMBER_ID))).toEqual([
+      `Anyone on the internet can upload files, ${EDGE}`,
+    ]);
+    expect(says(map(ON), grant(EVERYONE_MEMBER_ID, "use", { targetId: "local" }))).toEqual([
+      `Anyone on the internet can upload files, ${DISK}`,
+    ]);
+    const room = { targetKind: "room", targetId: "work" };
+    expect(says(map(ON), grant(EVERYONE_MEMBER_ID, "use", room), true)).toEqual([
+      `Anyone on the internet can upload files to trip, ${EDGE}`,
+      `Anyone on the internet can upload files to local, ${DISK}`,
+    ]);
+    expect(says(map(LIMITED), grant(EVERYONE_MEMBER_ID))).toEqual([]);
+    expect(says(map(ON), grant("dana"))).toEqual([]);
+    expect(says(map(ON), grant(EVERYONE_MEMBER_ID, "view"))).toEqual([]);
+  });
+
+  it("is one that loses its limit while it is open", () => {
+    const uploads = (more: object = {}): StartChange => ({
+      uploads: { cardId: "trip", create: "use", ...more },
+    });
+    const open: Wires = [[SIGNED_IN, "use"]];
+    expect(says(map(LIMITED, open), uploads())).toHaveLength(1);
+    expect(says(map(LIMITED, open), uploads({ maxTotalBytes: 9 }))).toEqual([]);
+    expect(says(map(ON, open), uploads())).toEqual([]);
+    expect(says(map(LIMITED), uploads())).toEqual([]);
   });
 });
 
