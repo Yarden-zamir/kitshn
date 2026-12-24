@@ -271,10 +271,9 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
     if (Object.hasOwn(OWN_REASON, name))
       return !message.includes(OWN_REASON[name]!) || message.includes(LIMIT);
-    // A deploy asks by itself. The map does not start it, so this text names what a deploy can ask for.
-    return name !== "release.deploy" && combinedOperations.some((op) => op === name)
-      ? !message.includes(ASKS)
-      : !message.includes(LIMIT);
+    // A deploy asks by itself, so no step of it blames the share.
+    if (name.startsWith("release.")) return message.includes(HOLDS);
+    return combinedOperations.some((op) => op === name) ? !message.includes(ASKS) : !message.includes(LIMIT);
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);

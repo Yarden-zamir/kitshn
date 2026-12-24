@@ -70,12 +70,13 @@ async function fixture(state: DurableObjectState) {
   });
   putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
   putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
+  putCard(sql, card("box", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
   putCard(sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
   const full = { targetKind: "room", level: "control", ops: null, endsAt: null } as const;
   const plain = { ...full, asks: null, needsPasskey: false };
   putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "owner" });
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
-  const flags = { enabled: true };
+  const flags = { enabled: true, passkeys: true };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
     stage: () => undefined,
@@ -98,7 +99,7 @@ async function fixture(state: DurableObjectState) {
     protected override identityActivation() {
       return {
         installation: "home",
-        passkeyPolicyPossible: () => true,
+        passkeyPolicyPossible: () => flags.passkeys,
         passkeyPolicyConfirmed: () => true,
         preparePolicy: async () => {},
         runtime,
@@ -297,6 +298,9 @@ scenario("both approvers read one request, and the deploy goes live once", async
   expect((await f.op("kim", "ask.read", { askId: asked.askId })).error?.code).toBe("not-found");
   await f.approve("owner", asked.askId);
   expect(await decides()).toBe("pending");
+  // As on an ordinary request, the lines are for the approvers. The caller reads its own words.
+  expect(await status()).toMatchObject({ text: expect.stringContaining("site"), effects: [] });
+  expect((await f.op("jo", "ask.read", { askId: asked.askId })).data.effects.join()).toContain("about.html");
   expect((await f.deploy()).askId).toBe(asked.askId);
   const seen = await f.view("jo", asked.askId!);
   expect(seen).toMatchObject({ op: "release.deploy", state: "pending" });
@@ -321,7 +325,7 @@ scenario("both approvers read one request, and the deploy goes live once", async
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
-const CHANGED = { ok: false, error: { code: "refused", message: expect.stringContaining(RELEASE_CHANGED) } };
+const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
 const asks = { ok: false, askId: expect.any(String) };
 
 // The table "What happens after an interruption" of #728, for a Site that kitshn hosts.
@@ -420,7 +424,11 @@ describe.each([
       await f.upload(revision);
       await happens(f);
       const before = f.live();
-      expect((await f.upload(revision, { "index.html": "one" }))[0]).toMatchObject({ ok: false });
+      // Exactly this text makes `kitshn publish` start a new request.
+      expect((await f.upload(revision, { "index.html": "one" }))[0]).toMatchObject({
+        ok: false,
+        error: { message: RELEASE_CHANGED },
+      });
       expect(await f.activate(revision)).toMatchObject({ ok: false, error: { code: "refused" } });
       const again = await f.deploy();
       if (["the Site moved to another Room", "the share was removed"].includes(what))
@@ -481,11 +489,23 @@ scenario("without a share, a Card that exists and one that does not read the sam
     expect(await call("site", more)).toEqual(unknown);
 });
 
+scenario("a move or a deploy to a machine says what such a share can do", async (f) => {
+  const manifest = await manifestOf(FILES, { hostnames: ["site.example.com"], runsOn: "box" });
+  putCard(
+    f.sql,
+    card("site", { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "site" } } }),
+  );
+  expect((await f.op("bot", "release.deploy", { cardId: "site", manifest })).error?.message).toContain(
+    "only ask for when the Site exists already and kitshn hosts it",
+  );
+});
+
 scenario("a release from before the update uses its approval up when it goes live", async (f) => {
   f.share([approval("owner")]);
   const askId = await f.approved();
   const { revision } = (await f.deploy()).data;
-  f.sql.exec("UPDATE asks SET spec=json_set(spec,'$.usedAt',NULL) WHERE id=?", askId);
+  // Its request ended while the files arrived.
+  f.sql.exec("UPDATE asks SET expires_at=1, spec=json_set(spec,'$.usedAt',NULL) WHERE id=?", askId);
   await f.upload(revision);
   expect(await f.activate(revision)).toMatchObject({ ok: true });
   expect(f.sql.exec("SELECT json_extract(spec,'$.usedAt') AS at FROM asks").one()["at"]).not.toBeNull();
@@ -625,4 +645,53 @@ scenario("another deploy of the same agent ends its older request", async (f) =>
   await f.deploy();
   await f.deploy({ "index.html": "two" });
   expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
+});
+
+scenario("a person who only asks does not read the lines for the approvers", async (f) => {
+  f.share(TWO, { who: "kim" });
+  const asked = await f.deploy(FILES, undefined, "kim");
+  expect(await f.view("kim", asked.askId!)).toMatchObject({ effects: [], decision: { lines: [] } });
+  expect((await f.view("jo", asked.askId!))!.effects.join()).toContain("about.html");
+});
+
+scenario("a live release goes on when its caller got an ordinary share instead", async (f) => {
+  f.shareWith("bot", { level: "view" });
+  await f.approved(FILES, "run-1");
+  const { revision } = (await f.deploy(FILES, "run-1")).data;
+  await f.upload(revision);
+  expect(await f.activate(revision)).toMatchObject({ ok: true });
+  f.unshare();
+  f.shareWith("bot", { level: "control" });
+  for (const answer of [await f.deploy(FILES, "run-1"), await f.activate(revision)])
+    expect(answer).toMatchObject({ ok: true, data: { revision, state: "confirmed" } });
+});
+
+scenario("a passkey setting that changed during the upload stops the last step", async (f) => {
+  f.shareWith("jo", { level: "control", needsPasskey: true });
+  await f.approved();
+  const { revision } = (await f.deploy()).data;
+  await f.upload(revision);
+  f.flags.passkeys = false;
+  expect(await f.activate(revision)).toMatchObject(CHANGED);
+  expect(f.live()).toBeNull();
+});
+
+scenario("a page goes the same way, and a share during its upload asks again", async (f) => {
+  const manifest = await manifestOf(FILES, { key: "site", hostnames: [] });
+  const page = (requestId: string) => f.op("bot", "release.deploy", { cardId: "site", requestId, manifest });
+  const publish = async (requestId: string) => {
+    const { askId } = await page(requestId);
+    for (const who of ["owner", "jo"]) await f.approve(who, askId);
+    const { revision } = (await page(requestId)).data;
+    await f.upload(revision);
+    return revision as string;
+  };
+  await publish("one");
+  f.shareWith("kim");
+  expect(await page("one")).toMatchObject(CHANGED);
+  const revision = await publish("two");
+  expect(await f.op("bot", "release.activate", { cardId: "site", revision, manifest })).toMatchObject({
+    ok: true,
+  });
+  expect(await page("two")).toMatchObject({ data: { page: { version: 1 } } });
 });

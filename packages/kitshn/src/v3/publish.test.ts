@@ -35,6 +35,8 @@ let lose: string[];
 /** Every page and version needs an approval. */
 let asks: boolean;
 let requests: Request[];
+/** Every approval goes through combined approvals, and `release.inspect` hides what the caller's share lost. */
+let combined: boolean;
 /** The caller sees no Card. */
 let hidden: boolean;
 let cards: {
@@ -78,6 +80,7 @@ function gate(request: Request): Reply | null {
   if (request.state === "changed") return refuse(RELEASE_CHANGED);
   if (request.state !== "asked") return null;
   request.askId ??= "ask-" + requests.length;
+  if (combined) return { status: 202, json: { ok: false, askId: request.askId, identityRequest: true } };
   return ask(request.askId);
 }
 
@@ -133,7 +136,10 @@ function answer(call: Recorded): Reply {
     case "release.inspect": {
       const found = find(input.requestId);
       const state = found?.state === "asked" ? (found.cardId ? "deploy" : "create") : found?.state;
-      const there = found && (!found.cardId || cards.some((card) => card.id === found.cardId));
+      const there =
+        found &&
+        !(combined && ["asked", "changed"].includes(found.state)) &&
+        (!found.cardId || cards.some((card) => card.id === found.cardId));
       return run(there ? [{ requestId: found.id, cardId: found.cardId, askId: found.askId, state }] : []);
     }
     case "release.cancel": {
@@ -245,7 +251,7 @@ const decide = (state: Request["state"]) => {
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kitshn-publish-"));
   [out, err, lose, requests, cards] = [[], [], [], [], []];
-  asks = hidden = false;
+  asks = hidden = combined = false;
   rooms = ROOMS;
   viewers = { everyone: false, people: 2 };
   refuseNext = {};
@@ -520,6 +526,27 @@ describe("kitshn publish", () => {
     expect(calls("release.deploy").map((call) => (call.input as { requestId: string }).requestId)).toSatisfy(
       (ids: string[]) => new Set(ids).size === 3,
     );
+  });
+
+  it("asks again after somebody got a share during an upload that two people approved", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    asks = combined = true;
+    files({ "report/index.html": "two" });
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    const { id, askId } = requests.at(-1)!;
+    expect(err.join("\n")).toContain(`/ask/${askId}?request=1`);
+    // Both approved, the upload breaks off, and then the share changes who can open the page.
+    decide("staging");
+    refuseNext["release.upload"] = "The storage is away.";
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    requests.at(-1)!.state = "changed";
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    expect(requests.at(-1)!.id).not.toBe(id);
+    expect(err.join("\n")).toContain(`/ask/${requests.at(-1)!.askId}?request=1`);
+    decide("staging");
+    expect(await publish(["report"])).toBe(EXIT.ok);
+    expect(cards).toHaveLength(1);
   });
 
   it("publishes to a page that --to names, from another folder", async () => {
