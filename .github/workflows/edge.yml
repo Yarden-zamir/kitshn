@@ -43,7 +43,21 @@ jobs:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
 
-  static:
+  # For a pull request of this repository a Mac of the owner runs these, as `kitshn / checks` (kitshn.recipe.ts).
+  # kitshn runs no code of a fork.
+  checks:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    needs: [source]
+    uses: ./.github/workflows/checks.yml
+    with:
+      sha: ${{ needs.source.outputs.sha }}
+
+  # What the Macs never run, because the real kitshn runs there: the daemon and Docker. And what only Linux can show.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        of: [packages, whole-way]
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -66,94 +80,30 @@ jobs:
           bun-version-file: .bun-version
       - &install
         run: pnpm install --frozen-lockfile
-      # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
-      # mean that the tests and `wrangler dev` run different runtimes.
-      - name: workerd lockstep
-        run: |
-          versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
-          echo "$versions"
-          test "$(echo "$versions" | wc -l)" -eq 1
-      - run: pnpm run check:static
-      - run: bun test scripts/delivery.test.ts
-      - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-
-  # No part here takes much longer than the slowest of `workers`, because a pull request waits for the last one.
-  tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        of: [packages, edge, whole-way]
-    needs: [source]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *bun
-      - *install
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
       # app that `compose-docker.test.ts` deploys to the Docker of the runner.
       - if: matrix.of == 'packages'
         run: sudo apt-get install -y --no-install-recommends bash-completion busybox-static fish zsh
       - if: matrix.of == 'packages'
-        run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
+        run: pnpm --filter @kitshn/daemon run test
         env:
           KITSHN_REAL_DOCKER: "1"
+      - if: matrix.of == 'packages'
+        run: pnpm --filter kitshn run test src/v3/completion
       # The oldest jq that the installer supports. The jq of this runner takes more syntax.
-      - if: matrix.of == 'edge'
+      - if: matrix.of == 'packages'
         run: |
           mkdir "$KITSHN_OLDEST_JQ"
           curl --retry 3 --max-time 60 -fsSL https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64 -o "$KITSHN_OLDEST_JQ/jq"
           echo "af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44  $KITSHN_OLDEST_JQ/jq" | sha256sum -c
           chmod +x "$KITSHN_OLDEST_JQ/jq"
-        env: &oldest-jq
+          pnpm --filter @kitshn/edge run test --project node src/v3/install.test.ts
+        env:
           KITSHN_OLDEST_JQ: ${{ runner.temp }}/oldest-jq
-      - if: matrix.of == 'edge'
-        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
-        env: *oldest-jq
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:
           KITSHN_REAL_DOCKER: "1"
-
-  workers:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    needs: [source]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *bun
-      - *install
-      - run: pnpm --filter @kitshn/edge run test
-        env:
-          KITSHN_WORKER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-
-  browser:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    needs: [source]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *bun
-      - *install
-      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium.
-      - &chromium
-        run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
-      - run: pnpm --filter @kitshn/ui overflow --shard ${{ matrix.shard }}/${{ strategy.job-total }}
-      - run: pnpm --filter @kitshn/ui site-worker
 
   plan:
     outputs:
@@ -199,7 +149,8 @@ jobs:
       - *install
       # Runs the command of docs/README.md on this new checkout, so it also builds the UI for the steps below.
       - run: pnpm --filter @kitshn/edge dev-start
-      - *chromium
+      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium.
+      - run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - run: pnpm --filter @kitshn/ui exec node scripts/tabs.ts
       - name: Build and pack the CLI and check its standalone declarations (K-801)
@@ -233,7 +184,7 @@ jobs:
   check:
     name: kitshn v3 checks
     if: always()
-    needs: [source, static, tests, workers, browser, packaging, plan]
+    needs: [source, checks, linux, packaging, plan]
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ needs.source.outputs.sha }}
@@ -241,8 +192,11 @@ jobs:
       - name: Require every check
         env:
           RESULTS: ${{ toJSON(needs) }}
+          # Then `checks` is skipped here, and `kitshn / checks` is a required check of its own.
+          ON_A_MAC: ${{ github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork }}
         run: |
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
+          jq -e --argjson mac "$ON_A_MAC" '
+            if $mac then del(.checks) else . end | length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
 
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.

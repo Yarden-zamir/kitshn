@@ -2,8 +2,8 @@
 //
 //   node scripts/checks.ts [part…]
 //
-// Without a name it runs all parts, as `kitshn / checks` does on a Mac (scripts/checks.sh). GitHub Actions runs each part
-// in a job of its own (.github/workflows/checks.yml).
+// Without a name it runs all of them, as `kitshn / checks` does on a Mac (scripts/checks.sh). GitHub Actions gives each
+// part a job of its own (.github/workflows/checks.yml).
 import { spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
 
@@ -12,90 +12,99 @@ interface Part {
   readonly takes: number;
   readonly run: string;
 }
-const WORKERS = 5;
-const PAGES = 2;
-const parts: Readonly<Record<string, Part>> = {
-  // Two versions of workerd mean that the tests and `wrangler dev` run different runtimes.
+const shards = (name: string, count: number, takes: number, run: (shard: string) => string) =>
+  Array.from({ length: count }, (_, i): [string, Part] => [
+    `${name}-${i + 1}`,
+    { takes, run: run(`${i + 1}/${count}`) },
+  ]);
+
+export const parts: Readonly<Record<string, Part>> = {
+  // Two versions of workerd in the lockfile mean that the tests and `wrangler dev` run different runtimes.
   static: {
     takes: 2,
-    run: `test "$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u | wc -l)" -eq 1 &&
-      pnpm run check:static && bun test scripts/delivery.test.ts &&
+    run: `versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
+      echo "workerd lockstep: $versions" && test "$(echo "$versions" | wc -l)" -eq 1 &&
+      pnpm run check:static && bun test ./scripts/delivery.test.ts &&
       sh -n packages/edge/public/install && sh -n packages/edge/public/join`,
   },
   packages: {
-    takes: 3,
+    takes: 2,
     run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
   },
   edge: { takes: 2, run: "pnpm --filter @kitshn/edge run test --project node --maxWorkers=2" },
-  ...Object.fromEntries(
-    Array.from({ length: WORKERS }, (_, i) => [
-      `workers-${i + 1}`,
-      { takes: 2, run: `KITSHN_WORKER_SHARD=${i + 1}/${WORKERS} pnpm --filter @kitshn/edge run test` },
-    ]),
-  ),
-  ...Object.fromEntries(
-    Array.from({ length: PAGES }, (_, i) => [
-      `browser-${i + 1}`,
-      { takes: 3, run: `pnpm --filter @kitshn/ui overflow --shard ${i + 1}/${PAGES}` },
-    ]),
-  ),
-  "site-worker": { takes: 1, run: "pnpm --filter @kitshn/ui site-worker" },
+  ...Object.fromEntries([
+    ...shards("workers", 5, 1, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
+    ...shards(
+      "browser",
+      2,
+      2,
+      (shard) => `pnpm --filter @kitshn/ui overflow --shard ${shard} && pnpm --filter @kitshn/ui site-worker`,
+    ),
+  ]),
 };
 
-const names = process.argv.slice(2);
-const wrong = names.filter((name) => !Object.hasOwn(parts, name));
-if (wrong.length > 0)
-  throw new Error(`No part ${wrong.join(", ")}. The parts: ${Object.keys(parts).join(", ")}`);
-const waiting = names.length > 0 ? names : Object.keys(parts);
-const alone = waiting.length === 1;
-
-// People and agents work on the same Mac, so half of it stays free.
-let free = Math.max(3, Math.floor(availableParallelism() / 2));
-const failed: { name: string; said: string }[] = [];
 const seconds = (since: number) => `${Math.round((performance.now() - since) / 1000)} s`;
 
-function start(name: string) {
-  const { takes, run } = parts[name]!;
-  const since = performance.now();
-  free -= takes;
-  // Parts that run together would mix their lines, so each one shows its output when it ends.
-  const child = spawn("sh", ["-c", run], {
-    stdio: ["ignore", alone ? "inherit" : "pipe", alone ? "inherit" : "pipe"],
-  });
-  const output: Buffer[] = [];
-  child.stdout?.on("data", (data: Buffer) => output.push(data));
-  child.stderr?.on("data", (data: Buffer) => output.push(data));
-  child.on("close", (code) => {
-    free += takes;
-    const said = Buffer.concat(output).toString("utf8");
-    if (code !== 0) {
-      failed.push({ name, said });
-      console.log(said);
-    }
-    console.log(`${code === 0 ? "passed" : "FAILED"}  ${name}  ${seconds(since)}`);
-    next();
-  });
-}
-function next() {
-  for (const name of [...waiting])
-    if (parts[name]!.takes <= free) {
+/** Runs the parts side by side on at most half of the processors, because people and agents work on the same Mac. */
+async function runAll(names: readonly string[]) {
+  const began = performance.now();
+  const waiting = [...names];
+  const alone = names.length === 1;
+  const failed: { name: string; end: string }[] = [];
+  let free = Math.max(2, Math.floor(availableParallelism() / 2));
+
+  const run = (name: string, { takes, run: command }: Part) =>
+    new Promise<void>((resolve) => {
+      const since = performance.now();
+      // Side by side their lines would mix, so each part shows what it printed when it ends, and only if it failed.
+      const stream = alone ? "inherit" : "pipe";
+      const child = spawn("sh", ["-c", command], { stdio: ["ignore", stream, stream] });
+      const printed: Buffer[] = [];
+      for (const each of [child.stdout, child.stderr]) each?.on("data", (data: Buffer) => printed.push(data));
+      child.on("close", (code) => {
+        free += takes;
+        if (code !== 0) {
+          // pnpm writes the name of the package before a note, and then nobody reads it as a note.
+          const log = Buffer.concat(printed)
+            .toString("utf8")
+            .replaceAll(/^\S+ \S+: (?=::)/gm, "");
+          console.log(log);
+          const end = log
+            .trimEnd()
+            .split("\n")
+            .filter((line) => !line.startsWith("::"))
+            .slice(-30);
+          failed.push({ name, end: end.join("\n") });
+        }
+        console.log(`${code === 0 ? "passed" : "FAILED"}  ${name}  ${seconds(since)}`);
+        resolve(more());
+      });
+    });
+  const more = async () => {
+    const now = [];
+    for (const name of [...waiting]) {
+      const part = parts[name]!;
+      if (part.takes > free) continue;
+      free -= part.takes;
       waiting.splice(waiting.indexOf(name), 1);
-      start(name);
+      now.push(run(name, part));
     }
+    await Promise.all(now);
+  };
+  await more();
+
+  if (alone) return failed.length === 0;
+  for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);
+  const result =
+    failed.length === 0 ? "All parts passed" : `FAILED: ${failed.map(({ name }) => name).join(", ")}`;
+  console.log(`\n${result}, after ${seconds(began)}.`);
+  return failed.length === 0;
 }
-const began = performance.now();
-process.on("exit", () => {
-  for (const { name, said } of failed) {
-    // The notes on the lines were printed already.
-    const lines = said
-      .trimEnd()
-      .split("\n")
-      .filter((line) => !line.startsWith("::"));
-    console.log(`\nFAILED  ${name}\n${lines.slice(-30).join("\n")}`);
-  }
-  console.log(
-    `\n${failed.length === 0 ? "All parts passed" : `${failed.length} failed`} in ${seconds(began)}.`,
-  );
-  if (failed.length > 0) process.exitCode = 1;
-});
-next();
+
+if (import.meta.main) {
+  const names = process.argv.slice(2);
+  const wrong = names.filter((name) => !Object.hasOwn(parts, name));
+  if (wrong.length > 0)
+    throw new Error(`No part ${wrong.join(", ")}. The parts: ${Object.keys(parts).join(", ")}`);
+  if (!(await runAll(names.length > 0 ? names : Object.keys(parts)))) process.exitCode = 1;
+}

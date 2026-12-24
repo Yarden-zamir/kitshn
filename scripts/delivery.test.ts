@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
+import { parts } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -148,6 +149,7 @@ test("the reusable workflow caches npm only on request, with a root lockfile, ou
 });
 
 const edge = workflow("edge");
+const checks = workflow("checks");
 const publish = edge.jobs.publish!;
 const deploy = edge.jobs.deploy!;
 const publishStep = publish.steps.find((step) => step.env?.GH_TOKEN)!;
@@ -275,7 +277,8 @@ test("the combined revision gets the same offline checks and only publication ca
     const extra = Object.keys(job.permissions ?? {}).filter((key) => key !== "contents");
     expect(extra).toEqual(name === "windows-kitshn" ? ["id-token"] : []);
     if (name === "windows-kitshn") expect(job.permissions?.["id-token"]).toBe("write");
-    for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
+    // `checks` calls a workflow, so it has no steps.
+    for (const step of (job.steps ?? []).filter((step) => step.uses?.startsWith("actions/checkout@"))) {
       expect(["publish", "promote"]).not.toContain(name);
       expect(step.with?.["persist-credentials"]).toBe(false);
       if (name === "source") expect(step.with?.ref).toContain("github.sha");
@@ -288,24 +291,39 @@ test("the combined revision gets the same offline checks and only publication ca
 test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
-  expect(gate.needs).toEqual(["source", "static", "tests", "workers", "browser", "packaging", "plan"]);
+  expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "plan"]);
   const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
-  const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
-  expect(run()).toBe(0);
-  for (const job of Object.values(results)) {
+  const run = (mac: boolean) =>
+    shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results), ON_A_MAC: String(mac) })
+      .status;
+  expect(run(false)).toBe(0);
+  for (const [name, job] of Object.entries(results)) {
     for (const result of ["failure", "skipped", "cancelled", ""]) {
       job.result = result;
-      expect(run()).not.toBe(0);
+      expect(run(false)).not.toBe(0);
+      if (name !== "checks") expect(run(true)).not.toBe(0);
     }
     job.result = "success";
   }
-  expect(
-    edge.jobs.browser!.steps.flatMap((step) => (step.run?.startsWith("pnpm --filter") ? [step.run] : [])),
-  ).toEqual([
-    "pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
-    "pnpm --filter @kitshn/ui overflow --shard ${{ matrix.shard }}/${{ strategy.job-total }}",
-    "pnpm --filter @kitshn/ui site-worker",
-  ]);
+  // `kitshn / checks` is the required check for these then.
+  results.checks!.result = "skipped";
+  expect(run(true)).toBe(0);
+});
+
+test("a commit gets the same checks from a Mac and from GitHub, and a Mac never gets the daemon", () => {
+  expect((checks.jobs.part!.strategy!.matrix as unknown as { part: string[] }).part).toEqual(
+    Object.keys(parts),
+  );
+  expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
+  expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
+  // One of the two always checks a pull request.
+  const fork = "github.event.pull_request.head.repo.fork";
+  expect(edge.jobs.checks!.if).toBe(`github.event_name != 'pull_request' || ${fork}`);
+  expect(edge.jobs.check!.steps[0]!.env!.ON_A_MAC).toBe(
+    `\${{ github.event_name == 'pull_request' && !${fork} }}`,
+  );
+  expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
+  expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
 });
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
@@ -314,20 +332,11 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
   expect(dependencies(".")["bun-types"]).toBe(version);
   expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
-  for (const job of [
-    "static",
-    "tests",
-    "workers",
-    "browser",
-    "packaging",
-    "plan",
-    "daemon",
-    "windows-actions",
-    "build-release",
-  ]) {
+  for (const job of ["linux", "packaging", "plan", "daemon", "windows-actions", "build-release"]) {
     const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
     expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
   }
+  expect(JSON.stringify(checks.jobs)).toContain('"bun-version-file":".bun-version"');
 });
 
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
@@ -1163,8 +1172,8 @@ const retryStep = workflow("edge-retry").jobs.retry!.steps[0]!;
 
 test("a stopped release retries network steps and never a test", () => {
   // GitHub names a step without a name after its action or the first line of its command.
-  const names = Object.values(edge.jobs).flatMap((job) =>
-    job.steps.map((step) => step.name ?? "Run " + (step.uses ?? step.run!.trim().split("\n")[0])),
+  const names = Object.values({ ...edge.jobs, ...checks.jobs }).flatMap((job) =>
+    (job.steps ?? []).map((step) => step.name ?? "Run " + (step.uses ?? step.run!.trim().split("\n")[0])),
   );
   const network = new RegExp(retryStep.env!.NETWORK!);
   const commands = names.filter((name) => network.test(name) && !/^Run [\w-]+\/[\w-]+@/.test(name));

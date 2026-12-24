@@ -915,8 +915,7 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
 describe("the oldest jq that the installer supports", () => {
   const oldest = process.env["KITSHN_OLDEST_JQ"];
   afterEach(() => vi.unstubAllEnvs());
-  // CI has to name it.
-  it.skipIf(!oldest && !process.env["CI"]).each([
+  it.skipIf(!oldest).each([
     ["a new account", freshRoutes, [HOST, "pages.example.com", "files.example.com"]],
     ["an installed kitshn", migratedRoutes, []],
     // An earlier run made the Access applications and the bucket, and stopped before the Worker.

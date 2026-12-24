@@ -10,7 +10,7 @@ import {
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
 import { httpStats } from "../panels/source.ts";
@@ -337,11 +337,13 @@ describe("events that only a passkey shows in part", () => {
 
 // `callPluginOp` steps up by itself. These files send a request below it, and each handles the passkey on its own.
 it("lets no new screen send an op below callPluginOp", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = join(import.meta.dirname, "..");
   const low = /\b(callOp|postOp|fetchWithAuthRedirect)\(|\bsource\.call\(|fetch\(\s*["'`]\/op\//;
   const users = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !/^(lib|ask|join)\//.test(file))
-    .filter((file) => low.test(readFileSync(root + file, "utf8").replaceAll(/^\s*(\/\/|\*|\/\*).*$/gm, "")))
+    .filter((file) =>
+      low.test(readFileSync(join(root, file), "utf8").replaceAll(/^\s*(\/\/|\*|\/\*).*$/gm, "")),
+    )
     .toSorted();
   expect(users).toEqual([
     "app/App.tsx", // `pause.set`: PauseDialog retries it

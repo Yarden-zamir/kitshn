@@ -3,7 +3,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 const folder = mkdtempSync(join(tmpdir(), "kitshn-stdin-"));
@@ -26,7 +25,7 @@ function readFrom(module: string, bytes: Buffer, offset: number, mode: "input" |
       console.log(hash.digest("hex"));
     `;
     const result = spawnSync("bun", ["-e", script], {
-      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      cwd: join(import.meta.dirname, "../.."),
       stdio: [fd, "pipe", "pipe"],
       encoding: "utf8",
       timeout: 10_000,
