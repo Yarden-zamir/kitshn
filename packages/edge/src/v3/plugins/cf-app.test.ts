@@ -151,6 +151,7 @@ describe("cf-app", () => {
         script: "kitshn-app-gr52-1-prod",
         hostnames: ["gr52.example.com", "extra.org"],
         named: true,
+        version: expect.any(String),
       },
     ]);
     expect(workers.scripts.get("kitshn-app-gr52-1-prod")!.metadata).toMatchObject({

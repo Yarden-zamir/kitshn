@@ -1,6 +1,7 @@
 // The server entry: the client entry plus the Effect Schema OpRegistry.
 export * from "./client.ts";
 export * from "./ask-inputs.ts";
+export * from "./version-changes.ts";
 export * from "./ops.ts";
 export * from "./capabilities.ts";
 export * from "./exec-ops.ts";

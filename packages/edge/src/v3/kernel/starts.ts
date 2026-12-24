@@ -5,6 +5,7 @@ import { refusalSentence, type CardId, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { Start } from "../plugins/contract.ts";
 import { OpFailure } from "./op.ts";
+import type { Says } from "./version-lines.ts";
 
 /** The op of the machine that deploys a Compose app, which names its Job. */
 export const COMPOSE_BUNDLE_OP = "compose.deploy_bundle";
@@ -24,12 +25,17 @@ export type StartRow = {
   live: string | null;
   approval: string | null;
   state: "staging" | "activating";
-  /** A Worker: the token of its upload. A Compose app: the Actions that its card gets once it runs. */
+  /** A Worker: the token of its upload. A Compose app: `Landing` as JSON. */
   upload: string | null;
   uploaded: number;
   upload_ends: number;
   at: number;
 };
+/** What a card gets once its Compose app runs: its Actions, and what the page said (`version-lines.ts`). */
+export interface Landing {
+  readonly actions: string | null;
+  readonly says: Says;
+}
 type Same = Pick<StartRow, "card_id" | "op" | "caller"> & Partial<Pick<StartRow, "plan" | "live">>;
 
 /** Whether nothing else happened to the app since the deploy started, or wrote its own settings (`Start.attempt`). */
@@ -130,6 +136,7 @@ export function startHandle(
   sql: SqlStorage,
   { card_id, job, live, state, approval }: StartRow,
   seen: string | null,
+  says: Says | undefined,
 ): Start {
   const write = (set: string, ...values: (string | number | null)[]) =>
     sql.exec(`UPDATE deploy_starts SET ${set} WHERE job=?`, ...values, job).rowsWritten > 0;
@@ -157,7 +164,12 @@ export function startHandle(
     attempt(next, now) {
       requireNoneOpened(sql, card_id);
       endJobs(sql, [{ job }], "The same deploy started again.", now);
-      return write("job=?, live=?, upload=?", next.job, next.live, next.actions);
+      return write(
+        "job=?, live=?, upload=?",
+        next.job,
+        next.live,
+        says ? JSON.stringify({ actions: next.actions, says } satisfies Landing) : null,
+      );
     },
     end: () => void endStart(sql, job),
   };
