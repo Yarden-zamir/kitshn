@@ -11,6 +11,7 @@ import type {
   SubscriptionSpec,
   SubscriptionView,
 } from "@kitshn/core/client";
+import { HIDDEN_RUN } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
 import { DEMO_VIEWER } from "../ask/demo.ts";
 import type { EventsSource } from "./events.ts";
@@ -79,7 +80,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
         where: { subject: "riffle" as CardId },
         runOn: "t3-studio" as MemberId,
         // A controller of the subject sees someone else's subscription without its command (K-2111).
-        handler: { kind: "command", run: "(only its subscriber reads the command)" },
+        handler: { kind: "command", run: HIDDEN_RUN },
       },
       "dana",
     ),

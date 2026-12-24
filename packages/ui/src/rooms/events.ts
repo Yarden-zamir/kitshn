@@ -1,6 +1,6 @@
 // The Events of a card (docs/v3/architecture.md section 1.6): the subscriptions about it, or about its Room, and their
 // deliveries. `subscriptions.list` and `deliveries.list` answer only what the viewer subscribes to or controls, and a
-// command shows only to its subscriber (K-2111), so this module never decides who sees what.
+// command shows only to who may read it (K-2111), so this module never decides who sees what.
 import type {
   Card,
   DeliveryState,
@@ -8,10 +8,9 @@ import type {
   EventOpOutput,
   Graph,
   MemberId,
-  RoomId,
   SubscriptionView,
 } from "@kitshn/core/client";
-import { storageText } from "@kitshn/core/client";
+import { coversCard, storageText } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { message } from "../lib/stream.ts";
@@ -65,14 +64,6 @@ export const httpEvents: EventsSource = {
   cancel: (deliveryId) => callPluginOp("deliveries.cancel", { deliveryId }),
 };
 
-/** Whether a subject covers the card: the card itself, or its Room or the Room of its Folder. */
-function aboutCard(graph: Graph, card: Card, subject: Subject): boolean {
-  if (typeof subject === "string") return subject === card.id;
-  return (
-    card.roomId === subject.room || graph.rooms.get(card.roomId)?.parentRoomId === (subject.room as RoomId)
-  );
-}
-
 /**
  * The subscriptions about the card and their deliveries of events of this card, newest first. A subscription of a Room
  * shows here with only the events of this card. `locked`: a passkey shows more subscriptions about this card.
@@ -82,12 +73,12 @@ export function cardEvents(
   card: Card,
   data: EventsRead,
 ): Omit<EventsRead, "locked"> & { readonly locked: boolean } {
-  const subscriptions = data.subscriptions.filter((each) => aboutCard(graph, card, each.spec.where.subject));
+  const subscriptions = data.subscriptions.filter((each) => coversCard(graph, card, each.spec.where.subject));
   const ids = new Set(subscriptions.map((each) => each.id));
   const deliveries = data.deliveries
     .filter((each) => ids.has(each.subscriptionId) && each.event.subject === card.id)
     .toSorted((a, b) => b.createdAt - a.createdAt);
-  const locked = data.locked?.some((subject) => aboutCard(graph, card, subject)) ?? false;
+  const locked = data.locked?.some((subject) => coversCard(graph, card, subject)) ?? false;
   return { subscriptions, deliveries, locked };
 }
 

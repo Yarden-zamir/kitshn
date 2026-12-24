@@ -4,12 +4,12 @@ import {
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   EVERYONE_MEMBER_ID,
+  HIDDEN_RUN,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   capabilityConfig,
   decodeEventOpInput,
   decodeEventPayload,
   eventOps,
-  evaluateRule,
   isEventOpName,
   machinePlace,
   type CardId,
@@ -48,6 +48,8 @@ import {
   EventError,
   deliveryProblem,
   keySubscriptionProblem,
+  manages,
+  readsCommand,
   showsEvent,
   showsSubscription,
   specProblem,
@@ -132,19 +134,6 @@ const mustBeMachine = (graph: Graph, caller: Caller, name: string): CardId => {
   if (placeId === null) throw refused(`Only a machine calls ${name}, with its own service token.`);
   return placeId;
 };
-
-/** The subscriber, or a caller with `control` on the subject (for this op), manages a subscription. */
-const manages = (graph: Graph, caller: Caller, sub: Subscription, op: string, now: number) =>
-  sub.owner === caller.memberId ||
-  evaluateRule(
-    graph,
-    {
-      caller: caller.memberId,
-      passkey: caller.passkey,
-      requirements: [{ ...subjectTarget(sub.spec), level: "control", op }],
-    },
-    now,
-  ).verdict === "run";
 
 /** Why a caller may not manage what it named: a passkey helps, or it learns only that nothing there is its own. */
 const unmanaged = (
@@ -304,12 +293,9 @@ async function credentials(
   return { secrets, secretKeys: [...secretKeys], repo };
 }
 
-/** The text of a command handler that only its subscriber reads: a controller of the subject sees what it is not. */
-const HIDDEN_RUN = "(only its subscriber reads the command)";
-
-/** A subscription as `caller` sees it: the whole spec for its subscriber, the spec with no command for anyone else. */
-const viewFor = (caller: Caller, sub: Subscription): SubscriptionView =>
-  sub.owner === caller.memberId || sub.spec.handler.kind !== "command"
+/** A subscription as `caller` sees it: without its command, unless they may read that. */
+const viewFor = (graph: Graph, caller: Caller, sub: Subscription, now: number): SubscriptionView =>
+  sub.spec.handler.kind !== "command" || readsCommand(graph, caller.memberId, sub, now)
     ? view(sub)
     : view({ ...sub, spec: { ...sub.spec, handler: { kind: "command", run: HIDDEN_RUN } } });
 
@@ -507,7 +493,7 @@ function run(
         ? []
         : all.filter((sub) => !shown.includes(sub) && shows(sub, true)).map((sub) => sub.spec.where.subject);
       return plain({
-        subscriptions: shown.map((sub) => viewFor(caller, sub)),
+        subscriptions: shown.map((sub) => viewFor(graph, caller, sub, now)),
         ...(locked.length > 0 && {
           locked: [...new Map(locked.map((subject) => [JSON.stringify(subject), subject])).values()],
         }),

@@ -1,82 +1,88 @@
-// `access/signed-in`: an upload can start a command on a machine (`site.uploaded`). A Site that anyone who signs in may
-// use lets strangers upload, so the forms say that before somebody opens it.
+// The map says which command strangers can start with an upload, before somebody opens a Site to them (`access/signed-in`).
+// The rule and the words are those of a request (`strangersStart` of the core).
 import {
-  KERNEL_SETS,
-  atLeast,
-  signedInLevel,
+  STRANGERS,
+  coversCard,
+  machineNames,
+  openUploads,
+  said,
+  startSaid,
+  strangersStart,
   type Card,
   type Graph,
-  type Level,
-  type MemberId,
+  type StartChange,
   type SubscriptionView,
-  type Wire,
 } from "@kitshn/core/client";
 import { createContext, use } from "react";
 import { useLoad } from "../panels/load.tsx";
-import { activeOf } from "../viewers/active-site.ts";
-import { cardEvents, handlerText, runOnText, type EventsSource } from "./events.ts";
+import type { EventsSource } from "./events.ts";
 
-/** Where the forms read the handlers of a card. null: a form outside of the map. */
+/** Where the forms read the handlers. null: a form outside of the map. */
 export const Handlers = createContext<EventsSource | null>(null);
 
 const THIS = { command: "this command", recipe: "this recipe function", op: "this operation" } as const;
-const startsText = ({ spec }: SubscriptionView) =>
-  `Anyone who signs in can start ${THIS[spec.handler.kind]}.`;
-
-const takesUploads = (card: Card, level: Level | null): boolean => {
-  const { uploads } = activeOf(card);
-  return uploads?.enabled === true && level !== null && atLeast(level, uploads.create ?? "use");
-};
 
 /** What a handler in the Events of a card says while strangers can start it, or null. */
-export const strangersStart = (
-  graph: Graph,
-  card: Card,
-  subscription: SubscriptionView,
-  now: number,
-): string | null =>
-  subscription.spec.on === "site.uploaded" && takesUploads(card, signedInLevel(graph, card.id, now))
-    ? startsText(subscription)
-    : null;
-
-/** The same in the form of a Wire, before it is there. */
-export function UploadStarts(props: {
-  readonly graph: Graph;
-  readonly target: Pick<Wire, "targetKind" | "targetId">;
-  readonly who: MemberId | null;
-  readonly level: Level;
-}) {
-  const { graph, target, who, level } = props;
-  const source = use(Handlers);
-  const card = target.targetKind === "card" ? graph.cards.get(target.targetId as Card["id"]) : undefined;
-  return source !== null &&
-    card !== undefined &&
-    who === KERNEL_SETS.signedIn.id &&
-    takesUploads(card, level) ? (
-    <Starts graph={graph} card={card} source={source} />
-  ) : null;
+export function startedBy(graph: Graph, card: Card, { spec }: SubscriptionView, now: number): string | null {
+  const start = strangersStart(graph, now, () => [spec]).find(({ cardId }) => cardId === card.id);
+  return start === undefined ? null : `${STRANGERS[start.who]} can start ${THIS[spec.handler.kind]}.`;
 }
 
-function Starts({ graph, card, source }: { graph: Graph; card: Card; source: EventsSource }) {
-  const { state } = useLoad((call) => source.list(call), card.id);
+/** The same before a change that somebody is about to make. */
+export function UploadStarts(props: {
+  readonly graph: Graph;
+  readonly now: number;
+  /** null: a change that opens nothing to strangers. */
+  readonly change: StartChange | null;
+  readonly lead?: string;
+}) {
+  const { graph, now, change } = props;
+  const source = use(Handlers);
+  return source === null || change === null || openUploads(graph, now, change).size === 0 ? null : (
+    <Starts {...props} change={change} source={source} />
+  );
+}
+
+function Starts(props: {
+  readonly graph: Graph;
+  readonly now: number;
+  readonly change: StartChange;
+  readonly lead?: string;
+  readonly source: EventsSource;
+}) {
+  const { graph, now, change, source } = props;
+  const { state } = useLoad((call) => source.list(call), "");
   if (state.status === "loading")
     return (
       <p className="matrix-note" role="note">
         kitshn looks whether an upload to this Site starts a command.
       </p>
     );
-  const events = state.status === "ready" ? cardEvents(graph, card, state.data) : null;
-  const handlers = events?.subscriptions.filter(({ spec }) => spec.on === "site.uploaded") ?? [];
+  const read = state.status === "ready" ? state.data : null;
+  const sites = [...openUploads(graph, now, change).keys()].flatMap((id) => graph.cards.get(id) ?? []);
+  const locked = read?.locked?.some((subject) => sites.some((card) => coversCard(graph, card, subject)));
+  const starts = strangersStart(
+    graph,
+    now,
+    () => (read?.subscriptions ?? []).map(({ spec }) => spec),
+    change,
+  );
+  const inRoom = "grant" in change && change.grant.targetKind === "room";
+  const nameIn = (all: ReadonlyMap<string, { readonly name: string }>) => (id: string) => {
+    const name = all.get(id)?.name;
+    return name === undefined ? null : said`${name}`;
+  };
+  const cardName = nameIn(graph.cards);
+  const machine = machineNames(graph, cardName, nameIn(graph.members));
+  const texts = starts.map((start) => startSaid(start, machine, inRoom ? cardName(start.cardId) : null).text);
   return (
     <>
-      {handlers.map((handler) => (
-        <div key={handler.id} className="everyone-danger" role="note">
-          {startsText(handler)}
-          <div className="mono">{handlerText(handler)}</div>
-          <div>{`on ${runOnText(graph, handler)}`}</div>
-        </div>
+      {[...new Set(texts)].map((text) => (
+        <p key={text} className="everyone-danger" role="note">
+          {props.lead} {text}
+        </p>
       ))}
-      {(events === null || events.locked) && (
+      {(read === null || locked === true) && (
         <p className="matrix-note" role="note">
           kitshn could not read whether an upload to this Site starts a command. Look at Events on the card.
         </p>

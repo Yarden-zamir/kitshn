@@ -569,12 +569,6 @@ export const UploadsConfigSchema = Schema.Struct({
 });
 export type UploadsConfig = typeof UploadsConfigSchema.Type;
 
-/** The upload rules of a config with their defaults filled in. */
-export const uploadRulesOf = (uploads: UploadsConfig) => ({
-  read: uploads.read ?? "view",
-  create: uploads.create ?? "use",
-  delete: uploads.delete ?? "author | control",
-});
 /** The bytes that one upload and all uploads together may hold. */
 export const uploadLimitsOf = (uploads: UploadsConfig) => ({
   file: Math.min(uploads.maxBytes ?? MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES),
@@ -1167,7 +1161,7 @@ export const hasSiteSockets = (config: Readonly<Record<string, unknown>> | null 
 
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
-export { ACTIVE_FEATURES, hasActiveFeatures } from "./active-features.ts";
+export { ACTIVE_FEATURES, hasActiveFeatures, uploadRulesOf } from "./active-features.ts";
 
 /** The cards that the hooks of a config call. */
 export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>

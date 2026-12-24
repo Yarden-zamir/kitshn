@@ -30,6 +30,7 @@ import {
   type SitesSource,
   type UploadStats,
 } from "./active-site.ts";
+import { UploadStarts } from "../rooms/UploadStarts.tsx";
 import { ActiveSiteAutomation } from "./ActiveSiteAutomation.tsx";
 import { ActiveSiteData, ActiveSiteDeliveries } from "./ActiveSiteData.tsx";
 import { ActiveSiteVisitors } from "./ActiveSiteVisitors.tsx";
@@ -137,6 +138,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
         <Overview
           card={card}
           graph={graph}
+          now={now}
           config={config}
           active={active}
           editable={editable}
@@ -238,6 +240,7 @@ export function AccessBox({
 interface OverviewProps {
   readonly card: Card;
   readonly graph: Graph;
+  readonly now: number;
   readonly config: ActiveConfig;
   readonly active: boolean;
   readonly editable: boolean;
@@ -272,7 +275,7 @@ const FEATURES = [
 
 const MB = 1_000_000;
 
-function Overview({ card, graph, config, active, editable, save, sites, gates, nav }: OverviewProps) {
+function Overview({ card, graph, now, config, active, editable, save, sites, gates, nav }: OverviewProps) {
   const [confirmOff, setConfirmOff] = useState(false);
   return (
     <div className="as-section">
@@ -307,7 +310,16 @@ function Overview({ card, graph, config, active, editable, save, sites, gates, n
           </div>
         ))}
       </section>
-      <Uploads card={card} config={config} editable={editable} save={save} sites={sites} gates={gates} />
+      <Uploads
+        card={card}
+        graph={graph}
+        now={now}
+        config={config}
+        editable={editable}
+        save={save}
+        sites={sites}
+        gates={gates}
+      />
       <Notify graph={graph} config={config} editable={editable} save={save} nav={nav} />
       {active && (
         <div className="as-danger">
@@ -355,12 +367,14 @@ const limitOf = (text: string, saved: number | undefined) =>
 
 function Uploads({
   card,
+  graph,
+  now,
   config,
   editable,
   save,
   sites,
   gates,
-}: Pick<OverviewProps, "card" | "config" | "editable" | "save" | "sites" | "gates">) {
+}: Pick<OverviewProps, "card" | "graph" | "now" | "config" | "editable" | "save" | "sites" | "gates">) {
   const uploads = config.uploads;
   const enabled = uploads?.enabled === true;
   const [maxFile, setMaxFile] = useState(mbOf(uploads?.maxBytes));
@@ -430,6 +444,14 @@ function Uploads({
         />
         <span className="muted">Visitors upload files to R2 at /_kitshn/uploads.</span>
       </div>
+      {!enabled && (
+        <UploadStarts
+          graph={graph}
+          now={now}
+          change={{ uploads: { cardId: card.id, create: uploads?.create ?? "use" } }}
+          lead="If you turn this on:"
+        />
+      )}
       {enabled && (
         <>
           <div className="as-row">

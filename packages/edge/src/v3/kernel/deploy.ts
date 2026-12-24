@@ -30,6 +30,7 @@ import {
   type ChangeId,
   holdsGrant,
   leavesOf,
+  MAX_SUBSCRIPTIONS_PER_MEMBER,
   roomTarget,
   type CardId,
   type Graph,
@@ -49,6 +50,7 @@ import {
   workloadDriver,
   capabilityConfig,
   previewOf,
+  recipeStartSaid,
   externalCapability,
   runtimeCapability,
   type CapabilityKey,
@@ -79,6 +81,7 @@ import {
   COMPOSE_PROXIES_MAX,
   RecipeActions,
   RecipePreviewLimits,
+  RecipeSubscription,
   normalizePreviewLimits,
   Suggest,
   validateRecipe,
@@ -107,6 +110,7 @@ import {
   writeRoom,
   writeWires,
 } from "./suggest.ts";
+import { askNames, type Asked } from "./ask-names.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -741,6 +745,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           proxies: Schema.optionalKey(
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
           ),
+          /**
+           * What the recipe starts with an uploaded file. Only the page of a first deploy reads it, because no later
+           * request can say it: a deploy brings its handlers last.
+           */
+          uploads: Schema.optionalKey(
+            Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
           /**
            * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
@@ -957,6 +968,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ? ""
             : firstDeployHint(suggestion.missingRoom, roomId, repoRun !== undefined && input.cardId != null);
           const explain = (error: unknown) => explained(error, hint);
+          // Its approver may still change the Wires and the Room, so the page says this whoever may upload now.
+          const starts = (input.uploads ?? []).filter(
+            ({ on, where: { subject = cardId } }) =>
+              on === "site.uploaded" && (typeof subject !== "string" || subject === cardId),
+          );
+          const startLines = (approver: MemberId, _titled: boolean, asked?: Asked) => {
+            const { machine } = askNames(sql, loadGraph(sql), approver, now, caller.memberId, asked);
+            return [...new Set(starts.map((each) => recipeStartSaid(each, machine).text))].map(line.decides);
+          };
           if (onEdge) {
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
@@ -971,6 +991,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(app ? { app } : {}),
               bind,
               ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
+              ...(input.driver === "site" && starts.length > 0 ? { inputs: startLines } : {}),
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,

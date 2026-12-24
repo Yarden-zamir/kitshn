@@ -7,6 +7,7 @@
 import type { ActiveConfig } from "./active-site.ts";
 import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
 import { storageText } from "./size.ts";
+import type { MachineName, StartChange } from "./stranger-starts.ts";
 
 /** Text that is safe to show: words of kitshn around values that `said` escaped. Only `said` makes one. */
 export class Said {
@@ -114,6 +115,13 @@ export interface AskNames {
   features(cardId: string): ActiveConfig;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
+  /**
+   * What strangers can start with an upload after a change and not before, one sentence for each. `change`: a
+   * `StartChange` as JSON, because a request keeps what its lines asked for.
+   */
+  starts(change: string): readonly Said[];
+  /** What an entry of `runOn` names. */
+  readonly machine: MachineName;
   /** The config of a capability of a card, or null. For what the call changes about it. */
   config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
   /** The addresses that a deploy keeps when the call names none. */
@@ -323,6 +331,9 @@ export const targetOf = (input: unknown): string => (input as { readonly cardId:
 /** Who may open an app comes from its Wires and not from the call, so a page says when that is everybody. */
 const OPEN_APP = line.open("Anyone on the internet can open this app. Everyone may view it.");
 export const openApp = (cardId: string, names: AskNames): Lines => (names.open(cardId) ? [OPEN_APP] : []);
+/** `access/signed-in`: the command that this change first lets strangers start. It decides, so it never folds. */
+export const newStarts = (change: StartChange, names: AskNames): Lines =>
+  [...new Set(names.starts(JSON.stringify(change)).map(({ text }) => text))].map(line.open);
 /** Where an app answers, and whether that is the open internet. */
 export const addresses = parts(
   (hosts: string | readonly string[] | undefined, input: unknown, names): readonly AskLine[] => {

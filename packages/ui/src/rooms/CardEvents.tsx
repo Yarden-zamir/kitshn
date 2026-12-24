@@ -22,7 +22,7 @@ import {
   uploadOf,
   type EventsSource,
 } from "./events.ts";
-import { strangersStart } from "./UploadStarts.tsx";
+import { startedBy } from "./UploadStarts.tsx";
 import "./events.css";
 
 export interface CardEventsProps {
@@ -93,7 +93,7 @@ export function CardEvents(props: CardEventsProps) {
           <SubscriptionRow
             key={subscription.id}
             graph={graph}
-            starts={strangersStart(graph, card, subscription, props.now)}
+            starts={startedBy(graph, card, subscription, props.now)}
             subscription={subscription}
             busy={busy === subscription.id}
             onDelete={() => setDeleting(subscription)}

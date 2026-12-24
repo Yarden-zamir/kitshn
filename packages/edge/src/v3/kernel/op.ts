@@ -2450,7 +2450,12 @@ export function createAsk(
     );
     const over = (each: store.Ask) => {
       const old = decodeSpec(each.spec);
-      return old.review !== spec.review || endOf(storage.sql, graph, each, old, now) !== null;
+      return (
+        old.review !== spec.review ||
+        // Its page ends with another answer to what its lines asked, also where they stay the same.
+        (old.names !== undefined && old.names.heard !== spec.names?.heard) ||
+        endOf(storage.sql, graph, each, old, now) !== null
+      );
     };
     const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;

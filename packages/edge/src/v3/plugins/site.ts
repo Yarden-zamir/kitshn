@@ -18,6 +18,7 @@ import {
   leftOut,
   lost,
   said,
+  VISITOR_ID,
 } from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
@@ -402,6 +403,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
           rows: Schema.Array(Row),
           cursor: Schema.NullOr(Schema.String),
           total: Schema.optionalKey(Schema.Int),
+          /** The visitors who wrote one of these rows and are blocked. Only for `control`, and only beside a row of a visitor. */
+          blocked: Schema.optionalKey(Schema.Array(Schema.String)),
         }),
         ...onCard("view"),
         read: "rule",
@@ -442,7 +445,12 @@ export function sitePlugin(config: SiteConfig): Plugin {
             compoundIndexes,
           });
           if ("problem" in page) throw new PluginError("invalid", page.problem);
-          return { ...page, rows: [...page.rows] as SiteRow[] };
+          const rows = [...page.rows] as SiteRow[];
+          const authors = new Set(rows.map(({ createdBy }) => createdBy ?? ""));
+          if (caller.level !== "control" || ![...authors].some((id) => VISITOR_ID.test(id)))
+            return { ...page, rows };
+          const blocked = config.blocks.list(input.cardId).flatMap(({ id }) => (authors.has(id) ? [id] : []));
+          return { ...page, rows, blocked };
         },
       }),
       rows_mutate: callOp({

@@ -7,10 +7,14 @@ import {
   endText,
   KITSHN_ROOM_ID,
   line,
+  said,
+  SIGNED_IN_LINE,
+  startSaid,
   type AskId,
   type CardId,
   type MemberId,
   type RoomId,
+  type UploadRun,
 } from "@kitshn/core/client";
 import type { AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
@@ -29,6 +33,11 @@ const SCRIPT = [
   "docker compose exec -T web bin/migrate --yes --drop-legacy-tables",
   "docker image prune --all --force --filter until=168h",
 ].join("\\n");
+
+const SORTS: UploadRun = {
+  runOn: "studio",
+  handler: { kind: "command", run: '~/bin/sort-files "$KITSHN_FILE"' },
+};
 
 export function demoKindAsks(now: number): AskView[] {
   const base = {
@@ -67,6 +76,7 @@ export function demoKindAsks(now: number): AskView[] {
   const guestNotes = addressNotes(guest, ["dana.whitfield-okonkwo@studio-example.example.com"]);
   const shareEnd = now + 4 * 24 * 60 * MINUTE;
   const guestGains = `${guest} gains full view on Journal ${endText(shareEnd, "Europe/Berlin")}.`;
+  const strangersGain = '"Anyone who signs in" gains full use on "Trek site" permanently.';
   return [
     {
       ...base,
@@ -86,6 +96,34 @@ export function demoKindAsks(now: number): AskView[] {
           line.change("Everyone gains full use on Journal permanently."),
           line.open("This Wire includes Everyone. Anyone on the internet receives this access."),
           line.change("Approval permits one creation of this Wire."),
+        ],
+        undo: "history",
+        access: "forever",
+      },
+    },
+    {
+      ...base,
+      id: "ask-strangers" as AskId,
+      caller: agent,
+      card: { id: "trek-site" as CardId, name: "Trek site" },
+      room: homeLab,
+      op: "wire.set",
+      level: "use",
+      oneUse: true,
+      review: "demo-strangers",
+      command:
+        "give all:signed-in use on the card trek-site: ops (none), asks (none), passkey false, until (none) (Wire (none))",
+      intent: "Everybody on the trip should be able to add their photos.",
+      decision: {
+        headline: strangersGain,
+        lines: [
+          line.change(strangersGain),
+          SIGNED_IN_LINE,
+          line.change("Approval permits one creation of this Wire."),
+          line.open(
+            startSaid({ who: "signed-in", handler: SORTS }, () => ({ name: said`studio`, group: false }))
+              .text,
+          ),
         ],
         undo: "history",
         access: "forever",

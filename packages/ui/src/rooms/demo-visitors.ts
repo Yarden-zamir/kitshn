@@ -38,7 +38,10 @@ export function demoVisitors(
   site: (cardId: CardId) => unknown,
   record: (cardId: CardId, summary: string) => void,
   state: VisitorState | null = visitorState(),
-): Pick<SitesSource, "visitors" | "blockVisitor" | "unblockVisitor"> {
+): Pick<SitesSource, "visitors" | "blockVisitor" | "unblockVisitor"> & {
+  readonly authors: readonly string[];
+  readonly blocked: () => readonly string[];
+} {
   const people =
     state === "none"
       ? []
@@ -50,6 +53,7 @@ export function demoVisitors(
             { id: idOf(3), rows: 0, files: 0, today: 1 },
             { id: idOf(4), rows: 31, files: 0, today: 0 },
           ];
+  const ids = people.map(({ id }) => id);
   let list: SiteVisitors = {
     visitors: people.slice(0, state === "many" ? 50 : 3),
     blocked: people.slice(3, 4).map((each) => ({ ...each, at: Date.now() - 26 * 60 * 60_000 })),
@@ -57,6 +61,9 @@ export function demoVisitors(
   };
   if (state === "many") list = { ...list, blocked: [] };
   return {
+    /** Two of them wrote an entry, and one of the two is blocked. */
+    authors: state === null ? [] : [ids[0], ids[3]].flatMap((id) => id ?? []),
+    blocked: () => list.blocked.map(({ id }) => id),
     async visitors(cardId) {
       await wait();
       site(cardId);

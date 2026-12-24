@@ -144,6 +144,11 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+.as-chip > :first-child {
+  min-width: 0;
 }
 .as-pick {
   justify-content: space-between;
@@ -191,6 +196,10 @@
   gap: 4px 8px;
   min-width: 0;
   font-size: 0.82rem;
+}
+.as-item-main > .muted {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .as-item-name {
   font-weight: 600;

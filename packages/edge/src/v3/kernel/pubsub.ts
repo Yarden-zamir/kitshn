@@ -15,6 +15,7 @@ import {
   SubscriptionSpecSchema,
   capabilityConfig,
   cardTarget,
+  coversCard,
   decodeEventPayload,
   eventOpName,
   evaluateRule,
@@ -198,6 +199,25 @@ export function edgeOpOf(
   if (!target || target.kind === "machine") return null;
   return { op: target.handler.op, input: target.handler.input };
 }
+
+/** The subscriber, or a caller with `control` on the subject (for this op), manages a subscription. */
+export const manages = (
+  graph: Graph,
+  caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  sub: Pick<Subscription, "owner" | "spec">,
+  op: string,
+  now: number,
+) =>
+  sub.owner === caller.memberId ||
+  evaluateRule(
+    graph,
+    {
+      caller: caller.memberId,
+      passkey: caller.passkey,
+      requirements: [{ ...subjectTarget(sub.spec), level: "control", op }],
+    },
+    now,
+  ).verdict === "run";
 
 /** What the subscriber lacks for one delivery and the data of its event: a fallback row runs in kitshn, so it needs only the event. */
 export const deliveryProblem = (
@@ -491,6 +511,29 @@ export function authorizedPlaces(
 }
 
 /**
+ * K-2111: who reads the command that a subscription runs: its subscriber, with each of their logins, and whoever may run
+ * commands on each machine that may run it, because they see it in the process list there. A passkey counts as given.
+ */
+export function readsCommand(
+  graph: Graph,
+  reader: MemberId,
+  { owner, spec }: Pick<Subscription, "owner" | "spec">,
+  now: number,
+): boolean {
+  const person = (id: MemberId) => graph.identityOf.get(id) ?? id;
+  if (person(reader) === person(owner)) return true;
+  if (!runsOnMachine(spec.handler)) return false;
+  const found = authorizedPlaces(graph, owner, spec, now);
+  return (
+    "places" in found &&
+    found.places.every((place) => {
+      const requirements = [{ ...cardTarget(place), level: "control", op: "exec.run" }] as const;
+      return evaluateRule(graph, { caller: reader, passkey: true, requirements }, now).verdict === "run";
+    })
+  );
+}
+
+/**
  * The rule of a subscriber, checked when it subscribes and again at each publish, lease and heartbeat: it may take the
  * event (`eventProblem`), and a machine handler has a machine to run on (`authorizedPlaces`), or `place` is one of
  * them. Null when it holds, else what it lacks.
@@ -538,11 +581,8 @@ export function specProblem(spec: SubscriptionSpec): string | null {
 
 /** Whether the card is the subject of the spec: the card itself, or a card of its Room or of a Folder of it. */
 function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolean {
-  const subject = spec.where.subject;
-  if (typeof subject === "string") return subject === cardId;
   const card = graph.cards.get(cardId);
-  if (card === undefined) return false;
-  return card.roomId === subject.room || graph.rooms.get(card.roomId)?.parentRoomId === subject.room;
+  return card === undefined ? spec.where.subject === cardId : coversCard(graph, card, spec.where.subject);
 }
 
 const matches = (spec: SubscriptionSpec, data: unknown) =>
@@ -598,6 +638,40 @@ type Exec = (
   query: string,
   ...bindings: unknown[]
 ) => { readonly rows: readonly Record<string, SqlStorageValue>[]; readonly rowsWritten: number };
+
+type SubscriptionRow = {
+  id: string;
+  owner: string;
+  spec: string;
+  version: number;
+  created_at: number;
+  updated_at: number;
+};
+/**
+ * A newer version may have written a subscription that this one cannot read, such as one on an event that it does not
+ * know. It stays in the table with its waiting deliveries, takes no event, and never stops the others.
+ */
+function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<Subscription> {
+  for (const row of sql.exec<SubscriptionRow>(
+    `SELECT id, owner, spec, version, created_at, updated_at FROM event_subscriptions
+     WHERE retired_at IS NULL AND (?1 IS NULL OR event_type = ?1) ORDER BY created_at, id`,
+    type,
+  ))
+    try {
+      yield {
+        id: row.id,
+        owner: row.owner as MemberId,
+        version: row.version,
+        spec: decodeSpec(row.spec),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    } catch {
+      console.error(`v3 subscription ${row.id} skipped: this version cannot read it`);
+    }
+}
+/** The handlers of uploads, for a request that opens a Site to strangers. */
+export const uploadHandlers = (sql: SqlStorage) => [...readSubscriptions(sql, "site.uploaded")];
 
 export type PublishResult = { readonly deliveries: number; readonly skipped: number };
 
@@ -658,39 +732,10 @@ export class EventEngine {
     this.#byType = null;
   }
 
-  /**
-   * A newer version may have written a subscription that this one cannot read, such as one on an event that it does not
-   * know. It stays in the table with its waiting deliveries, takes no event, and never stops the others.
-   */
   #subscriptions(): Map<EventType, Subscription[]> {
     if (this.#byType !== null) return this.#byType;
     const byType = new Map<EventType, Subscription[]>(EVENT_TYPES.map((type) => [type, []]));
-    for (const row of this.#sql.exec<{
-      id: string;
-      owner: string;
-      spec: string;
-      version: number;
-      created_at: number;
-      updated_at: number;
-    }>(
-      "SELECT id, owner, spec, version, created_at, updated_at FROM event_subscriptions WHERE retired_at IS NULL ORDER BY created_at, id",
-    )) {
-      let spec: SubscriptionSpec;
-      try {
-        spec = decodeSpec(row.spec);
-      } catch {
-        console.error(`v3 subscription ${row.id} skipped: this version cannot read it`);
-        continue;
-      }
-      byType.get(spec.on)!.push({
-        id: row.id,
-        owner: row.owner as MemberId,
-        version: row.version,
-        spec,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      });
-    }
+    for (const sub of readSubscriptions(this.#sql, null)) byType.get(sub.spec.on)!.push(sub);
     this.#byType = byType;
     return byType;
   }
