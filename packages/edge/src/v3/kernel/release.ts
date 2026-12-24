@@ -331,12 +331,17 @@ function newHome(
     refuse(
       `Anyone who signs in can open it, and only Cloudflare can do that. Remove that share first. ${stay}`,
     );
+  // Only its machine has the files. A handler of a whole Room can run on each machine that it names.
   const elsewhere = uploadHandlers(config.sql).some(({ spec }) => {
     const found = resolveRunOn(graph, spec.runOn, null, "without");
-    return isSubject(graph, spec, card.id) && !("places" in found && found.places.includes(home));
+    const places = "places" in found ? found.places : [];
+    const named = spec.where.subject === card.id && places.includes(home);
+    return isSubject(graph, spec, card.id) && !named && places.join() !== home;
   });
   if (elsewhere)
-    refuse(`A handler of its new files runs on another machine. Add ${home} to the runOn of that handler.`);
+    refuse(
+      `A handler of its new files can run on another machine than ${home}. Let it name ${card.id} and that machine.`,
+    );
   return home;
 }
 
@@ -607,7 +612,9 @@ export function releasePlugin(
     )
       changed();
     const now = Date.now();
-    if (!row.current && (plan.approvalId || plan.combinedId) && startEnds(row.revision) <= now) changed();
+    // The machine keeps what a move left for a day too.
+    const ends = plan.approvalId || plan.combinedId || plan.retire?.kind === "site";
+    if (!row.current && ends && startEnds(row.revision) <= now) changed();
     const needsProof = approved(caller, row, plan, graph, now, inspectOnly);
     if (row.current) {
       if (
@@ -1179,12 +1186,13 @@ export function releasePlugin(
       const current = findDrop(sql, caller.memberId, drop.request_id);
       if (!current?.draft || (current.ask_id && current.ask_id !== plan.approvalId)) changed();
     }
-    const localId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
-    if (drop) plan.mapDrop = true;
     const revision =
       new Date().toISOString().replaceAll(/[^0-9]/g, "") +
       "-" +
       crypto.randomUUID().replaceAll("-", "").slice(0, 22);
+    // The same move can start again after a day. `startedRow` finds one that still goes on.
+    const localId = id ?? "local-" + (await jobSpecHash({ digest, plan, ...(leaves ? { revision } : {}) }));
+    if (drop) plan.mapDrop = true;
     /** Writes the start of the release, and uses its approval up in the same transaction. */
     const begin = (combinedId?: string) => {
       const fresh = getCard(caller, cardId);
@@ -1246,7 +1254,7 @@ export function releasePlugin(
     } else staged = storage.transactionSync(() => begin());
     if (staged.revision === revision) {
       const ends =
-        plan.approvalId || plan.combinedId
+        plan.approvalId || plan.combinedId || leaves
           ? startEnds(revision)
           : plan.consentId
             ? approvalEnds(approvalOf(plan) ?? null, staged.request_id)

@@ -388,11 +388,13 @@ export function sitePlugin({
     if (grants.get(cardId) !== null && existsSync(join(came, "site.db"))) {
       rmSync(folder, { recursive: true, force: true });
       renameSync(came, folder);
+      // Those of earlier tries.
+      rmSync(incomingOf(cardId), { recursive: true, force: true });
     }
     return folder;
   };
-  /** The Sites whose files come now, and how many are left. */
-  const taking = new Map<CardId, { left: number; readonly done: Promise<unknown> }>();
+  /** The releases whose files come now, and how many are left. */
+  const taking = new Map<string, { left: number; readonly done: Promise<unknown> }>();
   /** Gets each file that is not here yet and compares it with the checksum at kitshn. Answers the data of now. */
   async function takeFiles(cardId: CardId, revision: string, left = (_files: number) => {}) {
     const folder = join(incomingOf(cardId), revision, "uploads");
@@ -414,8 +416,10 @@ export function sitePlugin({
       rmSync(part, { force: true });
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       await receive(part, body!, sizeBytes, BEAM_IDLE_TIMEOUT_MS, BEAM_CLOSE_WAIT_MS);
-      const md5 = new Bun.CryptoHasher("md5").update(await Bun.file(part).arrayBuffer()).digest("hex");
-      if (md5 !== headers.get(SITE_FILE_MD5)) throw new Error("A file of the Site did not arrive whole.");
+      const md5 = new Bun.CryptoHasher("md5");
+      for await (const chunk of Bun.file(part).stream()) md5.update(chunk);
+      if (md5.digest("hex") !== headers.get(SITE_FILE_MD5))
+        throw new Error("A file of the Site did not arrive whole.");
       renameSync(part, path);
     }
     return { ...snapshot, uploads };
@@ -656,19 +660,34 @@ export function sitePlugin({
     }
   }
 
+  async function remove(cardId: CardId) {
+    await servers.get(cardId)?.stop(true);
+    servers.delete(cardId);
+    closeBackend(cardId);
+    rmSync(siteFolderOf(data, cardId), { recursive: true, force: true });
+    onChanged();
+  }
+  /**
+   * Removes what a move left that did not finish. A Site that is here took its copy over (`dataOf`). Without a word from
+   * kitshn nobody knows where the Site is, so its copy stays.
+   */
+  function dropFailedMoves() {
+    if (taking.size > 0 || !grants.authority()) return;
+    const sites = join(data, "sites");
+    for (const cardId of (existsSync(sites) ? readdirSync(sites) : []) as CardId[]) {
+      const folder = dataOf(cardId);
+      const incoming = incomingOf(cardId);
+      if (!existsSync(incoming) || grants.get(cardId) !== null) continue;
+      const times = readdirSync(incoming).map((revision) => statSync(join(incoming, revision)).mtimeMs);
+      if (Math.max(0, ...times) > Date.now() - OLD_COPY_MS) continue;
+      if (hasDatabase(folder)) rmSync(incoming, { recursive: true, force: true });
+      else void remove(cardId);
+    }
+  }
+
   return {
     drain() {
-      // A move that did not finish leaves its copy.
-      for (const incoming of new Bun.Glob("*/incoming/*").scanSync({
-        cwd: join(data, "sites"),
-        onlyFiles: false,
-      })) {
-        const cardId = incoming.split(sep)[0] as CardId;
-        const folder = join(data, "sites", incoming);
-        dataOf(cardId);
-        if (existsSync(folder) && !taking.has(cardId) && statSync(folder).mtimeMs < Date.now() - OLD_COPY_MS)
-          rmSync(folder, { recursive: true, force: true });
-      }
+      dropFailedMoves();
       for (const { cardId } of records())
         if (activeConfigOfGrants(grants, cardId) && hasDatabase(dataOf(cardId)))
           void backendOf(cardId).drain();
@@ -805,11 +824,11 @@ export function sitePlugin({
           const cardId = cardOf(context, "site.take");
           const { revision, digest } = decode(TakeInput, context.input);
           if (digest === undefined) {
-            let run = taking.get(cardId);
+            let run = taking.get(revision);
             if (!run) {
               const files = takeFiles(cardId, revision, (left) => void (run!.left = left));
-              run = { left: 1, done: files.finally(() => taking.delete(cardId)) };
-              taking.set(cardId, run);
+              run = { left: 1, done: files.finally(() => taking.delete(revision)) };
+              taking.set(revision, run);
             }
             // Whoever deploys asks again until all files are here.
             const { done } = run;
@@ -923,11 +942,7 @@ export function sitePlugin({
         lowersAccess: true,
         async run(context) {
           const cardId = cardOf(context, "site.remove");
-          await servers.get(cardId)?.stop(true);
-          servers.delete(cardId);
-          closeBackend(cardId);
-          rmSync(siteFolderOf(data, cardId), { recursive: true, force: true });
-          onChanged();
+          await remove(cardId);
           return {};
         },
       },
