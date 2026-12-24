@@ -723,15 +723,15 @@ it("says what a share allows before anyone saves requirements that only combined
     fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: name } });
     await click(name);
   };
-  const limit = () => screen.queryByText(/^With these requirements, this share allows/)?.textContent;
+  const limit = () =>
+    screen.queryByText(/^With these requirements, kitshn refuses this without asking anyone/)?.textContent;
   await approver("team");
   expect(limit()).toBeUndefined();
   await approver("alice");
-  // The share of bob gives no control, which each of those changes needs.
-  expect(limit()).toMatch(/allows no changes\. kitshn refuses other operations, such as running a command/);
+  // The share of bob gives no control, which taking the app down needs.
+  expect(limit()).not.toMatch(/removing apps/);
   await click("CTRL");
-  // This share is on a Card, so it changes no Room.
-  expect(limit()).toMatch(/allows only these changes: changing, moving or deleting the Card, /);
+  expect(limit()).toMatch(/removing apps/);
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
   await click("Review access");
   expect(screen.getByText(/Operations limited by its requirements · .*Approval by alice/)).toBeTruthy();

@@ -7,6 +7,7 @@ import {
   exportSessionJwk,
   jwkThumbprint,
   newSessionKey,
+  notAsked,
   openUploads,
   proveSession,
   type MemberId,
@@ -1360,6 +1361,20 @@ describe("a Compose app under a share that needs two approvals", () => {
 });
 
 describe("a Worker under a share that needs two approvals", () => {
+  scenario("asks nobody for what the list of refused kinds names", async (f) => {
+    const cardId = "api";
+    for (const [op, input] of [
+      ["secrets.set", { cardId, key: "TOKEN", value: "x", preview: false }],
+      ["cf-app.teardown", { cardId }],
+      ["files.delete", { cardId, path: "a" }],
+    ] as const) {
+      const { what, why } = notAsked(op)!;
+      const { error } = await f.op("bot", op, input);
+      expect(error?.message, op).toContain(`kitshn refuses ${what}: ${why}.`);
+    }
+    expect(f.requests()).toEqual([]);
+  });
+
   scenario("asks both once for the whole plan, and goes live once", async (f) => {
     const asked = await f.deployWorker();
     expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });

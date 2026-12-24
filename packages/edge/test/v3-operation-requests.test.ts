@@ -252,17 +252,16 @@ test("real approval and signed verification wait for origin retry and atomically
   expect(room()).toBe("Garden");
   expect(count("request_receipts")).toBe(0);
   state.fail = false;
-  expect(await run("sam", options)).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+  const done = await run("sam", options);
+  expect(done).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
   expect(room()).toBe("Orchard");
-  expect(await run("sam", options)).toMatchObject({
-    ok: false,
-    receipt: { requestId: id, outcome: "confirmed" },
-    error: { code: "refused" },
-  });
+  // Its request ID answers with the same result, and writes nothing.
+  expect(await run("sam", options)).toEqual(done);
   expect(await run("sam", options, {}, "command.status", { requestId: "first" })).toMatchObject({
     ok: true,
-    data: { outcome: "confirmed", result: null },
+    data: { outcome: "confirmed", result: (done as { data: unknown }).data },
   });
+  expect(count("changes")).toBe(1);
   expect(count("request_receipts")).toBe(1);
   sql.exec("DELETE FROM request_parents");
   expect(count("request_operation_refs")).toBe(0);
@@ -303,7 +302,7 @@ for (const who of ["svc", "repo"])
     },
   );
 
-test("untracked pending retry never falls through to a new direct grant", async ({
+test("a new share that covers the call lets it run, except by the request ID that already asked", async ({
   run,
   allow,
   approve,
@@ -311,15 +310,15 @@ test("untracked pending retry never falls through to a new direct grant", async 
   count,
 }) => {
   allow("sam", approval);
-  const opts = { requestId: undefined };
-  const id = pending(await run("sam", opts));
-  approve(id);
+  approve(pending(await run("sam")));
   allow("sam");
-  expect(await run("sam", opts)).toMatchObject({
-    error: { message: expect.stringContaining("decides on changed") },
+  expect(await run("sam")).toMatchObject({
+    error: { message: expect.stringContaining("already has an Ask") },
   });
   expect(room()).toBe("Garden");
-  expect(count("request_parents")).toBe(1);
+  expect(await run("sam", { requestId: undefined })).toMatchObject({ ok: true });
+  expect(room()).toBe("Orchard");
+  expect(count("request_receipts")).toBe(0);
 });
 
 test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
@@ -351,11 +350,10 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(await run("sam")).toMatchObject({ error: { code: "paused" } });
   store.putMeta(sql, "pause_mode", "off");
   const opts = { requestId: "second", identityRequest: hooks };
-  approve(pending(await run("sam", opts)));
+  const second = pending(await run("sam", opts));
+  approve(second);
   store.putRoom(sql, { id: "garden", parentRoomId: null, name: "Other" });
-  expect(await run("sam", opts)).toMatchObject({
-    error: { message: expect.stringContaining("decides on changed") },
-  });
+  expect(pending(await run("sam", opts))).not.toBe(second);
   expect(count("request_receipts")).toBe(0);
 });
 
@@ -624,10 +622,13 @@ for (const [op, named] of mapOperations.flatMap((op) => [[op, true] as const, [o
     expect(pending(await send())).toBe(id);
     expect(yes("jo", id)).toBe(true);
     expect(written()).toBe(before);
-    expect(await send()).toMatchObject({ ok: true });
+    const done = await send();
+    expect(done).toMatchObject({ ok: true });
     expect(written()).toBe(before + 1);
-    // Used up: the same call never runs on these approvals again.
-    expect(await send()).not.toMatchObject({ ok: true });
+    // Used up: the same call never runs on these approvals again. Its request ID answers with the same result.
+    const again = await send();
+    if (named || op === "organize.createRoomAndMove") expect(again).toEqual(done);
+    else expect(again).not.toMatchObject({ ok: true });
     expect(written()).toBe(before + 1);
   });
 
@@ -754,14 +755,10 @@ test("runs nothing when the finished map is not the one that both people read ab
     now,
   );
   const before = f.count("changes");
-  expect(await call("card.move", move)).toMatchObject({
-    ok: false,
-    error: { message: expect.stringMatching(/decides on changed.*Send it again/) },
-  });
-  expect(f.count("changes")).toBe(before);
-  expect(store.getCard(f.sql, "apple")?.roomId).toBe("garden");
   // The same call asks again, and its page says the command.
   const next = pending(await call("card.move", move));
+  expect(f.count("changes")).toBe(before);
+  expect(store.getCard(f.sql, "apple")?.roomId).toBe("garden");
   expect(next).not.toBe(id);
   expect(says(next).effects.join("\n")).toContain(
     "Anyone on the internet can start a command on box that you cannot read",
@@ -867,20 +864,12 @@ async function people(f: Awaited<ReturnType<typeof setup>>, count: number) {
       expect(await call("ask.answer", answer, "owner")).toMatchObject({ ok: true });
     }
   };
-  /** The next request after an approval that no longer fits. Several people read that it ended first. */
-  const anew = async (op: string, args: unknown, requestId?: string) => {
-    if (count === 2)
-      expect(await send(op, args, requestId)).toMatchObject({
-        error: { message: expect.stringMatching(/decides on changed.*Send it again/) },
-      });
-    return pending(await send(op, args, requestId));
-  };
   const own = async (op: string, args: unknown) => {
     const done = await call(op, args, "owner");
     if (!("data" in done)) throw Error(JSON.stringify(done));
     return (done.data as { changeId: string }).changeId;
   };
-  return { send, page, approveAll, anew, own };
+  return { send, page, approveAll, own };
 }
 const share = (f: Awaited<ReturnType<typeof setup>>, id: string, more: object) =>
   store.putWire(f.sql, { ...f.grant, id, level: "view", asks: null, needsPasskey: false, ...more } as never);
@@ -955,7 +944,7 @@ for (const count of [1, 2]) {
   type Own = Awaited<ReturnType<typeof people>>["own"];
   for (const [why, prepare] of Object.entries(outdated))
     test(`runs nothing that ${by} did not read about: ${why}`, async (f) => {
-      const { page, send, approveAll, anew, own } = await people(f, count);
+      const { page, send, approveAll, own } = await people(f, count);
       const made = await prepare(f, own);
       if (!made) return;
       const [op, args] = made.call;
@@ -965,7 +954,7 @@ for (const count of [1, 2]) {
       await approveAll(id);
       const before = f.count("changes");
       // The same request ID starts anew, because nothing of the first run stayed.
-      const next = await anew(op, args, "mine");
+      const next = pending(await send(op, args, "mine"));
       expect(f.count("changes")).toBe(before);
       expect(next).not.toBe(id);
       expect(page(next).join("\n")).toContain(made.says);
@@ -973,6 +962,39 @@ for (const count of [1, 2]) {
       expect(await send(op, args, "mine")).toMatchObject({ ok: true });
       expect(f.count("changes")).toBe(before + 1);
     });
+
+  for (const [op, moved] of [
+    ["room.delete", "UPDATE rooms SET parent_room_id='garden' WHERE id='empty'"],
+    ["card.set_capability", "UPDATE cards SET room_id='shed' WHERE id='apple'"],
+    ["card.remove_capability", "UPDATE cards SET place_id='attic' WHERE id='app'"],
+  ] as const)
+    test(`${op} asks ${by} again when what it changes went elsewhere after the approval`, async (f) => {
+      const { send, approveAll } = await people(f, count);
+      const id = pending(await send(op, changes[op]));
+      await approveAll(id);
+      f.sql.exec(moved);
+      f.sql.exec("UPDATE meta SET value=value||'x' WHERE key='graph_revision'");
+      expect(pending(await send(op, changes[op]))).not.toBe(id);
+    });
+
+  test(`asks ${by} again when the address needs a publishing domain that came after the approval`, async (f) => {
+    const { send, approveAll } = await people(f, count);
+    const config = { driver: "compose", project: "app", hostnames: ["new.example.org"] };
+    const address = { cardId: "app", capability: "workload", config };
+    const id = pending(await send("card.set_capability", address));
+    await approveAll(id);
+    const zone = {
+      ...store.getCard(f.sql, "attic")!,
+      id: "zone-example_org",
+      name: "example.org",
+      roomId: "shed",
+    };
+    store.putCard(f.sql, {
+      ...zone,
+      capabilities: { zone: { version: 1, config: {}, grantedBy: null } },
+    });
+    expect(pending(await send("card.set_capability", address))).not.toBe(id);
+  });
 
   test(`says to ${by} what an upload starts in the new Room, also for a Site that is public already`, async (f) => {
     const { page, send, approveAll } = await people(f, count);

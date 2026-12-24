@@ -195,7 +195,10 @@ const REASONS = {
   changed: says("Somebody changed access while you edited this.", "Review it again."),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
   // A share that the ordinary rules leave out (`limited-share.ts`).
-  "limited-share": own<{ readonly limit: string }>(({ limit }) => ({ message: limit, next: null })),
+  "limited-share": own<{ readonly what: string; readonly why: string }>(({ what, why }) => ({
+    message: `You hold a share here, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`,
+    next: "Ask an owner for a share that needs one approval or none.",
+  })),
   "share-is-off": says(
     "You hold a share here, but it gives no access while combined approvals are off.",
     null,

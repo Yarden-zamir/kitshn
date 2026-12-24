@@ -1435,71 +1435,66 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
             const place = candidates.find(({ id }) => id === placeId);
-            const answer = await combined.start(
-              caller,
-              {
-                op: ENSURE_OP,
-                cardId,
-                requirements,
-                lent,
-                subjects: made.wires.flatMap(({ who, asks }) => [
-                  ...("memberId" in who ? [who.memberId] : []),
-                  ...(asks === null ? [] : [asks]),
-                ]),
-                place: placeId,
-                after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
-              },
-              { key, recipe, wires: made.wires },
-              {
-                text: (names) =>
-                  `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
-                inputs: (names) => [
-                  ...settledAppLines(
-                    {
-                      placeId,
-                      // A machine that sleeps says nothing about itself.
-                      unguarded:
-                        input.driver === "compose" && place?.online === true && place.composeGuard !== true,
-                      roomId,
-                      openRoom: isOpen(graph, roomId, now),
-                      inherited: inheritedAccess(graph, roomId, now),
-                      hostnames,
-                      hostAccess,
-                      proxies,
-                      env: input.envSummary ?? [],
-                      wires: suggestion.wires
-                        .filter(({ index }) => given.has(index))
-                        .map((wire) => ({
-                          ...wire,
-                          asksName: wire.asks && names.member(wire.asks),
-                          // A visitor without a login has no passkey.
-                          open:
-                            !wire.needsPasskey &&
-                            wire.memberId !== null &&
-                            leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
-                        })),
-                      skipped,
-                      lan,
-                      // With control of the Room by the ordinary rule, the deployer also controls the new app.
-                      asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
-                    },
-                    names,
-                  ),
-                  ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
-                    ? [SIGNED_IN_LINE]
-                    : []),
-                  ...uploadsSaid(made.wires)(names),
-                ],
-              },
-              () => {
-                // The needs, the machine and the Wires come from this map.
-                if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
-                return { result: { ok: true, data: create(graph, made, Date.now()) }, events: [] };
-              },
-            );
-            if (!answer) throw changed();
-            if (!answer.result.ok) throw new AskPendingSignal(answer);
-            return await done(answer.result.data as RoomId, placeId, skipped);
+            const hash = await askBinding(key, ENSURE_OP, { recipe, wires: made.wires });
+            // The needs, the machine and the Wires come from this map.
+            if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
+            const gated = combined.gate(caller, {
+              op: ENSURE_OP,
+              hash,
+              requirements,
+              deploys: { cardId, lent, place: placeId },
+              subjects: made.wires.flatMap(({ who, asks }) => [
+                ...("memberId" in who ? [who.memberId] : []),
+                ...(asks === null ? [] : [asks]),
+              ]),
+              after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
+              text: (names) =>
+                `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
+              inputs: (names) => [
+                ...settledAppLines(
+                  {
+                    placeId,
+                    // A machine that sleeps says nothing about itself.
+                    unguarded:
+                      input.driver === "compose" && place?.online === true && place.composeGuard !== true,
+                    roomId,
+                    openRoom: isOpen(graph, roomId, now),
+                    inherited: inheritedAccess(graph, roomId, now),
+                    hostnames,
+                    hostAccess,
+                    proxies,
+                    env: input.envSummary ?? [],
+                    wires: suggestion.wires
+                      .filter(({ index }) => given.has(index))
+                      .map((wire) => ({
+                        ...wire,
+                        asksName: wire.asks && names.member(wire.asks),
+                        // A visitor without a login has no passkey.
+                        open:
+                          !wire.needsPasskey &&
+                          wire.memberId !== null &&
+                          leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
+                      })),
+                    skipped,
+                    lan,
+                    // With control of the Room by the ordinary rule, the deployer also controls the new app.
+                    asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
+                  },
+                  names,
+                ),
+                ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
+                  ? [SIGNED_IN_LINE]
+                  : []),
+                ...uploadsSaid(made.wires)(names),
+              ],
+            });
+            if (!gated) throw changed();
+            if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
+            const placed = storage.transactionSync(() => {
+              gated.use(Date.now());
+              return create(graph, made, Date.now());
+            });
+            return await done(placed, placeId, skipped);
           }
           if (onEdge) {
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {

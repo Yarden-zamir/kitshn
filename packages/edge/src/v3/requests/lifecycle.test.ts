@@ -134,6 +134,16 @@ function fixture() {
   };
 }
 
+/** The same call again, which runs as soon as everybody answered. */
+function resend(
+  requests: Requests,
+  ...[origin, login, now]: [Origin, Parameters<Requests["retry"]>[2], number]
+) {
+  const { state } = requests.retry("ask", origin, login, now);
+  if (state === "ready") requests.take("ask", now);
+  return { state: state === "ready" ? "consumed" : state };
+}
+
 it("reserves only feasible distinct principals, rejects a late denial and dismisses every closed row", () => {
   const f = fixture();
   f.authority.feasible = (r) => r.rows.find((row) => row.id === "a")?.answer?.principal !== "only-b";
@@ -152,7 +162,7 @@ it("reserves only feasible distinct principals, rejects a late denial and dismis
     reason: "not-an-approver",
   });
   expect(f.requests.answer(f.response("b", "deny", actor("other")), actor("other"), proof, 2)).toBe(true);
-  expect(f.restart().retry("ask", origin, null, 3)).toEqual({ state: "denied" });
+  expect(resend(f.restart(), origin, null, 3)).toEqual({ state: "denied" });
   expect(f.events().at(-1)).toEqual({ requestId: "ask", dismiss: ["a", "b"], prompt: [] });
   expect(f.count("effects")).toBe(0);
 });
@@ -162,7 +172,7 @@ it("lets an eligible principal deny another row after approving a sibling", () =
   f.requests.create(ask, [approval, { ...approval, id: "b" }], null, 0);
   expect(f.requests.answer(f.response(), approver, proof, 1)).toBe(true);
   expect(f.requests.answer(f.response("b", "deny"), approver, proof, 2)).toBe(true);
-  expect(f.restart().retry("ask", origin, null, 3)).toEqual({ state: "denied" });
+  expect(resend(f.restart(), origin, null, 3)).toEqual({ state: "denied" });
   expect(f.count("effects")).toBe(0);
 });
 
@@ -182,13 +192,13 @@ it("finishes checks before verification, rotates the nonce once, retains approva
     refusal: { reason: "not-an-approver" },
   });
   expect(f.requests.answer(verify, caller, proof, 2)).toBe(true);
-  expect(f.requests.retry("ask", origin, replacement, 3)).toEqual({ state: "pending" });
+  expect(resend(f.requests, origin, replacement, 3)).toEqual({ state: "pending" });
   expect(f.count("effects")).toBe(0);
   f.revoked.add(login.sessionRef);
   const writes = f.changes();
-  f.requests.retry("ask", origin, replacement, 4);
+  resend(f.requests, origin, replacement, 4);
   expect(f.changes() - writes).toBe(7);
-  f.requests.retry("ask", origin, { sessionRef: "loser", device: "Other" }, 4);
+  resend(f.requests, origin, { sessionRef: "loser", device: "Other" }, 4);
   expect(f.count("invalidations")).toBe(1);
   const next = f.response("v", "verify", caller);
   expect(next.nonce).not.toEqual(verify.nonce);
@@ -197,7 +207,7 @@ it("finishes checks before verification, rotates the nonce once, retains approva
   expect(f.view(caller, 5)).toMatchObject({ expiresAt: 100, originDevice: "CLI", state: "pending" });
   expect(f.count("request_answers")).toBe(2);
   expect(f.requests.answer(next, caller, proof, 6)).toBe(true);
-  expect(f.restart().retry("ask", origin, replacement, 7)).toMatchObject({ state: "consumed" });
+  expect(resend(f.restart(), origin, replacement, 7)).toMatchObject({ state: "consumed" });
   expect(f.count("effects")).toBe(1);
   expect(JSON.stringify([f.events(), f.view(caller, 8)])).not.toMatch(
     /session|proof-ref|keyed-input|verifier-digest/,
@@ -221,8 +231,8 @@ it("requires the reserved command and rejects mutations to every binding, even a
     { ...command, reference: { kind: "command", scope: "command-digest", binding: "other" } },
   ];
   for (const pass of [1, 2]) {
-    for (const wrong of mismatches) expect(() => f.requests.retry("ask", wrong, null, pass)).toThrow();
-    expect(f.requests.retry("ask", command, null, pass)).toMatchObject({ state: "consumed" });
+    for (const wrong of mismatches) expect(() => resend(f.requests, wrong, null, pass)).toThrow();
+    expect(resend(f.requests, command, null, pass)).toMatchObject({ state: "consumed" });
   }
   expect(f.count("effects")).toBe(1);
 });
@@ -239,14 +249,14 @@ it.each(["person", "token", "repo", "machine", "attested", "everyone"])(
     f.requests.create({ ...ask, origin: source }, [approval], null, 0);
     f.requests.answer(f.response(), approver, proof, 1);
     expect(() =>
-      f.requests.retry(
-        "ask",
+      resend(
+        f.requests,
         { ...source, reference: { ...source.reference, binding: "wrong continuation or workflow" } },
         null,
         2,
       ),
     ).toThrow();
-    expect(f.restart().retry("ask", source, null, 2)).toMatchObject({ state: "consumed" });
+    expect(resend(f.restart(), source, null, 2)).toMatchObject({ state: "consumed" });
   },
 );
 
@@ -259,21 +269,18 @@ it.each(["job", "client", "oauth"] as const)(
     f.revoked.add(login.sessionRef);
     expect(f.requests.answer(first, caller, proof, 1)).toEqual({ reason: "request-changed" });
     expect(f.count("effects")).toBe(0);
-    f.requests.retry("ask", origin, replacement, 2);
+    resend(f.requests, origin, replacement, 2);
     const response = f.response("v", "verify", caller);
     expect(f.requests.answer(response, caller, proof, 3)).toBe(true);
     expect(f.restart().answer(response, caller, proof, 4)).toEqual({ reason: "already-answered" });
-    expect(f.requests.retry("ask", origin, null, 4)).toEqual({ state: "pending" });
-    expect(f.requests.retry("ask", origin, { sessionRef: "other", device: "Phone" }, 4)).toEqual({
+    expect(resend(f.requests, origin, null, 4)).toEqual({ state: "pending" });
+    expect(resend(f.requests, origin, { sessionRef: "other", device: "Phone" }, 4)).toEqual({
       state: "pending",
     });
     expect(f.count("effects")).toBe(0);
-    expect(f.requests.retry("ask", origin, replacement, 5)).toMatchObject({ state: "consumed" });
+    expect(resend(f.requests, origin, replacement, 5)).toMatchObject({ state: "consumed" });
     expect(f.count("effects")).toBe(1);
-    expect(f.requests.retry("ask", origin, null, 5)).toEqual({
-      state: "consumed",
-      receipt: { requestId: "ask", acceptedAt: 5, outcome: "committed" },
-    });
+    expect(resend(f.requests, origin, null, 5)).toEqual({ state: "consumed" });
   },
 );
 
@@ -285,19 +292,15 @@ it("rolls back work and receipt together and recovers an observed effect after l
   f.authority.stage = () => {
     throw Error("interrupted");
   };
-  expect(() => f.requests.retry("ask", origin, null, 2)).toThrow("interrupted");
+  expect(() => resend(f.requests, origin, null, 2)).toThrow("interrupted");
   expect(f.count("effects")).toBe(0);
   expect(f.count("request_receipts")).toBe(0);
   f.authority.stage = stage;
-  f.restart().retry("ask", origin, null, 3);
+  resend(f.restart(), origin, null, 3);
   expect(f.requests.confirm("ask")).toBe(true);
   expect(f.requests.confirm("ask")).toBe(false);
-  expect(f.restart().retry("ask", origin, replacement, 101)).toEqual({
-    state: "consumed",
-    receipt: { requestId: "ask", acceptedAt: 3, outcome: "confirmed" },
-  });
+  expect(resend(f.restart(), origin, replacement, 101)).toEqual({ state: "consumed" });
   expect(f.count("effects")).toBe(1);
-  expect(() => f.requests.retry("ask", origin, null, 3 + RECEIPT_TTL)).toThrow();
   f.requests.sweep(3 + RECEIPT_TTL);
   for (const table of ["request_parents", "request_rows", "request_answers", "request_receipts"])
     expect(f.count(table)).toBe(0);
@@ -308,7 +311,7 @@ it("renews an expired proof inside the original session and expires lazily witho
   f.requests.create(ask, [verification], login, 0);
   const first = f.response("v", "verify", caller);
   f.requests.answer(first, caller, { ...proof, validUntil: 5 }, 1);
-  expect(f.requests.retry("ask", origin, login, 5)).toEqual({ state: "pending" });
+  expect(resend(f.requests, origin, login, 5)).toEqual({ state: "pending" });
   expect(f.requests.answer(first, caller, proof, 6)).toEqual({ reason: "request-changed" });
   const before = f.changes();
   expect(f.requests.nextDue()).toBe(100);
@@ -316,7 +319,7 @@ it("renews an expired proof inside the original session and expires lazily witho
   expect(f.changes()).toBe(before);
   expect(f.view(caller, 100).state).toBe("expired");
   expect(f.changes() - before).toBe(3);
-  expect(f.requests.retry("ask", origin, replacement, 101)).toEqual({ state: "expired" });
+  expect(resend(f.requests, origin, replacement, 101)).toEqual({ state: "expired" });
 });
 
 it.each(["current", "valid", "origin", "feasible"] as const)("stales on revoked %s at use", (field) => {
@@ -324,7 +327,7 @@ it.each(["current", "valid", "origin", "feasible"] as const)("stales on revoked 
   f.requests.create(ask, [approval], null, 0);
   f.requests.answer(f.response(), approver, proof, 1);
   f.authority[field] = () => false;
-  expect(f.requests.retry("ask", origin, null, 2)).toEqual({ state: "stale" });
+  expect(resend(f.requests, origin, null, 2)).toEqual({ state: "stale" });
   expect(f.count("effects")).toBe(0);
 });
 
@@ -355,7 +358,7 @@ it("rejects an alias denying its own request and never consumes a partially rest
   });
   f.requests.answer(f.response(), approver, proof, 1);
   f.exec("DELETE FROM request_rows WHERE id='v'");
-  expect(() => f.restart().retry("ask", origin, login, 2)).toThrow("Request unavailable");
+  expect(() => resend(f.restart(), origin, login, 2)).toThrow("Request unavailable");
   expect(f.count("effects")).toBe(0);
 });
 
@@ -365,7 +368,7 @@ it("will not rebind a command after its reservation changes", () => {
   f.requests.create({ ...ask, origin: command }, [verification], login, 0);
   f.revoked.add(login.sessionRef);
   f.exec("UPDATE command_receipts SET id='another'");
-  expect(f.requests.retry("ask", command, replacement, 2)).toEqual({ state: "stale" });
+  expect(resend(f.requests, command, replacement, 2)).toEqual({ state: "stale" });
   expect(f.count("invalidations")).toBe(1);
   expect(f.count("effects")).toBe(0);
 });
@@ -395,7 +398,7 @@ it("finds only the exact open resend without a client ID, never a completed call
   expect(f.requests.pending("deploy", origin, 2)).toBe("ask");
   f.requests.answer(f.response(), approver, proof, 1);
   expect(f.restart().pending("deploy", origin, 2)).toBe("ask");
-  f.requests.retry("ask", origin, null, 2);
+  resend(f.requests, origin, null, 2);
   expect(f.requests.pending("deploy", origin, 2)).toBeNull();
 });
 

@@ -1,94 +1,100 @@
-// What a Wire is good for when only combined approvals can check its requirements: every text that describes such a
-// Wire comes from here, so all of them name exactly the operations of `combinedOperations`.
-import { hasFullControl } from "./audience.ts";
-import { combinedOperations, mapOperations } from "./commands.ts";
-import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
-import { coversScope } from "./rule-scope.ts";
-import { normalizeWireRequirements, ordinaryConditions, type WireConditions } from "./wire-requirements.ts";
+// What a Wire is not good for when only combined approvals can check its requirements. The gate, the refusal, the sharing
+// editor, the review, the guide and the test read this one list. A kind of operation works once its line leaves the list.
+import { atLeast, opPatternCovers, type Level, type Wire } from "./model.ts";
+import { ordinaryConditions, type WireConditions } from "./wire-requirements.ts";
 
-type Change = (typeof combinedOperations)[number];
-type Scope = Pick<Wire, "level" | "ops" | "targetKind" | "targetId" | "endsAt"> & WireConditions;
+type Scope = Pick<Wire, "level" | "ops"> & WireConditions;
 
-/** An operation that joins `combinedOperations` does not compile until it has words here. */
-const CHANGES = {
-  "room.rename": { on: "room", text: "renaming a Room" },
-  "card.set_tags": { on: "card", text: "setting a Card's tags" },
-  "card.set_data": { on: "card", text: "editing a Card's name, icon or notes" },
-  "card.stage_icon": { on: "card", text: "uploading a Card's icon" },
-  "card.create": { on: "room", text: "making a Card" },
-  "card.move": { on: "card", text: "moving a Card" },
-  "card.delete": { on: "card", text: "deleting a Card" },
-  "card.set_place": { on: "card", text: "moving a Card to another machine" },
-  "card.set_capability": { on: "card", text: "changing what a Card can do" },
-  "card.remove_capability": { on: "card", text: "removing what a Card can do" },
-  "place.set_ingress": { on: "card", text: "changing how a machine is reached" },
-  "place.set_mesh": { on: "card", text: "changing the local network of a machine" },
-  "room.create": { on: "room", text: "making a Room" },
-  "room.move": { on: "room", text: "moving a Room" },
-  "room.turn_into_room": { on: "room", text: "turning a Folder into a Room" },
-  "room.delete": { on: "room", text: "deleting a Room" },
-  "organize.createRoomAndMove": { on: "room", text: "making a Room for Cards" },
-  "change.undo": { on: "card", text: "undoing a change" },
-  "cf-app.deploy": { on: "card", text: "deploying to a Worker that exists already" },
-  "deploy.start": { on: "card", text: "deploying to a Compose app that exists already" },
-  "deploy.ensure_card": { on: "room", text: "making a new app" },
-  "wire.set": { on: "card", text: "sharing" },
-  "wire.delete": { on: "card", text: "removing a share" },
-  "release.deploy": {
-    on: "card",
-    text: "deploying to a Site that exists already, or turning another app into one",
+const NO_PAGE = "no request can show yet what that does";
+const ops = (names: string) => names.split(/\s+/);
+
+/** `level`: the lowest that one of its operations needs. */
+export const NOT_ASKED: readonly {
+  readonly what: string;
+  readonly why: string;
+  readonly level: Level;
+  readonly ops: readonly string[];
+}[] = [
+  {
+    what: "commands, Actions and connections",
+    why: "no request can show what happens in them",
+    level: "use",
+    ops: ops(`exec.* action.* jobs.attach ports.connect ports.open_door beam.send clipboard.* localhost.*
+      ssh-agent.sign service.publish`),
   },
-  "identity.trust": { on: "installation", text: "changing the default verification time" },
-} satisfies Record<Change, { on: Wire["targetKind"] | "installation"; text: string }>;
+  {
+    what: "previews",
+    why: "a pull request starts them, and nobody waits there for an answer",
+    level: "control",
+    ops: ops("deploy.preview_ensure deploy.preview_remove"),
+  },
+  {
+    what: "schedules, events and webhooks",
+    why: "they run later, when nobody can answer",
+    level: "control",
+    ops: ops("subscriptions.* deliveries.* events.* event:* actions.webhook_token site.replay"),
+  },
+  {
+    what: "new people and machines, and Pause",
+    why: "only an owner decides that",
+    level: "control",
+    ops: ops("member.* device.* machine.* identity.set copies.* pause.set routes.configure place.update"),
+  },
+  {
+    what: "reading logs and data",
+    why: NO_PAGE,
+    level: "view",
+    ops: ops(`state.* plugins.list diagnostics.read identity.status place.stats jobs.get jobs.list jobs.output
+      compose.stats compose.logs compose.logs_live service.status service.logs cf-app.logs cf-app.logs_live
+      stores.check stores.consumers backup.list actions.schedules deploy.context deploy.recipe_list deploy.recipe_read
+      ssh-agent.identities site.deliveries site.export site.kv_get site.releases site.rows_list site.sql site.time
+      site.upload_read site.uploads_stats site.visitors`),
+  },
+  {
+    what: "secrets, values and accounts",
+    why: NO_PAGE,
+    level: "use",
+    ops: ops("secrets.* values.* accounts.* stores.env stores.set_bindings"),
+  },
+  {
+    what: "changes of settings, files and Site data",
+    why: NO_PAGE,
+    level: "use",
+    ops: ops(`actions.configure github.* proxy.* ports.set ports.remove files.* deploy.recipe_save site.configure
+      site.kv_set site.kv_patch site.kv_delete site.rows_mutate site.import site.upload_add site.block_visitor
+      site.unblock_visitor`),
+  },
+  {
+    what: "starting, stopping and removing apps",
+    why: NO_PAGE,
+    level: "control",
+    ops: ops(`compose.restart compose.rollback compose.remove service.apply service.start service.stop service.remove
+      cf-app.assets_upload cf-app.teardown deploy.redeploy jobs.stop backup.run backup.restore site.go_back
+      site.undo_go_back site.rollback site.remove`),
+  },
+];
 
-const WHOLE = {
-  room: "making, changing, moving or deleting its Rooms and Cards",
-  card: "changing, moving or deleting the Card",
-};
-const REFUSES = "kitshn refuses other operations, such as running a command, without asking anyone.";
+/** Why combined approvals ask nobody for this operation, or undefined when they do ask. */
+export const notAsked = (op: string) =>
+  NOT_ASKED.find((line) => line.ops.some((pattern) => opPatternCovers(pattern, op)));
 
-/** Each change needs `control`. A Room also covers its Cards. */
-function allowsChange(scope: Scope, op: Change) {
-  const { on } = CHANGES[op];
-  if (on !== "installation")
-    return coversScope(scope, "control", op) && (on === "card" || scope.targetKind === "room");
-  // Only an owner changes it, and a Wire that needs an approval or an outside check makes nobody an owner (K-105).
-  return (
-    scope.targetId === KITSHN_ROOM_ID &&
-    scope.endsAt === null &&
-    hasFullControl(scope) &&
-    normalizeWireRequirements(scope).every(({ kind }) => kind === "verification")
+const listed = (lines: typeof NOT_ASKED) => lines.map(({ what }) => what).join("; ");
+
+/** For the guide and for whoever turns the feature on. */
+export const COMBINED_LIMIT = `Shares with several approvals, or with another requirement that only combined approvals can check, do not work for everything yet. kitshn refuses these without asking anyone: ${listed(NOT_ASKED)}.`;
+
+/** What to tell a person before they save this Wire, or null when its requirements work for all that it covers. */
+export function wireLimit(wire: Scope, defaultAgeMs: number): string | null {
+  if (ordinaryConditions(wire, defaultAgeMs) !== null) return null;
+  const lines = NOT_ASKED.filter(
+    (line) =>
+      atLeast(wire.level, line.level) &&
+      (wire.ops?.some((mine) =>
+        line.ops.some((theirs) => opPatternCovers(mine, theirs) || opPatternCovers(theirs, mine)),
+      ) ??
+        true),
   );
+  return lines.length === 0
+    ? null
+    : `With these requirements, kitshn refuses this without asking anyone: ${listed(lines)}.`;
 }
-
-/** What combined approvals can ask for within these scopes together. */
-function allows(scopes: readonly Scope[]): string {
-  const isMap = (op: Change) => mapOperations.some((each) => each === op);
-  // One phrase for a share that covers every change of its Room or its Card. Any other share names its changes.
-  const isWhole = (scope: Scope) =>
-    mapOperations.every(
-      (op) => (scope.targetKind === "card" && CHANGES[op].on === "room") || allowsChange(scope, op),
-    );
-  const rest = scopes.filter((scope) => !isWhole(scope));
-  const names = [
-    ...new Set(scopes.filter(isWhole).map(({ targetKind }) => WHOLE[targetKind])),
-    ...combinedOperations
-      .filter((op) => (isMap(op) ? rest : scopes).some((scope) => allowsChange(scope, op)))
-      .map((op) => CHANGES[op].text),
-  ];
-  if (names.length === 0) return "no changes";
-  return `only these changes: ${new Intl.ListFormat("en", { type: "conjunction" }).format(names)}`;
-}
-
-/** For the guide and for whoever turns the feature on: the most that any such Wire allows. */
-export const COMBINED_LIMIT = `Shares with several approvals, or with another requirement that only combined approvals can check, allow ${allows([{ level: "control", ops: null, targetKind: "room", targetId: KITSHN_ROOM_ID, endsAt: null, requirements: [] }])}. ${REFUSES}`;
-
-/** What to tell a person before they save this Wire, or null when its requirements work for every operation. */
-export const wireLimit = (wire: Scope, defaultAgeMs: number): string | null =>
-  ordinaryConditions(wire, defaultAgeMs) === null
-    ? `With these requirements, this share allows ${allows([wire])}. ${REFUSES}`
-    : null;
-
-/** The same limit, for the holder of these Wires whose call was refused. */
-export const heldWireLimit = (wires: readonly Scope[]) =>
-  `${wires.length === 1 ? "You hold a share here, but its requirements" : "You hold shares here, but their requirements"} allow ${allows(wires)}. Nobody was asked.`;

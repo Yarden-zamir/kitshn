@@ -14,14 +14,7 @@ import type {
   Review,
   Row,
 } from "./authority.ts";
-import type {
-  RequestAction,
-  RequestReceipt,
-  RequestRetry,
-  RequestResponse,
-  RequestState,
-  RequestView,
-} from "@kitshn/core/client";
+import type { RequestAction, RequestResponse, RequestState, RequestView } from "@kitshn/core/client";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Closed = Exclude<RequestState, "pending" | "ready">;
@@ -496,13 +489,12 @@ export class Requests {
     return result.value || { reason: "request-changed" };
   }
 
-  private consume(review: Review): RequestReceipt {
+  private consume(review: Review) {
     check(review.rows.every(complete) && (!review.rows.some(verifies) || review.attempt !== null));
     const outcome = this.authority.commit(review);
     check(outcome === "confirmed" || outcome === "committed");
     this.sql.exec("INSERT INTO request_receipts(parent,outcome) VALUES(?,?)", review.id, outcome);
     this.close(review, "consumed");
-    return { requestId: review.id, acceptedAt: review.now, outcome };
   }
 
   private exact(id: string, origin: Origin, now: number) {
@@ -517,26 +509,11 @@ export class Requests {
     login: Login | null,
     now: number,
     pending?: (review: Review, verification: readonly Row[]) => void,
-  ): RequestRetry {
+  ): { state: RequestState } {
     return this.storage.transactionSync(() => {
       const snapshot = this.exact(id, origin, now);
-      const { review, closedAt } = snapshot;
+      const { review } = snapshot;
       const status = state(snapshot);
-      if (status === "consumed") {
-        check(
-          closedAt !== null &&
-            now < closedAt + RECEIPT_TTL &&
-            this.reserved(review) &&
-            this.authority.origin(review) === true,
-        );
-        const receipt = this.sql
-          .exec<{ outcome: RequestReceipt["outcome"] }>(
-            "SELECT outcome FROM request_receipts WHERE parent=?",
-            id,
-          )
-          .one();
-        return { state: status, receipt: { requestId: id, acceptedAt: closedAt, outcome: receipt.outcome } };
-      }
       if (snapshot.closed) return { state: status };
       if (review.rows.some(verifies)) {
         if (!login || this.authority.session(review, login.sessionRef) !== "live")
@@ -550,9 +527,16 @@ export class Requests {
             bound.rows.filter((row) => verifies(row) && !complete(row)),
           );
       }
-      if (status === "ready" && needsRetry(review))
-        return { state: "consumed", receipt: this.consume(review) };
       return { state: status };
+    });
+  }
+
+  /** Uses the approvals of a ready request up, in the transaction of the call that they are for. */
+  take(id: string, now: number) {
+    this.storage.transactionSync(() => {
+      const snapshot = this.refresh(this.load(id, now));
+      check(state(snapshot) === "ready");
+      this.consume(snapshot.review);
     });
   }
 

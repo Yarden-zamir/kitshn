@@ -1,11 +1,11 @@
 // What a share does for every operation when only combined approvals can check its requirements. Each operation either
-// asks through combined approvals, or says why it is refused, or never depends on a share. A new operation fails here
-// until one of them holds.
+// asks through combined approvals, or is in the list of what is refused, or never depends on a share. A new operation
+// fails here until one of them holds.
 import {
-  combinedOperations,
   deployOperations,
   DEPLOY_SET_ID,
   mapOperations,
+  notAsked,
   KITSHN_ROOM_ID,
   type MemberId,
   type WireRequirement,
@@ -27,7 +27,11 @@ import type { V3Env } from "../src/v3/worker.ts";
 
 const now = Date.now();
 const HOLDS = "You hold a share here";
-const LIMIT = `${HOLDS}, but its requirements allow only these changes: making, changing, moving or deleting its Rooms and Cards`;
+/** What kitshn says for a line of the list. */
+const limitOf = (op: string) => {
+  const { what, why } = notAsked(op)!;
+  return `${HOLDS}, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`;
+};
 const CANNOT_ASK = `${HOLDS}, but this call cannot ask for its approvals.`;
 const ASKS = `${CANNOT_ASK} Make this change in the map.`;
 const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId, self: true }) as const;
@@ -269,16 +273,16 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   const { share } = setup(storage);
   share(TWO);
   const refusals = await everyRefusal(storage);
+  const asks = [...mapOperations, "wire.set", "wire.delete"];
   const unexplained = [...refusals].filter(([name, message]) => {
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
-    if (Object.hasOwn(OWN_REASON, name))
-      return !message.includes(OWN_REASON[name]!) || message.includes(LIMIT);
+    if (Object.hasOwn(OWN_REASON, name)) return !message.includes(OWN_REASON[name]!);
     // A deploy asks by itself, so no step of it blames the share.
     if (name.startsWith("release.") || deployOperations.some((op) => op === name))
-      return message.includes(HOLDS);
-    return combinedOperations.some((op) => op === name)
-      ? !message.includes(CANNOT_ASK)
-      : !message.includes(LIMIT);
+      return notAsked(name) !== undefined || message.includes(HOLDS);
+    return notAsked(name)
+      ? !message.includes(limitOf(name))
+      : !asks.includes(name) || !message.includes(CANNOT_ASK);
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
@@ -299,7 +303,7 @@ inside("an ordinary share, no share and the share of somebody else never name th
   }
 });
 
-inside("the limit follows the requirements, the level and the operations of the share", async (storage) => {
+inside("the limit follows the requirements and the level of the share", async (storage) => {
   const { share, unshare } = setup(storage);
   const refusal = async (
     requirements: readonly WireRequirement[],
@@ -311,10 +315,6 @@ inside("the limit follows the requirements, the level and the operations of the 
     unshare();
     return message;
   };
-  const some =
-    "making, changing, moving or deleting its Rooms and Cards, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, making a new app, sharing";
-  const forMost = `${some}, and removing a share`;
-  const forOwner = `${some}, removing a share, and changing the default verification time`;
   for (const requirements of [
     TWO,
     [verification(0, "trusted-device")],
@@ -322,39 +322,17 @@ inside("the limit follows the requirements, the level and the operations of the 
     [verification(null, "trusted-device")],
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
-    expect(await refusal(requirements), JSON.stringify(requirements)).toBe(
-      `Refused: needs control on card:c1. ${HOLDS}, but its requirements allow only these changes: ${requirements[0].kind === "verification" ? forOwner : forMost}. Nobody was asked.`,
+    expect(await refusal(requirements), JSON.stringify(requirements)).toContain(
+      `Refused: needs control on card:c1. ${limitOf("secrets.delete")}`,
     );
-  expect(await refusal(TWO, { ops: ["secrets.delete", "card.set_tags"] })).toContain(
-    "allow only these changes: setting a Card's tags. Nobody",
-  );
-  expect(await refusal(TWO, { ops: ["secrets.delete"] })).toContain("allow no changes. Nobody");
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
-  expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain("allow no changes. Nobody");
+  expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain(limitOf("jobs.list"));
   // Without its requirements, this share would refuse these calls too.
   for (const need of ["exec.run", "exec.ssh", "ports.connect", "action.run", "jobs.stop"])
     expect(await refusal(TWO, { level: "view" }, need), need).not.toContain(HOLDS);
+  expect(await refusal(TWO, { ops: ["card.set_tags"] })).not.toContain(HOLDS);
   expect(await refusal(TWO, { targetKind: "card", targetId: "entry" })).not.toContain(HOLDS);
   expect(await refusal(TWO, { endsAt: now - 1 })).not.toContain(HOLDS);
-});
-
-inside("a share of a Card names exactly the changes that it can ask for", async (storage) => {
-  const { share } = setup(storage);
-  share(TWO, { targetKind: "card", targetId: "c1" });
-  const asked: string[] = [];
-  for (const op of mapOperations)
-    if (reason(await call(storage, op, inputs[op] ?? { cardId: "c1" })).includes(CANNOT_ASK)) asked.push(op);
-  expect(asked).toEqual([
-    "card.set_tags",
-    "card.set_data",
-    "card.stage_icon",
-    "card.delete",
-    "card.set_capability",
-    "card.remove_capability",
-  ]);
-  expect(reason(await call(storage, "secrets.delete", inputs["secrets.delete"]))).toContain(
-    "allow only these changes: changing, moving or deleting the Card, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing, and removing a share. Nobody",
-  );
 });
 
 inside("a refused share says what works instead, and only when it works for this share", async (storage) => {
@@ -382,22 +360,6 @@ inside("a refused share says what works instead, and only when it works for this
   // The owner whom the text names can do it.
   const { result } = await call(storage, "wire.share", add, "owner");
   expect(result).toMatchObject({ ok: true });
-});
-
-inside("several limited shares of one Card say what they allow together, in any order", async (storage) => {
-  const { share } = setup(storage);
-  const none = { targetKind: "card", targetId: "c1", ops: ["secrets.delete"] };
-  const tags = { ...none, ops: ["secrets.delete", "card.set_tags"] };
-  for (const [first, second] of [
-    [none, tags],
-    [tags, none],
-  ]) {
-    share(TWO, { ...first, id: "share" });
-    share(TWO, { ...second, id: "share2" });
-    expect(reason(await call(storage, "secrets.delete", inputs["secrets.delete"]))).toContain(
-      "You hold shares here, but their requirements allow only these changes: setting a Card's tags. Nobody",
-    );
-  }
 });
 
 inside("a limited share changes no answer to a subscription, for a missing Card either", async (storage) => {

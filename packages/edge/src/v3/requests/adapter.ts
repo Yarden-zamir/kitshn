@@ -3,7 +3,6 @@ import {
   canonicalJson,
   type MemberId,
   type RequestAction,
-  type RequestReceipt,
   type RequestResponse,
 } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
@@ -49,7 +48,7 @@ export interface Kernel {
   reserve(locator: Locator): undefined;
   commit(
     ask: Pick<FrozenAsk, "id" | "completion" | "op" | "target" | "scopeDigest">,
-  ): RequestReceipt["outcome"];
+  ): "committed" | "confirmed";
   /** `ready`: everybody approved, and the call may come. */
   stage(
     change: Change & {
@@ -497,6 +496,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   return {
     start,
     issueProof,
+    take: (id: string) => requests.take(id, s.now()),
     submitProof,
     attest,
     signedChallenge: (response: RequestResponse, providerId: string) => signed(response, providerId).c,

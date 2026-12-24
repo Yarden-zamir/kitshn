@@ -15,7 +15,7 @@ export const isLocalCall = (call: { op: OpName; input: unknown }): call is Local
 export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[LocalName];
 /** What a request says and rests on, for everybody whom it asks. */
 export interface Described {
-  op: LocalName | DeployName;
+  op: string;
   /** `names`: what its lines read by name, and the answers (`heardAs`). */
   spec: AskSpec & Classified;
   /** Who reads the lines. */
