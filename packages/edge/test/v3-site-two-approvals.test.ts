@@ -876,6 +876,25 @@ describe("a Worker under a share that needs two approvals", () => {
     expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
   });
 
+  scenario("asks again once when the second yes comes after another version went live", async (f) => {
+    const first = await f.deployWorker();
+    await f.approve("owner", first.askId);
+    f.workers.live("api", "somebody-else");
+    await f.approve("jo", first.askId);
+    const next = await f.deployWorker();
+    expect(next).toMatchObject({ ok: false, identityRequest: true });
+    expect(next.askId).not.toBe(first.askId);
+    // One new request, which both have to answer, and the old one can start nothing any more.
+    expect((await f.deployWorker()).askId).toBe(next.askId);
+    expect(f.requests()).toHaveLength(2);
+    expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
+    await f.approve("jo", next.askId);
+    expect((await f.deployWorker()).askId).toBe(next.askId);
+    expect(f.workers.uploads).toEqual([]);
+    await f.approve("owner", next.askId);
+    expect(await f.deployWorker()).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+  });
+
   scenario(
     "starts its workflow run again after the last approval, and asks nothing before the deploy",
     async (f) => {
