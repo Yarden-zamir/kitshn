@@ -1,9 +1,10 @@
 // The files of a passed run go into the GitHub release of its tag (docs/internals/events.md `events/release-files`).
 // The machine sends them straight to GitHub, from the disk, with a token that it gets only now and keeps in memory. An
 // update feed names the files before it, so they go one after the other, in the order of the list.
-import { MAX_RELEASE_FILES, type Release, isRecord } from "@kitshn/core";
+import { MAX_RELEASE_FILES, type Release, expandSecretVariants, isRecord, scrubSecrets } from "@kitshn/core";
 import { realpathSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import type { Credentials } from "./deliveries.ts";
 import { isTransient } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
@@ -15,6 +16,8 @@ export interface ReleaseJob {
   readonly tag: string;
   /** What the tag named when the run started: a commit, or the object of an annotated tag. */
   readonly sha: string;
+  /** The commit that was built. */
+  readonly commit: string;
   /** A short-lived token that may write the contents of this one repo. */
   readonly token: () => Promise<NonNullable<Credentials["repo"]>>;
   /** Whether this machine still holds the run. Throws when kitshn cannot be reached. */
@@ -39,12 +42,23 @@ const IDLE_MS = 2 * 60_000;
 const CALL_MS = 30_000;
 /** GitHub takes an upload that started in time, so each file starts with a token that lives a while. */
 const TOKEN_LEFT_MS = 10 * 60_000;
+/** The longest wait that GitHub may ask for. */
+const RETRY_AFTER_MS = 5 * 60_000;
 const PER_PAGE = 100;
-/**
- * Each file goes up under this name first. So a broken upload never holds the real name, and a file that it replaces is
- * gone only for the time of two calls.
- */
+/** Each file goes up under this name first, so a broken upload never holds the real name. */
 const UPLOAD_PREFIX = "kitshn-upload-";
+/** The file that it replaces has this name until the new one has the real one. */
+const OLD_PREFIX = "kitshn-old-";
+/**
+ * The name of a file in the release. GitHub changes these characters itself, so kitshn sends a name that stays, and finds
+ * what an earlier try left.
+ */
+const releaseName = (name: string) =>
+  name
+    .normalize("NFKD")
+    .replaceAll(/\p{M}+/gu, "")
+    .replaceAll(/[^A-Za-z0-9_+@-]+/g, ".")
+    .replace(/^\./, "default.");
 
 /** A sentence for a person. */
 class Problem extends Error {}
@@ -57,6 +71,8 @@ class GitHubFault extends Error {
     /** null: no answer. */
     readonly status: number | null,
     readonly transient: boolean,
+    /** How long GitHub asks to wait. */
+    readonly waitMs?: number,
   ) {
     super(message);
   }
@@ -95,10 +111,12 @@ function find(folder: string, patterns: readonly string[]): Found[] {
       // Two patterns may find the same file: it goes where the first one says.
       if (paths.has(match)) continue;
       paths.add(match);
-      const name = basename(match);
+      const name = releaseName(basename(match));
+      if ([UPLOAD_PREFIX, OLD_PREFIX].some((prefix) => name.startsWith(prefix)))
+        throw new Problem(`The build passed, but ${match} has a name that kitshn uses itself.`);
       if (found.has(name))
         throw new Problem(
-          `The build passed, but two files are called ${name}, and a release has no folders.`,
+          `The build passed, but two files are called ${name} in a release, which has no folders.`,
         );
       found.set(name, { name, path, size: statSync(path).size });
       if (found.size > MAX_RELEASE_FILES)
@@ -120,17 +138,6 @@ const moving = (path: string, moved: () => void) =>
         },
       }),
     );
-
-const pause = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
 
 interface Asset {
   readonly id: number;
@@ -154,7 +161,7 @@ export function releasePublisher({
   retryMs = RETRY_MS,
   idleMs = IDLE_MS,
 }: PublishOptions = {}): Publish {
-  return async ({ folder, files, tag, sha, token, holds, signal }) => {
+  return async ({ folder, files, tag, sha, commit, token, holds, signal }) => {
     /** One step, with a few more tries while the fault may pass. */
     const tries = async <T>(step: () => Promise<T>): Promise<T> => {
       for (let tried = 0; ; tried++) {
@@ -166,16 +173,20 @@ export function releasePublisher({
           const wait = retryMs[tried];
           const passes = error instanceof GitHubFault ? error.transient : isTransient(error);
           if (error instanceof Problem || wait === undefined || !passes) throw error;
-          await pause(wait, signal);
+          await pause((error instanceof GitHubFault && error.waitMs) || wait, null, { signal });
         }
       }
     };
 
     let access: NonNullable<Credentials["repo"]> | null = null;
+    /** Each token of this run, which no text may hold. */
+    const tokens: string[] = [];
+    const clean = (text: string) => scrubSecrets(text, expandSecretVariants(tokens)).slice(0, 1000);
     const repo = async () => {
       if (access === null || Date.parse(access.expiresAt) - Date.now() < TOKEN_LEFT_MS)
         try {
           access = await tries(token);
+          tokens.push(access.token);
         } catch (error) {
           signal.throwIfAborted();
           throw new Problem(`The build passed, but kitshn got no token for its release: ${textOf(error)}.`);
@@ -186,16 +197,13 @@ export function releasePublisher({
       method: string,
       path: string,
       body?: object | { readonly file: Found },
+      stop = signal,
     ): Promise<unknown> => {
       const { fullName, token: secret } = await repo();
       const file = body !== undefined && "file" in body ? (body as { readonly file: Found }).file : null;
       const abort = new AbortController();
       const limit = file === null ? CALL_MS : idleMs;
-      let timer = setTimeout(() => abort.abort(), limit);
-      const moved = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => abort.abort(), limit);
-      };
+      const timer = setTimeout(() => abort.abort(), limit);
       const type = file === null ? "application/json" : "application/octet-stream";
       let response: Response;
       let text: string;
@@ -212,9 +220,9 @@ export function releasePublisher({
           // Never `Bun.file` itself: over TLS, Bun reads the whole file into memory first.
           ...(body === undefined
             ? {}
-            : { body: file === null ? JSON.stringify(body) : moving(file.path, moved) }),
+            : { body: file === null ? JSON.stringify(body) : moving(file.path, () => timer.refresh()) }),
           redirect: "manual",
-          signal: AbortSignal.any([signal, abort.signal]),
+          signal: AbortSignal.any([stop, abort.signal]),
           // The timer above decides. Bun ends a request after five minutes.
           timeout: false,
         } as RequestInit);
@@ -250,6 +258,7 @@ export function releasePublisher({
         `HTTP ${status}${said === "" ? "" : ` ${said}`}`,
         status,
         status >= 500 || limited,
+        Math.min(Number(headers.get("retry-after")) * 1000 || 0, RETRY_AFTER_MS),
       );
     };
     const missing = (error: unknown) => {
@@ -267,7 +276,7 @@ export function releasePublisher({
         });
         if (answer === true) return;
         if (answer === false) throw new Lost("another machine has the run");
-        await pause(retryMs[0] ?? 0, signal);
+        await pause(retryMs[0] ?? 0, null, { signal });
       }
     };
 
@@ -286,6 +295,8 @@ export function releasePublisher({
       if (found === null)
         found = await call("POST", "/releases", {
           tag_name: tag,
+          // For a tag that goes right now: GitHub makes it again, and then on this commit.
+          target_commitish: commit,
           name: tag,
           prerelease: tag.includes("-"),
         }).catch(async (error: unknown) => {
@@ -297,14 +308,14 @@ export function releasePublisher({
         !isRecord(found) ||
         typeof found["id"] !== "number" ||
         typeof found["upload_url"] !== "string" ||
-        typeof found["html_url"] !== "string"
+        !String(found["html_url"]).startsWith("https://github.com/")
       )
         throw new GitHubFault("GitHub sent a release without an address", null, true);
       const upload = found["upload_url"].replace(/\{.*$/, "");
       // The token goes with the upload.
       if (![new URL(api).host, "uploads.github.com"].includes(new URL(upload).host))
         throw new Problem("The build passed, but GitHub named another host for the upload.");
-      return { id: found["id"], url: found["html_url"], upload };
+      return { id: found["id"], url: String(found["html_url"]), upload };
     };
 
     const publish = async (into: Awaited<ReturnType<typeof release>>, file: Found) => {
@@ -317,18 +328,16 @@ export function releasePublisher({
           if (some.length < PER_PAGE) return all;
         }
       };
-      const remove = async (each: readonly Asset[]) => {
-        for (const { id } of each) await call("DELETE", `/releases/assets/${id}`).catch(missing);
+      const remove = async (all: readonly Asset[], name: string) => {
+        for (const each of all)
+          if (each.name === name) await call("DELETE", `/releases/assets/${each.id}`).catch(missing);
       };
-      // GitHub writes some characters of a name in its own way.
-      const plain = (name: string) => name.replaceAll(/[^A-Za-z0-9]+/g, ".");
+      const rename = async ({ id }: Asset, name: string, stop?: AbortSignal) =>
+        assetOf(await call("PATCH", `/releases/assets/${id}`, { name }, stop));
       const upload = UPLOAD_PREFIX + file.name;
+      const old = OLD_PREFIX + file.name;
       const sent = await tries(async () => {
-        await remove(
-          (await assets()).filter(
-            ({ name }) => name.startsWith(UPLOAD_PREFIX) && plain(name) === plain(upload),
-          ),
-        );
+        await remove(await assets(), upload);
         const asset = assetOf(
           await call("POST", `${into.upload}?name=${encodeURIComponent(upload)}`, { file }),
         );
@@ -337,12 +346,26 @@ export function releasePublisher({
       });
       // The upload can take long.
       await held();
-      const name = sent.name.startsWith(UPLOAD_PREFIX) ? sent.name.slice(UPLOAD_PREFIX.length) : file.name;
-      await tries(async () => {
+      const { name } = await tries(async () => {
         const all = await assets();
-        await remove(all.filter((each) => each.name === name && each.id !== sent.id));
-        await call("PATCH", `/releases/assets/${sent.id}`, { name });
+        const before = all.find((each) => each.name === file.name);
+        // An earlier try got through, and only its answer was lost.
+        if (before?.id === sent.id) return before;
+        try {
+          if (before !== undefined) {
+            await remove(all, old);
+            await rename(before, old);
+          }
+          return await rename(sent, file.name);
+        } catch (error) {
+          // Also after a stop: a release without this file is worse than one more call.
+          if (before !== undefined)
+            await rename(before, file.name, new AbortController().signal).catch(() => {});
+          throw error;
+        }
       });
+      // The release is complete. An old file that stays goes with the next run.
+      await tries(async () => remove(await assets(), old)).catch(() => signal.throwIfAborted());
       return { name, size: file.size };
     };
 
@@ -361,11 +384,9 @@ export function releasePublisher({
       return { url: into.url, files: done };
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof Lost) throw error;
-      if (error instanceof Problem) return { problem: error.message.slice(0, 1000) };
-      return {
-        problem: `The build passed, but GitHub did not take ${what}: ${textOf(error)}.`.slice(0, 1000),
-      };
+      if (error instanceof Lost) throw new Lost(clean(error.message));
+      if (error instanceof Problem) return { problem: clean(error.message) };
+      return { problem: clean(`The build passed, but GitHub did not take ${what}: ${textOf(error)}.`) };
     }
   };
 }

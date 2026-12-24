@@ -129,6 +129,16 @@ export function eventInput(input: unknown, data: unknown): Readonly<Record<strin
 export const oneChance = (spec: Pick<SubscriptionShape, "on" | "handler">): boolean =>
   spec.handler.kind === "command" && namesCommit(spec.on);
 
+/**
+ * How the runs of a subscription get along. Runs that put `files` into the release of the same tag would delete each
+ * other's, so the newest event of a tag stops the older run, unless the recipe says otherwise.
+ */
+export const concurrencyOf = ({
+  files,
+  concurrency,
+}: Pick<SubscriptionSpec, "files" | "concurrency">): SubscriptionSpec["concurrency"] =>
+  concurrency ?? (files === undefined ? undefined : { mode: "cancel-previous", key: "tag" });
+
 /** The fields that only a handler on a machine takes. */
 const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets", "timeout", "files"] as const;
 
@@ -191,6 +201,12 @@ export function subscriptionShapeProblems(
       problems.push({
         path: "files",
         message: "Files go into the GitHub release of a tag, so only a command of github.tagged takes them.",
+      });
+    if (spec.concurrency?.key === "sha")
+      problems.push({
+        path: "concurrency.key",
+        message:
+          "Two commits of one tag would write the same release at once. With files, use the key tag, or none.",
       });
     for (const pattern of spec.files)
       if (!staysInside(pattern))

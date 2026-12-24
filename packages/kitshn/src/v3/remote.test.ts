@@ -1438,6 +1438,18 @@ describe("kitshn jobs and asks", () => {
     // The command itself ended with the codes that kitshn also uses.
     [{ state: "failed", exitCode: 3 }, 3, "failed with exit code 3."],
     [{ state: "failed", signal: "KILL" }, 137, "failed: signal KILL ended it."],
+    // The command passed, but its files did not get into the release.
+    [
+      { state: "failed", exitCode: 0, summary: "github.tagged: The build passed, but *.dmg found no file." },
+      EXIT.remote,
+      "failed: github.tagged: The build passed, but *.dmg found no file.",
+    ],
+    [{ state: "failed", exitCode: 7, summary: "npm" }, 7, "failed with exit code 7: npm"],
+    [
+      { state: "failed", signal: "KILL", summary: "It took too long." },
+      137,
+      "failed: signal KILL ended it. It took too long.",
+    ],
     [{ state: "failed", summary: "The disk is full." }, EXIT.remote, "failed: The disk is full."],
     [{ state: "canceled", signal: "TERM" }, 143, "was canceled."],
     [{ state: "canceled" }, EXIT.remote, "was canceled."],

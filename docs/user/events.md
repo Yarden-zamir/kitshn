@@ -118,13 +118,15 @@ mac_app: subscribe({
 
 - **The script only builds.** It must not make the release, upload anything or ask for a GitHub token. kitshn does that after exit 0, once the script and all that it started are gone.
 - **`files` are patterns in the checkout.** They go up one after the other, in this order. Put an update feed last, so it appears only when everything that it names is there.
-- **The run fails** if a pattern finds no file, if two files have the same name, or if a link leaves the checkout. Then nothing goes up.
+- **Give each build its own file names,** for example with the version. Only the feed keeps its name and comes last. Then an old feed never names a file with other contents.
+- **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
 - **The release** is the one of the tag. If there is none, kitshn makes it, as a pre-release if the tag has a `-`, like `v1.2.0-nightly`. kitshn never touches a draft, and cannot add files to the published release of a repo with immutable releases.
 - **A file with the same name is replaced.** The old one stays until the new one is there.
+- **One run at a time for each tag.** A newer event of the same tag stops the older run, and a run that you start again waits for the one that goes on. With your own `concurrency`, a newer event does what you say there. Its `key` cannot be `sha`.
 - If GitHub has a fault, kitshn tries a few more times. After that the run fails and names the file. **Replay** in the Events section builds again.
 - `timeout` counts only for the script. An upload ends when nothing moves for two minutes.
 - If the tag moved to another commit since, nothing goes up.
-- GitHub changes spaces and some other characters in a name. If a feed names your files, use only letters, digits, `.`, `_` and `-`.
+- In a release, spaces and some other characters of a name become a dot. If a feed names your files, use only letters, digits, `.`, `_` and `-`.
 
 The Events section of the card names the files with their size and links the release. A repo needs no share for its own releases. Anybody else needs `control` of the card.
 

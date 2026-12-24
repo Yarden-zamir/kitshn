@@ -15,9 +15,10 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { OpRefused } from "./machine-ops.ts";
 import { type PublishOptions, type ReleaseJob, releasePublisher } from "./release-files.ts";
-import { tempFolder } from "./testkit.ts";
+import { tempFolder, until } from "./testkit.ts";
 
 const SHA = "a".repeat(40);
+const COMMIT = "c".repeat(40);
 const TOKEN = "ghs_release";
 interface Asset {
   id: number;
@@ -26,7 +27,13 @@ interface Asset {
   state: "uploaded" | "starter";
 }
 interface Hub {
-  releases: { id: number; tag_name: string; prerelease: boolean; assets: Asset[] }[];
+  releases: {
+    id: number;
+    tag_name: string;
+    prerelease: boolean;
+    target_commitish?: string;
+    assets: Asset[];
+  }[];
   /** The tags, with what each names. */
   tags: Record<string, string>;
   /** `<method> <path>` of each call. */
@@ -40,7 +47,7 @@ function gitHub(tls?: { readonly key: string; readonly cert: string }) {
   const hub: Hub = { releases: [], tags: { v1: SHA }, calls: [], before: () => null };
   const base = "/repos/acme/shop";
   const said = (status: number, message: string) => Response.json({ message }, { status });
-  const named = (name: string) => name.replaceAll(" ", ".");
+  const named = (name: string) => name.replaceAll(/[^\w@+-]+/g, ".").replace(/^\./, "default.");
   const server: Server<undefined> = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -69,13 +76,14 @@ function gitHub(tls?: { readonly key: string; readonly cert: string }) {
         return found ? view(found) : said(404, "Not Found");
       }
       if (call === "POST /releases") {
-        const { tag_name, prerelease } = (await request.json()) as { tag_name: string; prerelease: boolean };
+        const made = (await request.json()) as Hub["releases"][number];
+        const { tag_name } = made;
         if (hub.releases.some((each) => each.tag_name === tag_name))
           return Response.json(
             { message: "Validation Failed", errors: [{ code: "already_exists" }] },
             { status: 422 },
           );
-        hub.releases.push({ id: next++, tag_name, prerelease, assets: [] });
+        hub.releases.push({ ...made, id: next++, assets: [] });
         return view(hub.releases.at(-1)!);
       }
       const release = hub.releases.find((each) => path.startsWith(`/releases/${each.id}/assets`));
@@ -100,7 +108,7 @@ function gitHub(tls?: { readonly key: string; readonly cert: string }) {
         holder.assets = holder.assets.filter((asset) => asset.id !== id);
         return new Response(null, { status: 204 });
       }
-      const { name } = (await request.json()) as { name: string };
+      const name = named(((await request.json()) as { name: string }).name);
       if (holder.assets.some((asset) => asset.name === name && asset.id !== id))
         return said(422, "already_exists");
       const asset = holder.assets.find((each) => each.id === id)!;
@@ -134,6 +142,7 @@ function world(
       files,
       tag: "v1",
       sha: SHA,
+      commit: COMMIT,
       token: async () => {
         tokens.push(Date.now());
         return {
@@ -178,7 +187,8 @@ describe("the files of a run", () => {
     });
     expect(uploads(hub)).toEqual(["app.dmg", "a.zip", "b.zip", "feed.yml"]);
     expect(has()).toEqual(["app.dmg 3", "a.zip 4", "b.zip 3", "feed.yml 1"]);
-    expect(hub.releases).toMatchObject([{ tag_name: "v1", prerelease: false }]);
+    // GitHub makes a tag that went meanwhile again, and then it names the commit that was built.
+    expect(hub.releases).toMatchObject([{ tag_name: "v1", prerelease: false, target_commitish: COMMIT }]);
     expect(tokens).toHaveLength(1);
   });
 
@@ -215,8 +225,99 @@ describe("the files of a run", () => {
     expect(await run(["*.dmg"])).toEqual({ url, files: [{ name: "My.App.dmg", size: 5 }] });
     // Another run may be uploading its own file right now.
     expect(has()).toEqual(["kitshn-upload-linux.zip 9", "notes.txt 9", "My.App.dmg 5"]);
-    const at = hub.calls.indexOf("DELETE /releases/assets/901");
-    expect(hub.calls[at + 1]).toMatch(/^PATCH /);
+    // The old file goes last.
+    expect(hub.calls.findLast((call) => !call.startsWith("GET"))).toBe("DELETE /releases/assets/901");
+  });
+
+  /** A release with an old `app.dmg`, and the names in it after each change of a name. */
+  const replacing = (options: PublishOptions = {}) => {
+    const made = world({ "app.dmg": "new" }, options);
+    const assets: Asset[] = [{ id: 901, name: "app.dmg", size: 9, state: "uploaded" }];
+    made.hub.releases = [{ id: 900, tag_name: "v1", prerelease: false, assets }];
+    return made;
+  };
+  const renames = (hub: Hub) => hub.calls.filter((call) => call.startsWith("PATCH")).length;
+
+  it("give the old file its name back when GitHub refuses the new one", async () => {
+    const { hub, run, has } = replacing({ retryMs: [] });
+    hub.before = (call) =>
+      call.startsWith("PATCH") && !call.endsWith("/901")
+        ? Response.json({ message: "Server Error" }, { status: 502 })
+        : null;
+    expect(await run(["app.dmg"])).toEqual({
+      problem: "The build passed, but GitHub did not take app.dmg: HTTP 502 Server Error.",
+    });
+    expect(has()).toEqual(["app.dmg 9", "kitshn-upload-app.dmg 3"]);
+    // The next run clears that up.
+    hub.before = () => null;
+    expect(await run(["app.dmg"])).toMatchObject({ url });
+    expect(has()).toEqual(["app.dmg 3"]);
+  });
+
+  it("give the old file its name back also when the run stops between the two names", async () => {
+    const { hub, run, has } = replacing();
+    const lease = new AbortController();
+    hub.before = async (call) => {
+      if (!call.startsWith("PATCH") || call.endsWith("/901")) return null;
+      lease.abort();
+      return Response.json({ message: "Server Error" }, { status: 502 });
+    };
+    await expect(run(["app.dmg"], { signal: lease.signal })).rejects.toThrow();
+    await until(() => has()?.includes("app.dmg 9") === true, "the old name");
+    const after = hub.calls.length;
+    await Bun.sleep(50);
+    expect(hub.calls).toHaveLength(after);
+  });
+
+  it("clear an old file that a crash left, and take a new name whose answer got lost", async () => {
+    const { hub, run, has } = replacing();
+    hub.releases[0]!.assets[0]!.name = "kitshn-old-app.dmg";
+    hub.before = (call) => {
+      if (renames(hub) !== 1 || !call.startsWith("PATCH")) return null;
+      hub.releases[0]!.assets.find((each) => each.name === "kitshn-upload-app.dmg")!.name = "app.dmg";
+      return Response.json({ message: "Server Error" }, { status: 502 });
+    };
+    expect(await run(["app.dmg"])).toEqual({ url, files: [{ name: "app.dmg", size: 3 }] });
+    expect(has()).toEqual(["app.dmg 3"]);
+    expect(renames(hub)).toBe(1);
+  });
+
+  it("have the name that GitHub gave them", async () => {
+    const { hub, run } = world({ "app.dmg": "dmg" });
+    hub.before = (call) =>
+      call.startsWith("PATCH") ? Response.json({ id: 1, name: "app-by-github.dmg", size: 3 }) : null;
+    expect(await run(["app.dmg"])).toMatchObject({ files: [{ name: "app-by-github.dmg" }] });
+  });
+
+  it("wait as long as GitHub asks", async () => {
+    const { hub, run } = world({ "app.dmg": "dmg" }, { retryMs: [1] });
+    const at: number[] = [];
+    hub.before = (call) => {
+      if (call !== "POST /releases" || at.push(Date.now()) > 1) return null;
+      return Response.json({ message: "Slow down" }, { status: 403, headers: { "retry-after": "1" } });
+    };
+    expect(await run(["app.dmg"])).toMatchObject({ url });
+    expect(at[1]! - at[0]!).toBeGreaterThan(950);
+  });
+
+  it("never name their token in a problem", async () => {
+    const { hub, run } = world({ "app.dmg": "dmg" });
+    hub.before = (call) =>
+      call === "POST /releases"
+        ? Response.json({ message: `no rights for Bearer ${TOKEN}` }, { status: 403 })
+        : null;
+    const { problem } = (await run(["app.dmg"])) as { problem: string };
+    expect(problem).toContain("no rights for Bearer");
+    expect(problem).not.toContain(TOKEN);
+    hub.before = () => null;
+    let asked = 0;
+    const holds = async () => {
+      if (++asked === 1) return true;
+      throw new OpRefused(`refused with ${TOKEN}`, "refused", 403);
+    };
+    const lost = await run(["app.dmg"], { holds }).catch((error: Error) => error.message);
+    expect(lost).toContain("refused with");
+    expect(lost).not.toContain(TOKEN);
   });
 
   it("find the old file also behind a hundred others", async () => {
@@ -364,6 +465,10 @@ describe("the files of a run", () => {
       "one/feed.yml": "1",
       "two/feed.yml": "2",
       "folder.zip/x": "",
+      "My App.zip": "1",
+      "My.App.zip": "2",
+      "kitshn-upload-x.txt": "",
+      "kitshn-old-x.txt": "",
     });
     symlinkSync(outside, join(folder, "linked.zip"));
     symlinkSync("/nowhere", join(folder, "broken.zip"));
@@ -371,7 +476,10 @@ describe("the files of a run", () => {
     for (const [files, why] of [
       [["app.dmg", "release/*.dmg"], "release/*.dmg found no file"],
       [["folder.zip"], "folder.zip found no file"],
-      [["*/feed.yml"], "two files are called feed.yml, and a release has no folders"],
+      [["*/feed.yml"], "two files are called feed.yml in a release, which has no folders"],
+      [["My*.zip"], "two files are called My.App.zip in a release, which has no folders"],
+      [["*upload-x.txt"], "kitshn-upload-x.txt has a name that kitshn uses itself"],
+      [["*old-x.txt"], "kitshn-old-x.txt has a name that kitshn uses itself"],
       [["linked.zip"], "linked.zip is a link that leaves the checkout"],
       [["broken.zip"], "broken.zip found no file"],
     ] as const)

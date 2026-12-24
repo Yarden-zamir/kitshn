@@ -268,12 +268,13 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       const { start, left } = world(
         repo.dir,
         bunRunner,
-        async ({ folder, files, tag, sha, token, holds }) => {
+        async ({ folder, files, tag, sha, commit, token, holds }) => {
           pid = Number(readFileSync(join(folder, "pid"), "utf8"));
           await until(() => gone(pid), "the end of what the command left", SHIM.waitMs);
           steps.push(
             `publish ${files.join()} of ${tag} ${sha} ${readFileSync(join(folder, "app.dmg"), "utf8")}`,
           );
+          expect(commit).toBe(repo.main);
           expect(await holds()).toBe(true);
           await token();
           return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
@@ -301,6 +302,27 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       }
       expect(await start("github.tagged", tagged(repo.tag, "v1"), "true").end).toEqual(passed);
       expect(steps).toHaveLength(3);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "keeps its exit when publishing breaks, so no other machine builds it again",
+    async () => {
+      const repo = source();
+      const lease = new AbortController();
+      const { start } = world(repo.dir, bunRunner, async ({ signal }) => {
+        if (signal === lease.signal) lease.abort();
+        throw new Error("Bun fell over");
+      });
+      const files = ["*.dmg"];
+      expect(await start("github.tagged", tagged(repo.tag, "v1"), "true", { files }).end).toEqual({
+        ...passed,
+        release: { problem: "The build passed, but kitshn could not publish it: Bun fell over" },
+      });
+      // A stop is no end of the build.
+      const stopped = start("github.tagged", tagged(repo.tag, "v1"), "true", { files, signal: lease.signal });
+      await expect(stopped.end).rejects.toThrow("Bun fell over");
     },
     SHIM.timeout,
   );
