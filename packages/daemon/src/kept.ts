@@ -84,7 +84,6 @@ const REAP_MS = 30_000;
 
 const symbols = {
   dup: { args: ["i32"], returns: "i32" },
-  fcntl: { args: ["i32", "i32"], returns: "i32" },
   getpgid: { args: ["i32"], returns: "i32" },
   execve: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
   pipe: { args: ["ptr"], returns: "i32" },
@@ -169,7 +168,7 @@ let leaving: Array<readonly [string, number]> | null = null;
 
 /** Takes what the old version left. The first step of a start, before anything can start a child. */
 export function adopt(env: NodeJS.ProcessEnv = process.env): void {
-  const [file = Number.NaN, key] = (env[VARIABLE] ?? env[PLAIN] ?? "x").split(":").map(Number);
+  const [file = Number.NaN, key] = (env[VARIABLE] || env[PLAIN] || "x").split(":").map(Number);
   delete env[VARIABLE];
   delete env[PLAIN];
   if (!Number.isInteger(file) || libc() === null) return;
@@ -177,18 +176,17 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   try {
     const bytes = Buffer.alloc(fstatSync(file).size);
     readSync(file, bytes, 0, bytes.length, 0);
+    closeSync(file);
     parcel = JSON.parse((key === undefined ? bytes : opensWith(key, bytes)).toString()) as Parcel;
   } catch {
-    // Nobody knows what came along. The apps end, because this version starts its own. A Job has its own group.
+    // Nobody knows what came along, so only a clean process can go on, and `exitLog` (boot.ts) does not keep this one
+    // yet. The apps end first. A Job has its own group and stays. The error itself could show a part of the parcel.
     const c = libc()!;
     endNow(childrenOf(process.pid).filter((pid) => c.getpgid(pid) === c.getpgid(0)));
-    // Only what came along has no FD_CLOEXEC (1), and this version opens the ports itself.
-    for (const fd of readdirSync("/dev/fd").map(Number))
-      if (fd > 2 && c.fcntl(fd, 1) === 0 && fstatSync(fd).isSocket()) drop(fd);
-    return;
-  } finally {
-    drop(file);
-    if (key !== undefined) drop(key);
+    console.error(
+      "kitshn: this version cannot read what the version before it left, so it ends. The kitshn service starts again by itself. In a terminal, run: kitshn run",
+    );
+    process.exit(1);
   }
   for (const fd of parcel.files) {
     keepPrivate(fd);
@@ -218,6 +216,7 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
 function opensWith(pipe: number, sealed: Buffer): Buffer {
   const key = Buffer.alloc(32);
   readSync(pipe, key, 0, key.length, null);
+  closeSync(pipe);
   const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
   decipher.setAuthTag(sealed.subarray(-16));
   return Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()]);

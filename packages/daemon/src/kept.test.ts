@@ -541,8 +541,9 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("starts without anything that an older version left broken", () => {
-  for (const value of ["", "x", "999"]) {
+it("starts as usual when the variable names no file", () => {
+  // One that names a file which nobody can read ends the start (service-update.test.ts).
+  for (const value of ["", "x"]) {
     const env = { KITSHN_KEPT: value };
     adopt(env);
     expect(env).toEqual({} as never);

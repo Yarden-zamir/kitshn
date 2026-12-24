@@ -345,44 +345,27 @@ describe.skipIf(process.platform === "win32")("an app has one owner until it end
     expect(status).toMatchObject({ state: "running" });
   }, 12_000);
 
-  it("ends the apps of a parcel that it cannot read, closes its sockets, and lets a Job go on", async () => {
-    const { said } = daemon(
+  it("ends the apps and itself when it cannot read the parcel, and lets a Job go on", async () => {
+    const { said, child } = daemon(
       `
-      import {createServer} from "node:net";
       import {spawn} from "node:child_process";
-      import {closeSync,readdirSync} from "node:fs";
-      import {listen} from ${JSON.stringify(join(import.meta.dirname, "../kept.ts"))};
-      if(version===2){
-        say("sockets",sockets());
-        try{fstatSync(key);say("keyOpen",true)}catch{say("keyOpen",false)}
-      }
-      const {call,plugin,status,next}=make();
+      const {call,status,next}=make();
       if(version===1){
-        await listen(createServer(),{port:0,host:"127.0.0.1"});
         const job=spawn("sleep",["20"],{detached:true,stdio:"ignore"});
         await call("apply",{command:["sleep","20"]});
         say("first",{app:(await status()).pid,job:job.pid});
         await next();
-      }
-      say("second",(await status()).pid);
-      await plugin.stopAll();
-      say("ended",true);`,
+      }`,
       tempFolder(),
       `
-      const sockets=()=>readdirSync("/dev/fd").map(Number).filter(fd=>{
-        try{return fd>2&&fstatSync(fd).isSocket()}catch{return false}
-      }).length;
-      const key=Number(process.env.KITSHN_PARCEL?.split(":")[1]);
-      if(version===2){
-        say("came",sockets());
-        closeSync(parcel);
-      }`,
+      import {closeSync} from "node:fs";
+      if(version===2) closeSync(parcel);`,
     );
     const { app, job } = await said<{ app: number; job: number }>("1 first");
-    expect([await said("2 came"), await said("2 sockets"), await said("2 keyOpen")]).toEqual([1, 0, false]);
-    expect(await said("2 second")).not.toBe(app);
+    // It has no parent any more once the daemon ended.
+    onTestFinished(() => void (runs(job) && process.kill(job, "SIGKILL")));
+    expect(await child.exited).toBe(1);
     expect([runs(app), runs(job)]).toEqual([false, true]);
-    await said("2 ended");
   }, 12_000);
 
   it("follows an app without a log when the log does not open", async () => {
