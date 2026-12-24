@@ -849,8 +849,8 @@ describe("a Worker under a share that needs two approvals", () => {
   });
 
   for (const [name, change] of [
-    ["the share goes", (f: Fixture) => void f.unshare()],
-    ["an approver leaves", (f: Fixture) => void f.dropOwner()],
+    ["the share goes", (f: Fixture) => f.unshare()],
+    ["an approver leaves", (f: Fixture) => f.dropOwner()],
     ["kitshn pauses", (f: Fixture) => f.pause(true)],
   ] as const)
     scenario(`stops when ${name} before it is live`, async (f) => {

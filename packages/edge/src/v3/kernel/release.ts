@@ -83,7 +83,7 @@ import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { askState, heardAs, replacedBy } from "./ask-state.ts";
+import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -96,7 +96,6 @@ import {
   pageText,
 } from "./page.ts";
 import { libraryAddress } from "./library.ts";
-import type { DeployRequests } from "./operation-requests.ts";
 import {
   askableVerdict,
   cardLabel,
@@ -111,7 +110,6 @@ import {
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
-  siteState,
   startEnds,
   routeEvidence,
   activeSiteRevision,
