@@ -178,6 +178,10 @@ const REASONS = {
   "owners-only": says("Only an owner of this kitshn can change this.", null),
   // A share that the ordinary rules leave out (`limited-share.ts`).
   "limited-share": own<{ readonly limit: string }>(({ limit }) => ({ message: limit, next: null })),
+  "site-deploys-only": says(
+    "Your share here needs approvals that kitshn can only ask for when the Site exists already and kitshn hosts it.",
+    "Ask an owner to deploy this, or for another share.",
+  ),
   "share-is-off": says(
     "You hold a share here, but it gives no access while combined approvals are off.",
     null,
@@ -201,6 +205,10 @@ const REASONS = {
   "more-than-you-hold": says(
     "You can't give more access than you have.",
     "Lower the level, or keep the conditions of your own share.",
+  ),
+  "cannot-verify-here": says(
+    "Your own share here asks you to verify, and this call can't do that.",
+    "Ask an owner for a share that needs only approvals.",
   ),
   "approvals-missing": says(
     "Your own share here needs approvals that nobody can give now.",

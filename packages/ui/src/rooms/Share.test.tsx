@@ -728,7 +728,9 @@ it("says what a share allows before anyone saves requirements that only combined
   expect(limit()).toBeUndefined();
   await approver("alice");
   // The share of bob gives no control, which each of those changes needs.
-  expect(limit()).toMatch(/allows no changes\. kitshn refuses other operations, such as a deploy/);
+  expect(limit()).toMatch(
+    /allows no changes\. kitshn refuses other operations, such as the first deploy of an app/,
+  );
   await click("CTRL");
   // This share is on a Card, so it can never rename a Room.
   expect(limit()).toMatch(/allows only these changes: setting a Card's tags, /);

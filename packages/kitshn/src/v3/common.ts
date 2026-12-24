@@ -61,12 +61,8 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         : name === "member.set"
           ? "Finish this change before another change of the same people. Their access is part of what this request shows.\n"
           : "";
-    if (answer.identityRequest)
-      throw new AskedError(
-        `${name} waits for approval. Review the request at ${askLink(client.server, answer.askId)}?request=1\n${scope}Check the decision before repeating the call.`,
-      );
     throw new AskedError(
-      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
+      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
         scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
         `Check the decision before repeating the call. Approval can start a Job.`,

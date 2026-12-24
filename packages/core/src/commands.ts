@@ -12,6 +12,7 @@ export const identityMapOperations = [
 /** Every operation that can ask for combined approvals. Sharing and the verification settings have a review of their own. */
 export const combinedOperations = [
   ...identityMapOperations,
+  "release.deploy",
   "wire.set",
   "wire.delete",
   "identity.trust",

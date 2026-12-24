@@ -27,6 +27,7 @@ import {
   pendingSiteRoutes,
   pruneAt,
   revisionPrefix,
+  startEnds,
 } from "../src/v3/kernel/release-store.ts";
 import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
 import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
@@ -765,9 +766,8 @@ describe("what R2 keeps of a Site", () => {
     await approve(object, approved.reply.askId);
     const { data } = await approved.deploy();
     await op(object, second, "release.upload", { ...ref(cardId, data), path: "index.html" }, "a");
-    const { expires_at: ends } = await inDb(object, (sql) =>
-      sql.exec<{ expires_at: number }>("SELECT expires_at FROM asks WHERE id=?", approved.reply.askId!).one(),
-    );
+    // Its start used the approval up, and it has a day from then.
+    const ends = startEnds(data.revision);
     expect(await inDb(object, nextPrune)).toBeLessThanOrEqual(ends);
     await prune(object, ends - 1);
     expect(await stored(cardId)).toEqual(["a/index.html", "v0/a/b.css", "v0/index.html"]);
@@ -831,11 +831,11 @@ describe("what R2 keeps of a Site", () => {
         expect(await upload("index.html")).toMatchObject({ ok: true });
         const activate = () => op(object, direct, "passkey/release.activate", { ...input, manifest });
         const has = async () => (await stored(cardId)).includes("new/index.html");
-        const clean = async () => {
+        const clean = async (now = Date.now()) => {
           await inDb(object, (sql) => pruneAt(sql, cardId, 0));
-          await prune(object, Date.now());
+          await prune(object, now);
         };
-        return { object, askId: askId!, upload, activate, has, clean };
+        return { object, askId: askId!, revision: draftOf.revision, upload, activate, has, clean };
       }
 
       it("goes live before the approval ends", async () => {
@@ -851,28 +851,54 @@ describe("what R2 keeps of a Site", () => {
       it.each(["expires", "is revoked"])(
         "is refused after the approval %s, and only then loses its files",
         async (how) => {
-          const { object, askId, upload, activate, has, clean } = await staged();
+          const { object, askId, revision, upload, activate, has, clean } = await staged();
           expect((await upload("a/b.css")).ok).toBe(true);
-          await inDb(object, (sql) =>
-            how === "expires"
-              ? sql.exec(
-                  `UPDATE asks SET expires_at=1, spec=CASE WHEN json_extract(spec,'$.answer.until') IS NULL THEN spec
+          const own = from === "its own request";
+          // The start used its own approval up, so the end of the start counts.
+          const over = startEnds(revision);
+          if (how === "expires" && own) vi.spyOn(Date, "now").mockReturnValue(over);
+          else
+            await inDb(object, (sql) =>
+              how === "expires"
+                ? sql.exec(
+                    `UPDATE asks SET expires_at=1, spec=CASE WHEN json_extract(spec,'$.answer.until') IS NULL THEN spec
                  ELSE json_set(spec,'$.answer.until',1) END WHERE id=?`,
-                  askId,
-                )
-              : sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId),
-          );
+                    askId,
+                  )
+                : sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId),
+            );
           // Refused already before the clean-up, so nobody meets a draft with some of its files.
           expect((await upload("a/b.css")).error?.message).toBe(RELEASE_CHANGED);
           expect((await activate()).error?.message).toBe(RELEASE_CHANGED);
           expect(await has()).toBe(true);
-          await clean();
+          await clean(own ? over : undefined);
           expect(await has()).toBe(false);
           expect((await activate()).ok).toBe(false);
+          vi.restoreAllMocks();
         },
       );
     },
   );
+
+  it("keeps an empty page while a deploy that started can still bring its files", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const input = await draft({ "index.html": "one" });
+    await approve(object, (await op(object, agent, "card.create", input)).askId);
+    const { cardId } = (await op(object, agent, "card.create", input)).data;
+    expect((await op(object, agent, "release.cancel", { requestId: input.siteDrop.requestId })).ok).toBe(
+      true,
+    );
+    const update = await next(object, agent, cardId, { "index.html": "two" });
+    await approve(object, update.reply.askId);
+    const { data } = await update.deploy();
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE asks SET expires_at=1");
+      pruneAt(sql, cardId, 0);
+    });
+    await prune(object, Date.now());
+    expect(await update.finish(data)).toMatchObject({ ok: true });
+  });
 
   it("gives an upload that a newer version overtook a day, and never cuts one off", async () => {
     const { object, cardId } = await start();

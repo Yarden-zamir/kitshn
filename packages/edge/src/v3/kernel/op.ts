@@ -225,7 +225,6 @@ import {
   heardAs,
   isGone,
   followed,
-  releaseOf,
   somebodyCanAnswer,
   versionChanged,
 } from "./ask-state.ts";
@@ -586,6 +585,8 @@ export interface PluginRun {
   readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
+  /** Reads a request that goes through combined approvals. */
+  readonly requestStatus?: (viewer: MemberId, id: string) => Promise<OpOutput<"ask.read"> | null>;
   readonly checkSiteFiles?: CheckSiteFiles;
   readonly requestId?: string | undefined;
   readonly command?: Command;
@@ -1036,7 +1037,15 @@ async function run(
       plugins.command?.confirm({});
       return outcome;
     });
-  if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
+  if (call.op === "ask.read") {
+    const { askId } = call.input;
+    const data =
+      caller.memberId !== EVERYONE_MEMBER_ID && store.getAsk(sql, askId) === null
+        ? await plugins.requestStatus?.(caller.memberId, askId)
+        : null;
+    if (data) return { result: { ok: true as const, data }, events: [] };
+    return readAsk(sql, graph, caller, askId, now, plugins.host ?? null);
+  }
 
   // One approval covers the page and its first files, so it needs what both ops need.
   const askable = draft
@@ -2048,7 +2057,9 @@ function selfCheckedRefusal(
   const id = isRecord(call.input) ? call.input["cardId"] : undefined;
   const graph = loadGraph(sql);
   if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
-  const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op: call.name };
+  // Each step of a release needs what its start needed.
+  const op = call.name.startsWith("release.") ? "release.deploy" : call.name;
+  const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op };
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements: [need] },
@@ -2960,12 +2971,15 @@ export function reusable(
     requestedWire,
     callerProvedAt = 0,
     accepted = false,
+    started = false,
   }: {
     readonly requestedWire?: OpInput<"wire.set"> | undefined;
     /** When the caller that uses the approval now proved a passkey. */
     readonly callerProvedAt?: number;
     /** The call already runs on this approval, so the age of its passkey logins no longer counts. */
     readonly accepted?: boolean;
+    /** A release used it up when it started, and goes live later. */
+    readonly started?: boolean;
   } = {},
 ): boolean {
   const spec = decodeSpec(ask.spec);
@@ -2983,8 +2997,7 @@ export function reusable(
     !answer?.requirements ||
     spec.superseded ||
     spec.revoked ||
-    ask.expiresAt <= now ||
-    spec.usedAt !== null ||
+    (!started && (ask.expiresAt <= now || spec.usedAt !== null)) ||
     !graph.members.has(answer.by as MemberId)
   )
     return false;
@@ -3670,11 +3683,6 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
-      if (releaseOf(sql, ask))
-        return step("A release exists. Check its progress before continuing.", {
-          kind: "verify",
-          reason: spec.usedAt === null ? "unconfirmed" : "consumed",
-        });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
@@ -3731,8 +3739,14 @@ const usedByCaller = (spec: AskSpec, now: number) => ({
   callerProvedAt: now,
 });
 /** Whether the call of this approval would make a new request, also right after a fresh passkey login. */
-export const approvalLapsed = (graph: Graph, ask: store.Ask, spec: AskSpec, now: number): boolean =>
-  !reusable(graph, ask, spec.requirements, now, { ...usedByCaller(spec, now), accepted: true });
+export const approvalLapsed = (
+  graph: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  now: number,
+  started = false,
+): boolean =>
+  !reusable(graph, ask, spec.requirements, now, { ...usedByCaller(spec, now), accepted: true, started });
 
 /**
  * `ask.read`: the state of one Ask for its caller, its approvers and the holders of `ask.read` on the top Room. For anyone else it reads as

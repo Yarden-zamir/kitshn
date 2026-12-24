@@ -13,7 +13,8 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
-import { routeEvidence, activeSiteRevision, type ReleaseRow } from "./release-store.ts";
+import type { SiteRequests } from "./operation-requests.ts";
+import { routeEvidence, activeSiteRevision, startEnds, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { endOf } from "./ask-state.ts";
@@ -26,7 +27,9 @@ export function inspectReleases(
   input: Query,
   reference: string | null,
   askKey: Uint8Array,
-  config: Pick<DeployPluginConfig, "validateHostnames" | "zoneRequirements">,
+  config: Pick<DeployPluginConfig, "validateHostnames" | "zoneRequirements"> & {
+    readonly combined?: () => SiteRequests | null;
+  },
 ) {
   if (caller.cause || caller.preview) return [];
   const graph = loadGraph(sql);
@@ -41,14 +44,14 @@ export function inspectReleases(
     if (!ask) return "expired";
     if (ask.state === "denied") return "denied";
     const spec = decodeSpec(ask.spec);
-    if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
+    if ((!accepted && spec.usedAt !== null) || spec.revoked || spec.superseded) return "changed";
     const now = Date.now();
-    if (ask.expiresAt <= now) return "expired";
+    if (!accepted && ask.expiresAt <= now) return "expired";
     if (ask.state === "expired" || (ask.state === "pending" && endOf(sql, graph, ask, spec, now) !== null))
       return "changed";
     if (
       ask.state === "approved" &&
-      !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now, accepted })
+      !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now, accepted, started: accepted })
     )
       return "changed";
     return fallback;
@@ -85,6 +88,8 @@ export function inspectReleases(
           repoId: string | null;
           placeId: CardId;
           approvalId: AskId | null;
+          combinedId?: string;
+
           consentId?: AskId;
           addresses?: string[];
           requirements: Requirement[];
@@ -115,7 +120,12 @@ export function inspectReleases(
       { caller: member, passkey: caller.passkey ?? false, requirements: [{ ...target, level: "control" }] },
       Date.now(),
     );
-    if (verdict.verdict === "refuse") {
+    // The ordinary rule leaves out the share that this release runs on.
+    const requests = plan?.combinedId ? config.combined?.() : null;
+    const holds = !!(row?.current
+      ? requests?.readers(member, plan!.requirements)
+      : requests?.holds(plan!.combinedId!));
+    if (verdict.verdict === "refuse" && !holds) {
       if (verdict.reason === "missing" && verdict.passkeyHelps) {
         if (input.requestId) throw new PluginError("passkey", "Confirm with your passkey to continue.");
         result.push({
@@ -149,6 +159,13 @@ export function inspectReleases(
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
     else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
+    else if (
+      row &&
+      !row.current &&
+      (plan!.approvalId || plan!.combinedId) &&
+      startEnds(row.revision) <= Date.now()
+    )
+      state = "expired";
     else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
     else if (
       cardId &&

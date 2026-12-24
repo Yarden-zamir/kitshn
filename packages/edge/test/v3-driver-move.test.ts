@@ -1504,6 +1504,55 @@ describe("Site release recovery", () => {
   });
 });
 
+describe("the same deploy after its predecessor changed outside of the graph (release.deploy)", () => {
+  it("starts again for a Worker that somebody deployed meanwhile, with an approval of its own", async () => {
+    const object = await seed();
+    const { cardId, manifest } = toSite("web", ["web.example.com"]);
+    const again = async () => (await op(object, shop, "release.deploy", { cardId, manifest })).body;
+    const { askId } = await again();
+    const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, ana, "ask.answer", yes)).body.ok).toBe(true);
+    const revision = (await again()).data?.["revision"];
+    expect((await again()).data?.["revision"]).toBe(revision);
+    await runInDurableObject(stub(object), (machine) => {
+      const { account } = machine;
+      const original = account.call;
+      Object.assign(account, {
+        call: (...args: Parameters<typeof original>) =>
+          args[0] === "GET" && args[1].endsWith("/deployments")
+            ? Promise.resolve({ deployments: [{ id: "deployment-two" }] })
+            : original(...args),
+      });
+    });
+    const next = await again();
+    expect(next).toEqual({ ok: false, askId: expect.any(String) });
+    expect(next.askId).not.toBe(askId);
+  });
+
+  it("starts again after a rollback on the machine, for a caller who needs no approval", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (machine, { storage: { sql } }) => {
+      machine.online.add("box");
+      machine.tunnels.set("box", "tunnel-1");
+      machine.siteRevision = "20260101000000000-previous";
+      const workload = { driver: "site", hostnames: ["docs.example.com"] };
+      putCard(sql, card("docs", { roomId: "deployments", placeId: "box", capabilities: { workload } }));
+    });
+    const { cardId, manifest } = toSite("docs", ["docs.example.com"]);
+    const again = async () =>
+      (await op(object, ana, "release.deploy", { cardId, manifest })).body.data?.["revision"];
+    const revision = await again();
+    expect(await again()).toBe(revision);
+    await runInDurableObject(stub(object), (machine) => {
+      machine.siteRevision = "20260101000000000-rolledback";
+    });
+    const next = await again();
+    expect(next).toEqual(expect.any(String));
+    expect(next).not.toBe(revision);
+    expect(await again()).toBe(next);
+  });
+});
+
 describe("the same deploy again after a break (release.deploy)", () => {
   const bob: Identity = { verifier: "person", externalId: "bob@example.com" };
   const HELLO = toSite("", []).manifest.files[0]!;

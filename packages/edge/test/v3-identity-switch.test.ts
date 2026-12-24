@@ -937,7 +937,7 @@ it.each([
   }),
 );
 
-scenario("a deploy under a share with two approvals says why nobody is asked", async (f) => {
+scenario("with two approvals, a deploy to a Site asks, and a new page says why not", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putCard(
@@ -961,8 +961,15 @@ scenario("a deploy under a share with two approvals says why nobody is asked", a
   );
 
   f.share(combined(["owner", "sam"], { level: "control" }));
-  for (const answer of [await release("two"), await f.op("card.create", page, as)])
-    expect(answer).toEqual({ ok: false, error: { code: "refused", message: limit } });
+  expect(await f.op("card.create", page, as)).toEqual({
+    ok: false,
+    error: { code: "refused", message: limit },
+  });
+  expect(await release("two")).toMatchObject({
+    ok: false,
+    identityRequest: true,
+    askId: expect.any(String),
+  });
   expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
   // The same share asks for one of the changes that the refusal names.
   expect(await f.op("room.rename", { roomId: "garden", name: "Orchard" }, as)).toMatchObject({
@@ -987,7 +994,7 @@ scenario("a handler keeps its own refusal, and a limited share only adds its rea
   f.share(combined(["owner", "bot"], { level: "control", who: "sam" }));
   expect(await deploy()).toEqual(
     refused(
-      `${own} You hold a share here, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. Nobody was asked.`,
+      `${own} You hold a share here, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already and that kitshn hosts, sharing, and removing a share. Nobody was asked.`,
     ),
   );
   // Neither a passkey nor these approvals would change the answer to a caller who reaches the Card another way.

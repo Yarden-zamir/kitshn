@@ -271,6 +271,8 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
     if (Object.hasOwn(OWN_REASON, name))
       return !message.includes(OWN_REASON[name]!) || message.includes(LIMIT);
+    // A deploy asks by itself, so no step of it blames the share.
+    if (name.startsWith("release.")) return message.includes(HOLDS);
     return combinedOperations.some((op) => op === name) ? !message.includes(ASKS) : !message.includes(LIMIT);
   });
   expect(unexplained).toEqual([]);
@@ -305,7 +307,7 @@ inside("the limit follows the requirements, the level and the operations of the 
     return message;
   };
   const some =
-    "renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing";
+    "renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already and that kitshn hosts, sharing";
   const forMost = `${some}, and removing a share`;
   const forOwner = `${some}, removing a share, and changing the default verification time`;
   for (const requirements of [
@@ -339,7 +341,7 @@ inside("a share of a Card names exactly the changes that it can ask for", async 
     if (reason(await call(storage, op, inputs[op] ?? { cardId: "c1" })).includes(ASKS)) asked.push(op);
   expect(asked).toEqual(["card.set_tags", "card.set_data", "card.stage_icon"]);
   expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
-    "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. Nobody",
+    "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already and that kitshn hosts, sharing, and removing a share. Nobody",
   );
 });
 

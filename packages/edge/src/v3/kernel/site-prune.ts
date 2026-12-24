@@ -12,7 +12,15 @@ import * as store from "../db/store.ts";
 import { pagesPending } from "./public-pages.ts";
 import { keptVersions } from "./site-retention.ts";
 import { approvalEnds, decodeSpec } from "./asks.ts";
-import { PRUNE_KIND, VIEW_MS, activeSiteRevision, isEmptySite, revisionPrefix } from "./release-store.ts";
+import {
+  PRUNE_KIND,
+  VIEW_MS,
+  activeSiteRevision,
+  isEmptySite,
+  revisionPrefix,
+  stagedAt,
+  startEnds,
+} from "./release-store.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
@@ -31,7 +39,7 @@ type PruneBucket = Pick<R2Bucket, "list" | "delete">;
 type Uploads = ReadonlyMap<string, number>;
 type Row = {
   readonly request_id: string;
-  readonly approval: AskId | null;
+  readonly approval: string | null;
   readonly consent: AskId | null;
   readonly revision: string;
   readonly caller: string;
@@ -52,11 +60,6 @@ export const nextPrune = (sql: SqlStorage) =>
     .exec<{ due: number | null }>(`SELECT min(${DUE}) AS due FROM plugin_kv WHERE plugin_kind=?`, PRUNE_KIND)
     .one().due;
 
-const REVISION = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})-[0-9a-f]{22}$/;
-/** The time in a revision. NaN for a name that kitshn did not make. */
-const stagedAt = (revision: string) =>
-  REVISION.test(revision) ? Date.parse(revision.replace(REVISION, "$1-$2-$3T$4:$5:$6.$7Z")) : NaN;
-
 /** A state that the clean-up does not know. It removes nothing there. */
 class Unexpected extends Error {}
 
@@ -69,7 +72,7 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
   const rows = sql
     .exec<Row>(
       `SELECT revision, caller, current, state, request_id, plan_type, json_extract(p,'$.cancelled') AS cancelled,
-         json_extract(p,'$.approvalId') AS approval, json_extract(p,'$.consentId') AS consent,
+         coalesce(json_extract(p,'$.approvalId'),json_extract(p,'$.combinedId')) AS approval, json_extract(p,'$.consentId') AS consent,
          json_extract(p,'$.liveAt') AS live_at, json_extract(p,'$.previous') AS previous,
          json_type(p,'$.previous') AS previous_type
        FROM (SELECT *, rowid AS staged, CASE WHEN json_valid(plan) THEN plan ELSE 'null' END AS p,
@@ -93,10 +96,12 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
     (row) => row !== live && row.state !== "staging" && row.state !== "activating",
   );
   /** The clean-up and `verify` of release.ts share this end, so no caller can use a draft whose files may be gone. */
-  const approved = ({ approval, consent, request_id }: Row) => {
-    const id = approval ?? consent;
-    return id ? approvalEnds(store.getAsk(sql, id), approval ? null : request_id) : Infinity;
-  };
+  const approved = ({ revision, approval, consent, request_id }: Row) =>
+    approval
+      ? startEnds(revision)
+      : consent
+        ? approvalEnds(store.getAsk(sql, consent), request_id)
+        : Infinity;
   const drafts = rows.flatMap((row, index) => {
     if (row === live || versions.includes(row)) return [];
     const replaced = live && (index > at || stagedAt(row.revision) < wentLive);
@@ -157,6 +162,8 @@ function pageEnds(
     .map(({ id }) => store.getAsk(sql, id)!);
   if (!asks.some((ask) => ask.shape === "card.create")) return null;
   return Math.max(
+    // A deploy that started can go on for a day, also after its request ended.
+    ...drafts.map(({ ends }) => ends),
     ...asks.map((ask) => {
       const { revoked, superseded, answer } = decodeSpec(ask.spec);
       return ask.state === "denied" || revoked || superseded

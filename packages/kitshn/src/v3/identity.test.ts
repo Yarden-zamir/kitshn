@@ -407,7 +407,7 @@ it("returns a service approval link without a login or personal wait", async () 
     expect(f.calls[0]!.headers.has("Kitshn-Login")).toBe(false);
     expect(f.calls[0]!.headers.has("Kitshn-Identity")).toBe(false);
     expect(f.err.join(" ")).not.toMatch(/private|verify|--passkey/i);
-    if (code === 3) expect(f.err.join(" ")).toContain("/ask/req?request=1");
+    if (code === 3) expect(f.err.join(" ")).toMatch(/kitshn asks wait req\b.*\/ask\/req\?request=1/s);
   }
 });
 
