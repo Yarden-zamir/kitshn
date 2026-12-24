@@ -574,6 +574,7 @@ mod tests {
 #[test]
 fn review_rejects_changes_and_duplicate_answers() {
     let request = json!({"id":"r","installation":"i","caller":"c","op":"run","target":"t","text":"review",
+        "names":{"caller":"Kim","target":"Trip planner"},
         "effects":["before"],"expiresAt":now()+60000,"state":"pending",
         "rows":[{"id":"a","kind":"approval","label":"review","answered":false,"actions":["approve"],"nonce":"n"}]});
     let mut inbox:Inbox=serde_json::from_value(json!({
@@ -584,6 +585,8 @@ fn review_rejects_changes_and_duplicate_answers() {
     assert!(!serde_json::to_string(&inbox)
         .unwrap()
         .contains("must not reach renderer"));
+    let shown = serde_json::to_value(&inbox.requests[0]).unwrap();
+    assert_eq!(shown["names"]["target"], "Trip planner");
     let reviewed = inbox.requests[0].clone();
     let mut answer = Answer {
         request_id: "r".into(),
