@@ -618,8 +618,10 @@ export function linkListener(
         client.destroy();
         return;
       }
-      if (client.destroyed) {
+      // The access can end while the helper connects, and nobody watches the stream yet.
+      if (client.destroyed || !leadsTo(request, routeOf(found))) {
         through?.destroy();
+        client.destroy();
         return;
       }
       helped = through !== null;
