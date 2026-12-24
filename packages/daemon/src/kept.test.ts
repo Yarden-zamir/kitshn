@@ -84,6 +84,39 @@ it("waits for a long request, and neither for a short one nor for a connection t
   expect(requests.take()).toHaveLength(1);
 });
 
+it("tells the requests of one connection apart, also when the next one comes at once", async () => {
+  const server = createHttp((_, response) => void setTimeout(() => response.end("done"), 5));
+  const requests = new Requests(server);
+  const listener = createServer((socket) => void server.emit("connection", socket));
+  await listen(listener, { host: "127.0.0.1", port: 0 }, requests);
+  onTestFinished(() => void listener.close());
+  const { port } = listener.address() as { port: number };
+  let half = false;
+  let answers = 0;
+  const callers = Array.from({ length: 20 }, () => {
+    const client = connect(port, "127.0.0.1");
+    onTestFinished(() => void client.destroy());
+    const ask = () => client.write(half ? "GET / HT" : "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+    client.on("connect", ask);
+    client.on("data", (data) => {
+      if (!String(data).endsWith("done")) return;
+      answers += 1;
+      ask();
+    });
+    return client;
+  });
+  let long = 0;
+  for (let at = 0; at < 130; at++) {
+    await Bun.sleep(10);
+    long = Math.max(long, requests.working(1000));
+  }
+  expect([long, answers > 1000]).toEqual([0, true]);
+  half = true;
+  await Bun.sleep(100);
+  // Each of them is in the middle of a request, so none may go along as one that rests.
+  expect([requests.working(), requests.take().length]).toEqual([callers.length, 0]);
+});
+
 it("keeps nothing for a program that does not know this module, which starts as it always did", async () => {
   const exec = vi.spyOn(process, "execve").mockImplementation((() => {}) as never);
   onTestFinished(() => exec.mockRestore());
