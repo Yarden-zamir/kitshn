@@ -1,50 +1,35 @@
 import { deployOperations, identityMapOperations as localNames, isJsonObject } from "@kitshn/core";
-import type {
-  Access,
-  Aftermath,
-  OpInput,
-  OpName,
-  CardId,
-  AskLine,
-  MemberId,
-  Requirement,
-} from "@kitshn/core";
+import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
+import type { AskSpec } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
 
 type LocalName = (typeof localNames)[number];
+export type DeployName = (typeof deployOperations)[number];
 export const supportsOperation = (name: string) => localNames.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   supportsOperation(call.op);
 export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[LocalName];
-/** A deploy: what it says, what it needs, and the state that it replaces (`appState`). */
-interface DeployInput {
-  cardId: CardId;
-  before: string;
-  text: string;
-  lines: readonly AskLine[];
-  requirements: readonly Requirement[];
-  /** Missing: the same call again goes back. */
-  after?: Aftermath & { readonly access: Access | null };
-  /** The Members who get a share with this call, or a duty in it. Whoever they stand for is what people approve. */
-  subjects?: readonly MemberId[];
+/** What a request says and rests on, for everybody whom it asks. */
+export interface Described {
+  op: LocalName | DeployName;
+  /** `names`: what its lines read by name, and the answers (`heardAs`). */
+  spec: AskSpec;
+  /** Who reads the lines. */
+  readers: readonly MemberId[];
+  /** What a deploy replaces (`appState`). */
+  app?: { cardId: CardId; before: string };
   /** What the caller lacks, and one of the people who must say yes can give alone (`lends`). */
   lent?: readonly Requirement[];
   /** Where a new app goes. */
   place?: CardId;
-  /** Who reads the lines, what the lines read by name, and the answers (`heardAs`). */
-  names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
 }
-export type Deploy = {
-  [K in (typeof deployOperations)[number]]: { op: K; input: DeployInput };
-}[(typeof deployOperations)[number]];
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
-export type Projection = { identity: Identity; review: LocalCall | Deploy; run?: Omit<Run, "attempt"> };
+export type Projection = { identity: Identity; review: Described; run?: Omit<Run, "attempt"> };
 /** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-export const deploys = (review: LocalCall | Deploy): review is Deploy => isDeploy(review.op);
 export const keepsRequest = (name: string) => supportsOperation(name) || isDeploy(name);
 
 export type Asker = Pick<

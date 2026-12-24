@@ -322,7 +322,6 @@ export function index(source: Source, trustVersion: string) {
     cards: graph.cards,
     rooms: graph.rooms,
     checkK105: policy.checkK105,
-    requirements: (call: Parameters<typeof kernelRequirements>[1]) => kernelRequirements(graph, call),
   };
   return { actor, origin, plan, readers, scope };
 }

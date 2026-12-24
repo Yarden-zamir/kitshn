@@ -890,12 +890,7 @@ async function run(
   )
     throw invalid("Restart public pages separately from Pause.");
   const render = (input: typeof call.input) =>
-    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, {
-      ...kernelAskContext(call.op, input),
-      ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
-        ? { notes: "[hidden]" }
-        : {}),
-    });
+    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, kernelAskContext(call.op, input));
   const ownText = restart
     ? "Restart public pages"
     : draft
@@ -929,7 +924,24 @@ async function run(
   const sql = storage.sql;
   if (plugins.identityRequest && isLocalCall(call)) {
     const identity = plugins.identityRequest;
-    const outcome = runOperationRequest(identity, caller, call, hash, plugins, () => {
+    const { shows, ask, after } = kernelOps[call.op];
+    // Several people read that notes change, and not the new ones.
+    const shown =
+      call.op === "card.set_data" && call.input.notes !== undefined
+        ? { ...call.input, notes: "[hidden]" }
+        : call.input;
+    const now = Date.now();
+    const known = loadGraph(sql);
+    const described = {
+      op: call.op,
+      text: render(shown as typeof call.input),
+      hash,
+      requirements: kernelRequirements(known, call),
+      after: afterOf<never>(after ?? UNSTATED, call.input as never),
+      inputs: inputsOf(sql, known, now, { shows: shows ?? {}, ask }, shown, caller.memberId),
+      ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
+    };
+    const outcome = runOperationRequest(identity, caller, described, plugins, () => {
       const at = identity.sessions.now();
       if (call.op === "card.stage_icon") {
         if (!image) throw invalid("Invalid image.");
@@ -1986,7 +1998,7 @@ async function runPrepared(
     const answer = await deploy.combined.start(
       pluginCaller(caller),
       {
-        op: name as Deploy["op"],
+        op: name as DeployName,
         cardId: same!.card_id,
         requirements: call.requirements,
       },
@@ -2432,61 +2444,60 @@ function needsPasskey(
   return covering.length > 0 && covering.every((grant) => grant.needsPasskey);
 }
 
-export function createAsk(
-  storage: Storage,
+/** What makes up a request, whoever approves it. */
+export interface Describing {
+  client?: AskSpec["client"];
+  op: string;
+  text: string;
+  hash: string;
+  requirements: readonly Requirement[];
+  placeCriteria?: PlaceCriteria;
+  repoRun?: AskSpec["repoRun"];
+  /** The new app of a repository. Its other open requests end when this one comes. */
+  app?: string;
+  newApp?: AskSpec["newApp"];
+  run?: ApprovedRun;
+  deploy?: AskSpec["deploy"];
+  askable?: readonly Requirement[];
+  again?: boolean;
+  release?: AskSpec["release"];
+  sameCall?: string;
+  fields?: AskSpec["fields"];
+  publish?: AskSpec["publish"];
+  oneUse?: boolean;
+  personPasskey?: boolean;
+  personAsks?: boolean;
+  after: Aftermath;
+  /** Only redacted, server-computed effects. Never forward caller-provided text here. */
+  lines?: readonly AskLine[];
+  /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
+  inputs?: Inputs;
+  spots?: readonly AskSpot[];
+  /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
+  lead?: readonly AskLine[];
+  headline?: string;
+  /** The access that the caller of this function computed. null: it cannot tell. */
+  gained?: Proposal["gained"] | null;
+  wire?: string;
+  requestedWire?: OpInput<"wire.set">;
+  share?: OpInput<"wire.share">;
+  wireChange?: OpInput<"wire.set">;
+  subjects?: readonly string[];
+  memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
+}
+/** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
+export function describeAsk(
+  sql: SqlStorage,
   graph: Graph,
   caller: Caller,
-  ask: {
-    onAsk?: (id: string) => void;
-    client?: AskSpec["client"];
-    op: string;
-    text: string;
-    hash: string;
-    requirements: readonly Requirement[];
-    pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
-    placeCriteria?: PlaceCriteria;
-    repoRun?: AskSpec["repoRun"];
-    /** The new app of a repository. Its other open requests end when this one comes. */
-    app?: string;
-    newApp?: AskSpec["newApp"];
-    run?: ApprovedRun;
-    deploy?: AskSpec["deploy"];
-    askable?: readonly Requirement[];
-    again?: boolean;
-    release?: AskSpec["release"];
-    sameCall?: string;
-    fields?: AskSpec["fields"];
-    publish?: AskSpec["publish"];
-    oneUse?: boolean;
-    personPasskey?: boolean;
-    personAsks?: boolean;
-    after: Aftermath;
-    /** Only redacted, server-computed effects. Never forward caller-provided text here. */
-    lines?: readonly AskLine[];
-    /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
-    inputs?: Inputs;
-    spots?: readonly AskSpot[];
-    /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
-    lead?: readonly AskLine[];
-    headline?: string;
-    /** The access that the caller of this function computed. null: it cannot tell. */
-    gained?: Proposal["gained"] | null;
-    wire?: string;
-    requestedWire?: OpInput<"wire.set">;
-    share?: OpInput<"wire.share">;
-    wireChange?: OpInput<"wire.set">;
-    subjects?: readonly string[];
-    memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
-  },
+  ask: Describing,
+  readers: MemberId | readonly MemberId[],
+  argsHash: string,
   now: number,
-  command?: Command,
-): OpOutcome {
-  const approver = pickApprover(ask.pending);
-  if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
-  const op = ask.op;
-  const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
-  const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
-  const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
+): AskSpec {
+  const { op } = ask;
+  const approver = typeof readers === "string" ? readers : null;
+  const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
   const createsRoom =
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID);
@@ -2495,7 +2506,7 @@ export function createAsk(
   const release =
     ask.release ??
     (bindsOf(op).version && first?.targetKind === "card"
-      ? { cardId: first.targetId, live: activeSiteRevision(storage.sql, first.targetId) }
+      ? { cardId: first.targetId, live: activeSiteRevision(sql, first.targetId) }
       : undefined);
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
@@ -2522,16 +2533,13 @@ export function createAsk(
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
-    ...(ask.run && continuation ? { runHash: ask.hash } : {}),
+    ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
     text: ask.text,
     ...(ask.spots === undefined ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     requirements: ask.requirements,
-    pending: ask.pending.map(({ requirement }) => ({
-      requirement,
-      needsPasskey: needsPasskey(graph, caller, requirement, approver, now),
-    })),
+    pending: [],
     usedAt: null,
     intent: caller.ask.intent,
     ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
@@ -2544,7 +2552,10 @@ export function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
+  // These lines name what one approver holds. Several people hold only their own part.
+  const proposal: Proposal =
+    member ??
+    (approver === null ? { lines: [], gained: [] } : proposedEffects(graph, base, now, ask.wireChange));
   const lines = [...(ask.lead ?? []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
@@ -2553,22 +2564,47 @@ export function createAsk(
   const headline = ask.headline ?? proposal.headline;
   const known = new Set(lines.map(({ text }) => text));
   const asked: Asked = new Map();
-  const inputs = ask.inputs?.(approver, headline !== undefined, asked) ?? [];
+  const inputs = ask.inputs?.(readers, headline !== undefined, asked) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
-  const spec: AskSpec = {
+  return {
     ...base,
     ...review,
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
       : {}),
+  };
+}
+export function createAsk(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  ask: Describing & { readonly pending: AskVerdict["pending"]; readonly onAsk?: (id: string) => void },
+  now: number,
+  command?: Command,
+): OpOutcome {
+  const approver = pickApprover(ask.pending);
+  if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
+  const op = ask.op;
+  const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
+  const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
+  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now);
+  const base: AskSpec = {
+    ...described,
+    pending: ask.pending.map(({ requirement }) => ({
+      requirement,
+      needsPasskey: needsPasskey(graph, caller, requirement, approver, now),
+    })),
+  };
+  const spec: AskSpec = {
+    ...base,
     ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
       ? { answerable: true }
       : {}),
-    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, ...review }, now),
+    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, base, now),
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");

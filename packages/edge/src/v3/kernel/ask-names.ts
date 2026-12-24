@@ -42,7 +42,11 @@ import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
 /** The lines of the inputs for this approver. `titled`: a title of its own takes the place of the `ask` text. */
-export type Inputs = (approver: MemberId, titled: boolean, asked?: Asked) => readonly AskLine[];
+export type Inputs = (
+  approver: MemberId | readonly MemberId[],
+  titled: boolean,
+  asked?: Asked,
+) => readonly AskLine[];
 /** Each thing that the lines read by name, such as `["open","shop"]`, with the answer. */
 export type Asked = Map<string, unknown>;
 export const inputsOf =
