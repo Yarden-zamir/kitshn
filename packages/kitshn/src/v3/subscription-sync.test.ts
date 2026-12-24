@@ -221,6 +221,23 @@ describe("syncSubscriptions", () => {
       }
     });
 
+    it("names a build of another recipe of this repository that GitHub would show as the same check", async () => {
+      const said = async (on: string, source: string, over: object = {}) => {
+        const other = view("s-web", "m-me", spec("ci", { recipe: { source, name: "ci" }, ...over }));
+        const { client } = fake([same(on), other]);
+        const { lines, io: cliIo } = io();
+        await syncSubscriptions(client, cliIo, only(on), { app: "app-card" }, APP, null);
+        return lines.err;
+      };
+      expect(await said("github.tagged", "o/app:web")).toEqual([
+        "kitshn: warning: the recipe o/app:web also has a build ci. GitHub shows both as one check, kitshn / ci. Give one of them another name.",
+      ]);
+      expect(await said("github.tagged", "o/app-two")).toEqual([]);
+      // Neither of these two shows a check.
+      expect(await said("job.ended", "o/app:web")).toEqual([]);
+      expect(await said("github.tagged", "o/app:web", { on: "job.ended" })).toEqual([]);
+    });
+
     it("asks when one of its builds lacks a share, and says that the deploy itself is done", async () => {
       const done = await sync("github.pushed", { ok: false, askId: "ask-1" }, { lacks: ["s-ci"] });
       expect(done.result).toBe("asked");

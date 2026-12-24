@@ -31,7 +31,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
   - Exit 0 is done. **Exit 75 means "not on this machine"**, for example on battery: the next machine of `runOn` gets it. After any other exit, kitshn runs it again later. A GitHub event has [stricter rules](#build-a-commit).
   - A Mac does not fall asleep by itself during a run, and an update of kitshn on the machine waits for its end.
   - A machine runs commands only after its own update to a version that can do this. Until then the run waits, and the Events section says so.
-- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. It needs a deploy from the GitHub repository, not `kitshn apply`.
+- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. For a GitHub event it [builds the commit as a command does](#write-the-build-as-a-function), and this paragraph is about every other event. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. It needs a deploy from the GitHub repository, not `kitshn apply`.
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
 A command or a function runs on a machine of `runOn` where you hold `events.run` with `control`. That right starts nothing by itself: you cannot open a terminal or run a command with it. But whoever holds it writes the command that an event starts, so give it like the right to run commands. `secrets` names cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk. `secrets: true` in a recipe means the keys that you set on the app itself.
@@ -53,15 +53,15 @@ export default defineApp(
         offline: true,
         run: "open -a Mail",
       }),
-      // A function of this repo, on a machine with Docker, at most one per branch.
-      build: subscribe({
-        on: "github.pushed",
-        where: { match: { ref: "refs/heads/main" } },
+      // A function of this repo, on a machine with Docker.
+      report: subscribe({
+        on: "job.ended",
+        where: { match: { state: "failed" } },
         runOn: "place:docker",
-        debounce: { key: "ref", period: "30s" },
+        debounce: { period: "30s" },
         secrets: ["registry"],
         run: async (event, ctx) => {
-          await ctx.heartbeat({ sha: event.data.sha });
+          await ctx.heartbeat({ jobId: event.data.jobId });
           return ack();
         },
       }),
@@ -77,15 +77,15 @@ export default defineApp(
 
 Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one change. If a subscription fails validation or another deploy changes the set, the entire update fails. The CLI keeps subscriptions of skipped apps. Each edit cancels pending deliveries and asks active handlers of the previous version to stop. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
-A command of a GitHub event takes no `retry` and no `onLost`. The other policies are for every handler: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (what happens while every machine of `runOn` is offline, see below), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
+A build of a commit takes no `retry` and no `onLost`. The other policies are for every handler: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (what happens while every machine of `runOn` is offline, see below), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
 
-**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. The card of the app and the card of the machine say how many wait. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`. A command that builds a commit ends as failed, or [goes to GitHub Actions](#when-no-machine-can).
+**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. The card of the app and the card of the machine say how many wait. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`. A build of a commit ends as failed, or [goes to GitHub Actions](#when-no-machine-can).
 
 With `concurrency: queue` and a `key`, kitshn looks past at most 100 waiting runs whose key is busy. Behind more of them, a run with a free key waits until some have finished.
 
 ## Build a commit
 
-A push or a tag starts a command on your machine, with the code of exactly that commit:
+A push or a tag starts a command or [a function](#write-the-build-as-a-function) on your machine, with the code of exactly that commit:
 
 ```ts
 build: subscribe({
@@ -100,9 +100,47 @@ build: subscribe({
 - **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. `*` stands for any text in `branch`, `tag`, `baseRef` and `headRef`, such as `release/*`. A subscription to pull requests takes no `secrets`.
 - **One result for each commit.** Exit 0 passed. Any exit except 0 and 75 is a failed run, and kitshn does not try it again.
 - **One chance for each machine.** A machine that says 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
+  - **Say why** in the file that `$KITSHN_WHY` names: `echo "on battery" > "$KITSHN_WHY"; exit 75`. A build that fails can use it too. kitshn takes the first 300 characters and masks your keys. The Events section shows the reason with the machine, also when GitHub Actions built it then. The check on the commit shows it without the machine if nothing else built it.
 - **Up to 6 hours** with `timeout: "6h"`. The default is 15 minutes.
 - **Submodules and Git LFS files** are not in the checkout, and the command gets no token for GitHub.
 - You need `use` on the repo card, because kitshn reads the code for you.
+
+### Write the build as a function
+
+```ts
+import { execFileSync } from "node:child_process";
+import { defineApp, notHere, service, subscribe } from "kitshn";
+
+export default defineApp(
+  service({
+    command: ["bun", "server.ts"],
+    subscriptions: {
+      mac_app: subscribe({
+        on: "github.tagged",
+        runOn: "place:os-macos",
+        secrets: ["signing"],
+        files: ["release/*.zip", "release/nightly-mac.yml"],
+        fallback: "mac-build.yml",
+        run: (event) => {
+          const power = execFileSync("pmset", ["-g", "batt"], { encoding: "utf8" });
+          if (power.includes("Battery Power")) return notHere("on battery");
+          execFileSync("scripts/build.sh", [event.data.tag], { stdio: "inherit" });
+        },
+      }),
+    },
+  }),
+);
+```
+
+It gets all that a command gets: the checkout, the variables such as `process.env.KITSHN_SHA`, the log, the check, `files` and `fallback`.
+
+- **After you change the function, deploy.** The function itself comes from your last deploy, and so do the files that the recipe imports. It works in the folder of the commit, so `scripts/build.sh` comes from the commit. A push alone never changes the function that gets the keys.
+- **It returns, and the build passed. It throws, and the build failed,** with the message in the log and in the Events section. A function that waits for something that never comes fails too, and the log says so.
+- **`return notHere("on battery")`** gives the build to the next machine, as exit 75 of a command does. Everybody who sees the commit may read the reason.
+- `ctx` has only `attempt`. `retry()`, `snooze()` and `term()` fail the build, because the same commit gives the same result.
+- **The machine needs Bun, or Node 24 or later.** One without them gives the build to the next machine.
+- `node:child_process` works in both. With `stdio: "inherit"`, the output is in the log at once. If your machines have Bun, `const { $ } = await import("bun")` works inside the function. Bun reads `bunfig.toml` and `.env` from your last deploy, not from the commit. At the top of the recipe it breaks the deploy, because a deploy reads the recipe with Node.
+- For a commit of another repo than the one of the recipe, you need `use` on both cards.
 
 ### The check on the commit
 
@@ -127,7 +165,7 @@ build: subscribe({
 }),
 ```
 
-It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. It never starts after the command failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
+It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. It never starts after the build itself failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
 
 The five minutes do not count while the run waits for its room in a `queue`. `startTimeout` sets another time.
 
@@ -190,7 +228,7 @@ mac_app: subscribe({
 }),
 ```
 
-- **The script only builds.** It must not make the release, upload anything or ask for a GitHub token. kitshn does that after exit 0, once the script and all that it started are gone.
+- **Your code only builds.** It must not make the release, upload anything or ask for a GitHub token. kitshn does that after exit 0, once the script and all that it started are gone.
 - **`files` are patterns in the checkout.** They go up one after the other, in this order. Put an update feed last, so it appears only when everything that it names is there.
 - **Give each build its own file names,** for example with the version. Only the feed keeps its name and comes last. Then an old feed never names a file with other contents.
 - **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
