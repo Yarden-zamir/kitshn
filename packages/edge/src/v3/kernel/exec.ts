@@ -3,6 +3,7 @@
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
+  askText,
   type AskText,
   ACTION_NAME,
   EVERYONE_MEMBER_ID,
@@ -568,7 +569,7 @@ function planOf(
     context: Readonly<Record<string, string>> = {},
   ): AskText =>
     def.ask === undefined
-      ? { text: requirementsText(op, requirements), spots: [] }
+      ? askText(requirementsText(op, requirements), [])
       : renderCardText(def.ask, input, context, graph, card.id);
   switch (op) {
     case "exec.run": {
@@ -750,7 +751,7 @@ function planOf(
       return {
         op,
         requirements: own ? [] : needed,
-        text: { text: requirementsText(op, needed), spots: [] },
+        text: askText(requirementsText(op, needed), []),
         bound: input,
         read: true,
         lowersAccess: false,
@@ -1223,7 +1224,7 @@ export async function startScheduledAction(input: {
     options: { secrets, stdin: false, detach: true },
     notify: action.notify ?? "never",
     requirements: input.requirements,
-    text: { text: "", spots: [] },
+    text: askText("", []),
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     actionName: input.name,

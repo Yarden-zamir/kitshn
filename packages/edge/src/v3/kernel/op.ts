@@ -42,8 +42,6 @@ import {
   isSelfReportedSet,
   KERNEL_NAMESPACES,
   KERNEL_SETS,
-  parseCardIcon,
-  suppliedIcon,
   externalCapability,
   hasCapability,
   opWritesCapability,
@@ -159,7 +157,7 @@ import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
-import { hasCardIcon, iconBytes, stageIcon } from "./card-icons.ts";
+import { iconProblem, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
 import {
   checksCallerItself,
@@ -235,7 +233,7 @@ import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
-import { askNames, chosenRelease, inputsOf, namedText, type Asked, type Inputs } from "./ask-names.ts";
+import { askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -900,7 +898,7 @@ async function run(
       : planned === null
         ? null
         : organizeText(planned);
-  const { text, spots } = ownText === null ? askTextOf(render, call.input) : { text: ownText, spots: [] };
+  const { text, spots, named } = ownText === null ? askTextOf(render, call.input) : askText(ownText, []);
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
@@ -1134,7 +1132,7 @@ async function run(
   const pageDraft = draft?.siteDrop;
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
-    : inputsOf({ shows: shows ?? {}, ask }, call.input);
+    : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
     text,
@@ -1301,7 +1299,7 @@ async function run(
       requirements,
       plugins,
       now,
-    )?.(caller, { ...request, op: call.op }, plugins, () => {
+    )?.(caller, { ...request, op: call.op, text: named }, plugins, () => {
       check(true);
       return write(null);
     });
@@ -2347,7 +2345,7 @@ export function renderCardText(
 ): AskText {
   const render = (card: string) => renderText(template, input, { ...context, card });
   const shown = cardLabel(graph, cardId);
-  return askText(render(shown), [{ shown, is: "card", render }]);
+  return askText(render(shown), [{ id: cardId, shown, is: "card", render }]);
 }
 
 /** The Ask text of a plugin op: its template with `{card}`, or its op and targets when it declares none. */
@@ -2356,11 +2354,11 @@ function pluginAskText(
   call: { name: string; op: PluginOp; requirements: readonly Requirement[] },
   rawInput: unknown,
 ): AskText {
-  if (call.op.ask === undefined) return { text: requirementsText(call.name, call.requirements), spots: [] };
+  if (call.op.ask === undefined) return askText(requirementsText(call.name, call.requirements), []);
   const target = call.requirements.find((need) => need.targetKind === "card");
   return target?.targetKind === "card"
     ? renderCardText(call.op.ask, rawInput, {}, graph, target.targetId)
-    : { text: renderText(call.op.ask, rawInput, {}), spots: [] };
+    : askText(renderText(call.op.ask, rawInput, {}), []);
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
@@ -2518,7 +2516,7 @@ export function describeAsk(
   argsHash: string,
   now: number,
 ): AskSpec & Classified {
-  const { op, spots } = ask;
+  const { op } = ask;
   const approver = typeof readers === "string" ? readers : null;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
@@ -2560,14 +2558,8 @@ export function describeAsk(
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
-    // The page of one approver puts the names in at the spots. Several people get those that all of them may see.
-    text:
-      typeof ask.text === "function"
-        ? ask.text(names)
-        : approver === null
-          ? namedText(ask.text, spots ?? [], names)
-          : ask.text,
-    ...(spots === undefined || approver === null ? {} : { spots }),
+    text: typeof ask.text === "function" ? ask.text(names) : ask.text,
+    ...(ask.spots === undefined || typeof ask.text === "function" ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     requirements: ask.requirements,
     pending: [],
@@ -4462,17 +4454,22 @@ function answersEveryOp(
   });
 }
 
+/** The lines of a change. They ask for its icon too, so a request ends when that icon is gone. */
+const changeInputs =
+  (call: AnyCall, contract: Parameters<typeof inputsOf>[0]): Inputs =>
+  (names, titled) => {
+    if (call.op === "card.set_data" && call.input.icon) names.icon(call.input.cardId, call.input.icon);
+    return inputsOf(contract, call.input)(names, titled);
+  };
+
 /** What no approval of these calls can grant. Checked before anybody is asked, and again before the write. */
 function checkMetadata(sql: SqlStorage, call: AnyCall) {
   if (call.op === "room.rename" && call.input.roomId === PRIVATE_ROOM_ID)
     throw invalid("The Private room keeps its name.");
   if (call.op !== "card.set_data") return;
   const { cardId, icon } = call.input;
-  const choice = parseCardIcon(icon ?? null);
-  if (choice?.kind === "cap" && !suppliedIcon(found(store.getCard(sql, cardId), "card", cardId), choice.key))
-    throw invalid("This capability no longer supplies an icon.");
-  if (icon?.startsWith("image:") && !hasCardIcon(sql, cardId, icon))
-    throw invalid("Stage this image for this card first.");
+  const problem = icon ? iconProblem(sql, cardId, icon) : null;
+  if (problem !== null) throw invalid(problem);
 }
 
 function writeMetadata(
