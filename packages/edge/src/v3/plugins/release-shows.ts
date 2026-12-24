@@ -262,7 +262,7 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
   const decides = what.filter(({ kind }) => kind !== "detail");
   const rest = said`What the app does and who can open it stay the same.`;
   const summary =
-    decides.length > 0 || before === null
+    decides.length > 0 || before === null || leaves
       ? all.lines
       : all.counts !== null
         ? [deciding(said`Only files change: ${all.counts}. ${rest}`)]

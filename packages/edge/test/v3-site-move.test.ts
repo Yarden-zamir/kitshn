@@ -737,6 +737,7 @@ describe("the request of a move", () => {
     ])
       expect(said).toContain(part);
     expect(view.text).toContain("to a machine");
+    expect(said).not.toContain("Only files change");
     await op("ask.answer", {
       askId: asked["askId"],
       answer: "approve",
