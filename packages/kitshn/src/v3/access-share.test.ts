@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { localTimeZone, REQUEST_HEADER, SHARE_MAX } from "@kitshn/core/client";
+import { localTimeZone, REQUEST_HEADER, SHARE_MAX, UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { decodeOpInput } from "@kitshn/core";
 import { runCli } from "./cli.ts";
 import { COMMAND_SPECS } from "./commands.ts";
@@ -311,6 +311,14 @@ describe("access grant with an address", () => {
     ]);
     expect(r.requestIds[1]).not.toBe(r.requestIds[0]);
     expect(JSON.parse(r.text)).toMatchObject({ kind: "unknown", requestId: r.requestIds[1] });
+  });
+
+  it("says that the caller does not see a repository, and never calls it a new person", async () => {
+    const r = await cli("menu dana@example.com repo:Acme/Shop --level view --permanent --preview", [
+      ...reads,
+    ]);
+    expect(r.text).toContain("repo:Acme/Shop · " + UNSEEN_RECIPIENT);
+    expect(r.text.split("becomes a guest")).toHaveLength(2);
   });
 
   it("says what to do when kitshn is too old, and refuses a wrong or repeated address before any call", async () => {

@@ -22,6 +22,11 @@ export function duplicateNames(members: Iterable<Member>) {
   return duplicates;
 }
 
+/** What a preview says about a Member that the caller does not see. It never says whether that Member exists. */
+const unseen = (role: string) => `You do not see this ${role}. kitshn checks it when you ask.`;
+export const UNSEEN_RECIPIENT = unseen("recipient");
+export const UNSEEN_APPROVER = unseen("approver");
+
 type Members = { readonly members: ReadonlyMap<MemberId, Member> };
 // A single review can name the same people on many descendant Cards.
 const collisions = new WeakMap<Members, ReadonlySet<string>>();

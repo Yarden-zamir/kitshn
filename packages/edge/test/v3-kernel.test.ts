@@ -23,7 +23,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { UNSEEN_RECIPIENT, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -486,7 +486,11 @@ describe("recovering a command", () => {
         cardId,
       );
     const read = (cardId: string) => op(object, "ana", "state.access", { _passive: true, cardId });
-    expect((await preview("app")).body.data).toMatchObject({ kind: "unavailable", partial: true });
+    expect((await preview("app")).body.data).toMatchObject({
+      kind: "approval",
+      partial: true,
+      effects: [UNSEEN_RECIPIENT],
+    });
     // A visible approver on another Wire is a known Member even with a partial map.
     await inDb(object, (sql) =>
       putWire(
