@@ -527,7 +527,7 @@ export const kernelOps = {
   }),
   "card.move": defineOp({
     input: Schema.Struct({ cardId: CardId, toRoomId: RoomId }),
-    output: Changed,
+    output: Schema.Struct({ ...Changed.fields, warning: Schema.optionalKey(Schema.String) }),
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
     shows: { cardId: TARGET, toRoomId: leftOut(IN_EFFECTS) },

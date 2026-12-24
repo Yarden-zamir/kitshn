@@ -5101,6 +5101,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
+    const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
       runs: this.events().waitingRuns(
         sql,
@@ -5116,6 +5117,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .filter(([id]) => shown.has(id))
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
+      ...(files.length > 0 && { files }),
       ...(address && { address: Object.fromEntries([...address].filter(([id]) => shown.has(id))) }),
     };
   }

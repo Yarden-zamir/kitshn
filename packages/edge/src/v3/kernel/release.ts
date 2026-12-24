@@ -337,8 +337,8 @@ function newHome(
   const elsewhere = uploadHandlers(config.sql).some(({ spec }) => {
     const found = resolveRunOn(graph, spec.runOn, null, "without");
     const places = "places" in found ? found.places : [];
-    const named = spec.where.subject === card.id && places.includes(home);
-    return isSubject(graph, spec, card.id) && !named && places.join() !== home;
+    // A handler of its Room gets no file of a Site on a machine (`missesFiles`).
+    return isSubject(graph, spec, card.id) && !(spec.where.subject === card.id && places.includes(home));
   });
   if (elsewhere)
     refuse(
