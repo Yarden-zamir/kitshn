@@ -6,7 +6,7 @@ import type { ServerWebSocket } from "bun";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Agent, type RequestOptions, createServer as createHttp, request } from "node:http";
 import { createServer as createHttps } from "node:https";
 import { type AddressInfo, type Server, connect } from "node:net";
@@ -367,15 +367,16 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
             .stdout.split("\n")
             .filter((line) => new RegExp(`^\\s*${daemon.pid}\\s+Z`).test(line));
         await until(() => left().length === 0, "an empty process table", 40_000);
+        // A stop still ends it, and T3 takes the missing file for "no daemon".
+        daemon.kill("SIGTERM");
+        const [code] = await once(daemon, "exit");
+        expect([code, existsSync(pluginSocket)]).toEqual([0, false]);
       } catch (error) {
         console.log(log);
         throw error;
       } finally {
         stop.abort();
-        daemon.kill("SIGTERM");
-        const late = setTimeout(() => daemon.kill("SIGKILL"), 10_000);
-        if (daemon.exitCode === null) await once(daemon, "exit");
-        clearTimeout(late);
+        daemon.kill("SIGKILL");
       }
     }, 240_000);
   },
