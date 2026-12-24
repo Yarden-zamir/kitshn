@@ -156,7 +156,7 @@ const WITHOUT_SHARE: Record<string, string> = {
   "copies.keep_on": IN_PERSON,
 };
 
-/** The plugin operations that ask. `v3-site-two-approvals.test.ts` sends each of them to two people. */
+/** The plugin operations that ask. `v3-site-two-approvals.test.ts` sends them to two people, except the ones of GitHub. */
 const PLUGIN_ASKS = [
   ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
   "secrets.inject",

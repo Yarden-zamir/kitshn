@@ -112,7 +112,12 @@ async function fixture(state: DurableObjectState) {
   /** The machines whose daemon does not check Compose files. */
   const unguarded = new Set<string>();
   /** The machine of the Sites: the version that it serves, the release of its Compose app, and what kitshn called. */
-  const sites = { current: null as string | null, compose: null as string | null, calls: [] as string[] };
+  const sites = {
+    current: null as string | null,
+    compose: null as string | null,
+    calls: [] as string[],
+    plugins: null as object[] | null,
+  };
   class Integrated extends ProductionKitshnV3 {
     protected override accountApi() {
       return { accountId: "acct", call: workers.call };
@@ -141,6 +146,14 @@ async function fixture(state: DurableObjectState) {
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
       bridge.connected = () => true;
+      if (sites.plugins)
+        Object.assign(bridge, {
+          socketOf: () => ({ socket: { send() {} }, attachment: { plugins: sites.plugins } }),
+        });
+      bridge.call = async (_place, { op }) => {
+        sites.calls.push(op);
+        return { records: [] };
+      };
       bridge.machineCall = async (_place, _card, name, _member, input) => {
         sites.calls.push(name);
         if (name === "site.releases") return { staging: true, current: sites.current };
@@ -1366,6 +1379,16 @@ describe("a Compose app under a share that needs two approvals", () => {
     });
 });
 
+/** Everything that the object keeps, except the values themselves. */
+const kept = (f: Fixture) =>
+  f.sql
+    .exec<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name <> 'values'",
+    )
+    .toArray()
+    .map(({ name }) => name + JSON.stringify(f.sql.exec(`SELECT * FROM "${name}"`).toArray()))
+    .join("\n");
+
 describe("secrets and values under a share that needs two approvals", () => {
   const SECRET = "s3cret-4711";
   const PLAIN = "plain-0815";
@@ -1374,15 +1397,6 @@ describe("secrets and values under a share that needs two approvals", () => {
     const seen = await f.view("jo", asked.askId!);
     return [seen!.text, ...seen!.effects].join("\n");
   };
-  /** Everything that the object keeps, except the values themselves. */
-  const kept = (f: Fixture) =>
-    f.sql
-      .exec<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name <> 'values'",
-      )
-      .toArray()
-      .map(({ name }) => name + JSON.stringify(f.sql.exec(`SELECT * FROM "${name}"`).toArray()))
-      .join("\n");
   const send = async (f: Fixture, name: string, input: object, id?: string) =>
     (
       await f.post("bot", "/op/" + name, JSON.stringify(input), id ? { "x-kitshn-request-id": id } : {})
@@ -1615,6 +1629,37 @@ describe("settings and Site data under a share that needs two approvals", () => 
     const proxy = { baseUrl: "https://api.example.org" };
     await once(f, "proxy.configure", { cardId: "weather", proxy }, /api\.example\.org/);
     expect(await f.op("owner", "proxy.configure", { cardId: "weather", proxy })).toMatchObject({ ok: true });
+  });
+
+  scenario("opens a port, leaves a file for a machine, and gives and takes a proxy token", async (f) => {
+    const place = { id: "box", roomId: "garden", capabilities: { place: { name: "box" } } };
+    putCard(f.sql, card("box", place));
+    const workload = { driver: "port", hostname: "mc.example.com" };
+    putCard(f.sql, card("mc", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+    const ops = ["ports.set", "ports.remove"].map((name) => ({ name, mode: "call", level: "control" }));
+    const plugin = { plugin: "ports", version: "3.0.0", external: false, ops };
+    f.sites.plugins = [{ ...plugin, capability: { workload: ["port"] } }];
+    const port = { hostname: "mc.example.com", port: 25565, protocol: "udp", srv: null, backup: null };
+    await once(f, "ports.set", { cardId: "mc", ...port }, /Port: 25565 over UDP/);
+    await once(f, "ports.remove", { cardId: "mc" }, /mc/);
+    expect(f.sites.calls).toEqual(["ports.set", "ports.remove"]);
+
+    const body = "hello";
+    const file = { cardId: "box", filename: "a.txt", size: body.length, sha256: await sha256(body) };
+    await once(f, "files.drop_offline", file, /offline file a\.txt/, { body });
+
+    const config = { baseUrl: "https://api.example.org" };
+    putCard(f.sql, card("weather", { roomId: "garden", capabilities: { proxy: config } }));
+    // The token calls as the bot, so the bot must be able to call without an approval.
+    const calls = { targetKind: "card", targetId: "weather", level: "use", ops: ["proxy.call"] };
+    f.shareAll([{ id: "calls", ...calls, requirements: [] }]);
+    const token = { cardId: "weather", name: "laptop" };
+    const issued = await once(f, "proxy.issue_token", token, /The token works for: 30 days/);
+    const { memberId, token: secret } = issued.data as { memberId: string; token: string };
+    expect(secret).toMatch(/.{20}/);
+    expect(kept(f)).not.toContain(secret);
+    const revoke = { cardId: "weather", memberId };
+    await once(f, "proxy.revoke_token", revoke, /Token: laptop/);
   });
 
   scenario("asks nobody for a setting that could not work after the approvals", async (f) => {
