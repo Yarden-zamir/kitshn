@@ -93,13 +93,14 @@ import {
   parseTrustedActorsEnv,
   type GithubVerifyConfig,
 } from "./plugins/github.ts";
-import { dispatchWorkflow, workflowRun, type WorkflowRun } from "./plugins/github-app.ts";
+import { dispatchWorkflow, workflowRun, type GitHubApp, type WorkflowRun } from "./plugins/github-app.ts";
 import {
   GITHUB_WEBHOOK_PATH,
   MAX_WEBHOOK_BYTES,
   readLimited,
   signatureShaped,
   webhookFact,
+  webhookSecret,
   webhookSignatureValid,
   type WebhookFact,
 } from "./plugins/github-webhook.ts";
@@ -177,7 +178,6 @@ export interface V3Env {
    * K-2118: the webhook secret of the kitshn GitHub App. Without it `/join/hooks/github` answers 503, so no GitHub event
    * is published.
    */
-  readonly GITHUB_WEBHOOK_SECRET?: string;
   /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Independent of exact repository grants. */
   readonly DEPLOY_OWNER_IDS?: string;
   readonly DEPLOY_REPOSITORIES?: string;
@@ -628,18 +628,22 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
-  protected override workflowRun(repoId: string, runId: string): WorkflowRun | null {
+  protected override githubApp(): GitHubApp | null {
     const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
-    return id && key ? workflowRun({ id, key }, repoId, runId) : null;
+    return id && key ? { id, key } : null;
+  }
+
+  protected override workflowRun(repoId: string, runId: string): WorkflowRun | null {
+    const app = this.githubApp();
+    return app && workflowRun(app, repoId, runId);
   }
 
   protected override dispatchWorkflow(
     repoId: string,
     branch: string | null,
   ): Promise<{ repo: string; branch: string; url: string }> | null {
-    const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
-    if (!id || !key) return null;
-    return dispatchWorkflow({ id, key }, repoId, branch);
+    const app = this.githubApp();
+    return app && dispatchWorkflow(app, repoId, branch);
   }
 
   protected override async objectType(key: string): Promise<string | null> {
@@ -1781,15 +1785,16 @@ async function actionWebhook(
 }
 
 /**
- * `POST /join/hooks/github`: the webhook of the kitshn GitHub App (K-2118). It fails closed: no secret is 503, a missing
+ * `POST /join/hooks/github`: the webhook of the kitshn GitHub App (K-2118). It fails closed: no App is 503, a missing
  * or wrong `X-Hub-Signature-256` is 401 (a header of the wrong shape before kitshn reads the body), a body past 5 MB is
  * 413 also when it comes chunked, and only a delivery that the signature proves reaches the Durable Object. A spent row
  * budget is 503, so GitHub marks the delivery failed and an owner can send it again.
  */
 export async function githubWebhook(
   request: Request,
-  env: Pick<V3Env, "GITHUB_WEBHOOK_SECRET">,
+  env: Pick<V3Env, "GITHUB_APP_KEY">,
   stub: {
+    readonly githubHeard: () => Promise<void>;
     readonly githubWebhook: (
       deliveryId: string,
       fact: WebhookFact,
@@ -1800,9 +1805,8 @@ export async function githubWebhook(
   const refuse = (status: number, code: string, message: string) =>
     answer(status, { ok: false, error: { code, message } });
   if (request.method !== "POST") return refuse(405, "invalid", "GitHub sends a webhook with POST.");
-  const secret = env.GITHUB_WEBHOOK_SECRET ?? "";
-  if (secret === "")
-    return refuse(503, "off", "This kitshn has no GITHUB_WEBHOOK_SECRET, so it takes no GitHub webhook.");
+  if (!env.GITHUB_APP_KEY)
+    return refuse(503, "off", "This kitshn has no GitHub App, so it takes no GitHub webhook.");
   const header = request.headers.get("x-hub-signature-256");
   if (!signatureShaped(header))
     return refuse(401, "signature", "The webhook has no X-Hub-Signature-256 of sha256 and 64 hex digits.");
@@ -1811,10 +1815,13 @@ export async function githubWebhook(
     return refuse(413, "too-large", "The webhook payload is too large.");
   const body = await readLimited(request.body, MAX_WEBHOOK_BYTES);
   if (body === null) return refuse(413, "too-large", "The webhook payload is too large.");
-  if (!(await webhookSignatureValid(secret, body, header)))
+  if (!(await webhookSignatureValid(await webhookSecret(env.GITHUB_APP_KEY), body, header)))
     return refuse(401, "signature", "The X-Hub-Signature-256 of this webhook is wrong.");
   const event = request.headers.get("x-github-event") ?? "";
-  if (event === "ping") return answer(200, { ok: true, data: { pong: true } });
+  if (event === "ping") {
+    await stub.githubHeard();
+    return answer(200, { ok: true, data: { pong: true } });
+  }
   const deliveryId = request.headers.get("x-github-delivery") ?? "";
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(deliveryId))
     return refuse(400, "invalid", "The webhook has no X-GitHub-Delivery id.");
@@ -1829,7 +1836,10 @@ export async function githubWebhook(
     );
   }
   const fact = webhookFact(event, payload);
-  if (fact === null) return answer(202, { ok: true, data: { cards: 0, deliveries: 0 } });
+  if (fact === null) {
+    await stub.githubHeard();
+    return answer(202, { ok: true, data: { cards: 0, deliveries: 0 } });
+  }
   const { budget, ...published } = await stub.githubWebhook(deliveryId, fact);
   if (budget)
     return refuse(

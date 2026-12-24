@@ -1,5 +1,6 @@
 // The GitHub App calls of the `github` plugin.
 import { isRecord } from "@kitshn/core";
+import { Schema } from "effect";
 import { SignJWT, importPKCS8 } from "jose";
 
 /** The kitshn GitHub App (K-908): its id and its private key, in the PKCS #1 PEM that GitHub gives, or PKCS #8. */
@@ -51,9 +52,16 @@ function messageOf(text: string): string | null {
   }
 }
 
-async function call(token: string, method: string, path: string, body?: object): Promise<unknown> {
+async function call(
+  token: string,
+  method: string,
+  path: string,
+  body?: object,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const response = await fetch(`${API}${path}`, {
     method,
+    ...(signal && { signal }),
     headers: {
       authorization: `Bearer ${token}`,
       accept: "application/vnd.github+json",
@@ -98,6 +106,96 @@ const record = (value: unknown): Record<string, unknown> => {
   if (!isRecord(value)) throw new Error("GitHub sent an answer that kitshn does not know.");
   return value as Record<string, unknown>;
 };
+
+/** The events and the permissions that the App asks for, or that one installation of it accepted. */
+const GrantFields = {
+  events: Schema.Array(Schema.String),
+  permissions: Schema.Record(Schema.String, Schema.String),
+};
+const Grants = Schema.Struct(GrantFields);
+export type Grants = typeof Grants.Type;
+const decodeGrants = Schema.decodeUnknownSync(Grants);
+
+/** What GitHub said when kitshn set up the webhook of the App. */
+export const AppAnswer = Schema.Struct({
+  ...GrantFields,
+  /** false: the App has no webhook until a person ticks Active. */
+  active: Schema.Boolean,
+  /** The settings of the App, and where somebody installs it. */
+  page: Schema.String,
+  install: Schema.String,
+  /** The installation that holds each repo, by the id of the repo. null: none does. */
+  repos: Schema.Record(
+    Schema.String,
+    Schema.NullOr(
+      Schema.Struct({
+        ...GrantFields,
+        account: Schema.String,
+        page: Schema.String,
+        suspended: Schema.Boolean,
+      }),
+    ),
+  ),
+});
+export type AppAnswer = typeof AppAnswer.Type;
+
+/** A deploy waits for the answer, so GitHub gets this long for all of it. */
+const SET_UP_MS = 10_000;
+
+/** The error of `status` as `value`. Any other error stays one. */
+const on =
+  <T>(status: number, value: T) =>
+  (error: unknown): T => {
+    if (error instanceof GitHubError && error.status === status) return value;
+    throw error;
+  };
+
+/**
+ * Gives the webhook of the App its address and its secret, and reads what the App and its installations on `repos`
+ * (id and `owner/name`) may do. GitHub answers 404 for the webhook of an App that never had an active one. "refused":
+ * GitHub takes neither the id nor the key.
+ */
+export async function setUpWebhook(
+  app: GitHubApp,
+  url: string,
+  secret: string,
+  repos: readonly (readonly [id: string, name: string])[],
+): Promise<AppAnswer | "refused"> {
+  const jwt = await appJwt(app);
+  const signal = AbortSignal.timeout(SET_UP_MS);
+  const self = await call(jwt, "GET", "/app", undefined, signal).catch(on(401, null));
+  if (self === null) return "refused";
+  const { slug, owner, html_url: publicPage, ...said } = record(self);
+  const { login, type } = record(owner);
+  if (typeof slug !== "string" || typeof publicPage !== "string")
+    throw new Error("GitHub sent an App without a name.");
+  const page = `https://github.com/${type === "Organization" ? `organizations/${String(login)}/` : ""}settings/apps/${slug}`;
+  const hook = { url, content_type: "json", secret, insecure_ssl: "0" };
+  const active = await call(jwt, "PATCH", "/app/hook/config", hook, signal).then(() => true, on(404, false));
+  const held = await Promise.all(
+    repos.map(async ([id, name]) => {
+      const found = await call(jwt, "GET", `/repos/${name}/installation`, undefined, signal).catch(
+        on(404, null),
+      );
+      if (found === null) return [id, null] as const;
+      const { account, html_url: settings, suspended_at: suspended, ...grants } = record(found);
+      const who = record(account)["login"];
+      if (typeof who !== "string" || typeof settings !== "string")
+        throw new Error("GitHub sent an installation without an account.");
+      return [
+        id,
+        { ...decodeGrants(grants), account: who, page: settings, suspended: Boolean(suspended) },
+      ] as const;
+    }),
+  );
+  return {
+    ...decodeGrants(said),
+    active,
+    page,
+    install: `${publicPage}/installations/new`,
+    repos: Object.fromEntries(held),
+  };
+}
 
 /** K-1767: runs a workflow run of the repo with this id again, for an approved preview of a pull request of the App. */
 export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: string) {

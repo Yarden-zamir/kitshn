@@ -133,14 +133,17 @@ async function sync(
     .filter((sub) => held.has(sub.spec.recipe!.name) && !deployed.has(sub.spec.recipe!.name))
     .map((sub) => sub.id);
   const steps = replacementPlan(mine, specs, keep);
-  if (steps.length === 0) return "ok";
-  await callData(client, "subscriptions.replace", {
+  // Without a change too, because the answer says what GitHub still lacks.
+  if (steps.length === 0 && !specs.some(({ on }) => on.startsWith("github."))) return "ok";
+  const answer = await callData(client, "subscriptions.replace", {
     ...scope,
     expected: mine.map(({ id, version }) => ({ id, version })),
     keep,
     specs,
   });
   for (const step of steps) io.out(`kitshn: subscription ${step.name}: ${PAST[step.kind]}`);
+  if (isRecord(answer) && Array.isArray(answer["github"]))
+    for (const line of answer["github"]) io.err(`kitshn: ${String(line)}`);
   return "ok";
 }
 
