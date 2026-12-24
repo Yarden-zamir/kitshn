@@ -257,7 +257,7 @@ export function tunnelServiceFile(
   cloudflared: string,
   tokenFile: string,
   env: Record<string, string | undefined> = process.env,
-  // K-632: the tunnel's own metrics port, where the daemon reads its data centers, and the edge pin when there is one.
+  // K-632: the tunnel's own metrics port, where the daemon reads whether it is connected.
   tunnelArgs: ReadonlyArray<string> = [],
   home = homedir(),
 ): string {
