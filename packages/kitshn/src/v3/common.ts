@@ -1,5 +1,6 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, UsageError, usage } from "../cli-error.ts";
+import type { networkInterfaces } from "node:os";
 import { shellQuote } from "./help.ts";
 import { ASK_RECOVERY_LIMIT, isRecord, type OpError, type SignalName } from "@kitshn/core/client";
 import { named } from "@kitshn/core/discovery";
@@ -173,6 +174,8 @@ export interface CliIo {
   readonly accessLogin?: (url: string) => Promise<string>;
   /** Opens a page in the browser, best effort; `openBrowser` by default. */
   readonly openUrl?: (url: string) => void;
+  /** The network interfaces of this computer; those of the system by default. */
+  readonly interfaces?: typeof networkInterfaces;
   /** Opens the socket of a Session; the global WebSocket by default. */
   readonly openSocket?: OpenSocket;
   /** The command that runs `kitshn-ssh`, for the ProxyCommand of `kitshn ssh`; `kitshn-ssh` on the PATH by default. */

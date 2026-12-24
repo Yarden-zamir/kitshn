@@ -7,7 +7,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { fingerprintOf, newMachineKey } from "@kitshn/core/machine";
 import type { MachineIdentity } from "./connect.ts";
 import { startDaemon } from "./daemon.ts";
-import { localAddresses } from "./local-door.ts";
+import { localAddresses } from "../../../kitshn/src/v3/local-network.ts";
 import { uidCheckStatus } from "./mesh.ts";
 import { CONNECT_PONG, type DaemonV3Message, type LocalDoorAt, V3_PROTOCOL } from "./protocol.ts";
 import { tempFolder, until } from "./testkit.ts";

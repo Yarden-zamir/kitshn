@@ -3,9 +3,9 @@
 // The port is open only until the announced caller is in, or its Pass ended. Behind the TLS, the bytes go to the
 // session endpoint that the tunnel uses too, so the Pass, the key proof and the lease decide there as always.
 import { type Server, type Socket, connect, createServer } from "node:net";
-import { networkInterfaces } from "node:os";
 import { type SecureContext, createSecureContext, createServer as createTlsServer } from "node:tls";
 import { PASS_TTL_MS } from "@kitshn/core/client";
+import { localAddresses } from "../../../kitshn/src/v3/local-network.ts";
 import type { LocalDoorAt, Service } from "./protocol.ts";
 
 /** Connections that have not named their caller yet: this many together, this many of one address, for this long. */
@@ -14,20 +14,6 @@ const UNNAMED_OF_ONE = 4;
 const UNNAMED_MS = 2000;
 /** Names that wait for their caller. */
 const NAMES = 64;
-
-/** Interfaces of a VPN, a container or a virtual machine: a caller on the same Wi-Fi reaches none of them. */
-const VIRTUAL =
-  /^(utun|tun|tap|ppp|ipsec|gpd|wg|tailscale|zt|docker|br-|bridge|veth|virbr|vmnet|vmenet|vboxnet|cni|flannel|awdl|llw|ap\d)|vEthernet|VPN|WSL|VMware|VirtualBox/i;
-const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
-
-/** The addresses of this machine on its Wi-Fi and Ethernet. */
-export const localAddresses = (interfaces = networkInterfaces()): string[] =>
-  Object.entries(interfaces)
-    .filter(([name]) => !VIRTUAL.test(name))
-    .flatMap(([, entries]) => entries ?? [])
-    .filter(({ family, internal, address }) => family === "IPv4" && !internal && PRIVATE.test(address))
-    .map(({ address }) => address)
-    .slice(0, 3);
 
 /** A new key and its certificate. Both last as long as this process, and nothing writes them anywhere. */
 async function newIdentity(): Promise<{ readonly certificate: string; readonly context: SecureContext }> {

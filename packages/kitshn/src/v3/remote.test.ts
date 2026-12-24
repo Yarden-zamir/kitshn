@@ -1038,10 +1038,22 @@ describe("kitshn cp", () => {
     });
     return { machine, source, offsets };
   }
+  const ownAddress = (address: string) => ({
+    address,
+    netmask: "255.255.255.0",
+    family: "IPv4" as const,
+    internal: false,
+    mac: "",
+    cidr: null,
+  });
   const waits: number[] = [];
   const copyFile = (machine: FakeMachine, answer = (call: Recorded): Reply => machine.grant(call)) => {
     waits.length = 0;
-    return cli(["cp", "box:/result.bin", "."], answer, machine, { sleep: async (ms) => void waits.push(ms) });
+    const interfaces = () => ({ en0: [ownAddress("192.168.1.20")] });
+    return cli(["cp", "box:/result.bin", "."], answer, machine, {
+      sleep: async (ms) => void waits.push(ms),
+      interfaces,
+    });
   };
   const runs = () => server!.calls.filter((call) => call.path === "/op/exec.run");
 
@@ -1071,7 +1083,7 @@ describe("kitshn cp", () => {
             return run({
               ...data,
               local: {
-                addresses: ["127.0.0.1"],
+                addresses: ["192.168.1.77"],
                 name: "demo.local.invalid",
                 certificate: "fixture",
                 port: 32101,
@@ -1086,6 +1098,40 @@ describe("kitshn cp", () => {
       expect(lines.at(-1)).toContain("directly on your local network and through the tunnel");
     },
   );
+
+  it.each([
+    ["one of two in its own network", ["10.62.63.9", "192.168.1.77"], ["192.168.1.77"]],
+    ["none in its own network, only in the one of its VPN", ["10.62.63.9"], []],
+  ])("dials an offered address only in a network of its own: %s", async (_what, offered, dialed) => {
+    const { machine, source } = fileMachine([]);
+    const tried: string[] = [];
+    const watched: FakeMachine = {
+      ...machine,
+      open(url, headers, events, local) {
+        tried.push(local ? new URL(url).hostname : "tunnel");
+        return machine.open(url, headers, events, local);
+      },
+    };
+    const status = await cli(
+      ["cp", "box:/result.bin", "."],
+      (call) => {
+        const data = (machine.grant(call).json as { data: SessionGrant }).data;
+        const local = { addresses: offered, name: "demo.local.invalid", certificate: "fixture", port: 32101 };
+        return run({ ...data, local });
+      },
+      watched,
+      {
+        interfaces: () => ({
+          en0: [ownAddress("192.168.1.20")],
+          utun4: [{ ...ownAddress("10.62.0.2"), netmask: "255.255.0.0" }],
+        }),
+      },
+    );
+    expect(status).toBe(EXIT.ok);
+    expect(readFileSync(join(dir, "result.bin")).equals(source)).toBe(true);
+    // Without an address of its own network, the tunnel is the first and only dial.
+    expect(tried).toEqual(dialed.length > 0 ? dialed : ["tunnel"]);
+  });
 
   it("uses up no tries on a direct route that opens each time and drops the file", async () => {
     const cuts: { after: number; code: number }[] = [];
@@ -1103,7 +1149,12 @@ describe("kitshn cp", () => {
       const data = (machine.grant(call).json as { data: SessionGrant }).data;
       return run({
         ...data,
-        local: { addresses: ["127.0.0.1"], name: "demo.local.invalid", certificate: "fixture", port: 32101 },
+        local: {
+          addresses: ["192.168.1.77"],
+          name: "demo.local.invalid",
+          certificate: "fixture",
+          port: 32101,
+        },
       });
     });
     expect(status, JSON.stringify({ tried, offsets, last: lines.at(-1) })).toBe(EXIT.ok);
@@ -2777,7 +2828,7 @@ describe("kitshn connection", () => {
     ["off", "Local network switched off for this machine"],
     ["families", "one of the two over IPv4 and the other over IPv6"],
     ["elsewhere", "at different public addresses"],
-    ["ready", "Local network shared with this machine"],
+    ["ready", "Local network maybe shared"],
   ])("says why a Session goes straight to the machine or not: %s", async (localRoute, words) => {
     state = { ...sample, places: [{ ...sample.places[0]!, localRoute }] } as never;
     await cli(["connection", "box"], () => refuse("never"), null);
