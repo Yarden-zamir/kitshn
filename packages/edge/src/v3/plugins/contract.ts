@@ -179,6 +179,29 @@ export interface OpContext {
   readonly now: number;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */
   readonly body: ReadableStream<Uint8Array> | null;
+  /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
+  readonly start?: Start;
+}
+
+/** A deploy between its approval and the moment when it is live (kernel/starts.ts). */
+export interface Start {
+  readonly job: string;
+  /** The version that was live when it started, and the one that is live now. */
+  readonly live: string | null;
+  readonly seen: string | null;
+  /** An earlier call stopped while the deploy went live, so nobody knows yet whether it did. */
+  readonly stopped: boolean;
+  /** false: it ended, or a newer deploy took its place. */
+  open(): boolean;
+  /** The token of the upload that waits for files, or of the one that has them all. null once it is too old. */
+  upload(): string | null;
+  uploaded(): string | null;
+  keepUpload(token: string, done: boolean): void;
+  /** Goes live now. false: a newer deploy took its place. */
+  activate(): boolean;
+  /** The version from before is still live, so the next call sends everything again. */
+  back(): void;
+  end(): void;
 }
 
 /**
@@ -232,6 +255,17 @@ interface OpBase<I extends Schema.Top> {
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
   readonly job?: JobKind;
+  /**
+   * A deploy that goes live some time after its approval. The approval binds `plan` instead of the whole input. The same
+   * plan again goes on with the deploy that started, and needs no second approval.
+   */
+  readonly starts?: {
+    plan(input: I["Type"]): unknown;
+    /** Refuses what no approval can grant, and names the version that is live now. Only for who can run it or ask. */
+    live(input: I["Type"], caller: PluginCaller): Promise<string | null>;
+  };
+  /** The op with `starts` whose open deploy on this card the call belongs to. */
+  readonly continues?: string;
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
    * input fields, the Worker fills `{card}`: the title and id of the target card. Without it the Ask shows the op and

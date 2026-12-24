@@ -167,6 +167,7 @@ import {
   type OpContext,
   type PluginOff,
   type PluginOp,
+  type Start,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
@@ -237,6 +238,8 @@ import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
+import { beginStart, findStart, startHandle } from "./starts.ts";
+import { digest } from "../identity/session.ts";
 import {
   cardTitle,
   combinedRequirements,
@@ -595,6 +598,8 @@ export interface PluginRun {
   readonly registry: Registry;
   /** The built-in plugins that stay off, so a call of one of their ops says why instead of only "No op". */
   readonly off?: readonly PluginOff[];
+  /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
+  readonly turns?: Map<string, Promise<unknown>>;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -1855,13 +1860,72 @@ async function runPlugin(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
+  const { starts, continues } = call.op;
+  if (!starts) return runPrepared(storage, caller, call, rawInput, now, plugins, continues ? {} : null);
+  const { cardId } = call.input as { readonly cardId: CardId };
+  return inTurn(plugins.turns, cardId, async () => {
+    const plan = digest(canonicalJson(starts.plan(call.input)));
+    const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const refuses = evaluateRule(loadGraph(storage.sql), rule, now).verdict === "refuse";
+    const live = refuses ? null : await starts.live(call.input, pluginCaller(caller));
+    return runPrepared(storage, caller, call, rawInput, now, plugins, { plan, live });
+  });
+}
+
+/** Two deploys of one card run one after the other. The second one then sees what the first one did. */
+async function inTurn<T>(turns = new Map<string, Promise<unknown>>(), key: string, run: () => Promise<T>) {
+  const turn = (turns.get(key) ?? Promise.resolve()).then(run, run);
+  turns.set(key, turn);
+  try {
+    return await turn;
+  } finally {
+    if (turns.get(key) === turn) turns.delete(key);
+  }
+}
+
+const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] => ({
+  ...(approvalId ? { approvalId } : {}),
+  memberId: caller.memberId,
+  ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
+  preview: caller.preview,
+  passkey: caller.passkey,
+  ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+  ...(caller.ask.noAsk ? { noAsk: true } : {}),
+  ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
+  ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
+  ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
+  ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
+  ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
+  ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
+  ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
+  ...(caller.cause === undefined ? {} : { cause: caller.cause }),
+});
+
+async function runPrepared(
+  storage: Storage,
+  caller: Caller,
+  call: PreparedCall,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+  /** The deploy of this call: what its approval covers and what is live now. {}: whichever its caller started. */
+  deploy: { readonly plan?: string; readonly live?: string | null } | null,
+): Promise<OpOutcome> {
+  const { name } = call;
   const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The existing request binding includes the module. Keep its lookup stable across upgrades.
   const reviewText =
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
-  const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  const hash = await askBinding(
+    plugins.askKey,
+    text,
+    deploy?.plan ? deploy : withoutFields(rawInput, call.op.unbound ?? []),
+  );
+  const sameCall = deploy?.plan
+    ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
+    : undefined;
   const sql = storage.sql;
   let verifyPreview: (() => string | null) | undefined;
   if (name === "deploy.preview_ensure" && isRecord(call.input)) {
@@ -1900,6 +1964,19 @@ async function runPlugin(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
+  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
+  const same = deploy && {
+    card_id: (call.input as { readonly cardId: CardId }).cardId,
+    op: call.op.continues ?? name,
+    caller: caller.memberId,
+  };
+  const found = same && findStart(sql, { ...same, ...deploy }, now);
+  const spent = found?.approval && !caller.siteAction ? store.getAsk(sql, found.approval) : null;
+  const goesOn = spent !== null && !approvalLapsed(graph, spent, decodeSpec(spent.spec), now, true);
+  if (call.op.continues && !goesOn) {
+    const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    if (!found || evaluateRule(graph, rule, now).verdict !== "run") throw refused({ reason: "no-open-deploy" });
+  }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
   const { shows, input = call.input } = call.op.passesOn ?? {
@@ -1908,7 +1985,9 @@ async function runPlugin(
   const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input, caller.memberId);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
-    : gate(
+    : goesOn
+      ? ({ kind: "run", approval: spent } as const)
+      : gate(
         storage,
         graph,
         caller,
@@ -1920,6 +1999,7 @@ async function runPlugin(
           requirements: call.requirements,
           after,
           inputs,
+          ...(sameCall ? { sameCall } : {}),
           ...(call.op.oneTimeReview
             ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
             : {}),
@@ -1949,11 +2029,19 @@ async function runPlugin(
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
-  if (!siteConfig && (used !== null || plugins.command))
+  let started = goesOn || used === null ? found : null;
+  if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
+      if (used !== null && !goesOn) markUsed(sql, used.id as AskId, now);
+      if (same && deploy?.plan)
+        started ??= beginStart(
+          sql,
+          { ...same, plan: deploy.plan, live: deploy.live ?? null, approval: used?.id ?? null },
+          now,
+        );
       plugins.command?.dispatch(used?.id);
     });
+  const start = started && startHandle(sql, started, deploy?.live ?? null);
   const authorized = () => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
@@ -1971,7 +2059,9 @@ async function runPlugin(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      reusable(current, used, call.requirements, at, { accepted: true })
+      (goesOn
+        ? !approvalLapsed(current, stored, decodeSpec(stored.spec), at, true)
+        : reusable(current, used, call.requirements, at, { accepted: true }))
     );
   };
   const context: OpContext = {
@@ -2010,33 +2100,18 @@ async function runPlugin(
         }
       : {}),
     chosenRelease: chosen,
-    caller: {
-      ...(used ? { approvalId: used.id as AskId } : {}),
-      memberId: caller.memberId,
-      ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
-      preview: caller.preview,
-      passkey: caller.passkey,
-      ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
-      ...(caller.ask.noAsk ? { noAsk: true } : {}),
-      ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
-      ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
-      ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
-      ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
-      ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
-      ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
-      ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
-      ...(caller.cause === undefined ? {} : { cause: caller.cause }),
-    },
+    caller: pluginCaller(caller, used?.id as AskId | undefined),
     now,
     body: plugins.body,
+    ...(start ? { start } : {}),
   };
-  const output = await withJob(storage, graph, caller, call, now, plugins, () =>
+  const output = await withJob(storage, graph, caller, call, started?.at ?? now, plugins, start, () =>
     plugins.registry.run(call, context),
   ).catch((error: unknown) => {
     throw selfCheckedRefusal(sql, caller, call, error, now);
   });
   const outcome = pluginResult(call, output);
-  if (used && outcome.result.ok && unchanged(outcome.result.data))
+  if (used && !goesOn && outcome.result.ok && unchanged(outcome.result.data))
     return {
       ...outcome,
       events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],
@@ -2085,6 +2160,7 @@ async function withJob(
   call: PreparedCall,
   now: number,
   { publish, onJobDone }: Pick<PluginRun, "publish" | "onJobDone">,
+  start: Start | null,
   run: () => Promise<unknown>,
 ): Promise<unknown> {
   const kind = call.op.job;
@@ -2093,7 +2169,7 @@ async function withJob(
   const cardId = need?.targetKind === "card" ? need.targetId : null;
   const context = executionContext(storage.sql, caller);
   const job: store.Job = {
-    id: crypto.randomUUID(),
+    id: start?.job ?? crypto.randomUUID(),
     placeId: cardId === null ? null : (graph.cards.get(cardId)?.placeId ?? null),
     cardId,
     kind,
@@ -2136,6 +2212,8 @@ async function withJob(
     save({ ...job, state: "failed", summary, endedAt: Date.now() });
     throw error;
   }
+  // The deploy waits for its files. The call after them ends its Job.
+  if (start?.open()) return output;
   // A Compose deploy, rollback or restart answers the release that runs now (`DeployMeta`), which the Job keeps.
   const deploy =
     typeof output === "object" && output !== null && "deploy" in output

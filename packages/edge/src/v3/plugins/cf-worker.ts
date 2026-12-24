@@ -7,24 +7,6 @@ export const CONFIG_FILE_LIMIT = 100_000;
 
 /** K-805: the Worker of a static site. Static assets answer every file request directly on Cloudflare. */
 
-/** The asset manifest of the direct upload flow: paths to a 32-hex hash and a size. */
-export function parseManifest(value: unknown): Record<string, { hash: string; size: number }> | string {
-  if (typeof value !== "object" || value === null) return "The deploy needs its file manifest.";
-  const entries = Object.entries(value as Record<string, unknown>);
-  if (entries.length === 0 || entries.length > 20_000) return "A static site has 1 to 20,000 files.";
-  const manifest: Record<string, { hash: string; size: number }> = {};
-  for (const [path, item] of entries) {
-    const file = item as { hash?: unknown; size?: unknown } | null;
-    if (!path.startsWith("/") || path.length > 500) return `The path ${path} is not valid.`;
-    if (typeof file?.hash !== "string" || !/^[0-9a-f]{32}$/.test(file.hash))
-      return `The hash of ${path} is not valid.`;
-    if (typeof file.size !== "number" || file.size < 0 || file.size > 25 * 1024 * 1024)
-      return `${path} is larger than 25 MB, the limit of a static asset.`;
-    manifest[path] = { hash: file.hash, size: file.size };
-  }
-  return manifest;
-}
-
 /** K-805: the `_headers` or `_redirects` file of a static site, which Cloudflare applies to its responses. */
 export function parseConfigFile(
   name: "_headers" | "_redirects",

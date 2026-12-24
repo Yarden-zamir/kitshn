@@ -385,6 +385,12 @@ export const TABLES = {
     restart TEXT NOT NULL CHECK (json_valid(restart)),
     due INTEGER GENERATED ALWAYS AS (json_extract(restart,'$.due')) VIRTUAL
   ) STRICT`,
+  deploy_starts: `CREATE TABLE IF NOT EXISTS deploy_starts (
+    card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    job TEXT NOT NULL, op TEXT NOT NULL, caller TEXT NOT NULL, plan TEXT NOT NULL, live TEXT, approval TEXT,
+    state TEXT NOT NULL CHECK (state IN ('staging','activating')),
+    upload TEXT, uploaded INTEGER NOT NULL DEFAULT 0, upload_ends INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+  ) STRICT`,
   site_releases: `CREATE TABLE IF NOT EXISTS site_releases (
     revision TEXT PRIMARY KEY,
     card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
@@ -1070,6 +1076,7 @@ export const ADDITIONS: readonly Addition[] = [
   TABLES.site_file_publications,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   TABLES.run_restarts,
+  TABLES.deploy_starts,
   "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
   "DROP INDEX IF EXISTS asks_restart_due",
   // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.

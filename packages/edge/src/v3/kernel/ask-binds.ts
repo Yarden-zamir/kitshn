@@ -178,8 +178,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "ports.set": WORKLOAD,
   "ports.open_door": WORKLOAD,
   "ports.remove": WORKLOAD,
-  "cf-app.storage": WORKLOAD,
-  "cf-app.assets_session": WORKLOAD,
   "cf-app.assets_upload": WORKLOAD,
   "cf-app.deploy": WORKLOAD,
   "cf-app.teardown": WORKLOAD,

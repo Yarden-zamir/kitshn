@@ -27,8 +27,11 @@ import {
 } from "./contract.ts";
 
 const PUBLISH = "Update kitshn, then run: kitshn publish <file or folder> --to <card>";
+const WORKER = "Update kitshn on this computer, then deploy again.";
 const RETIRED = new Map([
   ["files.publish", `files.publish is gone. ${PUBLISH}`],
+  ["cf-app.storage", `cf-app.storage is gone. ${WORKER}`],
+  ["cf-app.assets_session", `cf-app.assets_session is gone. ${WORKER}`],
   ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],
 ]);
 /** What an older client reads of an op that is gone, or null. */
