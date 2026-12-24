@@ -20,6 +20,8 @@ import { card } from "../src/v3/db/testkit.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
+import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
+import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { manifestOf, type Files } from "./site.ts";
@@ -59,6 +61,13 @@ async function fixture(state: DurableObjectState) {
   for (const id of ["owner", "jo", "kim"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
+  putMember(sql, {
+    kind: "leaf",
+    id: "shop",
+    verifier: "repo",
+    externalId: "acme/shop",
+    body: { name: "acme/shop", repoId: "777" },
+  });
   putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
   putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
   putCard(sql, card("box", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
@@ -73,7 +82,20 @@ async function fixture(state: DurableObjectState) {
     stage: () => undefined,
     sharing: { extendedWrites: () => true, changed: () => undefined },
   };
+  /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
+  const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
   class Integrated extends ProductionKitshnV3 {
+    protected override workflowRun(_repoId: string, runId: string): WorkflowRun {
+      const attempt = () => github.attempts.get(runId) ?? 1;
+      return {
+        read: async () => ({ attempt: attempt(), ended: !github.running.has(runId), succeeded: false }),
+        start: async () => {
+          github.attempts.set(runId, attempt() + 1);
+          github.started.push(runId);
+          return true;
+        },
+      };
+    }
     protected override identityActivation() {
       return {
         installation: "home",
@@ -161,9 +183,46 @@ async function fixture(state: DurableObjectState) {
   };
   const activate = async (revision: string, files = FILES, who = "bot") =>
     op(who, "release.activate", { cardId: "site", revision, manifest: await manifest(files) });
+  /** A workflow run of acme/shop deploys. */
+  const run = async (runId: string, files = FILES) => {
+    const caller = {
+      verifier: "repo",
+      externalId: "acme/shop",
+      preview: false,
+      passkey: false,
+      oidcRepoId: "777",
+      oidcRunId: runId,
+      oidcRunAttempt: String(github.attempts.get(runId) ?? 1),
+      oidcEvent: "push",
+      oidcRef: "refs/heads/main",
+      oidcActor: "owner",
+      oidcOwner: "acme",
+    };
+    const response = await map.fetch(
+      new Request(origin + "/op/release.deploy", {
+        method: "POST",
+        headers: { "content-type": "application/json", [CALLER_HEADER]: JSON.stringify(caller) },
+        body: JSON.stringify({
+          cardId: "site",
+          requestId: "github-" + runId,
+          manifest: await manifest(files),
+        }),
+      }),
+    );
+    return response.json<Answer>();
+  };
   return {
     sql,
     flags,
+    github,
+    run,
+    /** The alarm runs, and kitshn is done with each run that is due. */
+    settle: async () => {
+      await map.alarm();
+      await expect
+        .poll(() => sql.exec("SELECT 1 FROM run_restarts WHERE due<=?", Date.now()).toArray().length)
+        .toBe(0);
+    },
     share,
     unshare: () =>
       changeIdentity(
@@ -291,14 +350,15 @@ describe.each([
   });
 
   stops("after its approval starts within that day, and then asks again", async (f) => {
-    const askId = await f.approved();
-    const other = await f.approved({ "index.html": "two" });
+    await f.approved();
     f.advance(DAY - 60_000);
     expect(await f.deploy()).toMatchObject({ ok: true });
-    f.advance(60_001);
-    const again = await f.deploy({ "index.html": "two" });
+    const two = { "index.html": "two" };
+    const askId = await f.approved(two);
+    f.advance(DAY + 1);
+    const again = await f.deploy(two);
     expect(again).toMatchObject(asks);
-    expect([askId, other]).not.toContain(again.askId);
+    expect(again.askId).not.toBe(askId);
   });
 
   for (const requestId of ["run-1", undefined])
@@ -513,6 +573,81 @@ scenario("a request ends when its lines say something else, before anybody answe
   const again = await opens(f);
   expect(again).toMatchObject(asks);
   expect(again.askId).not.toBe(askId);
+});
+
+const url = (run: string) => "https://github.com/acme/shop/actions/runs/" + run;
+const both = async (f: Fixture, askId: string | undefined) => {
+  for (const who of ["owner", "jo"]) await f.approve(who, askId);
+};
+const byRun = (name: string, test: (f: Fixture) => Promise<void>) =>
+  scenario(name, async (f) => {
+    f.share(TWO, { who: "shop" });
+    await test(f);
+  });
+
+byRun("the last of two approvals starts the workflow run again, and that attempt deploys once", async (f) => {
+  const asked = await f.run("1");
+  expect(asked).toMatchObject(asks);
+  const { askId } = asked;
+  await f.approve("owner", askId);
+  await f.settle();
+  expect(f.github.started).toEqual([]);
+  await f.approve("jo", askId);
+  expect(await f.view("owner", askId!)).toMatchObject({ state: "ready", run: { url: url("1") } });
+  await f.settle();
+  expect(f.github.started).toEqual(["1"]);
+  expect(await f.view("jo", askId!)).toMatchObject({ run: { state: "started", why: null, url: url("1") } });
+  // The second attempt is the same request.
+  const started = await f.run("1");
+  expect(started).toMatchObject({ ok: true, data: { state: "staging" } });
+  expect(await f.view("jo", askId!)).not.toHaveProperty("run");
+  await f.settle();
+  expect(f.github.started).toEqual(["1"]);
+  expect((await f.run("1")).data.revision).toBe(started.data.revision);
+});
+
+byRun("the run starts at once, without an alarm", async (f) => {
+  const { askId } = await f.run("1");
+  await both(f, askId);
+  await expect.poll(() => f.github.started).toEqual(["1"]);
+});
+
+byRun("a run that still goes on starts again as soon as it ended", async (f) => {
+  f.github.running.add("1");
+  const { askId } = await f.run("1");
+  await both(f, askId);
+  await f.settle();
+  expect(f.github.started).toEqual([]);
+  expect(await f.view("jo", askId!)).toMatchObject({ run: { state: "waits" } });
+  f.github.running.clear();
+  f.advance(60_000);
+  await f.settle();
+  expect(f.github.started).toEqual(["1"]);
+});
+
+byRun("a newer run ends the older request, also one that everybody approved", async (f) => {
+  f.github.running.add("9");
+  const old = await f.run("9");
+  await both(f, old.askId);
+  const next = await f.run("10", { "index.html": "two" });
+  expect(next).toMatchObject(asks);
+  expect(f.requests()).toEqual(expect.arrayContaining([null, "stale"]));
+  // The older run cannot take the place back, and nothing starts it.
+  f.github.running.clear();
+  f.advance(60_000);
+  await f.settle();
+  expect(f.github.started).toEqual([]);
+  expect(await f.run("9")).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("a newer run of this repository") },
+  });
+  expect((await f.run("10", { "index.html": "two" })).askId).toBe(next.askId);
+});
+
+scenario("another deploy of the same agent ends its older request", async (f) => {
+  await f.deploy();
+  await f.deploy({ "index.html": "two" });
+  expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
 });
 
 scenario("a person who only asks does not read the lines for the approvers", async (f) => {

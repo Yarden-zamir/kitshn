@@ -107,6 +107,27 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
   },
 );
 
+it("says what happens with the workflow run, and links it only when somebody has to start it", () => {
+  const url = "https://github.com/acme/shop/actions/runs/1";
+  const shown = (state: "started" | "failed", why: string | null) => {
+    const run = { state, why, url };
+    const { container, unmount } = render(
+      <RequestPrompt request={{ ...request, state: "ready", run }} onRespond={vi.fn()} onClose={vi.fn()} />,
+    );
+    const found = [container.textContent, screen.queryByRole("link")?.getAttribute("href") ?? null];
+    unmount();
+    return found;
+  };
+  expect(shown("started", null)).toEqual([
+    expect.stringContaining("kitshn started the run on GitHub again."),
+    null,
+  ]);
+  expect(shown("failed", "GitHub did not answer.")).toEqual([
+    expect.stringContaining("GitHub did not answer. Start it there."),
+    url,
+  ]);
+});
+
 it("counts the approvals of a shared request, also after your own one", () => {
   const rows = [
     { ...approval, answered: true },

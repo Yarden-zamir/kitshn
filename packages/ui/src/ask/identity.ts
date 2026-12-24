@@ -64,6 +64,11 @@ function request(value: unknown, installation: string): value is RequestView {
     time(value.expiresAt) &&
     string(value.state) &&
     ["pending", "ready", "denied", "cancelled", "stale", "expired", "consumed"].includes(value.state) &&
+    (value.run === undefined ||
+      (isRecord(value.run) &&
+        ["starts", "started", "waits", "retries", "failed", "byHand"].includes(String(value.run.state)) &&
+        (value.run.why === null || typeof value.run.why === "string") &&
+        String(value.run.url).startsWith("https://github.com/"))) &&
     Array.isArray(value.rows) &&
     value.rows.every(
       (row: unknown) =>

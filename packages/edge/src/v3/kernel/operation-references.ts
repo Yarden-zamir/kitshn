@@ -3,6 +3,7 @@ import type { CardId, AskLine, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
+import type { Run } from "./run-restarts.ts";
 
 type LocalName = (typeof localNames)[number];
 export const supportsOperation = (name: string) => localNames.some((op) => op === name);
@@ -22,7 +23,8 @@ export type SiteDeploy = {
     names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
   };
 };
-export type Projection = { identity: Identity; review: LocalCall | SiteDeploy };
+/** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
+export type Projection = { identity: Identity; review: LocalCall | SiteDeploy; run?: Omit<Run, "attempt"> };
 /** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
 export const keepsRequest = (name: string) => supportsOperation(name) || name === "release.deploy";
 

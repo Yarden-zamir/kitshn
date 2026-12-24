@@ -50,8 +50,12 @@ export interface Kernel {
   commit(
     ask: Pick<FrozenAsk, "id" | "completion" | "op" | "target" | "scopeDigest">,
   ): RequestReceipt["outcome"];
+  /** `ready`: everybody approved, and the call may come. */
   stage(
-    change: Change & { prompts: readonly { rowId: string; nonce: string; leaves: readonly string[] }[] },
+    change: Change & {
+      ready: boolean;
+      prompts: readonly { rowId: string; nonce: string; leaves: readonly string[] }[];
+    },
   ): undefined;
 }
 
@@ -252,7 +256,8 @@ class Authority implements RequestAuthority {
       return { rowId, nonce: row.nonce, leaves: recipients(this.plan(review), review, row) };
     });
     if (closed) this.clear(review.id + ":answer:");
-    steady(this.kernel.stage({ ...change, prompts }) === undefined);
+    const ready = !closed && review.rows.every((row) => row.answer !== null);
+    steady(this.kernel.stage({ ...change, prompts, ready }) === undefined);
     return undefined;
   }
 }
@@ -340,6 +345,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             ref.binding,
             now,
           );
+        // A newer deploy of the same app ends the older request, or an old build could go live after a new one.
+        if (operation.replaces) requests.replace(call.op, operation.target, actor.leaf, now);
         steady(kernel.reserve(locator) === undefined);
         const startedBy = login ? { startedBy: s.starter(login.sessionRef) } : {};
         requests.create(

@@ -131,6 +131,19 @@ describe("credentials", () => {
     expect(server.calls[0]?.headers.authorization).toBe("bearer request");
   });
 
+  it("gives a workflow run the request that its deploy waits for", async () => {
+    server = await fakeKitshn(() => ({
+      status: 202,
+      json: { ok: false, askId: "request-1", identityRequest: true },
+    }));
+    const client = opClient(server.url, async () => ({ authorization: "Bearer jwt" }));
+    expect(await client.call("release.deploy", {})).toEqual({
+      ok: false,
+      askId: "request-1",
+      identityRequest: true,
+    });
+  });
+
   it("fails with no credential", () => {
     expect(() => credentials("https://kit.example.com", {})).toThrow(CliError);
   });

@@ -63,6 +63,8 @@ export type Operation = {
   requestedWire?: PolicyGrant;
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
+  /** A new request of the same caller for the same target ends the open one. */
+  replaces?: boolean;
   /** Only new, plain approvals may return to the duration-capable Ask gate. */
   allowDuration?: boolean;
 };

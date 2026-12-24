@@ -923,11 +923,8 @@ it("wakes for the restart of an approved run, also after a deploy loses the alar
     await wake();
     const due = Date.now() + 5 * 60_000;
     sql.exec(
-      `INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
-         VALUES('approved','everyone','op','target',?,'hash','everyone','approved',?,?)`,
-      JSON.stringify({ restart: { until: due + 60_000, due } }),
-      Date.now(),
-      due + 60_000,
+      "INSERT INTO run_restarts(request,run,restart) VALUES('approved','{}',?)",
+      JSON.stringify({ until: due + 60_000, due }),
     );
     advance(0);
     await wake();
@@ -1850,8 +1847,7 @@ it("uses partial indexes for service recovery, placements, active History and As
       asks_state_expires:
         "SELECT * FROM asks WHERE state='approved' AND expires_at>1 AND id<>'a' AND shape IN ('release.deploy','card.move')",
       asks_run: "SELECT id FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1'",
-      asks_restart_due:
-        "SELECT id FROM asks WHERE json_extract(spec,'$.restart.due') IS NOT NULL ORDER BY json_extract(spec,'$.restart.due') LIMIT 1",
+      run_restarts_due: "SELECT * FROM run_restarts WHERE due IS NOT NULL ORDER BY due LIMIT 1",
       jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
       jobs_placement:
         "SELECT id FROM jobs WHERE " +

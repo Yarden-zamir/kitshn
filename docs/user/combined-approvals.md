@@ -24,7 +24,7 @@ A share with one of them allows only these changes:
 
 Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy.
 
-An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again.
+An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again. A workflow run on GitHub does not wait: kitshn starts it again after the last approval, as it does for one approval. A newer deploy of the same app ends the older request.
 
 kitshn refuses every other operation of such a share at once, such as the first deploy of an app, a deploy to a machine, a restart or reading a secret. It asks nobody.
 

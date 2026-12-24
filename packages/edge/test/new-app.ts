@@ -167,9 +167,7 @@ export const settled = (object: string) =>
     .poll(() =>
       inDb(object, (sql) =>
         sql
-          .exec<{ due: number }>(
-            "SELECT json_extract(spec,'$.restart.due') AS due FROM asks WHERE json_extract(spec,'$.restart.due') IS NOT NULL",
-          )
+          .exec<{ due: number }>("SELECT due FROM run_restarts WHERE due IS NOT NULL")
           .toArray()
           .every((row) => row.due > Date.now()),
       ),
@@ -179,8 +177,8 @@ export const settled = (object: string) =>
 export async function later(object: string, ms: number) {
   await inDb(object, (sql) =>
     sql.exec(
-      `UPDATE asks SET spec=json_set(spec,'$.restart.due',json_extract(spec,'$.restart.due') - ?,
-         '$.restart.until',json_extract(spec,'$.restart.until') - ?) WHERE json_extract(spec,'$.restart.due') IS NOT NULL`,
+      `UPDATE run_restarts SET restart=json_set(restart,'$.due',due - ?,
+         '$.until',json_extract(restart,'$.until') - ?) WHERE due IS NOT NULL`,
       ms,
       ms,
     ),
