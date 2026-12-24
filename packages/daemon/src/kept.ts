@@ -102,10 +102,11 @@ const fdOf = (socket: Server | Socket): number | undefined => {
 export function peerEnded(socket: Socket): boolean {
   const fd = fdOf(socket);
   if (fd === undefined) return true;
-  // struct pollfd: the file, the events that it asks for, and those that came. Linux names this one POLLRDHUP.
+  // struct pollfd: the file, the events that it asks for, and those that came. Linux has POLLRDHUP for this, and macOS
+  // says POLLHUP, but only to somebody who asks for POLLIN.
   const asked = new DataView(new ArrayBuffer(8));
   asked.setInt32(0, fd, true);
-  asked.setInt16(4, 0x2000, true);
+  asked.setInt16(4, 0x2001, true);
   libc()?.poll(new Uint8Array(asked.buffer), 1, 0);
   // Also POLLERR and POLLHUP.
   return (asked.getInt16(6, true) & 0x2018) !== 0;
