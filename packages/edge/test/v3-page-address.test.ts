@@ -17,6 +17,7 @@ import { wire } from "./kernel.ts";
 
 const DOMAIN = "sample-team.workers.dev";
 const HOST = `report.${DOMAIN}`;
+const PAGE = "<title>Hello</title>hello";
 const OWNER = "owner@example.com";
 const settings: V3Env = {
   ...(env as unknown as V3Env),
@@ -106,7 +107,7 @@ async function setup(state: DurableObjectState, vars: V3Env) {
       requestId: crypto.randomUUID(),
       source: "folder",
       hostname,
-      files: [{ path: "index.html", contentType: "text/html", sha256: await hash("hello") }],
+      files: [{ path: "index.html", contentType: "text/html", sha256: await hash(PAGE) }],
     };
     const workload = { driver: "site", hostname: null, name: "report" };
     const input = { name: "report", roomId, placeId: null, capabilities: { workload }, siteDrop };
@@ -120,7 +121,7 @@ async function setup(state: DurableObjectState, vars: V3Env) {
     const staged = await op("release.deploy", { cardId, requestId: siteDrop.requestId, manifest });
     expect(staged).toMatchObject({ ok: true });
     const ref = { cardId, revision: staged.data.revision };
-    expect(await op("release.upload", { ...ref, path: "index.html" }, "hello")).toMatchObject({ ok: true });
+    expect(await op("release.upload", { ...ref, path: "index.html" }, PAGE)).toMatchObject({ ok: true });
     expect(await op("release.activate", { ...ref, manifest })).toMatchObject({
       ok: true,
       data: { page: { address: `https://${hostname}` } },
@@ -139,7 +140,7 @@ async function setup(state: DurableObjectState, vars: V3Env) {
   const releaseState = (cardId: string) =>
     sql.exec<{ state: string }>("SELECT state FROM site_releases WHERE card_id=? AND current=1", cardId).one()
       .state;
-  return { sql, map, op, create, publish, visit, stateOf, releaseState, state, vars };
+  return { sql, map, request, op, create, publish, visit, stateOf, releaseState, state, vars };
 }
 const workerPut = expect.objectContaining({
   op: "put",
@@ -158,7 +159,7 @@ describe("a page without an own domain", () => {
       ).toBe(false);
       expect(releaseState(cardId)).toBe("confirmed");
       const page = await visit();
-      expect([page.status, await page.text()]).toEqual([200, "hello"]);
+      expect([page.status, await page.text()]).toEqual([200, PAGE]);
       map.cf.take();
       expect(await op("card.delete", { cardId })).toMatchObject({ ok: true });
       await map.alarm();
@@ -181,7 +182,25 @@ describe("a page without an own domain", () => {
       expect((await visit(HOST, await accessToken("other-aud", { email: OWNER }))).status).toBe(403);
       expect((await visit(HOST, await accessToken(app.aud, { email: "eve@example.com" }))).status).toBe(403);
       const mine = await visit(HOST, await accessToken(app.aud, { email: OWNER }));
-      expect([mine.status, await mine.text()]).toEqual([200, "hello"]);
+      expect([mine.status, await mine.text()]).toEqual([200, PAGE]);
+    }));
+
+  it("shows the title of the page on its card, and that a private one asks for a login", () =>
+    fixture(async ({ map, publish, request, sql }) => {
+      const cardId = await publish("open");
+      const meta = async () =>
+        (await (await request(`/api/cards/${cardId}/meta?refresh=1`)).json()) as {
+          title: string | null;
+          frameable: boolean;
+          frameReason: string | null;
+        };
+      expect(await meta()).toMatchObject({ title: "Hello", frameable: true, frameReason: null });
+      store.deleteWire(sql, "open");
+      await map.alarm();
+      // The object that answers the visits is another instance here, and it remembers a public page for some seconds.
+      const later = Date.now() + 60_000;
+      vi.spyOn(Date, "now").mockImplementation(() => later);
+      expect(await meta()).toMatchObject({ title: null, frameReason: expect.stringMatching(/Access login/) });
     }));
 
   it("refuses a name that another Worker has before anybody approves it, and asks nothing for other calls", () =>

@@ -23,6 +23,7 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
+import type { Fetcher as SiteFetcher } from "./kernel/site-meta.ts";
 import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
@@ -586,6 +587,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override includedDomain(): string | null {
     // Without the reconciler nothing makes the Worker of a page.
     return this.createCloudflare() === null ? null : includedDomain(this.env.KITSHN_HOST);
+  }
+
+  /** Cloudflare lets no Worker fetch another `workers.dev` address of its account, so kitshn reads its own pages here. */
+  protected override siteFetch(): SiteFetcher {
+    return async (input, init) => {
+      if (!isIncluded(new URL(input).hostname)) return fetch(input, init);
+      const response = await serveHost(new Request(input, init), this.env, this.env.KITSHN.get(this.ctx.id));
+      // A visitor meets the login of Access before this answer. The reader stops there and never opens it.
+      return response.status === 403 ? Response.redirect("https://login.cloudflareaccess.com/") : response;
+    };
   }
 
   protected override deployment(): Deployment {
