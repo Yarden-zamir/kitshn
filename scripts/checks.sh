@@ -47,9 +47,9 @@ mkdir "$work/home" "$work/tmp" "$work/tools"
 
 if [ ! -d "$tools" ]; then
   echo "Getting Node $node, Bun $bun and pnpm $pnpm."
-  curl -fsSL --retry 3 --max-time 300 "https://nodejs.org/dist/$node/node-$node-$build.tar.gz" -o "$work/node.tar.gz" ||
-    not_here "This Mac could not get Node."
-  # A wrong checksum is a failure and not a reason to go elsewhere.
+  code="$(curl -fsSL --retry 3 --max-time 300 -w '%{http_code}' -o "$work/node.tar.gz" \
+    "https://nodejs.org/dist/$node/node-$node-$build.tar.gz")" || [ "$code" = 404 ] || not_here "This Mac could not get Node."
+  # A version that does not exist, or a wrong checksum, is a failure and not a reason to go elsewhere.
   echo "$sum  $work/node.tar.gz" | shasum -a 256 -c -
   tar -xzf "$work/node.tar.gz" -C "$work/tools" --strip-components 1
   env -i HOME="$work/home" PATH="$work/tools/bin:/usr/bin:/bin" \
