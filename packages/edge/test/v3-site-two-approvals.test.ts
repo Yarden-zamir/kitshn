@@ -289,6 +289,7 @@ async function fixture(state: DurableObjectState) {
         .toBe(0);
     },
     share,
+    post,
     own,
     unshare: () =>
       changeIdentity(
@@ -915,6 +916,49 @@ describe("a Worker under a share that needs two approvals", () => {
       expect(await f.run("9", FILES, call)).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
     },
   );
+
+  for (const [name, change] of [
+    [
+      "nobody can read the live version",
+      (f: Fixture) => (f.workers.fail = { at: "/versions/", status: 503 }),
+    ],
+    [
+      "another version goes live right after it",
+      ({ workers }: Fixture) => {
+        const upload = workers.upload;
+        Object.assign(workers, {
+          upload: async (...call: Parameters<typeof upload>) => {
+            await upload(...call);
+            workers.live("api", "somebody-else");
+          },
+        });
+      },
+    ],
+  ] as const)
+    scenario(`is not confirmed when ${name}`, async (f) => {
+      await both(f, (await f.deployWorker()).askId);
+      await f.uploadWorker((await f.deployWorker()).data.upload);
+      change(f);
+      expect((await f.deployWorker()).data).toEqual({ script: "api" });
+      expect(outcomes(f)).toEqual(["committed"]);
+    });
+
+  scenario("uses no approvals up for a request ID that already has another request", async (f) => {
+    const call = async () =>
+      (
+        await f.post("bot", "/op/cf-app.deploy", JSON.stringify(await f.workerPlan()), {
+          "x-kitshn-request-id": "one",
+        })
+      ).json<Answer>();
+    f.share([approval("owner")]);
+    expect((await call()).askId).toEqual(expect.any(String));
+    f.share(TWO);
+    const other = await f.deployWorker();
+    await both(f, other.askId);
+    expect(await call()).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.requests()).toEqual([null]);
+    expect(await f.deployWorker()).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+  });
 
   scenario("is refused without such a share, before kitshn asks Cloudflare", async (f) => {
     f.unshare();

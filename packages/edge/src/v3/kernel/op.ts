@@ -1961,8 +1961,7 @@ async function runPrepared(
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const { verdict } = evaluateRule(graph, rule, now);
     // Whoever may not upload at all reads why from the gate.
-    if (verdict === "ask" || (verdict === "run" && (!found || found.approval)))
-      throw refused({ reason: "no-open-deploy" });
+    if (verdict === "ask" || (verdict === "run" && !found)) throw refused({ reason: "no-open-deploy" });
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
@@ -1974,13 +1973,14 @@ async function runPrepared(
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
   if (deploy?.plan && deploy.combined && !goesOn) {
+    plugins.command?.requireExactAsk(undefined);
     const answer = await deploy.combined.start(
       pluginCaller(caller),
       { op: name as Deploy["op"], cardId: same!.card_id, text: reviewText, requirements: call.requirements },
       { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
       (names) => inputLines({ shows, ask: call.op.ask }, input, names, false),
       (id) => {
-        started = begin(id!);
+        started = begin(id ?? null);
         return { result: { ok: true, data: null }, events: [] };
       },
     );
@@ -2034,8 +2034,8 @@ async function runPrepared(
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
-  // Whoever needs no approval any more starts again.
-  if (used === null && !found?.approval) started ??= found;
+  // Whoever needs no approval any more goes on by their own right.
+  if (used === null && found) started ??= { ...found, approval: null };
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
@@ -2110,7 +2110,9 @@ async function runPrepared(
   ).catch((error: unknown) => {
     throw selfCheckedRefusal(sql, caller, call, error, now);
   });
-  if (started?.approval && !start!.open() && !store.getAsk(sql, started.approval))
+  // As for the receipt of the call (commands.ts): only a version that Cloudflare named confirms it.
+  const live = isRecord(output) && typeof output["observedVersion"] === "string";
+  if (live && started?.approval && !store.getAsk(sql, started.approval))
     plugins.combined?.()?.confirm(started.approval);
   const outcome = pluginResult(call, output);
   if (used && outcome.result.ok && unchanged(outcome.result.data))

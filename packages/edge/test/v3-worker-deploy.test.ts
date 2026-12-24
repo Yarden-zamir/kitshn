@@ -361,11 +361,30 @@ describe("a Worker deploy that stops half way", () => {
     expect((await deploy(other.at, agent, other.plan)).askId).toEqual(expect.any(String));
   });
 
-  it("starts again for a caller who needs no approval any more", async () => {
+  it("compares the lost reply first, also for a caller who needs no approval any more", async () => {
+    const { at, plan } = await ready();
+    await inCloudflare(
+      at,
+      (workers) => void (workers.fail = { at: "PUT /accounts/acct/workers/scripts/api", after: true }),
+    );
+    await deploy(at, agent, plan);
+    await inCloudflare(at, (workers) => workers.live("api", "somebody-else"));
+    await inDb(at.object, (sql) => putWire(sql, wire("ask-agent", { targetId: "team", who: "agent" })));
+    expect(await deploy(at, agent, plan)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("another version is live now") },
+    });
+    expect(await inCloudflare(at, ({ uploads }) => uploads.length)).toBe(1);
+  });
+
+  it("goes on for a caller who needs no approval any more, with the files that arrived", async () => {
     const { at, plan } = await ready();
     await inDb(at.object, (sql) => putWire(sql, wire("ask-agent", { targetId: "team", who: "agent" })));
     expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
     expect(await inCloudflare(at, ({ uploads }) => uploads.length)).toBe(1);
+    const sessions = ({ calls }: FakeWorkers) =>
+      calls.filter((each) => each.endsWith("upload-session")).length;
+    expect(await inCloudflare(at, sessions)).toBe(1);
   });
 
   it("goes on when the token of the upload is too old, and ends after a day", async () => {
