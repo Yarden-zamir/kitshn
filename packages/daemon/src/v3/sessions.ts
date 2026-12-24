@@ -17,7 +17,7 @@ import {
   REPLY_HEADER,
   INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
-  LEASE_MS,
+  SILENT_KEEPALIVES,
   PASS_PARAM,
   SESSION_CLOSE,
   SESSION_PATH,
@@ -192,6 +192,8 @@ export class Session {
   readonly #windows = new StreamWindows();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #keepalive: ReturnType<typeof setInterval> | undefined;
+  /** The keepalives that went out since the client was last heard. */
+  #silent = 0;
 
   constructor(
     private readonly ws: ServerWebSocket<SessionData>,
@@ -212,7 +214,23 @@ export class Session {
     return this.#phase === "closed";
   }
 
+  heard() {
+    this.#silent = 0;
+  }
+
+  /**
+   * Ends the Session of a client that went silent. The ping goes with each keepalive, as a browser answers it even for a
+   * tab whose timers sleep, which sends no frame. The idle timer of Bun never ends one: each keepalive starts it again.
+   */
+  #keep() {
+    if (this.#silent === SILENT_KEEPALIVES) return this.close(SESSION_CLOSE.ended, "the client went silent");
+    this.#silent += 1;
+    this.ws.ping();
+    this.send({ channel: "keepalive", stream: 0 });
+  }
+
   message(data: string | Uint8Array) {
+    this.heard();
     if (this.deps.authorized?.(this.jobId) === false)
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
     if (this.#phase === "proof") {
@@ -270,7 +288,7 @@ export class Session {
     this.jobId = redeemed.jobId;
     this.#phase = "open";
     this.ws.sendText(JSON.stringify({ type: "ready" }));
-    this.#keepalive = setInterval(() => this.send({ channel: "keepalive", stream: 0 }), KEEPALIVE_MS);
+    this.#keepalive = setInterval(() => this.#keep(), KEEPALIVE_MS);
     try {
       this.#kind = this.#start(redeemed.jobId, redeemed.spec);
     } catch (error) {
@@ -911,10 +929,6 @@ export class SessionServer {
 
   listen(where: SessionListen) {
     const websocket = {
-      // Ends the Session of a client that went silent. The ping goes below the frames, so a browser answers it even for
-      // a tab whose timers sleep, which sends no `keepalive` frame.
-      idleTimeout: LEASE_MS / 1000,
-      sendPings: true,
       open: (ws: ServerWebSocket<SessionData>) => {
         if (this.#updating || this.#stopped) return ws.close(1012, "daemon restarting, retry the Session");
         const session = new Session(ws, this.deps, (gone) => {
@@ -927,6 +941,7 @@ export class SessionServer {
       message: (ws: ServerWebSocket<SessionData>, data: string | Buffer) =>
         sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
       drain: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.drain(),
+      pong: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.heard(),
       close: (ws: ServerWebSocket<SessionData>, code: number) => sessionOf.get(ws)?.closed(code),
     };
     const sessionOf = new WeakMap<ServerWebSocket<SessionData>, Session>();
