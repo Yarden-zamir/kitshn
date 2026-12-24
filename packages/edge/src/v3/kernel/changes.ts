@@ -20,6 +20,7 @@ import {
   CARD_TAGS,
   LINK_RELATIONS,
   distinctAssignment,
+  type ApprovalRow,
   parseWireRequirements,
   rulesOf,
   type CapabilityKey,
@@ -518,32 +519,39 @@ export function approvedWires(sql: SqlStorage, graph: Graph) {
   const ids = new Set<string>(extended.map((wire) => wire.id));
   return [
     ...[...graph.wires.values()].flatMap((wire) =>
-      wire.asks === null || ids.has(wire.id) ? [] : [{ ...wire, approvers: [wire.asks] }],
+      wire.asks === null || ids.has(wire.id)
+        ? []
+        : [{ ...wire, approvals: [{ memberId: wire.asks, self: wire.self !== false }] }],
     ),
     ...extended,
   ];
 }
 
+/** One approval of a Wire: who gives it, and whether a person may give it for a request of their own. */
+export type Approval = Pick<ApprovalRow, "memberId" | "self">;
+
 /**
  * Whether different people can give each approval for at least one of `recipients`, or at all while there are none. The
- * devices and logins of one identity count once, and with several approvals nobody approves their own request
- * (`buildWirePolicy`).
+ * devices and logins of one identity count once. As `isApprover`, but before anybody asks.
  */
 export function answerable(
   graph: Graph,
   recipients: readonly MemberId[],
-  approvers: readonly MemberId[],
+  approvals: readonly Approval[],
 ): boolean {
   const principal = (id: MemberId) => principalOf(graph, id).id;
-  const choices = approvers.map((approver) =>
-    [...(graph.leavesOf.get(approver) ?? [])]
-      .filter((id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier))
-      .map(principal),
-  );
-  if (choices.length < 2 || recipients.length === 0) return distinctAssignment(choices);
+  const choices = approvals.map(({ memberId, self }) => ({
+    self,
+    ids: [...(graph.leavesOf.get(memberId) ?? [])].filter(
+      (id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier),
+    ),
+  }));
+  if (recipients.length === 0) return distinctAssignment(choices.map(({ ids }) => ids.map(principal)));
   return recipients.some((leaf) => {
-    const self = principal(leaf);
-    return distinctAssignment(choices.map((ids) => ids.filter((id) => id !== self)));
+    const asker = principal(leaf);
+    const gives = (self: boolean) => (id: MemberId) =>
+      principal(id) !== asker || (self && getLeaf(graph, id).verifier === "person");
+    return distinctAssignment(choices.map(({ ids, self }) => ids.filter(gives(self)).map(principal)));
   });
 }
 
@@ -566,17 +574,17 @@ export function lostApprovals(
     ),
   );
   return approvedWires(sql, after)
-    .filter(({ id, who, approvers, endsAt }) => {
+    .filter(({ id, who, approvals, endsAt }) => {
       if (endsAt !== null && endsAt <= now) return false;
       const recipients = [...(after.leavesOf.get(who as MemberId) ?? [])];
       const known = recipients.filter((leaf) => before.members.has(leaf));
-      if (!answerable(after, [], approvers)) return back.has(id) || answerable(before, [], approvers);
+      if (!answerable(after, [], approvals)) return back.has(id) || answerable(before, [], approvals);
       // A recipient that an Undo brings back had no approvals to lose, and `answerable` reads no recipients as anybody.
       return (
         !back.has(id) &&
         known.length > 0 &&
-        answerable(before, known, approvers) &&
-        !answerable(after, recipients, approvers)
+        answerable(before, known, approvals) &&
+        !answerable(after, recipients, approvals)
       );
     })
     .map(({ id }) => id);

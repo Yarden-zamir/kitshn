@@ -53,6 +53,21 @@ To check it, share a Room with control and two approvals. Ask the recipient to r
 
 Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Shares that only combined approvals can enforce give no access until you turn it on again. The section shows how many there are. Other shares keep working.
 
+## Let approvers approve their own requests
+
+Each approver of a share has the choice **May approve their own requests**. It shows only if somebody who gets the share is also that approver, or one of its people. It is on for a new approver.
+
+- **On:** a person can approve what they, or an agent or token of theirs, asked for. They do it from a login of their own. A token can never approve a request of its own person.
+- **Off:** somebody else has to approve. If nobody else can, kitshn refuses to save the share and says so.
+
+A person in the group who can't approve a request gets no message about it, no count in the Inbox and no **Approve** button. That is so if they asked themselves and the choice is off, or if their own access is too low for it. They can still open the request and deny it, and the page says why. If the approver still has to choose something, such as the machine of a new app, kitshn can't know this before. Then it asks everybody in the group and checks the access when somebody approves.
+
+The choice stays when you turn combined approvals off again: access shows it as "never for their own request". A new Room that somebody makes through such a share keeps it. If you give the same share again, kitshn keeps the one that exists, with its choice.
+
+An agent that is a Member of its own counts as somebody else. With several approvers, each of them needs a different person, whatever this choice says. The logins and tokens of one identity count as one person.
+
+Who passes a share on can turn the choice off, but not on.
+
 ## Verify a request that you started
 
 You can start something on one device and verify it on any other device where you are signed in. The request names the login that it comes from, such as "Chrome on a Mac", and when that login began. The login names itself, so take it as a hint.

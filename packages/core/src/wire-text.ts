@@ -73,6 +73,10 @@ export function methodLimit(method: VerificationMethod | undefined, age: number)
   return "Cannot verify a single action";
 }
 
+/** Who approves, in the same words wherever a share shows it. */
+export const approverText = (name: string, self: boolean | undefined) =>
+  name + (self === false ? ", never for their own request" : "");
+
 /** With `methods`, a verification method that is not among them reads as unavailable. */
 export function describeRequirements(
   wire: WireConditions,
@@ -85,7 +89,7 @@ export function describeRequirements(
       .map((row) => {
         switch (row.kind) {
           case "approval":
-            return "Approval by " + name(row.memberId);
+            return "Approval by " + approverText(name(row.memberId), row.self);
           case "verification": {
             const age = row.maxAgeMs ?? defaultAgeMs;
             const unavailable = (id: string) =>

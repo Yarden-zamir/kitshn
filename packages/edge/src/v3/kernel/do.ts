@@ -176,7 +176,7 @@ import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
-import { askAudience, answersAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
+import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
@@ -5361,7 +5361,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (
         ask === null ||
         memberId === EVERYONE_MEMBER_ID ||
-        (ask.caller !== memberId && !answersAsk(graph, ask, memberId, now))
+        (ask.caller !== memberId && !readsAsk(graph, ask, memberId, now))
       )
         return error(404, "not-found", "No such Ask.");
       const newer = newerRequest(sql, ask);
@@ -5371,7 +5371,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           machineStatus: (id) => this.machineStatus(id),
           ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
           newer:
-            newer !== null && (newer.caller === memberId || answersAsk(graph, newer, memberId, now))
+            newer !== null && (newer.caller === memberId || readsAsk(graph, newer, memberId, now))
               ? newer.id
               : null,
         }),

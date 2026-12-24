@@ -84,7 +84,7 @@ export const identity = (id: string, ...leafIds: string[]): IdentityMember => ({
   leafIds: leafIds.map(M),
 });
 
-export type WireOptions = Partial<Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">> & {
+export type WireOptions = Partial<Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt" | "self">> & {
   asks?: string;
 };
 
@@ -96,6 +96,7 @@ export const wire = (id: string, target: Target, who: string, options: WireOptio
   ops: options.ops ?? null,
   needsPasskey: options.needsPasskey ?? false,
   asks: options.asks === undefined ? null : M(options.asks),
+  ...(options.self === false ? { self: false as const } : {}),
   endsAt: options.endsAt ?? null,
 });
 
@@ -230,7 +231,9 @@ export function randomGraph(seed: number): GraphInput {
           ? null
           : [...new Set([rng.pick(RANDOM_OP_PATTERNS), rng.pick(RANDOM_OP_PATTERNS)])],
         needsPasskey: rng.chance(0.3),
-        ...(rng.chance(0.3) ? { asks: rng.pick(memberIds) } : {}),
+        ...(rng.chance(0.3)
+          ? { asks: rng.pick(memberIds), ...(rng.chance(0.3) ? { self: false as const } : {}) }
+          : {}),
         endsAt: rng.chance(0.6) ? null : RANDOM_NOW + rng.int(-500, 500),
       }),
     );

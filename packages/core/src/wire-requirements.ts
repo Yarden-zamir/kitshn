@@ -7,7 +7,12 @@ export const VERIFICATION_AGES_MS = [0, 60_000, ACCESS_WINDOW_MS, 3_600_000, 32_
 export const BROWSER_VERIFICATION_METHOD = "browser-webauthn";
 export const DEFAULT_VERIFICATION_METHODS = ["access-passkey", "trusted-device"] as const;
 
-export type ApprovalRow = { readonly kind: "approval"; readonly memberId: MemberId };
+export type ApprovalRow = {
+  readonly kind: "approval";
+  readonly memberId: MemberId;
+  /** The person behind the request may give this approval, from a login of their own. */
+  readonly self: boolean;
+};
 export type VerificationRow = {
   readonly kind: "verification";
   readonly methods: readonly string[];
@@ -23,7 +28,13 @@ export type SignedCheckRow = {
 };
 export type WireRequirement = ApprovalRow | VerificationRow | SignedCheckRow;
 export type WireConditions =
-  | { readonly asks: MemberId | null; readonly needsPasskey: boolean; readonly requirements?: never }
+  | {
+      readonly asks: MemberId | null;
+      readonly needsPasskey: boolean;
+      /** `self` of the approval. Without it, true. */
+      readonly self?: false;
+      readonly requirements?: never;
+    }
   | {
       readonly requirements: readonly WireRequirement[];
       readonly asks?: never;
@@ -54,8 +65,10 @@ function parseRow(value: unknown): WireRequirement {
   record(value);
   const kind = value.kind;
   if (kind === "approval") {
-    requireValid(Object.keys(value).length === 2);
-    return { kind, memberId: name(value.memberId) as MemberId };
+    // A row from before the choice has no `self`, and allowed it.
+    const { self = true } = value;
+    requireValid(Object.keys(value).length === ("self" in value ? 3 : 2) && typeof self === "boolean");
+    return { kind, memberId: name(value.memberId) as MemberId, self };
   }
   if (kind === "verification") {
     requireValid(Object.keys(value).length === 3);
@@ -89,7 +102,15 @@ function parseRow(value: unknown): WireRequirement {
 export const requirementKey = (row: WireRequirement) => canonicalJson(parseRow(row));
 
 export function unionRequirements(rows: readonly WireRequirement[]): WireRequirement[] {
-  const unique = new Map(Array.from(rows, parseRow).map((row) => [canonicalJson(row), row]));
+  const parsed = Array.from(rows, parseRow);
+  // One approver gives one approval, so where two rows differ the stricter one counts.
+  const strict = new Set(
+    parsed.flatMap((row) => (row.kind === "approval" && !row.self ? [row.memberId] : [])),
+  );
+  const merged = parsed.map((row) =>
+    row.kind === "approval" && strict.has(row.memberId) ? { ...row, self: false } : row,
+  );
+  const unique = new Map(merged.map((row) => [canonicalJson(row), row]));
   return [...unique.keys()].sort().map((key) => unique.get(key)!);
 }
 export function parseWireRequirements(input: unknown): WireRequirement[] {
@@ -104,7 +125,8 @@ export function normalizeWireRequirements(wire: WireConditions): WireRequirement
   }
   requireValid(typeof wire.needsPasskey === "boolean");
   const rows: WireRequirement[] = [];
-  if (wire.asks !== null) rows.push({ kind: "approval", memberId: name(wire.asks) as MemberId });
+  if (wire.asks !== null)
+    rows.push({ kind: "approval", memberId: name(wire.asks) as MemberId, self: wire.self !== false });
   if (wire.needsPasskey)
     rows.push({ kind: "verification", methods: [...DEFAULT_VERIFICATION_METHODS], maxAgeMs: null });
   return rows;
@@ -163,14 +185,15 @@ export function supportsVerification(row: VerificationRow, method: VerificationM
 export function ordinaryConditions(wire: WireConditions, defaultAgeMs: number) {
   const access = { id: "access-passkey", assurance: "access-session", boundsConfirmed: true } as const;
   let asks: MemberId | null = null;
+  let self = true;
   let needsPasskey = false;
   for (const row of normalizeWireRequirements(wire)) {
-    if (row.kind === "approval" && asks === null) asks = row.memberId;
+    if (row.kind === "approval" && asks === null) ({ memberId: asks, self } = row);
     else if (row.kind === "verification" && supportsVerification(row, access, defaultAgeMs))
       needsPasskey = true;
     else return null;
   }
-  return { asks, needsPasskey };
+  return { asks, needsPasskey, ...(self ? {} : { self }) };
 }
 
 /** The adapter verifies trust, scope, subject, session, revocation and token validity first.
@@ -221,7 +244,7 @@ export function distinctAssignment<T>(choices: readonly (readonly T[])[]): boole
 function preserves(held: WireRequirement, next: WireRequirement) {
   switch (held.kind) {
     case "approval":
-      return next.kind === held.kind && held.memberId === next.memberId;
+      return next.kind === held.kind && held.memberId === next.memberId && (held.self || !next.self);
     case "signed-check":
       return (
         next.kind === held.kind &&

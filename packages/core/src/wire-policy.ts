@@ -179,14 +179,11 @@ export function buildWirePolicy(
       if (!partial && call.answerGrants?.length && (!singleApproval || answers.size !== 1)) return null;
       if (!partial && [...answers.keys()].some((id) => !approvals.some((row) => row.memberId === id)))
         return null;
-      const options = approvals.map(({ memberId }) => {
+      const options = approvals.map(({ memberId, self }) => {
         const members = answers.has(memberId) ? [answers.get(memberId)!] : approvers;
         return members.filter(
           (leaf) =>
-            leaf !== EVERYONE_MEMBER_ID &&
-            isApprover(graph, leaf, memberId, caller) &&
-            (independent(leaf) || (approvals.length === 1 && getLeaf(graph, leaf).verifier === "person")) &&
-            canAnswer(leaf),
+            leaf !== EVERYONE_MEMBER_ID && isApprover(graph, leaf, memberId, caller, self) && canAnswer(leaf),
         );
       });
       const choices = options.map((list) => [...new Set(list.map(principal))]);

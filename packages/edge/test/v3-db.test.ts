@@ -440,6 +440,7 @@ it("reads combined requirements from a snapshot hit as it does from the rows", (
       endsAt: null,
       requirements: approvers.map((memberId) => ({
         kind: "approval" as const,
+        self: true,
         memberId: memberId as MemberId,
       })),
     });
@@ -2850,7 +2851,9 @@ describe("Identity reader and activation", () => {
         storage,
         {
           revision: after.revision,
-          wires: [{ ...owner, requirements: [{ kind: "approval", memberId: "bob" as MemberId }] }],
+          wires: [
+            { ...owner, requirements: [{ kind: "approval", memberId: "bob" as MemberId, self: true }] },
+          ],
         },
         policy,
       );
@@ -3059,7 +3062,7 @@ describe("Identity reader and activation", () => {
             {
               ...owner,
               id: "dependent",
-              requirements: [{ kind: "approval", memberId: "delegated" as MemberId }],
+              requirements: [{ kind: "approval", memberId: "delegated" as MemberId, self: true }],
             },
           ],
           trust,

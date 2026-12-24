@@ -510,6 +510,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             passkey: spec.answer.passkey === true,
             ask: {
               caller: caller.memberId,
+              passkey: spec.callerPasskey ?? false,
               approverId: ask.approver as MemberId,
               requirements: plan.requirements,
             },

@@ -166,7 +166,12 @@ describe("evaluateRule", () => {
 });
 
 describe("evaluateAnswer", () => {
-  const ask = { caller: M("ci"), approverId: M("team"), requirements: [need(onCard("doc"), "use")] };
+  const ask = {
+    caller: M("ci"),
+    passkey: false,
+    approverId: M("team"),
+    requirements: [need(onCard("doc"), "use")],
+  };
   const answer = (wires: readonly Wire[], request: Partial<AnswerRequest>) =>
     evaluateAnswer(
       buildGraph(world(wires, { members: [leaf("phone", "token"), set("me", "alice", "phone")] })),
@@ -183,7 +188,7 @@ describe("evaluateAnswer", () => {
     expect(
       answer([wire("g", onCard("doc"), "gh", { level: "control" })], { approver: M("gh") }),
     ).toMatchObject({
-      reason: "not-approver",
+      reason: "not-an-approver",
     });
   });
 

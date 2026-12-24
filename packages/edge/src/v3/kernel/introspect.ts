@@ -59,6 +59,7 @@ import {
   PolicyFields,
   RoomView,
   StateSummary,
+  OwnRequests,
   WireView,
 } from "../shared/reads.ts";
 import type { PolicyMap } from "../sharing/map.ts";
@@ -75,10 +76,10 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { answersAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
+import { readsAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
 import { answerableAsks, callerAsks } from "./ask-state.ts";
 import type { MachineReport } from "./connect.ts";
-import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
+import { cardTitle, combinedRequirements, loadGraph, nameOf, wholeGraph } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -218,6 +219,7 @@ const wireView = (graph: Graph, wire: Wire, map?: PolicyMap): typeof WireView.Ty
   ops: wire.ops,
   needsPasskey: wire.needsPasskey,
   asks: wire.asks,
+  ...(wire.self === false && { self: false as const }),
   endsAt: wire.endsAt,
 });
 
@@ -344,6 +346,7 @@ function cardView(
         ops: grant.ops,
         needsPasskey: grant.needsPasskey,
         asks: grant.asks,
+        ...(grant.self === false && { self: false as const }),
         endsAt: grant.endsAt,
         wireId: grant.source.wireId,
         on: targetKey(grant.source.on),
@@ -508,8 +511,8 @@ const approvalFields = {
 };
 const directFields = { kind: Schema.Literal("direct") };
 const ListedWire = Schema.Union([
-  Schema.Struct({ ...WireRecord.members[0].fields, ...PolicyFields }),
-  Schema.Struct({ ...WireRecord.members[1].fields, ...PolicyFields }),
+  Schema.Struct({ ...WireRecord.members[0].fields, self: OwnRequests, ...PolicyFields }),
+  Schema.Struct({ ...WireRecord.members[1].fields, self: OwnRequests, ...PolicyFields }),
 ]);
 const lookup = {
   ...accessScope,
@@ -590,7 +593,7 @@ function readAccess(
     });
     // Withdrawal is a separate, all-grants operation. Only link the original approver to a readable Ask.
     if ("previous" in result && result.previous && input.call.op === "wire.delete") {
-      const origin = grantOrigin(result.previous);
+      const origin = grantOrigin(result.previous, combinedRequirements(graph, result.previous.id));
       const row = sql
         .exec<{ id: string }>(
           `SELECT a.id FROM asks a, json_each(a.spec, '$.answer.grants') g
@@ -602,7 +605,7 @@ function readAccess(
         )
         .toArray()[0];
       const ask = row && store.getAsk(sql, row.id);
-      if (ask && (answersAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
+      if (ask && (readsAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
         return { ...identity, ...result, approvalId: ask.id };
     }
     return { ...identity, ...result };

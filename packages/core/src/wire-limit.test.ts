@@ -6,7 +6,7 @@ import { M } from "./testkit.ts";
 import { COMBINED_LIMIT, heldWireLimit, wireLimit } from "./wire-limit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
 
-const approval = (id: string) => ({ kind: "approval", memberId: M(id) }) as const;
+const approval = (id: string, self = true) => ({ kind: "approval", memberId: M(id), self }) as const;
 const TWO = [approval("a"), approval("b")];
 const full = {
   level: "control",

@@ -614,7 +614,7 @@ it("reviews combinations and reconciles a lost reply without replaying the write
   expect(edit).toMatchObject({
     id: direct.id,
     requirements: expect.arrayContaining([
-      { kind: "approval", memberId: "team" },
+      { kind: "approval", memberId: "team", self: true },
       { kind: "verification", methods: ["access-passkey", "trusted-device"], maxAgeMs: 0 },
       {
         kind: "signed-check",
@@ -630,6 +630,36 @@ it("reviews combinations and reconciles a lost reply without replaying the write
   expect(identity.status).toHaveBeenCalledWith(proposal.requestId);
   expect(identity.commit).toHaveBeenCalledTimes(1);
   expect(runCall).not.toHaveBeenCalled();
+});
+it("offers a person's own requests only where that can matter, and says no when unchecked", async () => {
+  const identity = identityFixture();
+  const { click, open } = fixture();
+  open(graph, identity);
+  await click(/^bob ends/);
+  await click("+ Add requirement");
+  await click("Approval by Member or set");
+  const choice = () => screen.queryByRole("checkbox", { name: "May approve their own requests" });
+  const approver = async (name: string) => {
+    fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: name } });
+    await click(name);
+  };
+  // Bob gets the share, and alice is somebody else.
+  await approver("alice");
+  expect(choice()).toBeNull();
+  // The team has bob in it.
+  await click("Remove requirement 1");
+  await click("+ Add requirement");
+  await click("Approval by Member or set");
+  await approver("team");
+  expect(choice()).toHaveProperty("checked", true);
+  fireEvent.click(choice()!);
+  expect(choice()).toHaveProperty("checked", false);
+  await click("Review access");
+  await screen.findByText("The external site will lose this grant.");
+  const proposal = vi.mocked(identity.review).mock.calls[0]![0];
+  expect("wires" in proposal && proposal.wires[0]).toMatchObject({
+    requirements: [{ kind: "approval", memberId: "team", self: false }],
+  });
 });
 it.each(["invite", "edit", "remove"])(
   "reviews an ordinary %s through identity and commits once",
@@ -714,7 +744,7 @@ it("disables edits for explicit Wires on a reader-only server", async () => {
   const identity = identityFixture();
   const wires = new Map(identity.wires);
   const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
-  wires.set(direct.id, { ...base, requirements: [{ kind: "approval", memberId: M("team") }] });
+  wires.set(direct.id, { ...base, requirements: [{ kind: "approval", memberId: M("team"), self: true }] });
   const { open, click } = fixture();
   open(graph, { ...identity, wires, extendedWrites: false });
   await click(/^bob ends/);

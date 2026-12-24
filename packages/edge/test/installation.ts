@@ -313,14 +313,15 @@ function identity(storage: DurableObjectStorage) {
     endsAt: null,
     requirements,
   });
-  const approval = (memberId: string) => ({ kind: "approval", memberId: memberId as MemberId }) as const;
+  const approval = (memberId: string, self = true) =>
+    ({ kind: "approval", memberId: memberId as MemberId, self }) as const;
   changeIdentity(
     storage,
     {
       revision: identitySnapshot(sql).revision,
       wires: [
         combined("w-both", "eve", [
-          approval("ana"),
+          approval("ana", false),
           { kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 },
         ]),
         combined("w-asks-connection", "eve", [approval("app-connection")]),
