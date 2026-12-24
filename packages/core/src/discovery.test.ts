@@ -144,7 +144,7 @@ describe("caller-scoped discovery", () => {
       expect(findTargets(visible, { text, kind: "card" }).exact?.id).toBe("list");
     expect(findTargets(visible, "private.test").matches).toEqual([]);
     expect(describeTarget(visible, "list")).toMatchObject({
-      hosts: ["list.example.test", "food.example.test", "shop.example.test", "old.example.test"],
+      hosts: ["list.example.test", "food.example.test", "old.example.test", "shop.example.test"],
     });
     const conflict = { ...shared, name: "food.example.test" };
     expect(findTargets({ ...visible, cards: [groceries, conflict] }, "food.example.test").resolution).toBe(
