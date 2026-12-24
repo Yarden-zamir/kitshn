@@ -1,10 +1,10 @@
 # Copy a Site with its files
 
-A script or an agent can put files into an [Active Site](active-sites.md) and read them back, without a browser. So it can move or copy a whole Site.
+A script or an agent can put files into an [Active Site](active-sites.md) and read them back, without a browser. So it can move or copy a whole Site. To take a live Site from Cloudflare to your machine, [add `runsOn`](places.md#move-a-live-site-to-your-machine) instead.
 
 ## Put a file in, read a file back
 
-Both calls need `control` and work for Sites on Cloudflare. The second line reads a file of at most 4 MiB.
+Both calls need `control` and work for Sites on Cloudflare. For 7 days after a Site moved to a machine, `site.export` and `site.upload_read` with `"beforeMove": true` read what Cloudflare still has. To make a new Site from it, add that field to the calls for the old Card in the script below. The second line reads a file of at most 4 MiB.
 
 ```sh
 kitshn op site.upload_add --body cat.png "$(jq -n --argjson size "$(wc -c < cat.png)" \

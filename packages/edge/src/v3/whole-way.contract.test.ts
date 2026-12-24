@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -347,6 +347,16 @@ globalThis.fetch = Object.assign(
     expect(execFileSync("docker", ["ps", "-aq"], { encoding: "utf8" })).toBe("");
   });
 
+  /** The secrets of the Sites. */
+  let vaultId: string;
+  /** The tunnel of the machine, once the address goes there. A route to the Worker comes before the record. */
+  const tunnelOf = (host: string) => {
+    const { dns_records: records, routes } = cloudflare.lists;
+    const routed = routes!.some((each) => each["pattern"] === `${host}/*`);
+    const tunnel = records!.some((each) => each["name"] === host && each["type"] === "CNAME");
+    return tunnel && !routed ? portOf("gate-port") : null;
+  };
+
   it("gives the page of a Site the same at kitshn and on a machine", { timeout: 120_000 }, async () => {
     const got: string[] = [];
     cloudflare.internet = async (request) => {
@@ -356,7 +366,7 @@ globalThis.fetch = Object.assign(
       return new Response("thanks");
     };
     const store = { name: "Vault", roomId: "private", placeId: null, capabilities: { values_meta: {} } };
-    const { cardId: vaultId } = await op("card.create", store);
+    ({ cardId: vaultId } = await op("card.create", store));
     for (const [key, value] of Object.entries({ URL: RECEIVER, SECRET: WEBHOOK_SECRET }))
       await op("secrets.set", { cardId: vaultId, key, value, preview: false });
     const { members } = await get("/api/state");
@@ -371,9 +381,7 @@ export default defineApps({
 });`,
     );
     writeFileSync(join(app, "public/index.html"), "<!doctype html><title>The page</title>");
-    const browser = await SiteBrowser.open(cloudflare, (host) =>
-      host === "local.localhost" ? portOf("gate-port") : null,
-    );
+    const browser = await SiteBrowser.open(cloudflare, tunnelOf);
     try {
       for (const cardId of ["cloud", "local"]) {
         const runsOn = cardId === "local" ? { runsOn: [placeId] } : {};
@@ -397,4 +405,101 @@ export default defineApps({
       await browser.stop();
     }
   });
+
+  it(
+    "moves a live Site to the machine, and its page answers all the time",
+    { timeout: 120_000 },
+    async () => {
+      const host = "cloud.localhost";
+      /** One request of a visitor, wherever the address goes now. */
+      const visit = async (path: string, text?: string) => {
+        const port = tunnelOf(host) ?? Number((await cloudflare.address()).port);
+        const headers = {
+          host,
+          "x-forwarded-proto": "https",
+          "mf-original-url": `https://${host}${path}`,
+          "content-type": "application/json",
+          authorization: `Bearer ${WEBHOOK_SECRET}`,
+        };
+        return new Promise<{ status: number; body: string }>((resolve) => {
+          const method = text === undefined ? "GET" : "POST";
+          const request = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (answer) => {
+            let body = "";
+            answer.on("data", (chunk) => (body += String(chunk)));
+            answer.on("end", () => resolve({ status: answer.statusCode!, body }));
+          });
+          request.on("error", (error) => resolve({ status: 0, body: String(error) }));
+          request.end(text && JSON.stringify({ text }));
+        });
+      };
+      const notes = async () =>
+        (JSON.parse((await visit("/_kitshn/data/notes?limit=200")).body).rows as any[]).map(
+          ({ data }) => data.text,
+        );
+      const before = await notes();
+      expect(before).toContain("from the page");
+
+      writeFileSync(
+        join(app, "kitshn.recipe.ts"),
+        `import { defineApps, site } from "kitshn";
+export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`,
+      );
+      const saved: string[] = [];
+      const seen: { at: number; what: string; status: number; body: string }[] = [];
+      let moving = true;
+      const watch = async (what: string, every: number, look: () => ReturnType<typeof visit>) => {
+        while (moving) {
+          const at = Date.now();
+          seen.push({ at, what, ...(await look()) });
+          await sleep(every);
+        }
+      };
+      let count = 0;
+      const moveStarts = Date.now();
+      const visitors = [
+        watch("page", 20, () => visit("/")),
+        watch("rows", 20, () => visit("/_kitshn/data/notes")),
+        watch("change", 100, async () => {
+          const text = `note ${++count}`;
+          const answer = await visit("/_kitshn/in/in", text);
+          if (answer.status === 201) saved.push(text);
+          return answer;
+        }),
+      ];
+      const { code, said } = await cli(ANA, "deploy", "--app", "cloud");
+      await sleep(1000);
+      moving = false;
+      await Promise.all(visitors);
+      expect(code, said + log).toBe(0);
+      expect(tunnelOf(host)).not.toBeNull();
+
+      /** The longest time from an answer that was not good to the next good one. */
+      const longest = (what: string) => {
+        let since: number | null = null;
+        let most = 0;
+        for (const { at, status } of seen.filter((each) => each.what === what)) {
+          if (status >= 400 || status === 0) since ??= at;
+          else if (since !== null) {
+            most = Math.max(most, at - since);
+            since = null;
+          }
+        }
+        expect(since, `${what} answers again`).toBeNull();
+        return most;
+      };
+      const times = Object.fromEntries(["page", "rows", "change"].map((what) => [what, longest(what)]));
+      const bad = seen.filter(({ status }) => status >= 400 || status === 0);
+      console.log(
+        `The move of a Site: milliseconds without a good answer ${JSON.stringify(times)}, all ${Date.now() - moveStarts}; ${count} changes, ${bad.length} refused`,
+      );
+      expect(bad.filter(({ what }) => what !== "change")).toEqual([]);
+      // Whatever was not saved said so.
+      for (const { status, body } of bad)
+        expect([status, body]).toEqual([503, expect.stringContaining("nothing was saved")]);
+      expect(new Set(await notes())).toEqual(new Set([...before, ...saved]));
+      expect(existsSync(join(data, "sites/cloud/data/site.db"))).toBe(true);
+      const kept = await op("site.export", { cardId: "cloud", beforeMove: true });
+      expect(kept.uploads).toHaveLength(1);
+    },
+  );
 });

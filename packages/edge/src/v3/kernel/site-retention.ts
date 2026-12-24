@@ -13,12 +13,66 @@ export const DELETED_SITES_KIND = "deleted-sites";
 const MACHINE_SITE_IDS = "machine-site-ids";
 export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+const MOVED_SITES = "moved-sites";
+/** What Cloudflare keeps of a Site that moved to a machine. Nothing writes there any more. */
+interface MovedCopy {
+  readonly until: number;
+  /** The version whose files belong to it. null: a Site from before releases. */
+  readonly shows: string | null;
+}
+export const keepMovedCopy = (sql: SqlStorage, cardId: string, copy: MovedCopy) =>
+  store.putPluginKv(
+    sql,
+    MOVED_SITES,
+    cardId,
+    new TextEncoder().encode(JSON.stringify(copy)).buffer as ArrayBuffer,
+  );
+export const forgetMovedCopy = (sql: SqlStorage, cardId: string) =>
+  store.deletePluginKv(sql, MOVED_SITES, cardId);
+/** null: nobody can read this note, so it gives no copy to readers and no time to the clean-up, and deletes nothing. */
+function decodeMoved(cardId: string, blob: ArrayBuffer): MovedCopy | null {
+  try {
+    const { until, shows } = JSON.parse(new TextDecoder().decode(blob)) as MovedCopy;
+    if (Number.isFinite(until) && (shows === null || typeof shows === "string")) return { until, shows };
+  } catch {
+    // Below, as for a note with other content.
+  }
+  console.error("Invalid note of a moved site. Its copy at Cloudflare stays", cardId);
+  return null;
+}
+/** The copy that reads may use. Its end time counts for them, also while the clean-up waits or stopped half way. */
+export function movedCopy(sql: SqlStorage, cardId: string, now = Date.now()): MovedCopy | null {
+  const blob = store.getPluginKv(sql, MOVED_SITES, cardId);
+  const copy = blob && decodeMoved(cardId, blob);
+  return copy && copy.until > now ? copy : null;
+}
+/** A safety copy of kitshn can still need the data, as for a deleted Site (`purgeAt`). */
+const movedCopies = (sql: SqlStorage) =>
+  sql
+    .exec<{ id: CardId; blob: ArrayBuffer }>(
+      `SELECT scope_key AS id, blob FROM plugin_kv WHERE plugin_kind = ?
+         AND scope_key NOT IN (SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?)`,
+      MOVED_SITES,
+      KEPT_KIND,
+    )
+    .toArray()
+    .flatMap(({ id, blob }) => {
+      const copy = decodeMoved(id, blob);
+      return copy ? [{ id, until: copy.until }] : [];
+    });
+export const dueMovedCopies = (sql: SqlStorage, now: number) =>
+  movedCopies(sql).flatMap(({ id, until }) => (until <= now ? [id] : []));
+
+/** Whether a deleted Site ran on a machine, so its data is there. */
+export const wasOnMachine = (sql: SqlStorage, id: string) =>
+  store.getPluginKv(sql, MACHINE_SITE_IDS, id) !== null;
+
 /** All drivers share the card id. Only Undo can reclaim one that still owns Site data. */
 export function reservedSiteId(sql: SqlStorage, id: string) {
   return (
     activeSiteRevision(sql, id) !== null ||
     store.getPluginKv(sql, DELETED_SITES_KIND, id) !== null ||
-    store.getPluginKv(sql, MACHINE_SITE_IDS, id) !== null
+    wasOnMachine(sql, id)
   );
 }
 
@@ -116,6 +170,7 @@ export function trackSiteCard(
 ): void {
   if (before !== null && next === null && workloadDriver(before) === "site") {
     if (machinePlace(before)) store.putPluginKv(sql, MACHINE_SITE_IDS, cardId, new ArrayBuffer(0));
+    if (movedCopy(sql, cardId, now)) keepMovedCopy(sql, cardId, { until: now, shows: null });
     const release = sql
       .exec<KeptRelease>(`SELECT ${KEPT.join()} FROM site_releases WHERE card_id=? AND current=1`, cardId)
       .toArray()[0];
@@ -205,7 +260,8 @@ const purgeAt = (sql: SqlStorage, site: DeletedSite) =>
   site.retryAt ?? (keptOf(sql, site.cardId).length > 0 ? Infinity : site.deletedAt + SITE_RETENTION_MS);
 
 export function nextSitePurge(sql: SqlStorage): number | null {
-  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)));
+  const moved = movedCopies(sql).map(({ until }) => until);
+  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)), ...moved);
   return next === Infinity ? null : next;
 }
 
@@ -232,5 +288,6 @@ export const forgetDeletedSite = (sql: SqlStorage, cardId: string) =>
 /** Everything of a deleted Site is gone. */
 export function forgetPurgedSite(sql: SqlStorage, cardId: string): void {
   forgetDeletedSite(sql, cardId);
+  forgetMovedCopy(sql, cardId);
   store.deletePluginKv(sql, KEPT_KIND, cardId);
 }

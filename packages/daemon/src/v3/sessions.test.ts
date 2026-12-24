@@ -1305,6 +1305,53 @@ describe("the session endpoint", () => {
     expect(server.reserveUpdate()).toBe(true);
   });
 
+  it("ends the Session of a client that answers no ping, and keeps one that only answers pings", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    let pings = 0;
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: () => ++pings,
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const session = new Session(
+      socket,
+      {
+        jobs,
+        host: new PluginHost([demo]),
+        home: tempFolder(),
+        log: () => {},
+        redeem: async () => ({
+          jobId: J("silent"),
+          spec: { kind: "op", op: "demo.count", cardId: C("app"), caller: owner, input: {} },
+        }),
+      },
+      () => {},
+    );
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => timers.mock.calls.length > 0, "ready");
+    // A tab whose timers sleep: no frame, but its browser answers each ping.
+    for (let i = 0; i < 10; i++) {
+      tick();
+      session.heard();
+    }
+    expect(pings).toBe(10);
+    for (let i = 0; i < 3; i++) tick();
+    expect(closes).toEqual([]);
+    tick();
+    expect(closes).toEqual(["1000 the client went silent"]);
+  });
+
   it("fails the Job of an op whose connection breaks as the op starts", async () => {
     const { jobs, reports } = endpoint(() => new Error("unused"));
     let gone = 0;

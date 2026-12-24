@@ -60,6 +60,8 @@ export interface SiteRelease {
   /** The addresses of the Site, also when the recipe names none. */
   readonly hostnames?: readonly string[];
   readonly page?: PublishedPage;
+  /** The Site moves to a machine: so many files are not there yet, and it still works where it is. */
+  readonly copying?: number;
 }
 
 /** What a publisher reads of a page that is live. */
