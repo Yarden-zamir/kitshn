@@ -7,7 +7,7 @@
 // The daemon does not update itself while a run goes on (`OpenRun`).
 // Otherwise it ends with `deliveries.complete`; a complete that fails a few times is left, so the lease runs out and
 // `onLost` decides on the Worker (K-2105).
-import type { EventOpInput, EventOpOutput, RunEnd } from "@kitshn/core";
+import type { EventOpInput, EventOpOutput, Printed, RunEnd } from "@kitshn/core";
 import { namesUpload } from "@kitshn/core";
 import { KEEPALIVE_MS, LEASE_MS, type JobId } from "@kitshn/core/client";
 import { CommitRefused } from "./event-checkout.ts";
@@ -35,6 +35,8 @@ export interface HandlerRun {
   releaseToken(): Promise<NonNullable<Credentials["repo"]>>;
   /** Extends the lease now and keeps `checkpoint` when given. Throws when kitshn cannot be reached. */
   heartbeat(checkpoint?: unknown): Promise<HeartbeatStatus>;
+  /** What the commit of the event shows of the output. It goes to kitshn with the end of the run. */
+  printed(printed: Printed): void;
 }
 
 export type DeliveryHandler = (run: HandlerRun) => Promise<RunEnd>;
@@ -203,7 +205,8 @@ export class DeliveryWorker {
       stopped: Stop | null;
       /** The last checkpoint of the handler, until kitshn keeps it. Each heartbeat carries it until then. */
       checkpoint: { readonly value: Checkpoint } | null;
-    } = { stopped: null, checkpoint: null };
+      printed: Printed | null;
+    } = { stopped: null, checkpoint: null, printed: null };
     const stop = (why: Stop, text: string) => {
       if (state.stopped !== null) return;
       state.stopped = why;
@@ -263,7 +266,10 @@ export class DeliveryWorker {
     );
     let outcome: RunEnd;
     try {
-      outcome = await this.#outcome(lease, controller.signal, heartbeat, () => clearTimeout(timeout));
+      outcome = await this.#outcome(lease, controller.signal, heartbeat, {
+        printed: (printed) => void (state.printed = printed),
+        commandEnded: () => clearTimeout(timeout),
+      });
     } finally {
       clearInterval(ticker);
       clearTimeout(timeout);
@@ -284,6 +290,7 @@ export class DeliveryWorker {
     await this.#complete(name, {
       ...fence,
       outcome,
+      ...(state.printed === null ? {} : { printed: state.printed }),
       ...(state.checkpoint === null ? {} : { checkpoint: state.checkpoint.value }),
     });
   }
@@ -292,7 +299,7 @@ export class DeliveryWorker {
     lease: Lease,
     signal: AbortSignal,
     heartbeat: HandlerRun["heartbeat"],
-    commandEnded: () => void,
+    tell: Pick<HandlerRun, "printed" | "commandEnded">,
   ): Promise<RunEnd> {
     const { handler } = lease;
     if (
@@ -326,7 +333,7 @@ export class DeliveryWorker {
         file: file?.path ?? null,
         signal,
         heartbeat,
-        commandEnded,
+        ...tell,
         releaseToken: async () => {
           const fence = { deliveryId: lease.deliveryId, attempt: lease.attempt };
           const { repo } = await this.options.ops("deliveries.credentials", { ...fence, release: true });

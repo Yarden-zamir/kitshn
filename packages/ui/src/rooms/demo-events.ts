@@ -1,7 +1,6 @@
-// The demo of the Events of a card: subscriptions of the repo card example/riffle (a CI build with an all-offline
-// fallback to GitHub Actions, a pull request check with an untrusted-fork fallback, a Check Run op of dana's whose
-// command you do not read), of riffle, of studio and of the uploads of trek-site, and deliveries in every state. Replay, Cancel and Delete change
-// the demo state as the Worker would.
+// The demo of the Events of a card: subscriptions of the repo card example/riffle (two builds that go to GitHub
+// Actions when no machine can, and an op of dana's), of riffle, of studio and of the uploads of trek-site, and
+// deliveries in every state. Replay, Cancel and Delete change the demo state as the Worker would.
 import type {
   CardId,
   DeliveryState,
@@ -18,11 +17,6 @@ import type { EventsSource } from "./events.ts";
 
 const MINUTE = 60_000;
 const SHA = "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3";
-
-const dispatch = (workflow: string) => ({
-  op: "github.dispatch",
-  input: { cardId: "riffle-gh", workflow, ref: "main" },
-});
 
 const subscription = (
   id: string,
@@ -44,16 +38,16 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       on: "github.pushed",
       where: { subject: "riffle-gh" as CardId, match: { branch: "main" } },
       runOn: "place:docker" as MemberId,
-      handler: { kind: "recipe", repo: "riffle-gh" as CardId, export: "ci", revision: SHA },
+      handler: { kind: "command", run: "bun install && bun run build" },
       debounce: { key: "branch", period: 30_000 },
-      fallback: { when: "all-offline", ...dispatch("ci.yml") },
+      fallback: "build.yml",
     }),
     subscription("sub-pr", {
       on: "github.pr_synced",
       runOn: "t3-studio" as MemberId,
       handler: { kind: "command", run: "bun install && bun test" },
       concurrency: { mode: "cancel-previous", key: "pr" },
-      fallback: { when: "untrusted-fork", ...dispatch("pr.yml") },
+      fallback: "build.yml",
     }),
     subscription(
       "sub-check",
@@ -64,7 +58,6 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
           op: "github.set_check_run",
           input: { cardId: "riffle-gh", name: "kitshn review", status: "queued" },
         },
-        trustedAuthorsOnly: false,
       },
       "dana",
     ),
@@ -159,6 +152,8 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     } as DeliveryView;
   };
   const pushed = { repo: "example/riffle", repoId: "101", ref: "refs/heads/main", branch: "main", sha: SHA };
+  const onGitHub = { fallback: true, placeId: "place-edge" as CardId } as const;
+  const run = "https://github.com/example/riffle/actions/runs/1862";
   const pr = (number: number, trusted: boolean) => ({
     repo: "example/riffle",
     repoId: "101",
@@ -184,34 +179,55 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     sizeBytes,
   });
   const deliveries = [
-    delivery("sub-ci", "github.pushed", "riffle-gh", 3, "leased", { placeId: "studio" as CardId }, pushed),
+    delivery(
+      "sub-ci",
+      "github.pushed",
+      "riffle-gh",
+      3,
+      "leased",
+      { placeId: "studio" as CardId, check: { title: "Runs on our own machine" } },
+      pushed,
+    ),
     delivery(
       "sub-mac",
       "github.tagged",
       "riffle-gh",
       6,
       "succeeded",
-      { placeId: "studio" as CardId, release },
+      { placeId: "studio" as CardId, release, check: { title: "Passed" } },
       tagged,
     ),
-    delivery("sub-pr", "github.pr_synced", "riffle-gh", 9, "pending", {}, pr(415, true)),
+    delivery(
+      "sub-pr",
+      "github.pr_synced",
+      "riffle-gh",
+      9,
+      "pending",
+      { check: { title: "Waits for a machine" } },
+      pr(415, true),
+    ),
     delivery(
       "sub-pr",
       "github.pr_synced",
       "riffle-gh",
       26,
-      "succeeded",
-      { fallback: true, attempt: 1, placeId: "place-edge" as CardId },
-      pr(416, false),
+      "leased",
+      { ...onGitHub, check: { title: "Runs on GitHub Actions", url: run } },
+      pr(416, true),
     ),
-    delivery("sub-check", "github.pr_synced", "riffle-gh", 26, "succeeded", {}, pr(416, false)),
+    delivery("sub-check", "github.pr_synced", "riffle-gh", 26, "succeeded", {}, pr(416, true)),
     delivery(
       "sub-ci",
       "github.pushed",
       "riffle-gh",
       55,
       "failed",
-      { attempt: 6, snoozes: 2, placeId: "studio" as CardId, error: "Failed after 4 attempts." },
+      {
+        attempt: 2,
+        placeId: "studio" as CardId,
+        error: "The command ended with exit code 2.",
+        check: { title: "Failed with exit code 2" },
+      },
       pushed,
     ),
     delivery(
@@ -220,7 +236,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       "riffle-gh",
       90,
       "succeeded",
-      { fallback: true, placeId: "place-edge" as CardId },
+      { ...onGitHub, check: { title: "Passed on GitHub Actions", url: run } },
       pushed,
     ),
     delivery(
@@ -229,7 +245,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       "riffle-gh",
       130,
       "canceled",
-      { error: "Canceled by the newer event ev-2." },
+      { error: "Canceled by the newer event ev-2.", check: { title: "Cancelled" } },
       pr(415, true),
     ),
     delivery(
@@ -238,7 +254,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       "riffle-gh",
       200,
       "dropped",
-      { error: "Debounced by the newer event ev-6." },
+      { error: "Debounced by the newer event ev-6.", check: { title: "Cancelled" } },
       pushed,
     ),
     delivery("sub-crash", "service.crashed", "riffle", 42, "succeeded", { placeId: "place-edge" as CardId }),
@@ -349,9 +365,33 @@ export function demoEvents(
           },
         };
       const row = find(deliveryId);
-      if (row === undefined || ["pending", "leased", "succeeded"].includes(row.state))
+      if (
+        row === undefined ||
+        row.state === "pending" ||
+        row.state === "leased" ||
+        (row.state === "succeeded" && row.check === undefined)
+      )
         return refuse("Only a delivery that failed, died, was canceled or dropped runs again.");
-      change(deliveryId, { state: "pending", snoozes: 0, error: null, nextAt: Date.now() });
+      const at = Date.now();
+      const fresh = { state: "pending", snoozes: 0, error: null, nextAt: at } as const;
+      if (row.check === undefined) {
+        change(deliveryId, fresh);
+        return ok;
+      }
+      const run: DeliveryView = {
+        ...row,
+        ...fresh,
+        id: `${deliveryId}-${at}`,
+        attempt: 0,
+        executions: [],
+        target: "machine",
+        fallback: false,
+        placeId: null,
+        check: { title: "Waits for a machine" },
+        createdAt: at,
+        updatedAt: at,
+      };
+      state = { ...state, deliveries: [run, ...state.deliveries] };
       return ok;
     },
     async cancel(deliveryId) {

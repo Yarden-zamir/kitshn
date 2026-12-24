@@ -278,12 +278,9 @@ describe("the sentence", () => {
   ])("names %j", (handler, runOn, what) => {
     expect(says(handler, runOn)).toBe(`Anyone who signs in can start ${what}, with a file that they upload.`);
   });
-  it("is whole for a long command, and names what runs while every machine is offline", () => {
+  it("is whole for a long command", () => {
     const run = "x".repeat(4_000);
     expect(says({ kind: "command", run }, "studio")).toContain(run);
-    expect(says(command, "studio", { fallback: { when: "all-offline", op: "github.dispatch" } })).toBe(
-      "Anyone who signs in can start sort on studio, or the operation github.dispatch in kitshn while no machine is online, with a file that they upload.",
-    );
   });
   it("names the machine of a command that the reader may not read", () => {
     expect(says({ kind: "command", run: HIDDEN_RUN }, "studio")).toBe(

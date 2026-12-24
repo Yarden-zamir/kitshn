@@ -154,12 +154,18 @@ async function fixture(state: DurableObjectState) {
     protected override workflowRun(_repoId: string, runId: string): WorkflowRun {
       const attempt = () => github.attempts.get(runId) ?? 1;
       return {
-        read: async () => ({ attempt: attempt(), ended: !github.running.has(runId), succeeded: false }),
+        read: async () => ({
+          attempt: attempt(),
+          ended: !github.running.has(runId),
+          succeeded: false,
+          conclusion: null,
+        }),
         start: async () => {
           github.attempts.set(runId, attempt() + 1);
           github.started.push(runId);
           return true;
         },
+        cancel: async () => {},
       };
     }
     /** The end of the connection that a machine talks to. */

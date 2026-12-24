@@ -12,7 +12,6 @@ import {
   eventOps,
   isEventOpName,
   machinePlace,
-  repoIdOf,
   type CardId,
   type ChangeId,
   type SubscriptionSpec,
@@ -25,8 +24,16 @@ import {
   type MemberId,
   type Outcome,
   type SubscriptionView,
+  namesCommit,
+  type Printed,
 } from "@kitshn/core";
-import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
+import {
+  buildsCommit,
+  oneChance,
+  recipeSubscriptions,
+  replacementPlan,
+} from "@kitshn/core/subscription-rules";
+import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { repoRunOf } from "./asks.ts";
 import { askForBuilds, buildsThatLack } from "./builds.ts";
@@ -79,6 +86,8 @@ export interface EventRuntime {
   readonly takesRuns?: IsOnline;
   /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
   readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
+  /** What a run printed, for the check of its commit. No table holds it. */
+  readonly onPrinted?: (deliveryId: string, printed: Printed) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
   readonly runAs?: (memberId: MemberId, op: string, input: unknown) => Promise<OpOutcome>;
 }
@@ -267,17 +276,12 @@ async function credentials(
   if (held.row.target !== "machine") throw fenced();
   if (lease.release === true && spec.files === undefined)
     throw refused("This subscription puts no files into a release.");
-  const problem = deliveryProblem(graph, held.sub, held.row, now, placeId);
-  if (problem !== null) throw refused(`Refused: ${problem}`);
-  const event = JSON.parse(held.row.event) as EventEnvelope;
-  /** Somebody can link the card to another repository while its run waits or goes on. */
-  const mustBeItsRepo = (current: Graph) => {
-    const card = current.cards.get(event.subject);
-    const { repo: name, repoId } = event.data as EventPayload<"github.tagged">;
-    if (oneChance(spec) && card !== undefined && repoIdOf(card) !== repoId)
-      throw refused(`${event.subject} belongs to another repository now, and this event is from ${name}.`);
+  const mayRun = (current: Graph, { sub, row }: typeof held, at: number) => {
+    const problem = deliveryProblem(current, sub, row, at, placeId);
+    if (problem !== null) throw refused(`Refused: ${problem}`);
   };
-  mustBeItsRepo(graph);
+  mayRun(graph, held, now);
+  const event = JSON.parse(held.row.event) as EventEnvelope;
   if (runAs === undefined)
     throw new OpFailure("not-found", "This kitshn reads no credentials of deliveries.");
   const secrets: Record<string, string> = {};
@@ -312,13 +316,8 @@ async function credentials(
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
   const at = Date.now();
   const still = engine.held(placeId, lease, at);
-  if (
-    still === null ||
-    pauseModeOf(sql) !== "off" ||
-    deliveryProblem(unattendedGraph(sql), still.sub, still.row, at, placeId) !== null
-  )
-    throw fenced();
-  mustBeItsRepo(unattendedGraph(sql));
+  if (still === null || pauseModeOf(sql) !== "off") throw fenced();
+  mayRun(unattendedGraph(sql), still, at);
   return { secrets, secretKeys: [...secretKeys], repo };
 }
 
@@ -364,7 +363,7 @@ export function validate(
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
-  { engine, isOnline, canRunRecipes, takesRuns = isOnline, onRecipeCapability }: EventRuntime,
+  { engine, isOnline, canRunRecipes, takesRuns = isOnline, onRecipeCapability, onPrinted }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
@@ -577,7 +576,12 @@ function run(
             const sub = engine.subscription(delivery.subscriptionId);
             const waits =
               sub === null ? null : waitsForMachine(graph, sub, delivery, now, isOnline, takesRuns);
-            return waits === null ? delivery : { ...delivery, error: waits };
+            const check = namesCommit(delivery.event.type) ? checkView(storage.sql, delivery.id) : null;
+            return {
+              ...delivery,
+              ...(waits === null ? {} : { error: waits }),
+              ...(check === null ? {} : { check }),
+            };
           }),
       });
     }
@@ -589,19 +593,25 @@ function run(
       // A delivery that `deliveries.list` hides is unknown here too.
       const shows = (passkey: boolean) =>
         found !== null && showsEvent(graph, caller.memberId, found.view.event, now, passkey);
+      // Whoever controls the repo card builds its commits again. Any other run belongs to its subscriber.
+      const shared = name === "deliveries.cancel" || (sub !== null && buildsCommit(sub.spec));
       if (found === null || sub === null || !manages(graph, caller, sub, name, now) || !shows(caller.passkey))
-        // Only the subscriber replays, and a subscriber needs no passkey here: one helps only with a cancel.
+        // A subscriber needs no passkey here.
         throw unmanaged(
           graph,
           caller,
-          name === "deliveries.cancel" && shows(true) ? sub : null,
+          shared && shows(true) ? sub : null,
           name,
           now,
           `delivery ${input.deliveryId}`,
         );
       // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
-      if (name === "deliveries.replay" && sub.owner !== caller.memberId)
+      if (!shared && sub.owner !== caller.memberId)
         throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");
+      if (name === "deliveries.replay" && shared)
+        return plain({
+          deliveryId: engine.again(graph, input.deliveryId, crypto.randomUUID(), now, isOnline),
+        });
       const changed =
         name === "deliveries.replay"
           ? engine.replay(input.deliveryId, now)
@@ -661,9 +671,9 @@ function run(
     }
     case "deliveries.complete": {
       const input = rawInput as EventOpInput<"deliveries.complete">;
-      return plain({
-        status: engine.complete(mustBeMachine(graph, caller, name), input, input.outcome, now),
-      });
+      const status = engine.complete(mustBeMachine(graph, caller, name), input, input.outcome, now);
+      if (status === "ok" && input.printed !== undefined) onPrinted?.(input.deliveryId, input.printed);
+      return plain({ status });
     }
   }
 }

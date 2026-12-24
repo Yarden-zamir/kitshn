@@ -13,7 +13,8 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import type { DeliveryHandler } from "./deliveries.ts";
 import { type Checkouts, CommitRefused } from "./event-checkout.ts";
-import type { Jobs } from "./jobs.ts";
+import type { JobProcess, Jobs } from "./jobs.ts";
+import { PrintedLog } from "./printed.ts";
 import type { Publish } from "./release-files.ts";
 import { type Argv, errorText } from "./run.ts";
 
@@ -177,10 +178,11 @@ export function commandHandler(
     const { secrets, secretKeys, repo } = run.credentials;
     const { handler, event, execution } = lease;
     if (handler.kind !== "command") throw new Error(`the command runner got a ${handler.kind} handler`);
-    const start = async (cwd: string, commit: Commit): Promise<RunEnd> => {
+    const maskValues = secretValuesOf(secrets, secretKeys);
+    const start = async (cwd: string, commit: Commit, log?: PrintedLog): Promise<RunEnd> => {
       const vars = eventVars(secrets, { ...lease, file, commit });
       if (signal.aborted) throw new Error("the run stopped before its command started");
-      const job = await jobs.start(execution.id as JobId, {
+      const command: JobProcess = {
         // A Mac that nobody uses falls asleep in the middle of a build.
         argv: [
           ...(process.platform === "darwin" ? ["/usr/bin/caffeinate", "-i"] : []),
@@ -189,17 +191,19 @@ export function commandHandler(
         cwd,
         env: { ...daemonEnv(), ...vars },
         stdin: false,
-        maskValues: secretValuesOf(secrets, secretKeys),
+        maskValues,
         endsWithDaemon: true,
         // Its checkout goes, and the token for its files comes, only when nothing of it runs any more.
         ...(namesCommit(event.type) ? { leavesNothing: true } : {}),
         ...(process.platform === "win32" ? { verbatim: true } : {}),
-      });
+      };
+      const job = await jobs.start(execution.id as JobId, command, undefined, log?.take);
       const kill = () => void job.signal("KILL");
       if (signal.aborted) kill();
       signal.addEventListener("abort", kill, { once: true });
       try {
         const { code, signal: by } = await job.ended;
+        if (log !== undefined) run.printed(log.end());
         return { _tag: "exited", code, signal: by };
       } finally {
         signal.removeEventListener("abort", kill);
@@ -215,7 +219,8 @@ export function commandHandler(
       async (folder, commit) => {
         // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
         if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
-        const end = await start(folder, { ...named, sha: commit });
+        const log = new PrintedLog(folder, maskValues);
+        const end = await start(folder, { ...named, sha: commit }, log);
         const { files } = lease;
         const { tag } = named;
         if (files === undefined || tag === undefined || end._tag !== "exited" || end.code !== 0) return end;
@@ -230,18 +235,20 @@ export function commandHandler(
             folder,
             files,
             tag,
-            sha,
             commit,
             token: () => run.releaseToken(),
             holds: async () => (await run.heartbeat()) === "ok",
             signal,
           });
-          return { ...end, release };
+          return {
+            ...end,
+            release: "problem" in release ? { problem: log.clean(release.problem) } : release,
+          };
         } catch (error) {
           if (signal.aborted) throw error;
           // The build passed, so no other machine builds it again.
           const problem = `The build passed, but kitshn could not publish it: ${errorText(error)}`;
-          return { ...end, release: { problem: problem.slice(0, 1000) } };
+          return { ...end, release: { problem: log.clean(problem).slice(0, 1000) } };
         } finally {
           awake?.kill();
         }

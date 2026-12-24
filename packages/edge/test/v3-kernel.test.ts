@@ -10822,7 +10822,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
   });
   const deleteApp = { op: "files.delete", input: { cardId: "app", path: null } };
 
-  it("publishes a GitHub webhook to the repo cards of its repo id only, and runs an untrusted fork's fallback in kitshn", async () => {
+  it("publishes a GitHub webhook to the repo cards of its repo id only, and starts nothing for an untrusted fork", async () => {
     const object = await seedEvents();
     await inDb(object, (sql) => {
       putCard(
@@ -10841,24 +10841,24 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       runOn: "mac",
       handler: { kind: "command", run: "make test" },
     };
-    const withFallback = { ...prs, fallback: { when: "untrusted-fork", ...deleteApp } };
-    expect((await op(object, "ana", "subscriptions.create", withFallback)).body.ok).toBe(true);
+    const inKitshn = { ...prs, runOn: undefined, handler: { kind: "op", ...deleteApp } };
+    expect((await op(object, "ana", "subscriptions.create", inKitshn)).body.ok).toBe(true);
     expect((await op(object, "ana", "subscriptions.create", prs)).body.ok).toBe(true);
     await runInDurableObject(stub(object), (instance) => instance.online.add("mac"));
-    // A branch of the repo itself: trusted, so both handlers run on mac.
+    // A branch of the repo itself: trusted, so both handlers run.
     expect(await stub(object).githubWebhook("d-same", pullRequest({ fork: false }))).toEqual({
       cards: 1,
       deliveries: 2,
       budget: false,
     });
-    // A fork of an author whom nothing trusts: only the fallback runs, in kitshn.
+    // A fork of an author whom nothing trusts starts nothing, on a machine or in kitshn.
     expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({
       cards: 1,
-      deliveries: 1,
+      deliveries: 0,
       budget: false,
     });
     // GitHub redelivers with the same id, and no subscriber gets it twice.
-    expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({
+    expect(await stub(object).githubWebhook("d-same", pullRequest({ fork: false }))).toEqual({
       cards: 1,
       deliveries: 0,
       budget: false,
@@ -10868,19 +10868,11 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       deliveries: 0,
       budget: false,
     });
-    await until(async () =>
-      (await deliveriesOf(object)).some((each) => each.fallback && each.state !== "pending"),
-    );
+    await until(async () => (await deliveriesOf(object)).some((each) => each.state === "succeeded"));
     const rows = await deliveriesOf(object);
-    expect(
-      rows.filter((each) => each.fallback).map((each) => [each.state, each.event.data["trusted"]]),
-    ).toEqual([["succeeded", false]]);
-    expect(
-      rows.filter((each) => !each.fallback).map((each) => [each.state, each.event.data["trusted"]]),
-    ).toEqual([
-      ["pending", true],
-      ["pending", true],
-    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((each) => each.event.data["trusted"] === true)).toBe(true);
+    expect(new Set(rows.map((each) => each.state))).toEqual(new Set(["pending", "succeeded"]));
   });
 
   it("carries the delivery of an op handler through the Job that it starts, and stops the chain at depth 4", async () => {
@@ -10939,7 +10931,6 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       on: "github.pr_synced",
       where: { subject: "app" },
       handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: "{event.headRef}" } },
-      trustedAuthorsOnly: false,
     });
     expect([refused.body.error?.code, refused.body.error?.message]).toEqual([
       "invalid",

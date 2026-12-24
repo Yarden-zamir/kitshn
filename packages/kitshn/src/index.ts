@@ -307,6 +307,11 @@ export type EventPayloads = {
     readonly state: string;
     readonly exitCode: number | null;
     readonly placeId: string | null;
+    readonly name?: string;
+    readonly sha?: string;
+    readonly tag?: string;
+    readonly branch?: string;
+    readonly pr?: number;
   };
   readonly "service.crashed": { readonly exitCode: number | null; readonly restarts: number };
   readonly "github.pushed": {
@@ -620,7 +625,10 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly where?: {
     /** A card id, or `{ room }`: every card of that Room and its Folders. Default: the card of the app. */
     readonly subject?: string | { readonly room: string };
-    /** Each named payload field must equal its value. */
+    /**
+     * Each named payload field must equal its value. In `branch`, `tag`, `baseRef` and `headRef`, `*` stands for any
+     * text: `{ branch: "release/*" }`.
+     */
     readonly match?: Partial<EventPayloads[E]>;
   };
   /**
@@ -642,16 +650,20 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly throttle?: { readonly key?: PayloadField<E>; readonly limit: number; readonly period: Duration };
   /** Not for a command of a GitHub event: the same commit gives the same result. */
   readonly retry?: { readonly maxAttempts?: number };
-  /** Not for a command of a GitHub event: each machine gets one chance. When a machine drops its run: wait for it (default), let another machine take it, or fail. */
+  /**
+   * When a machine drops its run: wait for it (default), let another machine take it, or fail. Not for a command of a
+   * GitHub event: there each machine gets one chance.
+   */
   readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
   /**
    * When every machine of `runOn` is offline: `true` keeps one run for later, of the newest event, else the event is
-   * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`.
+   * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`. A command of a
+   * GitHub event ends as failed instead, or goes to its `fallback`.
    */
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */
   readonly startTimeout?: Duration;
-  /** Stop a run of the command or function that takes longer: default 15 minutes, at most 1 hour. */
+  /** Stop a run of the command or function that takes longer: default 15 minutes, at most 6 hours. */
   readonly timeout?: Duration;
   /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
   readonly offline?: E extends LocalEventType ? boolean : never;
@@ -669,18 +681,11 @@ export interface SubscriptionOptions<E extends EventType> {
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";
   /**
-   * For `github.pr_synced`: skip a pull request whose author the repo card does not trust (default `true`). Only an op
-   * may say `false`: the code of an untrusted pull request never runs on a machine.
+   * For a command of a GitHub event: the file in `.github/workflows` that GitHub Actions runs instead when no machine of
+   * `runOn` is online, starts the run within five minutes or can run it, such as `"build.yml"`. It needs the trigger
+   * `workflow_dispatch` with the inputs `sha` and `branch`, `tag` or `pr`.
    */
-  readonly trustedAuthorsOnly?: E extends "github.pr_synced" ? boolean : never;
-  /**
-   * One op that kitshn runs instead, with no machine: `all-offline` when every machine of `runOn` is offline,
-   * `untrusted-fork` for a pull request whose author the repo card does not trust. Such as
-   * `{ when: "all-offline", op: "github.dispatch", input: { cardId: "repo-1", workflow: "ci.yml", ref: "main" } }`.
-   */
-  readonly fallback?: OpRun & {
-    readonly when: E extends "github.pr_synced" ? "all-offline" | "untrusted-fork" : "all-offline";
-  };
+  readonly fallback?: E extends `github.${string}` ? string : never;
 }
 
 const SUBSCRIPTION = Symbol("kitshn.subscription");
@@ -701,7 +706,7 @@ export const subscribe = <E extends EventType>(options: SubscriptionOptions<E>):
 function compileSubscription(path: string, name: string, each: Subscription): Record<string, unknown> {
   if (typeof each !== "object" || each === null || !(SUBSCRIPTION in each))
     return refuse(`${path} is not made with subscribe().`);
-  const { run, where, debounce, throttle, startTimeout, timeout, fallback, ...rest } = each[
+  const { run, where, debounce, throttle, startTimeout, timeout, ...rest } = each[
     SUBSCRIPTION
   ] as SubscriptionOptions<EventType>;
   const handler =
@@ -724,9 +729,6 @@ function compileSubscription(path: string, name: string, each: Subscription): Re
       : { throttle: { ...throttle, period: durationMs(throttle.period, `${path}.throttle.period`) } }),
     ...(startTimeout === undefined ? {} : { startTimeout: durationMs(startTimeout, `${path}.startTimeout`) }),
     ...(timeout === undefined ? {} : { timeout: durationMs(timeout, `${path}.timeout`) }),
-    ...(fallback === undefined
-      ? {}
-      : { fallback: { when: fallback.when, op: fallback.op, input: fallback.input ?? {} } }),
   };
 }
 

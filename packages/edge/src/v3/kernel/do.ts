@@ -106,6 +106,7 @@ import {
   decodeEventPayload,
   type EventEnvelope,
   type EventPayload,
+  type Printed,
   type EventType,
   evaluateProxyTokenRule,
   holdsGrant,
@@ -193,7 +194,8 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
-import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
+import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
+import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
@@ -400,7 +402,15 @@ import {
 import { newerRequest } from "./first-deploy.ts";
 import { awaitsCall, nextRestart, restartOf, runRestarts } from "./run-restarts.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
-import type { GitHubApp, WorkflowRun } from "../plugins/github-app.ts";
+import {
+  dispatchWorkflow,
+  findCheckRun,
+  type GitHubApp,
+  type Tokens,
+  workflowRun,
+  type WorkflowRun,
+  writeCheckRun,
+} from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
@@ -872,6 +882,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
+  private gitHubTurn: Promise<boolean> = Promise.resolve(false);
+  private readonly gitHubTokens: Tokens = new Map();
+  /** What runs printed, until GitHub has it. */
+  private readonly printed = new Map<string, Printed>();
   private readonly githubHook = new GitHubHook({
     sql: () => this.ctx.storage.sql,
     app: () => this.githubApp(),
@@ -1136,6 +1150,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** Whoever presses "Re-run" on GitHub may push to the repo, so the same commit runs again. */
+  private buildAgain(key: string, { repoId, check, sha }: Extract<WebhookFact, { kind: "again" }>) {
+    const { sql } = this.ctx.storage;
+    const isOnline = (placeId: CardId) => this.machineStatus(placeId).online;
+    let deliveries = 0;
+    for (const run of runsOfChecks(sql, repoId, sha, check))
+      try {
+        this.events().again(unattendedGraph(sql), run, key, Date.now(), isOnline);
+        deliveries += 1;
+      } catch (error) {
+        // It still goes on, or nobody may run it any more.
+        if (!(error instanceof EventError)) throw error;
+      }
+    if (deliveries > 0) {
+      this.notifyEnded();
+      this.deliveriesDue();
+      this.planInBackground(null);
+    }
+    return { cards: 0, deliveries, budget: false };
+  }
+
   /** RPC of the Worker: GitHub sent a message with a correct signature that says nothing about a repo. */
   githubHeard(): void {
     this.githubHook.heard(Date.now());
@@ -1154,6 +1189,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     fact: WebhookFact,
   ): { readonly cards: number; readonly deliveries: number; readonly budget: boolean } {
     this.githubHeard();
+    if (fact.kind === "again") return this.buildAgain(deliveryId, fact);
     const type =
       fact.kind === "pushed"
         ? "github.pushed"
@@ -1264,6 +1300,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           state: job.state,
           exitCode: job.exitCode ?? null,
           placeId: (job.placeId ?? null) as CardId | null,
+          ...this.events().buildOf(job.id),
         },
         store.getJobCause(sql, job.id),
         jobCause(job),
@@ -1468,24 +1505,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         parentExecutionId: leased.execution.id,
         commandId: leased.execution.commandId,
       };
-      // The `op` handler, or the `fallback` op of a fallback row (an untrusted pull request, every machine offline).
-      const run = edgeOpOf(leased.row, leased.sub.spec);
+      // GitHub Actions runs it. `tellGitHub` starts the workflow and follows it.
+      if (leased.target.kind !== "edge-op") {
+        this.notifyEnded();
+        continue;
+      }
+      const run = leased.target.handler;
       // The op runs with the delivery as its cause, so a Job that it starts or an event that it publishes carries the
       // delivery at `depth + 1` and the loop guard sees the chain (K-2106). A subscription stored before a rule change
       // must not run an op that an op handler may no longer run.
       const outcome: Outcome =
-        run === null
-          ? { _tag: "term", reason: "The subscription has no fallback op any more." }
-          : opButtonOpProblem(run.op) === null
-            ? await this.runOpHandler(
-                leased.sub.owner,
-                run.op,
-                // `{event.<field>}` in a string of the input takes that field of the event (`eventInput`).
-                eventInput(run.input, (JSON.parse(leased.row.event) as EventEnvelope).data),
-                lease,
-                leased.row.depth,
-              )
-            : { _tag: "term", reason: `An op handler may not run ${run.op}.` };
+        opButtonOpProblem(run.op) === null
+          ? await this.runOpHandler(
+              leased.sub.owner,
+              run.op,
+              // `{event.<field>}` in a string of the input takes that field of the event (`eventInput`).
+              eventInput(run.input, (JSON.parse(leased.row.event) as EventEnvelope).data),
+              lease,
+              leased.row.depth,
+            )
+          : { _tag: "term", reason: `An op handler may not run ${run.op}.` };
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
       } catch (completeError) {
@@ -1525,12 +1564,75 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Shows each Job of a run that changed, and pushes each delivery that ended to its subscriber (`deliveryPush`). */
-  private notifyEnded(): void {
+  private notifyEnded(tell = true): void {
+    if (tell && (this.checkDue() ?? Infinity) <= Date.now())
+      this.ctx.waitUntil(this.tellGitHub().then(() => this.scheduleAlarm(null)));
     const jobs = [...new Set(this.eventsOnce?.takeJobs() ?? [])];
     if (jobs.length > 0)
       this.publish(jobs.flatMap((id) => store.getJob(this.ctx.storage.sql, id) ?? []).map(jobEvent));
     for (const ended of this.eventsOnce?.takeEnded() ?? [])
       this.pushLater(`the end of delivery ${ended.deliveryId}`, () => this.pushDelivery(ended));
+  }
+
+  /** When GitHub has something to hear about a commit. A copy that waits for Resume leaves GitHub to the other kitshn. */
+  private checkDue(): number | null {
+    return this.returned !== null || this.githubApp() === null ? null : nextCheck(this.ctx.storage.sql);
+  }
+
+  /** Tells GitHub how the runs go, one turn at a time. It never throws. false: nothing was due. */
+  private tellGitHub(): Promise<boolean> {
+    this.gitHubTurn = this.gitHubTurn
+      .then(async () => {
+        const app = this.githubApp();
+        if (app === null || (this.checkDue() ?? Infinity) > Date.now()) return false;
+        const { sql } = this.ctx.storage;
+        const tokens = this.gitHubTokens;
+        const engine = this.events();
+        /** The next run of its queue or of its tag can start. */
+        let room = false;
+        const attemptOf = (run: string) => ({
+          deliveryId: run,
+          attempt: engine.delivery(run)?.row.attempt ?? 0,
+        });
+        await tellGitHub({
+          sql,
+          clock: Date.now,
+          calls: {
+            writeCheck: (repoId, request) => writeCheckRun(app, repoId, request, tokens),
+            findCheck: (repoId, sha, name, id) => findCheckRun(app, repoId, sha, name, id, tokens),
+            start: async (repoId, { file, ref, inputs }, before) =>
+              (await dispatchWorkflow(app, repoId, ref, file, inputs, tokens, before)).run,
+            run: (repoId, id) => workflowRun(app, repoId, String(id), tokens),
+          },
+          paused: () => pauseModeOf(sql) !== "off",
+          page: (run) => {
+            const host = this.deployment()?.host;
+            return host ? `https://${host}/#run/${run}` : null;
+          },
+          printed: this.printed,
+          wrote: (rows) => engine.count(Date.now(), rows),
+          deliveries: {
+            keep: (run) =>
+              engine.heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, attemptOf(run), Date.now()) === "ok",
+            end: (run, state, error) => {
+              engine.endWorkflow(run, state, error, Date.now());
+              room = true;
+            },
+            stopped: (run) => {
+              engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now());
+              room = true;
+            },
+          },
+        });
+        this.notifyEnded(false);
+        if (room) this.deliveriesDue();
+        return true;
+      })
+      .catch((error: unknown) => {
+        console.error("v3 GitHub not told of the runs", error);
+        return false;
+      });
+    return this.gitHubTurn;
   }
 
   private async pushDelivery(ended: EndedDelivery): Promise<void> {
@@ -6151,6 +6253,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
         takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
+        // An end that comes twice finds its check told already, and nothing would take the log out of memory.
+        onPrinted: (run, printed) => {
+          if (this.checkDue() !== null) this.printed.set(run, printed);
+        },
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
@@ -6658,6 +6764,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
     const requestDue = identity?.requests?.nextDue() ?? null;
     const github = this.githubHook.nextDue();
+    const check = this.checkDue();
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
@@ -6673,6 +6780,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       keys === null || keys > now ? keys : late,
       measure === null || measure > now ? measure : late,
       github === null || github > now ? github : late,
+      check === null || check > now ? check : late,
       drop === null || drop > now ? drop : late,
       purge === null || purge > now ? purge : late,
       goBack === null || goBack > now ? goBack : late,
@@ -6858,6 +6966,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {
         await this.githubHook.check();
+        await this.scheduleAlarm(now);
+        return;
+      }
+      if ((this.checkDue() ?? Infinity) <= now && (await this.tellGitHub())) {
         await this.scheduleAlarm(now);
         return;
       }

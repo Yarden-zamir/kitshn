@@ -79,7 +79,7 @@ Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one 
 
 A command of a GitHub event takes no `retry` and no `onLost`. The other policies are for every handler: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (what happens while every machine of `runOn` is offline, see below), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
 
-**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. The card of the app and the card of the machine say how many wait. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`.
+**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. The card of the app and the card of the machine say how many wait. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`. A command that builds a commit ends as failed, or [goes to GitHub Actions](events.md#when-no-machine-can).
 
 With `concurrency: queue` and a `key`, kitshn looks past at most 100 waiting runs whose key is busy. Behind more of them, a run with a free key waits until some have finished.
 
@@ -97,11 +97,85 @@ build: subscribe({
 ```
 
 - **The code:** the command runs in a new checkout of the commit, which kitshn deletes afterwards. `$KITSHN_SHA` is the commit. `$KITSHN_BRANCH`, `$KITSHN_TAG` or `$KITSHN_PR` says what the event was about, and the others are empty. A commit that no branch or tag of the repo holds never runs, such as the head of a pull request from a fork.
-- **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. A subscription to pull requests takes no `secrets`.
+- **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. `*` stands for any text in `branch`, `tag`, `baseRef` and `headRef`, such as `release/*`. A subscription to pull requests takes no `secrets`.
 - **One result for each commit.** Exit 0 passed. Any exit except 0 and 75 is a failed run, and kitshn does not try it again.
-- **One chance for each machine.** A machine that says 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline. `kitshn op deliveries.replay` gives each machine a new chance.
+- **One chance for each machine.** A machine that says 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
+- **Up to 6 hours** with `timeout: "6h"`. The default is 15 minutes.
 - **Submodules and Git LFS files** are not in the checkout, and the command gets no token for GitHub.
 - You need `use` on the repo card, because kitshn reads the code for you.
+
+### The check on the commit
+
+Each run shows on GitHub as one check of the commit, `kitshn / build` for a subscription named `build`. It appears when the event comes, and ends with the result. You can make it a required check of a branch.
+
+- **The log:** the check holds the last part of it. Its link opens the whole log on your map, for whoever may see it.
+- **Notes on lines of the diff:** print them as in GitHub Actions, at most 50: `echo "::error file=src/a.ts,line=3::no such name"`. `warning` and `notice` work too.
+- **Run it again** with **Re-run** on GitHub, or with **Run again** in the Events section if you control the repo card. That is a new run with a check and a log of its own, and every machine gets its chance again. For `concurrency` it is the newest run, so `cancel-previous` stops the run that goes on. `debounce` and `throttle` do not count for it.
+- **Everybody who sees the commit reads the check.** Keys show as `[secret]`, paths start at the checkout, and your home folder is `~`. Whatever else the command prints near its end is public in a public repo.
+- The check needs **Checks (write)** of the GitHub App. If you subscribe yourself and not through a deploy of the repo, it also needs `control` on the card. Without them the run goes on, and nothing shows on the commit.
+
+### When no machine can
+
+Name a workflow, and GitHub Actions runs the commit instead:
+
+```ts
+build: subscribe({
+  on: "github.pr_synced",
+  runOn: ["mac-1", "mac-2"],
+  run: "scripts/build.sh",
+  fallback: "build.yml",
+}),
+```
+
+It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. It never starts after the command failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
+
+The five minutes do not count while the run waits for its room in a `queue`. `startTimeout` sets another time.
+
+This `.github/workflows/build.yml` is the fallback, and it also checks the pull requests of strangers, which kitshn never runs:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      sha: { type: string, required: true }
+      pr: { type: string }
+  pull_request:
+jobs:
+  build:
+    # Our own pull requests build through kitshn.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - run: scripts/build.sh
+```
+
+- The inputs are `sha`, and `branch` for a push, `tag` for a tag or `pr` for a pull request. `kitshn check` and a deploy say when the file, the trigger or an input is missing, or when the workflow requires an input that kitshn does not send.
+- GitHub runs the version of the workflow on the branch of the event, and for a tag the one on the default branch. The file must also be on the default branch.
+- Give the job another name than the check of kitshn. GitHub counts a skipped job as passed.
+- The workflow does the whole job. kitshn puts no `files` of it into a release. If it writes them there itself, give it `concurrency: ${{ github.workflow }}-${{ inputs.tag }}`, so that two runs of one tag never write at once.
+- `fallback` needs **Actions (write)** of the GitHub App. If you subscribe yourself, it also needs `control` on the card. It does not go with `catchUp`.
+
+### Start something after a failed build
+
+`job.ended` of a build also carries `name`, the name of the subscription, and `sha` with `tag`, `branch` or `pr`:
+
+```ts
+repair: subscribe({
+  on: "job.ended",
+  where: { match: { state: "failed", name: "build" } },
+  run: {
+    op: "github.dispatch",
+    input: { cardId: "app-1", workflow: "repair.yml", inputs: { sha: "{event.sha}", tag: "{event.tag}" } },
+  },
+}),
+```
+
+`failed` is the build that failed, on a machine or on GitHub Actions. An attempt that a machine gave back ends as `canceled`, and one that it lost as `lost`. A build that no machine could start has no Job, so this event does not come. Somebody who may see the app but not its commits gets the event without `sha`, `tag`, `branch` and `pr`.
 
 ### Put the files into a release
 
@@ -122,8 +196,8 @@ mac_app: subscribe({
 - **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
 - **The release** is the one of the tag. If there is none, kitshn makes it, as a pre-release if the tag has a `-`, like `v1.2.0-nightly`. kitshn never touches a draft, and cannot add files to the published release of a repo with immutable releases.
 - **A file with the same name is replaced.** The old one stays until the new one is there.
-- **One run at a time for each tag.** A newer event of the same tag stops the older run, and a run that you start again waits for the one that goes on. With your own `concurrency`, a newer event does what you say there. Its `key` cannot be `sha`.
-- If GitHub has a fault, kitshn tries a few more times. After that the run fails and names the file. **Replay** in the Events section builds again.
+- **One run at a time for each tag.** A newer event of the same tag, or **Run again**, stops the older run and starts when that is gone. With your own `concurrency`, it does what you say there. Its `key` cannot be `sha`.
+- If GitHub has a fault, kitshn tries a few more times. After that the run fails and names the file. **Run again** in the Events section builds again.
 - `timeout` counts only for the script. An upload ends when nothing moves for two minutes.
 - If the tag moved to another commit since, nothing goes up.
 - In a release, spaces and some other characters of a name become a dot. If a feed names your files, use only letters, digits, `.`, `_` and `-`.
@@ -150,32 +224,11 @@ A workflow of a trusted repo may bring builds with no share at all. `kitshn depl
 - The repo needs no share for its own Check Runs, workflows, releases and read tokens.
 - Deploy from your own computer and you subscribe as yourself. kitshn then asks nobody, and refuses what you may not do. A build that you subscribe yourself needs a card that `github.link_repo` links, because only the repo itself gets its code without a link.
 
-- `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`. For an annotated tag, `sha` is the tag itself, and `$KITSHN_SHA` is its commit.
+- `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`. For an annotated tag, `sha` is its commit.
 - `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the card that is linked to the repo, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when both its author and the owner of the fork are the repo owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
-- A subscription to `github.pr_synced` skips an untrusted pull request (`trustedAuthorsOnly`, default `true`). Only an op may say `trustedAuthorsOnly: false`: the code of a pull request from an untrusted fork never runs on your machines.
+- **The pull request of a stranger starts nothing in kitshn,** and no setting changes that. If `trusted` is not true, no command, function or op runs. A pull request from a fork runs no command and no function, also when you trust its author, because no branch of the repo holds its code. Let GitHub Actions check it [through its own trigger](events.md#when-no-machine-can).
 
-`fallback` runs one op in kitshn instead of the handler, as the subscriber and under the rules of an op handler:
-
-- `when: "untrusted-fork"`: for a `github.pr_synced` that is not trusted.
-- `when: "all-offline"`: when every machine of `runOn` that you may run on is offline. It does not go with `catchUp`.
-
-```ts
-ci: subscribe({
-  on: "github.pr_synced",
-  where: { subject: "repo-1" },
-  runOn: "place:docker",
-  run: async (event, ctx) => ack(),
-  // A fork from a stranger builds in a dedicated secretless workflow (permissions: {}) on GitHub's machines.
-  // Never check out an untrusted {event.headSha} inside a workflow that has repository secrets or write tokens.
-  fallback: {
-    when: "untrusted-fork",
-    op: "github.dispatch",
-    input: { cardId: "repo-1", workflow: "pr-untrusted.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } },
-  },
-}),
-```
-
-A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only bounded scalar/identifier fields qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection`, `rowId` and `uploadId` (never free-form fields like `headRef`, `author` or `filename`). Treat event-supplied identifiers such as `headSha`, `baseRef` and Active Site `rowId` as untrusted data: do not pass `headSha` into a workflow that holds secrets, and guard `rowId` (e.g. `--`) if passed to a command.
+A string of an op input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only bounded scalar/identifier fields qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection`, `rowId` and `uploadId` (never free-form fields like `headRef`, `author` or `filename`). Treat event-supplied identifiers such as `headSha`, `baseRef` and Active Site `rowId` as untrusted data: do not pass `headSha` into a workflow that holds secrets, and guard `rowId` (e.g. `--`) if passed to a command.
 
 Two ops of the repo card close the loop with GitHub. Each needs `control` on it, as a write token does: a Check Run can pass a required check, and a workflow runs with the repo's secrets. A Wire with `ops: ["github.dispatch"]` gives only that one.
 
@@ -192,7 +245,7 @@ kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","
 kitshn gives its GitHub App the address and the secret of the webhook itself: when you subscribe to a `github.*` event, and then once a day. This replaces the address and the secret that the App had before. Some things only a person can do on GitHub:
 
 - **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter.
-- **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Contents (write) for `files`, Checks (write) for `github.set_check_run`, and Actions (write) for `github.dispatch`.
+- **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Contents (write) for `files`. Checks (write) for the check of each commit and for `github.set_check_run`. Actions (write) for a `fallback` and for `github.dispatch`.
 - **A new permission:** each account that installed the App has to accept it once.
 
 If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create`, `subscriptions.update` and `subscriptions.list` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check again, at most once a minute.
@@ -270,7 +323,7 @@ export default defineApp(
 
 ## In the map
 
-The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. An upload also shows the name and size of the file. You can cancel open work. The subscriber can replay a failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
+The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. An upload also shows the name and size of the file. You can cancel open work. The run of a commit shows the words of its check, and a link to GitHub Actions if it runs there. **Run again** starts a new run of the same commit for whoever controls the card. The subscriber can replay any other failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
 
 Use `kitshn op deliveries.list` to see earlier versions and retired deliveries for seven days. Each execution lists its attempt, owner, target, times and outcome. A canceled delivery accepts no more work. An execution with state `stopping` still awaits confirmation. When the row budget runs out, kitshn resumes due work at midnight UTC.
 

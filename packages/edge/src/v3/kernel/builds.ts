@@ -155,11 +155,7 @@ export async function askForBuilds(
         ids.map((id) => names.card(id)),
         between,
       );
-    const workflows = builds.flatMap(({ fallback }) => {
-      const file = fallback?.input["workflow"];
-      const starts = fallback?.when === "all-offline" && fallback.op === "github.dispatch";
-      return starts && typeof file === "string" ? [file] : [];
-    });
+    const workflows = [...new Set(builds.flatMap(({ fallback }) => fallback ?? []))];
     return [
       ...builds.map((spec) => said`Starts when ${startOf(spec, run.repo, names)}.`),
       ...(machines.length === 0
@@ -174,7 +170,7 @@ export async function askForBuilds(
           ? []
           : [said`Puts these files into the GitHub release of the tag: ${files.join(", ")}`],
       ),
-      ...workflows.map((file) => said`GitHub runs the workflow ${file} while no machine is online.`),
+      ...workflows.map((file) => said`GitHub runs the workflow ${file} when no machine can.`),
     ].map(({ text }) => line.decides(text));
   };
   const ask = async () =>
