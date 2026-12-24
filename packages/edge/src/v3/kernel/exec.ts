@@ -491,14 +491,10 @@ export async function runExec(
         requirements: plan.requirements,
         after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
         inputs: inputsOf(
-          sql,
-          graph,
-          now,
           isExecOpName(plan.op)
             ? execOps[plan.op]
             : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
           bound,
-          caller.memberId,
         ),
         ...(run === undefined ? {} : { run }),
       },

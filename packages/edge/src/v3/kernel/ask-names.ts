@@ -18,6 +18,7 @@ import {
   type AnyShows,
   type AskLine,
   type AskNames,
+  type AskSpot,
   type AskTemplate,
   type CardId,
   type CapabilityKey,
@@ -42,25 +43,22 @@ import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
-/** The lines of the inputs for this approver. `titled`: a title of its own takes the place of the `ask` text. */
-export type Inputs = (
-  approver: MemberId | readonly MemberId[],
-  titled: boolean,
-  asked?: Asked,
-) => readonly AskLine[];
+/** The lines of what a call sends. `titled`: a title of its own takes the place of the `ask` text. */
+export type Inputs = (names: AskNames, titled: boolean) => readonly AskLine[];
 /** Each thing that the lines read by name, such as `["open","shop"]`, with the answer. */
 export type Asked = Map<string, unknown>;
 export const inputsOf =
-  (
-    sql: SqlStorage,
-    graph: Graph,
-    now: number,
-    contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined },
-    input: unknown,
-    caller: MemberId,
-  ): Inputs =>
-  (approver, titled, asked) =>
-    inputLines(contract, input, askNames(sql, graph, approver, now, caller, asked), titled);
+  (contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined }, input: unknown): Inputs =>
+  (names, titled) =>
+    inputLines(contract, input, names, titled);
+
+/** The text of a call with names where kitshn put the id of a Card or a Room. */
+export const namedText = (text: string, spots: readonly AskSpot[], names: AskNames) =>
+  spots.reduceRight(
+    (all, { at, length, is }) =>
+      all.slice(0, at) + names[is](all.slice(at, at + length)).text + all.slice(at + length),
+    text,
+  );
 
 /** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */
 export function heardNow(

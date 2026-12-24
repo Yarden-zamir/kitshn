@@ -89,7 +89,6 @@ import {
   kernelAskContext,
   kernelRequirements,
   roomTarget,
-  inputLines,
   targetKey,
   holdsGrant,
   type ApprovedRoom,
@@ -235,7 +234,7 @@ import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
-import { askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import { askNames, chosenRelease, inputsOf, namedText, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -926,7 +925,6 @@ async function run(
   if (plugins.identityRequest && isLocalCall(call)) {
     const identity = plugins.identityRequest;
     const { shows, ask, after } = kernelOps[call.op];
-    const now = Date.now();
     const known = loadGraph(sql);
     const described = {
       op: call.op,
@@ -935,7 +933,7 @@ async function run(
       hash,
       requirements: kernelRequirements(known, call),
       after: afterOf<never>(after ?? UNSTATED, call.input as never),
-      inputs: inputsOf(sql, known, now, { shows: shows ?? {}, ask }, call.input, caller.memberId),
+      inputs: inputsOf({ shows: shows ?? {}, ask }, call.input),
       ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
       beforeAsk: () => checkMetadata(sql, call),
     };
@@ -1173,7 +1171,7 @@ async function run(
   const pageDraft = draft?.siteDrop;
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
-    : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input, caller.memberId);
+    : inputsOf({ shows: shows ?? {}, ask }, call.input);
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -1759,7 +1757,11 @@ export function gate(
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
-    saysTheSame(approval, call.inputs)
+    saysTheSame(
+      approval,
+      call.inputs,
+      askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
+    )
   ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
@@ -2006,7 +2008,7 @@ async function runPrepared(
   const { shows, input = call.input } = call.op.passesOn ?? {
     shows: (call.op.shows as AnyShows | undefined) ?? {},
   };
-  const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input, caller.memberId);
+  const inputs = inputsOf({ shows, ask: call.op.ask }, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
@@ -2021,7 +2023,7 @@ async function runPrepared(
         requirements: call.requirements,
       },
       { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
-      (names) => ({ text: reviewText, lines: inputLines({ shows, ask: call.op.ask }, input, names, false) }),
+      { text: () => reviewText, inputs },
       (id) => {
         started = begin(id ?? null);
         return { result: { ok: true, data: null }, events: [] };
@@ -2465,7 +2467,8 @@ function needsPasskey(
 export interface Describing {
   client?: AskSpec["client"];
   op: string;
-  text: string;
+  /** A sentence that names something is a function, so that it can hide what somebody may not see. */
+  text: string | ((names: AskNames) => string);
   hash: string;
   requirements: readonly Requirement[];
   placeCriteria?: PlaceCriteria;
@@ -2512,8 +2515,10 @@ export function describeAsk(
   argsHash: string,
   now: number,
 ): AskSpec & Classified {
-  const { op } = ask;
+  const { op, spots } = ask;
   const approver = typeof readers === "string" ? readers : null;
+  const asked: Asked = new Map();
+  const names = askNames(sql, graph, readers, now, caller.memberId, asked);
   const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
   const createsRoom =
     op === "room.create" &&
@@ -2552,8 +2557,14 @@ export function describeAsk(
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
-    text: ask.text,
-    ...(ask.spots === undefined ? {} : { spots: ask.spots }),
+    // The page of one approver puts the names in at the spots. Several people get those that all of them may see.
+    text:
+      typeof ask.text === "function"
+        ? ask.text(names)
+        : approver === null
+          ? namedText(ask.text, spots ?? [], names)
+          : ask.text,
+    ...(spots === undefined || approver === null ? {} : { spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     requirements: ask.requirements,
     pending: [],
@@ -2580,18 +2591,7 @@ export function describeAsk(
   const { undo, access } = ask.after;
   const headline = ask.headline ?? proposal.headline;
   const known = new Set(lines.map(({ text }) => text));
-  const asked: Asked = new Map();
-  // The page of one approver puts the names in by itself. Several people get those that all of them may see.
-  const names = askNames(sql, graph, readers, now, caller.memberId, asked);
-  const text =
-    approver !== null
-      ? ask.text
-      : (ask.spots ?? []).reduceRight(
-          (all, { at, length, is }) =>
-            all.slice(0, at) + names[is](all.slice(at, at + length)).text + all.slice(at + length),
-          ask.text,
-        );
-  const inputs = ask.inputs?.(readers, headline !== undefined, asked) ?? [];
+  const inputs = ask.inputs?.(names, headline !== undefined) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
@@ -2599,7 +2599,6 @@ export function describeAsk(
   });
   return {
     ...base,
-    ...(approver === null ? { text, spots: [] } : {}),
     ...review,
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
@@ -3132,11 +3131,11 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
  * something else before it runs: a rollback to the release before this one after another deploy, or an address of an app
  * that everybody can open since. A request from before this rule holds no such lines (`spec.inputs`).
  */
-function saysTheSame(approval: store.Ask, inputs: Inputs): boolean {
+function saysTheSame(approval: store.Ask, inputs: Inputs, names: AskNames): boolean {
   const spec = decodeSpec(approval.spec);
   if (spec.inputs !== true) return true;
   const { effects = [], kinds = [], headline } = spec;
-  const now = new Set(inputs(approval.approver as MemberId, headline !== undefined).map(({ text }) => text));
+  const now = new Set(inputs(names, headline !== undefined).map(({ text }) => text));
   // `createAsk` leaves out an input that another line says already.
   return (
     effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&

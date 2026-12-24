@@ -79,7 +79,6 @@ import {
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { moveLines, approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
-import { askNames, type Inputs } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -1001,11 +1000,7 @@ export function releasePlugin(
                   }
                 : {
                     spots,
-                    inputs: ((approver, _titled, asked) =>
-                      releaseLines(
-                        view,
-                        askNames(sql, graph, approver, Date.now(), caller.memberId, asked),
-                      )) satisfies Inputs,
+                    inputs: (names: AskNames) => releaseLines(view, names),
                   }),
               ...(repoRun ? { repoRun } : {}),
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -1068,9 +1063,9 @@ export function releasePlugin(
         caller,
         { op: OP, cardId, requirements, ...(after ? { after } : {}) },
         { key, ...bind },
-        (names) => ({
-          text: render(said`${names.card(cardId)}`.text),
-          lines: [
+        {
+          text: (names) => render(said`${names.card(cardId)}`.text),
+          inputs: (names) => [
             ...(transition
               ? moveLines(
                   transition,
@@ -1079,7 +1074,7 @@ export function releasePlugin(
               : []),
             ...releaseLines(view, names),
           ],
-        }),
+        },
         (combinedId) => ({ result: { ok: true, data: begin(combinedId) }, events: [] }),
         () => (other = startedRow({ retire, previousMachineSite })) !== null,
       );

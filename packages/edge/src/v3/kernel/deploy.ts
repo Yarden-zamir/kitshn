@@ -114,7 +114,6 @@ import {
   writeRoom,
   writeWires,
 } from "./suggest.ts";
-import { askNames, type Inputs } from "./ask-names.ts";
 import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
 import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
@@ -1179,8 +1178,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           );
           const startsSaid = ({ machine }: AskNames) =>
             [...new Set(starts.map((each) => recipeStartSaid(each, machine).text))].map(line.decides);
-          const startLines: Inputs = (approver, _titled, asked) =>
-            startsSaid(askNames(sql, loadGraph(sql), approver, now, caller.memberId, asked));
           const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);
           const placeNeed = (id: CardId): Requirement =>
             hostAccess.length > 0
@@ -1414,9 +1411,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
               },
               { key, recipe, wires: made.wires },
-              (names) => ({
-                text: `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
-                lines: [
+              {
+                text: (names) =>
+                  `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
+                inputs: (names) => [
                   ...settledAppLines(
                     {
                       placeId,
@@ -1453,7 +1451,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     : []),
                   ...startsSaid(names),
                 ],
-              }),
+              },
               () => {
                 // The needs, the machine and the Wires come from this map.
                 if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
@@ -1478,7 +1476,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(app ? { app } : {}),
               bind,
               ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
-              ...(input.driver === "site" && starts.length > 0 ? { inputs: startLines } : {}),
+              ...(input.driver === "site" && starts.length > 0 ? { inputs: startsSaid } : {}),
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,

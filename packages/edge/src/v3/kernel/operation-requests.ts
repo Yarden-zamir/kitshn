@@ -13,8 +13,6 @@ import {
   type Graph,
   type MemberId,
   type VerificationMethod,
-  type AskLine,
-  type AskNames,
   type Aftermath,
   refusalSentence,
   type OpOutput,
@@ -39,7 +37,7 @@ import {
   type LocalCall,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
-import { askNames, heardNow, type Asked } from "./ask-names.ts";
+import { heardNow } from "./ask-names.ts";
 import { heardAs } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
@@ -322,8 +320,7 @@ export function deployRequests(hooks: OperationHooks) {
         },
       /** What the approvals bind besides the page. */
       bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
-      /** The page. It names only what everybody who reads it may see. */
-      pageOf: (names: AskNames) => { readonly text: string; readonly lines: readonly AskLine[] },
+      page: Required<Pick<Describing, "text" | "inputs">>,
       execute: Execute,
       started = () => false,
     ) {
@@ -333,26 +330,20 @@ export function deployRequests(hooks: OperationHooks) {
       const app = { cardId, before: appState(sql, graph.cards.get(cardId)) };
       const readers = readersOf(caller.memberId, parts.requirements);
       if ((app.before === "new") !== (op === MAKES_APP) || !readers) return;
-      let text = "";
-      const inputs = (_: unknown, _titled: boolean, asked?: Asked) => {
-        const page = pageOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
-        ({ text } = page);
-        return page.lines;
-      };
       // `before` compares the parts of the card, and only until the deploy starts.
       const fields = bindsOf(op).untilStart ? { fields: [] } : {};
-      const said = { op, text, hash: "", oneUse: true, after, inputs, ...fields, ...parts };
+      const said = { op, hash: "", oneUse: true, after, ...page, ...fields, ...parts };
       const spec = describeAsk(sql, graph, everybodyReads(caller), said, readers, op, sessions.now());
       const review: Described = {
         op,
-        spec: { ...spec, text },
+        spec,
         readers,
         app,
         ...(lent ? { lent } : {}),
         ...(place ? { place } : {}),
       };
       const { key, ...more } = bind;
-      const argsHash = await askBinding(key, text, { review, ...more });
+      const argsHash = await askBinding(key, spec.text, { review, ...more });
       if (started()) return;
       const asks = repoRunOf(loadGraph(sessions.sql), caller);
       if (asks && newerAsks(sessions.sql, cardId, asks))
