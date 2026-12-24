@@ -6,6 +6,7 @@ import {
   MAX_CONTACT_CHARS,
   type BuiltinOutput,
   type Card,
+  type CardId,
 } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
 import { useDraftHold } from "../lib/reload.ts";
@@ -29,6 +30,57 @@ const leftText = ({ rows, files, today }: Visitor) =>
     ...(today > 0 ? [`${count(today, "change")} today`] : []),
   ].join(" · ");
 
+/** Block and Unblock, with the same words wherever a visitor shows. `done`: runs after a change that is complete. */
+export function useBlock(
+  sites: SitesSource,
+  cardId: CardId,
+  onNotice: (message: string) => void,
+  done: (id: string, blocked: boolean) => void,
+) {
+  const [busy, setBusy] = useState(false);
+  const change = async (id: string, block: boolean) => {
+    setBusy(true);
+    try {
+      const closed = block ? await sites.blockVisitor(cardId, id) : await sites.unblockVisitor(cardId, id);
+      onNotice(
+        !block
+          ? "Unblocked. This visitor can open the Site again."
+          : closed
+            ? "Blocked. The Site is closed for this visitor."
+            : "Blocked. A page that this visitor has open may still get updates. Press Block again.",
+      );
+      // The visitor stays as they are, so that Block can be pressed again.
+      if (closed !== false) done(id, block);
+    } catch (error) {
+      onNotice(message(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, change };
+}
+
+export function BlockButton(props: {
+  readonly id: string;
+  readonly blocked: boolean;
+  readonly disabled: boolean;
+  readonly change: (id: string, block: boolean) => Promise<void>;
+}) {
+  const { id, blocked } = props;
+  const word = blocked ? "Unblock" : "Block";
+  return (
+    <Button
+      size="sm"
+      {...(blocked ? {} : { variant: "danger" as const })}
+      disabled={props.disabled}
+      aria-label={`${word} ${id}`}
+      onClick={() => void props.change(id, !blocked)}
+    >
+      {word}
+    </Button>
+  );
+}
+
 export function ActiveSiteVisitors({
   card,
   config,
@@ -49,35 +101,12 @@ export function ActiveSiteVisitors({
   readonly onNotice: (message: string) => void;
 }) {
   const [list, setList] = useState<SiteVisitors | { readonly problem: string } | null>(null);
-  const [busy, setBusy] = useState(false);
   const load = (call?: ReadCall) =>
     sites.visitors(card.id, call).then(setList, (error: unknown) => setList({ problem: message(error) }));
   useEffect(() => {
     if (gates.control.kind === "allow") void load(BACKGROUND);
   }, []);
-  const change = async (id: string, blocked: boolean) => {
-    setBusy(true);
-    try {
-      if (blocked) {
-        const closed = await sites.blockVisitor(card.id, id);
-        onNotice(
-          closed
-            ? "Blocked. The Site is closed for this visitor."
-            : "Blocked. A page that this visitor has open may still get updates. Press Block again.",
-        );
-        // The visitor stays in the list, so that Block can be pressed again.
-        if (!closed) return;
-      } else {
-        await sites.unblockVisitor(card.id, id);
-        onNotice("Unblocked. This visitor can open the Site again.");
-      }
-      await load();
-    } catch (error) {
-      onNotice(message(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { busy, change } = useBlock(sites, card.id, onNotice, () => void load());
   const item = (visitor: Visitor, blockedAt: number | null) => (
     <li key={visitor.id} className="as-item as-visitor">
       <div className="as-item-main">
@@ -87,15 +116,12 @@ export function ActiveSiteVisitors({
           {blockedAt === null ? "" : ` · blocked ${ago(blockedAt, now)}`}
         </span>
       </div>
-      <Button
-        size="sm"
-        {...(blockedAt === null ? { variant: "danger" as const } : {})}
+      <BlockButton
+        id={visitor.id}
+        blocked={blockedAt !== null}
         disabled={busy || gates.control.kind === "deny"}
-        aria-label={`${blockedAt === null ? "Block" : "Unblock"} ${visitor.id}`}
-        onClick={() => void change(visitor.id, blockedAt === null)}
-      >
-        {blockedAt === null ? "Block" : "Unblock"}
-      </Button>
+        change={change}
+      />
     </li>
   );
   return (

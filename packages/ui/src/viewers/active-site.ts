@@ -85,6 +85,8 @@ export interface RowsQuery {
 export interface RowsPage {
   readonly rows: readonly SiteRow[];
   readonly cursor: string | null;
+  /** The authors who are blocked visitors. Missing: no visitor wrote one of the rows, or the viewer may not block. */
+  readonly blocked?: readonly string[];
 }
 
 /** The `site` plugin ops that the Active Site panel calls. A refusal or an Ask throws `PluginOpRefused`. */

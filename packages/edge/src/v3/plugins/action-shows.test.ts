@@ -21,6 +21,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     preview: () => false,
     proxies: () => [],
     previousRelease: () => null,
+    starts: () => [],
     backupTime: () => null,
   };
   const { shows } = all[op]!;

@@ -1,0 +1,195 @@
+import { describe, expect, it } from "vitest";
+import { said } from "./ask-inputs.ts";
+import { KERNEL_SETS } from "./auto-sets.ts";
+import { EVERYONE_MEMBER_ID, buildGraph, type Graph, type GraphInput, type Level } from "./client.ts";
+import {
+  HIDDEN_RUN,
+  openUploads,
+  startSaid,
+  strangersStart,
+  type StartChange,
+  type UploadHandler,
+} from "./stranger-starts.ts";
+
+const NOW = 1_000;
+const SIGNED_IN = KERNEL_SETS.signedIn.id;
+type Wires = readonly (readonly [who: string, level: Level, more?: object])[];
+/** The Site `trip` in the Folder `files` of the Room `work`, and a Site on a machine. */
+function map(uploads: object | undefined, wires: Wires = []): Graph {
+  const site = (id: string, placeId: string | null) => ({
+    id,
+    name: id,
+    roomId: "files",
+    placeId,
+    links: [],
+    capabilities: {
+      workload: { version: 1, config: { driver: "site" }, grantedBy: null },
+      data: { version: 1, config: { uploads }, grantedBy: null },
+    },
+  });
+  const box = { ...site("box", null), capabilities: { place: { version: 1, config: {}, grantedBy: null } } };
+  return buildGraph({
+    rooms: [
+      { id: "work", parentRoomId: null, name: "Work" },
+      { id: "files", parentRoomId: "work", name: "Files" },
+    ],
+    cards: [box, site("trip", null), site("local", "box")],
+    members: [
+      { id: EVERYONE_MEMBER_ID, name: "Everyone", kind: "leaf", verifier: "everyone", externalId: "" },
+      { id: SIGNED_IN, name: "Anyone who signs in", kind: "set", memberIds: [] },
+      { id: "dana", name: "Dana", kind: "leaf", verifier: "person", externalId: "dana@example.com" },
+      { id: "all", name: "All", kind: "set", memberIds: [EVERYONE_MEMBER_ID, "dana"] },
+    ],
+    wires: wires.map(([who, level, more], at) => ({
+      id: `w${at}`,
+      targetKind: "card",
+      targetId: "trip",
+      who,
+      level,
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+      ...more,
+    })),
+  } as unknown as GraphInput);
+}
+const ON = { enabled: true };
+const reach = (graph: Graph, change?: StartChange) => Object.fromEntries(openUploads(graph, NOW, change));
+const grant = (who: string, level: Level = "use", on: object = {}): StartChange => ({
+  grant: { targetKind: "card", targetId: "trip", who: [who], level, ...on },
+});
+
+describe("who of the strangers can upload to a Site", () => {
+  it.each([
+    ["a Wire to Anyone who signs in", ON, [[SIGNED_IN, "use"]], { trip: "signed-in" }],
+    ["a Wire to Everyone", ON, [[EVERYONE_MEMBER_ID, "use"]], { trip: "everyone" }],
+    ["a group with Everyone", ON, [["all", "use"]], { trip: "everyone" }],
+    [
+      "both",
+      ON,
+      [
+        [SIGNED_IN, "use"],
+        [EVERYONE_MEMBER_ID, "use"],
+      ],
+      { trip: "everyone" },
+    ],
+    // A Site on a machine sends no event.
+    [
+      "a Room",
+      ON,
+      [[EVERYONE_MEMBER_ID, "use", { targetKind: "room", targetId: "work" }]],
+      { trip: "everyone" },
+    ],
+    [
+      "view",
+      ON,
+      [
+        [SIGNED_IN, "view"],
+        [EVERYONE_MEMBER_ID, "view"],
+      ],
+      {},
+    ],
+    ["single operations", ON, [[EVERYONE_MEMBER_ID, "use", { ops: ["site.uploaded"] }]], {}],
+    ["an approver", ON, [[EVERYONE_MEMBER_ID, "use", { asks: "dana" }]], {}],
+    ["an end that passed", ON, [[SIGNED_IN, "use", { endsAt: NOW }]], {}],
+    ["a Member", ON, [["dana", "control"]], {}],
+    ["uploads for control", { enabled: true, create: "control" }, [[SIGNED_IN, "use"]], {}],
+    ["no uploads", { enabled: false }, [[SIGNED_IN, "use"]], {}],
+    ["no word of uploads", undefined, [[SIGNED_IN, "use"]], {}],
+  ] as const)("with %s", (_, uploads, wires, sites) => {
+    expect(reach(map(uploads, wires as Wires)) as object).toEqual(sites);
+  });
+});
+
+describe("a change", () => {
+  it("names only the Sites that it opens to more people", () => {
+    expect(reach(map(ON), grant(SIGNED_IN))).toEqual({ trip: "signed-in" } as never);
+    expect(reach(map(ON, [[SIGNED_IN, "use"]]), grant(SIGNED_IN))).toEqual({});
+    expect(reach(map(ON, [[EVERYONE_MEMBER_ID, "use"]]), grant(SIGNED_IN))).toEqual({});
+    expect(reach(map(ON, [[SIGNED_IN, "use"]]), grant(EVERYONE_MEMBER_ID))).toEqual({
+      trip: "everyone",
+    } as never);
+    const room = { targetKind: "room", targetId: "work" };
+    expect(reach(map(ON), grant("all", "use", room))).toEqual({ trip: "everyone" } as never);
+    expect(reach(map(ON), grant("dana"))).toEqual({});
+    expect(reach(map(ON), grant("gone"))).toEqual({});
+    const uploads: StartChange = { uploads: { cardId: "trip", create: "use" } };
+    for (const before of [undefined, { enabled: false }, { enabled: true, create: "control" }])
+      expect(reach(map(before, [[SIGNED_IN, "use"]]), uploads)).toEqual({ trip: "signed-in" } as never);
+    expect(reach(map(ON, [[SIGNED_IN, "use"]]), uploads)).toEqual({});
+    expect(reach(map(undefined), uploads)).toEqual({});
+  });
+
+  it("starts what stands on the Site, on its Room and on the Room of its Folder, and nothing else", () => {
+    const handler = (subject: unknown, on = "site.uploaded") =>
+      ({ on, where: { subject }, handler: { kind: "command", run: "x" }, runOn: "box" }) as UploadHandler;
+    const all = [
+      handler("trip"),
+      handler({ room: "files" }),
+      handler({ room: "work" }),
+      handler("local"),
+      handler({ room: "other" }),
+      handler("trip", "site.submitted"),
+    ];
+    const starts = (graph: Graph, change?: StartChange) =>
+      strangersStart(graph, NOW, () => all, change).map((each) => all.indexOf(each.handler as UploadHandler));
+    expect(starts(map(ON, [[SIGNED_IN, "use"]]))).toEqual([0, 1, 2]);
+    // A new card takes the handlers of its Room, and those that its recipe brings.
+    const own = { on: "site.uploaded", where: {}, handler: { kind: "op", op: "y" } } as const;
+    const wires = [{ who: [SIGNED_IN as string], level: "use" as const }];
+    const card = { roomId: "files", create: "use" as const, wires, handlers: [own] };
+    expect(starts(map(undefined), { card })).toEqual([1, 2, -1]);
+    expect(starts(map(undefined), { card: { ...card, wires: [] } })).toEqual([]);
+  });
+});
+
+it("reads no handler while strangers upload nowhere", () => {
+  const read = () => {
+    throw new Error("read");
+  };
+  expect(strangersStart(map(ON), NOW, read)).toEqual([]);
+  expect(strangersStart(map(ON), NOW, read, grant("dana"))).toEqual([]);
+  expect(() => strangersStart(map(ON), NOW, read, grant(SIGNED_IN))).toThrow("read");
+});
+
+describe("the sentence", () => {
+  const says = (handler: object, runOn?: unknown, more: object = {}) =>
+    startSaid(
+      {
+        who: "signed-in",
+        handler: { on: "site.uploaded", where: {}, handler, runOn, ...more } as UploadHandler,
+      },
+      (ref) => (ref === "secret" ? null : { name: said`${ref}`, group: ref.startsWith("group") }),
+    ).text;
+  const command = { kind: "command", run: "sort" };
+  const UNSEEN =
+    "Anyone who signs in can start something that you cannot see, with each file that they upload.";
+  it.each([
+    [command, "studio", "sort on studio"],
+    [{ kind: "command", run: 'a "b"\n; rm -rf ~' }, "studio", '"a \\"b\\"\\n; rm -rf ~" on studio'],
+    [
+      { kind: "recipe", export: "onFile" },
+      ["studio", "group-a"],
+      "the recipe function onFile on studio or a machine of group-a",
+    ],
+    [command, { allOf: ["group-a", "group-b"] }, "sort on a machine of group-a and group-b"],
+    [{ kind: "op", op: "github.dispatch" }, undefined, "the operation github.dispatch in kitshn"],
+  ])("names %j", (handler, runOn, what) => {
+    expect(says(handler, runOn)).toBe(
+      `Anyone who signs in can start ${what}, with each file that they upload.`,
+    );
+  });
+  it("is whole for a long command, and names what runs while every machine is offline", () => {
+    const run = "x".repeat(4_000);
+    expect(says({ kind: "command", run }, "studio")).toContain(run);
+    expect(says(command, "studio", { fallback: { when: "all-offline", op: "github.dispatch" } })).toBe(
+      "Anyone who signs in can start sort on studio, or the operation github.dispatch in kitshn while no machine is online, with each file that they upload.",
+    );
+  });
+  it("names neither the handler nor the machine when the reader may not see one of them", () => {
+    expect(says({ kind: "command", run: HIDDEN_RUN }, "studio")).toBe(UNSEEN);
+    expect(says(command, "secret")).toBe(UNSEEN);
+    expect(says(command, ["studio", "secret"])).toBe(UNSEEN);
+  });
+});

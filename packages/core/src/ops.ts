@@ -8,12 +8,14 @@ import { BY_CALL, BY_HISTORY, showValue, type After, type AskLine, type AskTempl
 import {
   PLUMBING,
   TARGET,
+  always,
   decides,
   deciding,
   detail,
   details,
   leftOut,
   namesOf,
+  newStarts,
   parts,
   said,
   sizeText,
@@ -21,7 +23,14 @@ import {
   type Shows,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { ASK_STATES, LEVELS, PRIVATE_ROOM_ID, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
+import {
+  ASK_STATES,
+  LEVELS,
+  PRIVATE_ROOM_ID,
+  STANDARD_VERIFIERS,
+  type AskId as AskIdType,
+  type Wire,
+} from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
   CARD_ICON_COLORS,
@@ -263,6 +272,32 @@ export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<
 /** Why an input has no line of its own: the lines that the Worker computes from it say more. */
 const IN_EFFECTS =
   "kitshn says what it does in its own lines, with names (`proposedEffects`, `memberReview`).";
+/** The one part that a Wire opens beyond its own target: a full one can let strangers start a command with an upload. */
+const OPENS_UPLOADS = always(
+  parts(
+    (
+      who: string | readonly Recipient[],
+      { targetKind, targetId, level, ops, needsPasskey, asks }: Omit<Wire, "id" | "who" | "endsAt">,
+      names,
+    ) =>
+      level === "view" || ops !== null || needsPasskey || asks !== null
+        ? []
+        : newStarts(
+            {
+              grant: {
+                targetKind,
+                targetId,
+                level,
+                who:
+                  typeof who === "string"
+                    ? [who]
+                    : who.flatMap((each) => ("memberId" in each ? [each.memberId] : [])),
+              },
+            },
+            names,
+          ),
+  ),
+);
 const IN_PLAN = "The text of the request says the whole plan (`organizeText`).";
 type Settings = Readonly<Record<string, unknown>>;
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
@@ -711,7 +746,7 @@ export const kernelOps = {
       targetKind: TARGET,
       targetId: TARGET,
       wireId: leftOut(IN_EFFECTS),
-      who: leftOut(IN_EFFECTS),
+      who: OPENS_UPLOADS,
       level: leftOut(IN_EFFECTS),
       ops: leftOut(IN_EFFECTS),
       needsPasskey: leftOut(IN_EFFECTS),
@@ -754,7 +789,7 @@ export const kernelOps = {
     shows: {
       targetKind: TARGET,
       targetId: TARGET,
-      who: leftOut(IN_EFFECTS),
+      who: OPENS_UPLOADS,
       level: leftOut(IN_EFFECTS),
       ops: leftOut(IN_EFFECTS),
       needsPasskey: leftOut(IN_EFFECTS),

@@ -213,6 +213,7 @@ import {
   askState,
   endOf,
   heardAs,
+  startsMore,
   isGone,
   followed,
   releaseOf,
@@ -2698,7 +2699,8 @@ export async function gateDeployEnsure(
     !options.noAsk &&
     reusable(graph, approval, options.requirements, options.now, {
       callerProvedAt: passkey ? options.now : 0,
-    })
+    }) &&
+    !startsMore(sql, graph, approval, options.now)
   ) {
     const spec = decodeSpec(approval.spec);
     if (!options.deferUse) storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));

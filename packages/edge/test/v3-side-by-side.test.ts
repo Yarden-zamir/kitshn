@@ -4,11 +4,12 @@ import { describe, expect, it } from "vitest";
 import { addMemberEdge, getAsk, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card, withCapability } from "../src/v3/db/testkit.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
-import type { AskId, JsonObject } from "@kitshn/core";
+import { KERNEL_SETS, type AskId, type JsonObject } from "@kitshn/core";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { keepApprovals } from "../src/v3/kernel/ask-keep.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { inDb, wire } from "./kernel.ts";
+import { opensToStrangers } from "./stranger-site.ts";
 import {
   PAGE,
   agent,
@@ -508,7 +509,7 @@ describe("two approvals of one person for one app", () => {
     ...more,
   });
   /** ana has a second login in the same account, and carl owns kitshn too. */
-  async function seedOwners() {
+  async function seedOwners(rules: object = RULES) {
     const site = await seed();
     await live(site, PAGE);
     await inDb(site.object, (at) => {
@@ -529,8 +530,8 @@ describe("two approvals of one person for one app", () => {
       putWire(at, wire("owner", { who: "owners" }));
       putWire(at, wire("ask-agent", { targetId: "team", who: "agent", asks: "owners" }));
     });
-    const manifest = await manifestOf(FILES, RULES);
-    const release = () => deploy(site, agent, manifest, "release");
+    const manifest = await manifestOf(FILES, rules);
+    const release = (id = "release") => deploy(site, agent, manifest, id);
     const share = (email = bob.externalId) => op(site, agent, "wire.share", shareWith(email, site.cardId));
     const activate = async (revision: string) => {
       const ref = { cardId: site.cardId, revision };
@@ -583,6 +584,54 @@ describe("two approvals of one person for one app", () => {
     await approve(site, (await share()).askId);
     expect(await share()).toMatchObject({ ok: true });
     expect(await activate(staged.data!.revision)).toMatchObject({ ok: true });
+  });
+
+  it("neither page named the command that both together let strangers start, so the release asks again", async () => {
+    const strangers = shareWith("", "", { who: [{ memberId: KERNEL_SETS.signedIn.id }], level: "use" });
+    for (const [what, when] of [
+      ["share", "before the release"],
+      ["share", "after its files"],
+      ["handler", "before the release"],
+      ["handler", "after its files"],
+    ] as const) {
+      const name = `${what} ${when}`;
+      const { site, release, activate } = await seedOwners({ active: { uploads: { enabled: true } } });
+      const open = (who: Identity) => op(site, who, "wire.share", { ...strangers, targetId: site.cardId });
+      const handle = () =>
+        inDb(site.object, (at) => {
+          opensToStrangers(at, "ana");
+          at.exec(
+            "UPDATE event_subscriptions SET spec = replace(spec, '\"site\"', ?)",
+            JSON.stringify(site.cardId),
+          );
+        });
+      if (what === "share") await handle();
+      else expect(await open(ana)).toMatchObject({ ok: true });
+      const { askId } = await release();
+      expect((await pageOf(site, askId)).first.join()).not.toContain("can start");
+      await approve(site, askId);
+      const staged = when === "after its files" ? await release() : null;
+      if (what === "handler") await handle();
+      else {
+        const { askId: shared } = await open(agent);
+        expect((await pageOf(site, shared)).first.join()).not.toContain("can start");
+        await approve(site, shared);
+        expect(await open(agent)).toMatchObject({ ok: true });
+      }
+      if (staged) expect(await activate(staged.data!.revision), name).toMatchObject({ ok: false });
+      // The files on their way belong to the release that ended.
+      const id = staged ? "again" : undefined;
+      if (staged) expect(await release()).toMatchObject({ ok: false });
+      const again = await release(id);
+      expect(again.askId, name + JSON.stringify(again)).toEqual(expect.any(String));
+      expect(again.askId).not.toBe(askId);
+      // Carl may answer too, and he is not the subscriber who reads the command.
+      expect((await pageOf(site, again.askId)).first).toContain(
+        "Anyone who signs in can start something that you cannot see, with each file that they upload.",
+      );
+      await approve(site, again.askId);
+      expect(await activate((await release(id)).data!.revision), name).toMatchObject({ ok: true });
+    }
   });
 
   it("a share that still waits is approved on the same page after the release", async () => {

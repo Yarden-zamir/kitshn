@@ -55,6 +55,7 @@ const NAMES: AskNames = {
   preview: () => false,
   proxies: () => [],
   previousRelease: () => "20261221100000-abc1234",
+  starts: () => [],
   backupTime: () => Date.UTC(2026, 11, 21, 10),
 };
 
@@ -266,6 +267,9 @@ describe("the page of a request", () => {
         "stores.env.env{}.value.value",
         "stores.env.env{}.value.values[]",
         "values.set.value",
+        "wire.set.who",
+        "wire.share.who[].create.externalId",
+        "wire.share.who[].memberId",
       ]
     `);
   });

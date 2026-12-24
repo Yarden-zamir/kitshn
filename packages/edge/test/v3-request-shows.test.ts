@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID, type AskDecision, type AskId, type CardId } from "@kitshn/core";
+import { KERNEL_SETS, PRIVATE_ROOM_ID, type AskDecision, type AskId, type CardId } from "@kitshn/core";
 import { beforeEach, expect, it } from "vitest";
 import { getAsk, getCard, putCard, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
 import { withCapability } from "../src/v3/db/testkit.ts";
@@ -8,7 +8,8 @@ import { askPushes, writeDevices } from "../src/v3/kernel/parity.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
-import { dev, kernel, op, v3Env } from "./worker.ts";
+import { site } from "./site-files.ts";
+import { dev, kernel, made, op, v3Env, wire as share } from "./worker.ts";
 
 /**
  * What a request says about the inputs of its call, through the production Worker and a machine: where a secret of the
@@ -451,5 +452,57 @@ it("writes one row for a request, however many lines it has", async () => {
     expect(more.map((name) => [name, after[name]! - before[name]!])).toEqual([["asks", 1]]);
   } finally {
     daemon.socket.close();
+  }
+});
+
+it("says which command strangers can start once new settings of a Site let them upload", async () => {
+  const { daemon } = await seed();
+  try {
+    const { cardId } = await site("starts-settings");
+    await inDb((sql) => putWire(sql, wire("asks-site", { targetId: cardId, asks: "owner" })));
+    const handle = (run: string) =>
+      made(
+        "subscriptions.create",
+        {
+          on: "site.uploaded",
+          where: { subject: cardId },
+          runOn: "box",
+          handler: { kind: "command", run },
+        },
+        "subscriptionId",
+      );
+    const configure = (active: object) => op("site.configure", { cardId, active });
+    const starts = async (active: object) => {
+      const asked = await ask("site.configure", { cardId, active });
+      return { ...asked, starts: texts(asked, "public").filter((text) => text.includes("can start")) };
+    };
+    const SAYS = "Anyone who signs in can start sort-files on box, with each file that they upload.";
+    const on = { uploads: { enabled: true } };
+    const onlyControl = { uploads: { enabled: true, create: "control" } };
+    await handle("sort-files");
+    await configure(onlyControl);
+    const before = await starts(on);
+    expect(before.starts).toEqual([]);
+    await share(cardId, KERNEL_SETS.signedIn.id, "use");
+    // The Wire came in between, so the page says less than an approval would do.
+    expect((await approve(before.askId)).error?.message).toContain("changed");
+
+    for (const active of [{}, { uploads: { enabled: false } }, onlyControl]) {
+      expect((await configure(active)).ok).toBe(true);
+      expect((await starts(on)).starts, JSON.stringify(active)).toEqual([SAYS]);
+      expect((await starts({ ...onlyControl, state: true })).starts).toEqual([]);
+    }
+    // An approval counts for the handlers that its page named.
+    const asked = await starts(on);
+    expect((await approve(asked.askId)).ok).toBe(true);
+    await handle("another");
+    const again = await starts(on);
+    expect(again.starts).toEqual([SAYS, SAYS.replace("sort-files", "another")]);
+    expect((await approve(again.askId)).ok).toBe(true);
+    expect((await op("site.configure", { cardId, active: on }, PARTNER)).ok).toBe(true);
+    // They can start both already.
+    expect((await starts({ ...on, state: true })).starts).toEqual([]);
+  } finally {
+    daemon.socket.close(1000);
   }
 });

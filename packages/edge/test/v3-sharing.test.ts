@@ -3,11 +3,12 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT, exportJWK } from "jose";
 import { expect, it } from "vitest";
-import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, KERNEL_SETS, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { opensToStrangers, RUN, SAYS } from "./stranger-site.ts";
 import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
@@ -528,4 +529,44 @@ test("keeps an owner whom the ordinary rules let in, so Pause and turning identi
   const requirements = [{ kind: "verification", methods: ["trusted-device"], maxAgeMs: 0 }] as const;
   await expect(api.review({ ...base(), wires: [{ ...scope, requirements }] })).rejects.toThrow();
   expect(sql.exec("SELECT needs_passkey FROM wires WHERE id='owner'").one()["needs_passkey"]).toBe(0);
+});
+
+test("a share says which command strangers can start, and ends when another handler comes", async (f) => {
+  const { s, sql, api, edit, wire, login, hooks, base } = f;
+  opensToStrangers(sql, "ana");
+  const to = async (who: string, more: object = {}) =>
+    api.review({ ...edit(), wires: [{ ...wire, id: crypto.randomUUID(), targetId: "site", who, ...more }] });
+  const starts = ({ effects }: { effects: readonly string[] }) =>
+    effects.filter((text) => text.includes("can start"));
+  const first = await to(KERNEL_SETS.signedIn.id);
+  expect(starts(first)).toEqual([SAYS]);
+  expect(starts(await to(EVERYONE_MEMBER_ID))).toEqual([
+    SAYS.replace("Anyone who signs in", "Anyone on the internet"),
+  ]);
+  for (const quiet of [
+    await to(KERNEL_SETS.signedIn.id, { level: "view" }),
+    await to("bob"),
+    await to("bob", { requirements: [{ kind: "approval", memberId: "carol" }] }),
+  ])
+    expect(starts(quiet)).toEqual([]);
+  sql.exec("UPDATE event_subscriptions SET spec = replace(spec, ?, 'another')", RUN);
+  expect(api.commit(first).state).toBe("stale");
+  // Bob would need ana's approval, so nobody but the sender ever reads such a review.
+  sql.exec("UPDATE event_subscriptions SET owner = 'bob'");
+  for (const more of [
+    { who: EVERYONE_MEMBER_ID, level: "view" },
+    { level: "control", requirements: [{ kind: "approval", memberId: "ana" }] },
+  ] as const) {
+    const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", ...more }];
+    expect(api.commit(await api.review({ ...base(), wires })).state).toBe("committed");
+  }
+  const bob = sharingAdapter(s, hooks, await login("bob"));
+  const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", who: EVERYONE_MEMBER_ID }];
+  await expect(bob.review({ ...base(), viewer: "bob", wires })).rejects.toMatchObject({
+    refusal: { reason: "more-than-you-hold" },
+  });
+  // Only its subscriber reads a command.
+  expect(starts(await to(EVERYONE_MEMBER_ID))).toEqual([
+    "Anyone on the internet can start something that you cannot see, with each file that they upload.",
+  ]);
 });

@@ -115,6 +115,7 @@ const ASKS = [
   "ask-first-deploy-sites",
   "ask-move-to-site",
   "ask-wire",
+  "ask-strangers",
   "ask-room",
   "ask-device",
   "ask-client",
@@ -842,12 +843,37 @@ const CHECKS: readonly Check[] = [
       }
     },
   })),
+  {
+    name: "visitors-data",
+    path: "?demo=1&visitors=some",
+    async open(page) {
+      const panel = await openCard(page, "trek-site");
+      await panel.getByRole("tab", { name: "Active Site" }).click();
+      const sections = panel.getByRole("group", { name: "Active Site section" });
+      await sections.getByRole("button", { name: "Data" }).click();
+      const block = panel.getByRole("button", { name: /^Block visitor/ });
+      await block.waitFor();
+      await block.scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "upload-switch",
+    path: "?demo=1&visitors=some",
+    async open(page) {
+      const panel = await openCard(page, "trek-site");
+      await panel.getByRole("tab", { name: "Active Site" }).click();
+      await panel.getByRole("switch", { name: "File uploads" }).click();
+      const note = panel.getByText("If you turn this on:");
+      await note.waitFor();
+      await note.scrollIntoViewIfNeeded();
+    },
+  },
   map("upload-starts", async (page) => {
     const panel = await openCard(page, "trek-site");
     await panel.getByRole("button", { name: "Add a Member at USE" }).click();
     await panel.getByRole("searchbox").first().fill("Anyone who signs in");
     await panel.getByRole("button", { name: "Anyone who signs in" }).first().click();
-    await panel.getByText("Anyone who signs in can start this command.").waitFor();
+    await panel.getByText("Anyone who signs in can start").waitFor();
   }),
   map("history-diff", async (page) => {
     const panel = await openPanel(page, "History");

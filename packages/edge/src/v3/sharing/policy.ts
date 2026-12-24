@@ -13,6 +13,7 @@ import {
   isRestrictedVerifier,
   isGuest,
   isSelfReportedSet,
+  newStarts,
   KERNEL_SETS,
   SIGNED_IN_LINE,
   signedInWireProblem,
@@ -32,6 +33,7 @@ import {
 } from "@kitshn/core";
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { allow, wellFormed, type Sessions } from "../identity/session.ts";
+import { askNames } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
 import { answerable } from "../kernel/changes.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
@@ -381,6 +383,12 @@ export function prepare(
   if (wire && leaves.includes(EVERYONE_MEMBER_ID) && normalizeWireRequirements(wire).length === 0)
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
+  // Only the person who sends this reads it: whoever needs an approver cannot give access without any requirement.
+  if (wire && normalizeWireRequirements(wire).length === 0 && wire.ops === null) {
+    const names = askNames(s.sql, map.authority, p.viewer, now, p.viewer);
+    const { targetKind, targetId, level, who } = wire;
+    lines.push(...newStarts({ grant: { targetKind, targetId, level, who: [who] } }, names));
+  }
   if (map.admin) lines.push(...impact, line.change("Viable owners · " + owners.owners.join(", ")));
   else say("Some access paths and external routes are hidden. Other grants may still apply.");
   const requirements = p.trust

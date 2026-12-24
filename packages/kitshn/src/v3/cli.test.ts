@@ -634,6 +634,33 @@ describe("kitshn deploy", () => {
     expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
   });
 
+  it("tells the first deploy what each upload of a Site starts, and nothing of other handlers", async () => {
+    const site = (more: string) =>
+      files({
+        "kitshn.recipe.ts": `import { defineApps, site, subscribe } from "kitshn"; export default defineApps({ web: site({ output: "dist", ${more} subscriptions: {
+          sort: subscribe({ on: "site.uploaded", runOn: "box", run: "sort-files" }),
+          row: subscribe({ on: "site.submitted", runOn: "box", run: "print" }),
+        } }) });`,
+        "dist/index.html": "<h1>hi</h1>",
+      });
+    const sent = async () => {
+      await cli(["deploy"], answer);
+      return op("deploy.ensure_card")?.input;
+    };
+    site("uploads: { enabled: true },");
+    expect(await sent()).toMatchObject({
+      uploads: {
+        create: "use",
+        handlers: [
+          { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: "sort-files" } },
+        ],
+      },
+    });
+    site("");
+    expect(await sent()).toMatchObject({ key: "web" });
+    expect(await sent()).not.toHaveProperty("uploads");
+  });
+
   describe("LAN ingress", () => {
     /** `state.read` with the card `placed` on the machine `box`, whose ingress is `ingress`. */
     const stateWith = (ingress: string, placeId = "box", workload?: string) =>

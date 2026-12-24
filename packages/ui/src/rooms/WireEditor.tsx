@@ -743,7 +743,15 @@ export function WireEditor(props: WireEditorProps) {
           {SIGNED_IN_LINE.text}
         </p>
       )}
-      <UploadStarts graph={graph} target={target} who={who} level={level} />
+      <UploadStarts
+        graph={graph}
+        now={now}
+        change={
+          who === null || ops.length > 0 || (extended ? rows.length > 0 : needsPasskey || asks !== null)
+            ? null
+            : { grant: { ...target, who: [who], level } }
+        }
+      />
       {who !== null && opensToAnyone(graph, who, level, target) && (
         <p className="everyone-danger" role="note">
           {`Anyone on the internet, signed in or not, gets ${LEVEL_MARK[level]} here${onTopRoom(target) ? " and on every Room and card" : ""}.`}

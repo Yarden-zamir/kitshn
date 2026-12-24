@@ -1,6 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
+import { uploadRulesOf } from "@kitshn/core/active-site";
 import { causeLabel, type UsageSummary } from "@kitshn/core/usage";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
@@ -899,6 +900,7 @@ async function ensureCard(
       ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
       : [];
   const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
+  const uploads = app.site?.active?.uploads;
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -908,6 +910,14 @@ async function ensureCard(
     ...(config.runsOn === undefined ? {} : { runsOn: config.runsOn }),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
+    ...(uploads?.enabled
+      ? {
+          uploads: {
+            create: uploadRulesOf(uploads).create,
+            handlers: Object.values(app.subscriptions ?? {}).filter(({ on }) => on === "site.uploaded"),
+          },
+        }
+      : {}),
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
     ...(releaseDigest === undefined ? {} : { releaseDigest }),

@@ -82,7 +82,7 @@ import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { askState, replacedBy } from "./ask-state.ts";
+import { askState, replacedBy, startsMore } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -500,7 +500,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         spec.revoked ||
         spec.superseded ||
         // What the approval says about the app, such as who can open it, is no part of `before`.
-        (!row.current && spec.usedAt === null && approvalLapsed(graph, ask, spec, now)) ||
+        (!row.current &&
+          spec.usedAt === null &&
+          (approvalLapsed(graph, ask, spec, now) || startsMore(sql, graph, ask, now))) ||
         (verdict.verdict === "ask" &&
           verdict.pending.some((p) => !p.approvers.includes(ask.approver as MemberId))) ||
         evaluateAnswer(

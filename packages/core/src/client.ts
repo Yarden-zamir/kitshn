@@ -19,6 +19,8 @@ export * from "./organize.ts";
 export * from "./guest.ts";
 export * from "./compile.ts";
 export * from "./signed-in.ts";
+export * from "./stranger-starts.ts";
+export { Said, said } from "./ask-inputs.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
 export * from "./op-words.ts";

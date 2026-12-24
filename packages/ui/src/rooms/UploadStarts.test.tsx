@@ -1,10 +1,18 @@
 // The forms say that a stranger can start a command, where an upload to the Site starts one.
-import { KERNEL_SETS, buildGraph, cardTarget, type CardId, type MemberId } from "@kitshn/core/client";
+import {
+  HIDDEN_RUN,
+  KERNEL_SETS,
+  buildGraph,
+  cardTarget,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CardEvents } from "./CardEvents.tsx";
-import { demoGraph } from "./demo.ts";
+import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { demoEvents } from "./demo-events.ts";
 import { withStrangers } from "./demo-visitors.ts";
 import type { EventsSource } from "./events.ts";
@@ -15,6 +23,9 @@ const NOW = Date.now();
 const noWait = () => Promise.resolve();
 const SITE = "trek-site" as CardId;
 const SAYS = "Anyone who signs in can start this command.";
+const starts = (who: string) =>
+  `${who} can start "~/bin/sort-files \\"$KITSHN_FILE\\"" on studio, with each file that they upload.`;
+const CAN = /can start/;
 const input = demoGraph(NOW);
 /** The demo map, where trek-site takes uploads and `sub-upload` runs a command for each. `uploads`: other rules. */
 const graphOf = (uploads?: object, strangers = false) =>
@@ -66,25 +77,47 @@ describe("the form of a Wire", () => {
     const list = form();
     expect(list).not.toHaveBeenCalled();
     await pick(KERNEL_SETS.signedIn.name);
-    const note = await screen.findByText(SAYS, { exact: false });
-    expect(note.textContent).toContain("~/bin/sort-files");
-    expect(note.textContent).toContain("t3 on studio");
+    expect(await screen.findByText(starts("Anyone who signs in"))).toBeTruthy();
     // With view nobody uploads.
     await userEvent.click(
       within(screen.getByRole("group", { name: "Level" })).getByRole("button", { name: /VIEW/ }),
     );
-    expect(screen.queryByText(SAYS, { exact: false })).toBeNull();
+    expect(screen.queryByText(CAN)).toBeNull();
+  });
+
+  it("says it for Everyone, also where anyone who signs in can start it already", async () => {
+    form(undefined, graphOf(undefined, true));
+    await pick("Everyone");
+    expect(await screen.findByText(starts("Anyone on the internet"))).toBeTruthy();
+  });
+
+  it("names no command that only its subscriber reads", async () => {
+    const source = demoEvents(noWait, NOW);
+    form({
+      ...source,
+      list: async () => {
+        const read = await source.list();
+        const hide = (each: (typeof read.subscriptions)[number]) => ({
+          ...each,
+          spec: { ...each.spec, handler: { kind: "command" as const, run: HIDDEN_RUN } },
+        });
+        return { ...read, subscriptions: read.subscriptions.map(hide) };
+      },
+    });
+    await pick(KERNEL_SETS.signedIn.name);
+    expect((await screen.findByText(CAN)).textContent).toContain("something that you cannot see");
   });
 
   it.each([
     ["a Member", "dana", undefined],
     ["uploads that only control may add", KERNEL_SETS.signedIn.name, { enabled: true, create: "control" }],
     ["uploads that are off", KERNEL_SETS.signedIn.name, { enabled: false }],
-  ])("says nothing for %s", async (_, who, uploads) => {
-    const list = form(undefined, graphOf(uploads));
+    ["people who can start it already", KERNEL_SETS.signedIn.name, undefined, true],
+  ])("says nothing for %s", async (_, who, uploads, already = false) => {
+    const list = form(undefined, graphOf(uploads, already));
     await pick(who);
     expect(list).not.toHaveBeenCalled();
-    expect(screen.queryByText(SAYS, { exact: false })).toBeNull();
+    expect(screen.queryByText(CAN)).toBeNull();
   });
 
   it("never hides that it does not know yet, or could not look", async () => {
@@ -122,5 +155,39 @@ describe("the Events of a Site", () => {
     events(graphOf());
     await screen.findByRole("listitem", { name: "Subscription to site.uploaded" });
     await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+  });
+});
+
+describe("the switch for uploads", () => {
+  const panel = (graph: ReturnType<typeof graphOf>) => {
+    const source = demoEvents(noWait, NOW);
+    const list = vi.spyOn(source, "list");
+    render(
+      <Handlers value={source}>
+        <ActiveSitePanel
+          card={graph.cards.get(SITE)!}
+          graph={graph}
+          viewer={"you" as MemberId}
+          now={NOW}
+          sites={demoRoomsSource({ latencyMs: 0, live: false }).sites}
+          gateOptions={{ complete: true, pauseMode: "off" }}
+          onNotice={() => {}}
+        />
+      </Handlers>,
+    );
+    return list;
+  };
+  it("says what strangers can start before somebody turns it on", async () => {
+    panel(graphOf({ enabled: false }, true));
+    const note = await screen.findByText(CAN);
+    expect(note.textContent).toBe(`If you turn this on: ${starts("Anyone who signs in")}`);
+  });
+  it.each([
+    ["uploads are on", { enabled: true }, true],
+    ["only control may upload", { enabled: false, create: "control" }, true],
+    ["strangers do not get in", { enabled: false }, false],
+  ])("says nothing and reads nothing while %s", (_, uploads, strangers) => {
+    expect(panel(graphOf(uploads, strangers))).not.toHaveBeenCalled();
+    expect(screen.queryByText(CAN)).toBeNull();
   });
 });

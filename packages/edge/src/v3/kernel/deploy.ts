@@ -30,6 +30,7 @@ import {
   type ChangeId,
   holdsGrant,
   leavesOf,
+  MAX_SUBSCRIPTIONS_PER_MEMBER,
   roomTarget,
   type CardId,
   type Graph,
@@ -68,6 +69,7 @@ import {
   details,
   inside,
   leftOut,
+  newStarts,
   parts,
   said,
   withHostnames,
@@ -79,6 +81,7 @@ import {
   COMPOSE_PROXIES_MAX,
   RecipeActions,
   RecipePreviewLimits,
+  RecipeSubscription,
   normalizePreviewLimits,
   Suggest,
   validateRecipe,
@@ -107,6 +110,7 @@ import {
   writeRoom,
   writeWires,
 } from "./suggest.ts";
+import { askNames, type Asked } from "./ask-names.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -741,6 +745,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           proxies: Schema.optionalKey(
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
           ),
+          /**
+           * What the recipe says of its uploads: who may add a file, and what each one starts. Only the page of a first
+           * deploy reads it, because no later request can say it: a deploy brings its handlers last.
+           */
+          uploads: Schema.optionalKey(
+            Schema.Struct({
+              create: Schema.Literals(["use", "control"]),
+              handlers: Schema.Array(RecipeSubscription).check(
+                Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER),
+              ),
+            }),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
           /**
            * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
@@ -957,6 +973,32 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ? ""
             : firstDeployHint(suggestion.missingRoom, roomId, repoRun !== undefined && input.cardId != null);
           const explain = (error: unknown) => explained(error, hint);
+          const opens =
+            ({ create, handlers }: NonNullable<typeof input.uploads>) =>
+            (approver: MemberId, _titled: boolean, asked?: Asked) =>
+              newStarts(
+                {
+                  card: {
+                    roomId: suggestion.missingRoom === null ? roomId : KITSHN_ROOM_ID,
+                    create,
+                    wires: defaultWires(suggestion.wires).flatMap(
+                      ({ who, level, ops, needsPasskey, asks }) =>
+                        "memberId" in who && ops === null && !needsPasskey && asks === null
+                          ? [{ who: [who.memberId], level }]
+                          : [],
+                    ),
+                    // The request keeps this, so it holds no input of an operation and no name of a store.
+                    handlers: handlers.map(({ on, where: { subject }, runOn, handler, fallback }) => ({
+                      on,
+                      where: { subject },
+                      runOn,
+                      handler: handler.kind === "op" ? { kind: "op", op: handler.op } : handler,
+                      ...(fallback && { fallback: { when: fallback.when, op: fallback.op } }),
+                    })),
+                  },
+                },
+                askNames(sql, loadGraph(sql), approver, now, caller.memberId, asked),
+              );
           if (onEdge) {
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
@@ -971,6 +1013,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(app ? { app } : {}),
               bind,
               ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
+              ...(input.driver === "site" && input.uploads ? { inputs: opens(input.uploads) } : {}),
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,

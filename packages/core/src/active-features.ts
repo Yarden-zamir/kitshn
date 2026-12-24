@@ -1,6 +1,6 @@
 // Whether a `site` card is an Active Site. Apart from the contract in active-site.ts, so that the pure compiler, which
 // the browser loads, asks the same question. The type import is erased.
-import type { ActiveConfig } from "./active-site.ts";
+import type { ActiveConfig, UploadsConfig } from "./active-site.ts";
 
 export const ACTIVE_FEATURES = [
   "state",
@@ -8,6 +8,13 @@ export const ACTIVE_FEATURES = [
   "live",
   "visitorChoices",
 ] as const satisfies readonly (keyof ActiveConfig)[];
+
+/** The upload rules of a config with their defaults filled in. */
+export const uploadRulesOf = (uploads: UploadsConfig) => ({
+  read: uploads.read ?? "view",
+  create: uploads.create ?? "use",
+  delete: uploads.delete ?? "author | control",
+});
 
 /** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */
 export const hasActiveFeatures = (config: ActiveConfig | null | undefined): config is ActiveConfig =>
