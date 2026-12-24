@@ -7,7 +7,7 @@ import type { UploadPace } from "@kitshn/core/publish";
 import { fail } from "./cli-error.ts";
 import { headersWarnings, redirectsWarnings } from "./headers.ts";
 import type { OpClient } from "./v3/client.ts";
-import { edgeSiteRulesProblem, siteFiles } from "./v3/site-output.ts";
+import { siteFiles } from "./v3/site-output.ts";
 import { uploadFiles, uploadOne } from "./v3/site-upload.ts";
 
 const contentsOf = (file: string) => {
@@ -18,11 +18,10 @@ const contentsOf = (file: string) => {
 /** What the deploy of a Worker says about its folder. Cloudflare reads `_headers` and `_redirects` and serves neither. */
 export function workerFiles(folder: string) {
   const all = siteFiles(folder);
-  const problem = edgeSiteRulesProblem(folder, all);
-  if (problem) fail(problem);
   const rules = (name: string, warningsOf: (text: string) => readonly string[]) => {
     if (!all.includes(name)) return {};
     const text = readFileSync(join(folder, name), "utf8");
+    if (text.length > 100_000) fail(`${name} is larger than 100 KB.`);
     for (const warning of warningsOf(text)) console.log(`kitshn: warning: ${warning}`);
     console.log(`kitshn: the site sets its own ${name.slice(1)} with ${name}.`);
     return { [name.slice(1)]: text };

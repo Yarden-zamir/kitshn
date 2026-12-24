@@ -41,6 +41,18 @@ describe("the files of a Worker (K-805)", () => {
     expect(log).toHaveBeenCalledWith("kitshn: the site sets its own headers with _headers.");
   });
 
+  it("takes rules of up to 100 KB", () => {
+    using _log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const [size, fits] of [
+      [90_000, true],
+      [100_001, false],
+    ] as const) {
+      using at = folder({ "index.html": "hi", _headers: "#".repeat(size) });
+      if (fits) expect(workerFiles(at.dir)).toMatchObject({ headers: expect.any(String) });
+      else expect(() => workerFiles(at.dir)).toThrow("_headers is larger than 100 KB.");
+    }
+  });
+
   it("refuses an empty folder", () => {
     using at = folder({ _headers: "" });
     using _log = vi.spyOn(console, "log").mockImplementation(() => {});
