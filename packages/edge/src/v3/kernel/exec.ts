@@ -68,7 +68,7 @@ import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { decodeOr } from "./decode.ts";
-import { executionContext, jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -305,6 +305,17 @@ const startRequirements = (job: store.Job): readonly Requirement[] | null =>
     onNone: () => null,
     onSome: (value) => value.requirements as readonly Requirement[],
   });
+
+/** Cancels the delivery that a Job is the run of. False for any other Job, and for a run that ended. */
+function stopRun(plugins: Pick<PluginRun, "events">, jobId: string, now: number): boolean {
+  const run = runOfJob(jobId);
+  const engine = plugins.events?.engine;
+  return (
+    run !== null &&
+    engine?.leasedJob(jobId) === true &&
+    engine.cancel(run.deliveryId, now, "Somebody stopped its Job.")
+  );
+}
 
 /** Stop records intent only. The owner reports the exit or a lost process separately. */
 export function requestJobStop(sql: SqlStorage, jobId: string): boolean {
@@ -550,7 +561,7 @@ function planOf(
   name: string,
   rawInput: unknown,
   now: number,
-  plugins: Pick<PluginRun, "exec" | "httpActions" | "publish">,
+  plugins: Pick<PluginRun, "exec" | "events" | "httpActions" | "publish">,
 ): Plan {
   const { publish } = plugins;
   if (name.startsWith("action.")) return actionPlan(sql, graph, caller, name, rawInput, now, plugins);
@@ -722,12 +733,14 @@ function planOf(
           jobIds = sent.map(({ jobId }) => jobId as JobId);
           // A command that this ends was stopped. It did not fail. Only a Job of this machine gets that mark.
           marked = sent.flatMap(({ job, follows }) =>
-            job !== null && !follows && requestJobStop(sql, job.id) ? [job.id as JobId] : [],
+            job !== null && !follows && (stopRun(plugins, job.id, now) || requestJobStop(sql, job.id))
+              ? [job.id as JobId]
+              : [],
           );
         },
         finish: async () => {
           if (jobIds.length > 0 && !runtime.closeForUpdate(card.id, jobIds)) {
-            for (const jobId of marked) clearJobStop(sql, jobId);
+            for (const jobId of marked) if (runOfJob(jobId) === null) clearJobStop(sql, jobId);
             throw offline(card.id);
           }
           return { closed: jobIds.length };
@@ -859,6 +872,8 @@ function planOf(
         });
       }
       let sendStop = false;
+      // A run stops in kitshn first, so no other machine starts it, and its own machine hears it also after a cut.
+      const run = runOfJob(jobId);
       return {
         op,
         requirements,
@@ -869,7 +884,7 @@ function planOf(
         runsOnApproval: null,
         session: null,
         check: () => {
-          if (!runtime.connected(placeId)) throw offline(placeId);
+          if (!runtime.connected(placeId) && (op !== "jobs.stop" || run === null)) throw offline(placeId);
           if (op === "jobs.stop" && goesOn(job) && ACTIVE_JOB_STATES.some((state) => state === job.state))
             throw invalid(
               "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
@@ -877,7 +892,7 @@ function planOf(
         },
         write: () => {
           if (op !== "jobs.stop") return;
-          sendStop = requestJobStop(sql, jobId);
+          sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
         },
         finish: async () => {
           if (op === "jobs.stop") {
@@ -885,6 +900,8 @@ function planOf(
             try {
               await fromDaemon(() => runtime.stopJob(placeId, jobId));
             } catch (error) {
+              // The machine also learns it at its next heartbeat.
+              if (run !== null) return {};
               if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }

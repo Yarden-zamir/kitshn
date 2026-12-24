@@ -280,7 +280,7 @@ describe("the file of a run", () => {
     const bob = "bob-up-lost@example.com";
     const who = await person(bob);
     const right = await wire(cardId, who, "use");
-    await wire(box.id, who, "control", ["exec.run"]);
+    await wire(box.id, who, "control", ["events.run"]);
     const sub = await subscribe(command(cardId, box.id), bob);
     await upload("first");
     await upload("second");
@@ -309,7 +309,7 @@ describe("the file of a run", () => {
     const bob = "bob-up-closing@example.com";
     const who = await person(bob);
     await wire(cardId, who, "use");
-    await wire(box.id, who, "control", ["exec.run"]);
+    await wire(box.id, who, "control", ["events.run"]);
     const sub = await subscribe(command(cardId, box.id, { concurrency: { mode: "queue", limit: 1 } }), bob);
     await upload("first");
     await upload("second");
@@ -519,7 +519,7 @@ describe("who hears of an upload", () => {
     const eve = "eve-up@example.com";
     const who = await person(eve);
     await wire(closed.cardId, who, "use");
-    await wire(box.id, who, "control", ["exec.run"]);
+    await wire(box.id, who, "control", ["events.run"]);
     expect(await refusal(command(closed.cardId, box.id), eve)).toContain("Only control reads the uploads");
     await wire(closed.cardId, who, "control", ["event:site.uploaded"]);
     await subscribe(command(closed.cardId, box.id), eve);
@@ -553,7 +553,7 @@ describe("who hears of an upload", () => {
       },
       "wireId",
     );
-    await wire(box.id, who, "control", ["exec.run"]);
+    await wire(box.id, who, "control", ["events.run"]);
     const sub = await subscribe(command({ room: roomId }, box.id), bob);
     const mine = await subscribe(command({ room: roomId }, box.id));
     await open.upload("open", "open.pdf");

@@ -270,6 +270,9 @@ export const eventOpName = (type: EventType) => `${EVENT_PREFIX}${type}`;
 /** Whether an event names an upload, so that a handler on a machine gets its file. */
 export const namesUpload = (type: EventType): boolean => EventRegistry[type].namesUpload === true;
 
+/** Whether an event is about a commit of a GitHub repo, so that a command gets a checkout of it. */
+export const namesCommit = (type: EventType): boolean => type.startsWith("github.");
+
 /** Whether an event is about one item, so that each one gets its run also after every machine was offline. */
 export const namesItem = (type: EventType): boolean => EventRegistry[type].namesItem === true;
 

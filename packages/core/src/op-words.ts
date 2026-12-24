@@ -74,6 +74,8 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "cf-app.logs": LOGS,
   "cf-app.logs_live": LOGS,
   "exec.run": COMMAND,
+  // No operation: the right that a machine needs to run the commands and functions of subscriptions.
+  "events.run": ["run commands for events on", "ran a command for an event on"],
   "exec.ssh": ["open a terminal on", "opened a terminal on"],
   "exec.forward": PORT,
   action: ACTION,

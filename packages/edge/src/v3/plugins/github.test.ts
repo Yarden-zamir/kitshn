@@ -15,6 +15,7 @@ import {
   resolveRepo,
   workflowRun,
   type CheckRunRequest,
+  repoToken,
 } from "./github-app.ts";
 import { createRegistry } from "./registry.ts";
 import {
@@ -376,7 +377,7 @@ describe("github ops", () => {
       app: {
         mintToken: async (repo, permission) => {
           calls.push(`mint ${repo.repoId} ${permission}`);
-          return { token: "ghs_x", expiresAt: "2026-12-01T01:00:00Z" };
+          return { token: "ghs_x", expiresAt: "2026-12-01T01:00:00Z", defaultBranch: "main" };
         },
         rerun: async (repo, runId) => void calls.push(`rerun ${repo.repoId} ${runId}`),
         resolveRepo: async (repo) => {
@@ -419,6 +420,7 @@ describe("github ops", () => {
     const { github, calls } = await plugin();
     expect(await callPlugin(github, "github.mint_token", { cardId: "repo1", permission: "read" })).toEqual({
       token: "ghs_x",
+      defaultBranch: "main",
       expiresAt: "2026-12-01T01:00:00Z",
     });
     await expect(
@@ -741,6 +743,27 @@ describe("resolveRepo", () => {
     });
     return seen;
   }
+
+  it("names the default branch of now with a repo token, from its answer or with one more call", async () => {
+    const repo = { id: 42, full_name: "Ann/Site", default_branch: "trunk" };
+    const answers = (repositories?: object[]) => ({
+      "GET /repos/ann/site/installation": [200, { id: 5 }],
+      "POST /app/installations/5/access_tokens": [201, { token: "ghs", expires_at: "x", repositories }],
+      "GET /installation/repositories": [200, { repositories: [{ ...repo, id: 7 }, repo] }],
+    });
+    for (const [held, calls] of [
+      [[repo], 2],
+      [[{ id: 42 }], 3],
+      [undefined, 3],
+    ] as const) {
+      const seen = github(answers(held as object[] | undefined) as never);
+      expect(await repoToken(await app(), "ann/site", "read", null, "42")).toMatchObject({
+        token: "ghs",
+        defaultBranch: "trunk",
+      });
+      expect(seen).toHaveLength(calls);
+    }
+  });
 
   it("deletes the logs of a run with an Actions: write token of the repo id", async () => {
     const seen = github({

@@ -60,6 +60,10 @@ export interface JobProcess {
   readonly timeoutMs?: number;
   /** The values that the job-shim masks in stdout and stderr before the spool and the Session see them. */
   readonly maskValues?: readonly string[];
+  /** The job-shim kills the program when this daemon goes, for work that is only valid with its lease. */
+  readonly endsWithDaemon?: true;
+  /** Windows: the argv is a `cmd.exe` line that is quoted already. */
+  readonly verbatim?: true;
 }
 
 /** Where the output of a running Job goes: the Session that started it or attached to it. */

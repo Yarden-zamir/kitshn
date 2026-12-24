@@ -62,6 +62,7 @@ import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/b
 import { copiesRoot, copyKeeper } from "./copies.ts";
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
+import { checkouts } from "./event-checkout.ts";
 import { commandHandler, daemonEnv } from "./event-command.ts";
 import { eventFiles } from "./event-file.ts";
 import { recipeRuntime } from "kitshn/recipe-callback";
@@ -982,20 +983,20 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
   const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
+  const checkout = checkouts({ data, runner, log });
   const deliveries = new DeliveryWorker({
     ops,
     handlers: {
-      command: commandHandler(log),
+      command: commandHandler(jobs, checkout),
       recipe: recipeHandler({
-        data,
-        runner,
+        checkouts: checkout,
         zone: () => machine.get().zone,
         child: spawnEventRun(undefined, resolveRecipeRuntime),
-        log,
       }),
     },
     files: eventFiles({ data, identity, log }),
     canRunRecipes: () => resolveRecipeRuntime() !== null,
+    openRun: () => sessions.openRun(),
     log,
   });
 

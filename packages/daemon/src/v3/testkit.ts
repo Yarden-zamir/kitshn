@@ -1,13 +1,16 @@
 // Test helpers for daemon v3. Not imported by the daemon.
 import type { CardId } from "@kitshn/core/client";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { onTestFinished } from "vitest";
+import { type JobEvent, Jobs } from "./jobs.ts";
 import type { PluginHost } from "./plugin.ts";
 import type { Caller, DeployReport } from "./protocol.ts";
 import type { Argv, Ran, RunOptions, Runner } from "./run.ts";
+import { selfCommand } from "./self.ts";
 
 export const C = (id: string) => id as CardId;
 
@@ -23,6 +26,28 @@ export function tempFolder(): string {
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   return folder;
 }
+
+/** Jobs in `data` with real job-shims. `reports` holds what kitshn heard. */
+export function testJobs(data = tempFolder()) {
+  const reports: { jobId: string; event: JobEvent }[] = [];
+  const jobs = new Jobs({
+    data,
+    shimCommand: async () => selfCommand(),
+    log: () => {},
+    report: (jobId, event) => reports.push({ jobId, event }) > 0,
+  });
+  onTestFinished(() => jobs.close());
+  return { jobs, reports };
+}
+
+/** git with no config of this user or system, so their hooks never run. */
+export const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+    cwd,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  })
+    .toString()
+    .trim();
 
 export interface Call {
   readonly argv: Argv;
