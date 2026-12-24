@@ -229,7 +229,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
+import { deployPlugin, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -1618,16 +1618,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected async jobDone(job: store.Job): Promise<void> {
     if (job.cardId === null) return;
-    if (job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP) {
-      const approval = approvalOf(this.ctx.storage.sql, job.id);
-      if (approval !== null) this.deployRequests()?.confirm(approval);
-      endStart(this.ctx.storage.sql, job.id);
-    }
+    const { sql } = this.ctx.storage;
     try {
+      const start =
+        job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP ? endStart(sql, job.id) : undefined;
+      if (start?.approval) this.deployRequests()?.confirm(start.approval);
+      const { upload: actions } = start ?? {};
+      const wrote = actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now());
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+      if (wrote) await this.reconcileSoon();
     } catch (error) {
       console.error(`v3 deploy state of ${job.cardId} not saved`, error);
     }

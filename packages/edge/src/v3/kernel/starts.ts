@@ -20,6 +20,7 @@ export type StartRow = {
   live: string | null;
   approval: string | null;
   state: "staging" | "activating";
+  /** A Worker: the token of its upload. A Compose app: the Actions that its card gets once it runs. */
   upload: string | null;
   uploaded: number;
   upload_ends: number;
@@ -106,7 +107,7 @@ export const approvalOf = (sql: SqlStorage, job: string) =>
     ?.approval ?? null;
 
 export const endStart = (sql: SqlStorage, job: string) =>
-  void sql.exec("DELETE FROM deploy_starts WHERE job=?", job);
+  sql.exec<StartRow>("DELETE FROM deploy_starts WHERE job=? RETURNING *", job).toArray()[0];
 
 /** What the handler of the deploy sees. Each write names the Job, so a call that a newer deploy replaced changes nothing. */
 export function startHandle(sql: SqlStorage, row: StartRow, seen: string | null): Start {
@@ -137,12 +138,12 @@ export function startHandle(sql: SqlStorage, row: StartRow, seen: string | null)
       void write("upload=?, uploaded=?, upload_ends=?", token, Number(done), Date.now() + UPLOAD_MS),
     activate: () => write("state='activating'"),
     back: () => void write("state='staging', upload=NULL"),
-    again(now) {
+    attempt(actions, now) {
       const next = crypto.randomUUID();
       endJobs(sql, [{ job }], "The same deploy started again.", now);
-      if (!write("job=?", next)) return null;
+      if (!write("job=?, upload=?", next, actions)) return null;
       return (job = next);
     },
-    end: () => endStart(sql, job),
+    end: () => void endStart(sql, job),
   };
 }

@@ -202,8 +202,11 @@ export interface Start {
   activate(): boolean;
   /** The version from before is still live, so the next call sends everything again. */
   back(): void;
-  /** The ID for the Job of another try. The one before can no longer start. null: a newer deploy took its place. */
-  again(now: number): string | null;
+  /**
+   * The ID for the Job of a new try on a machine. The one before can no longer start. `actions`: what the card gets once
+   * the app runs. null: a newer deploy took its place.
+   */
+  attempt(actions: string | null, now: number): string | null;
   end(): void;
 }
 

@@ -117,7 +117,7 @@ import { computerOf } from "./ask-binds.ts";
 import { COMPOSE_BUNDLE_OP, runningDeploy } from "./starts.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
+import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -354,7 +354,7 @@ export function syncProxyLinks(
       sql,
       writer,
       caller.memberId,
-      `compose.deploy ${cardId}: proxies ${wanted.join(", ") || "none"}`,
+      `deploy.start ${cardId}: proxies ${wanted.join(", ") || "none"}`,
       now,
       null,
     );
@@ -408,8 +408,21 @@ export function withHostAccess(config: JsonObject, next: readonly string[] | und
   return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
 
-/** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
-export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeActions) });
+/** Gives a card the Actions of the deploy that runs now. `checkActions` allowed them when the deploy started. */
+export function writeActions(
+  sql: SqlStorage,
+  cardId: CardId,
+  caller: MemberId,
+  actions: string,
+  now: number,
+) {
+  const card = store.getCard(sql, cardId);
+  if (card === null) return false;
+  const kept = definerHolds(loadGraph(sql), card, now);
+  const wanted = JSON.parse(actions) as Parameters<typeof stampActions>[0];
+  const config = stampActions(wanted, caller, actionsOf(card), kept) as JsonObject;
+  return writeDeployedCapability(sql, cardId, "actions", { config, grantedBy: null }, true);
+}
 
 /**
  * K-906: the preview fields of a Compose deploy. Production is never limited: a card that is no preview gets neither
@@ -1679,12 +1692,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               throw new PluginError("refused", refusalSentence({ reason: "deploy-unconfirmed" }));
             }
           }
-          const job = store.getJob(sql, start.job) ? start.again(context.now) : start.job;
-          if (job === null) throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
           if (start.approved) bridge.requireFiles(placeId, input.bundle);
+          // A try that fails leaves the Actions of the version that runs.
+          const actions = input.actions === undefined ? null : JSON.stringify(input.actions);
+          const job = start.attempt(actions, context.now);
+          if (job === null) throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
           const op = COMPOSE_BUNDLE_OP;
-          // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
-          const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
           // Opens the Session first, so an offline machine fails before anything changes on the card.
           const grant = await bridge.sessionOp(
             placeId,
@@ -1704,8 +1717,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 cardId: input.cardId,
                 caller: daemonCaller(loadGraph(sql), caller.memberId),
                 input: {
-                  ...bundle,
-                  hostnames: [...input.hostnames],
+                  ...bundleOf(input),
                   ...previewDeployOf(card, input.previewLimits),
                 },
               },
@@ -1727,7 +1739,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               input.proxyAliases,
             ) !== null;
           // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
-          // (extra zones too). The Actions of the recipe go to the `actions` capability.
+          // (extra zones too).
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
             config: withHostAccess(
               {
@@ -1739,24 +1751,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ),
             grantedBy: card.capabilities.workload?.grantedBy ?? null,
           });
-          const actionsChanged =
-            input.actions !== undefined &&
-            writeDeployedCapability(
-              sql,
-              input.cardId,
-              "actions",
-              {
-                config: stampActions(
-                  input.actions,
-                  caller.memberId,
-                  actionsOf(card),
-                  definerHolds(loadGraph(sql), card, context.now),
-                ) as JsonObject,
-                grantedBy: null,
-              },
-              true,
-            );
-          if (workloadChanged || actionsChanged || proxiesChanged) {
+          if (workloadChanged || proxiesChanged) {
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
             await config.scheduleReconcile();

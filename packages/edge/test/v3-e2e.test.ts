@@ -5931,6 +5931,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     });
   });
 
+  const NO_RELEASE = {
+    previousReleaseTag: null,
+    commit: null,
+    imageDigest: null,
+    strategy: "recreate",
+    slot: null,
+  };
+
   describe("a Compose deploy goes on (#728)", () => {
     const plan = {
       hostnames: ["app.example.com", "new.example.com"],
@@ -5938,12 +5946,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       digest: "a",
     };
     const release = (releaseTag: string) => ({
+      ...NO_RELEASE,
       releaseTag,
-      previousReleaseTag: null,
-      commit: null,
-      imageDigest: null,
-      strategy: "recreate",
-      slot: null,
       retainedReleases: [releaseTag],
     });
     type Answered = { jobId: string; pass: string; placeId: string; running?: string; same?: boolean };
@@ -5987,9 +5991,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           });
       });
       const { pair, thumbprint } = await sessionKey();
-      const send = (who: Who, { digest, ...more } = plan) =>
+      const send = (who: Who, { digest, ...more } = plan, cardId = "app") =>
         op(who, "deploy.start", {
-          cardId: "app",
+          cardId,
           key: thumbprint,
           ...more,
           bundle: {
@@ -6132,6 +6136,46 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect((await f.send("partner")).status).toBe(202);
     });
 
+    scenario("until a newer one starts, so the older one never opens after it", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      const newer = await f.started("owner", { ...plan, digest: "b" });
+      expect(await f.opens(first)).toMatchObject({ ok: false });
+      expect(await f.opens(newer)).toMatchObject({ ok: true });
+    });
+
+    scenario("and asks nobody for the address of a preview that its app does not lend", async (f) => {
+      await inObject((sql) => {
+        putCard(sql, {
+          ...storeCard("app-pr-3", { placeId: "vps-1", roomId: "private" }),
+          capabilities: {
+            workload: {
+              version: 1,
+              config: { driver: "compose", hostname: "app-pr-3.example.com" },
+              grantedBy: null,
+            },
+          },
+          links: [{ relation: "preview_of", toCardId: "app", config: { pr: 3 } }],
+        });
+        putWire(sql, {
+          ...shareWire("app-pr-3"),
+          id: "goes-preview",
+          who: "partner",
+          level: "control",
+          asks: "owner",
+        });
+      });
+      const before = await f.asks();
+      const answer = await f.send(
+        "partner",
+        { ...plan, hostAccess: [], hostnames: ["pr-3b.example.com"] },
+        "app-pr-3",
+      );
+      expect([answer.status, said(answer)]).toEqual([403, expect.stringContaining("zone-example_com")]);
+      expect(await f.asks()).toBe(before);
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id='app-pr-3'"));
+    });
+
     const change = (sql: string) => () => inObject((db) => void db.exec(sql));
     for (const [name, changed] of [
       ["the share goes", change("DELETE FROM wires WHERE id='goes-app'")],
@@ -6235,7 +6279,17 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable.storage.setAlarm(future),
       );
-      expect((await deploy("owner", { restart, reboot })).status).toBe(200);
+      const last = await deploy("owner", { restart, reboot });
+      const { jobId } = last.body.data as { jobId: string };
+      const actionsNow = () =>
+        inObject((sql) => getCard(sql, "groceries")?.capabilities.actions?.config ?? null);
+      // Only the version that runs has its Actions on the card.
+      expect(await actionsNow()).toBeNull();
+      daemon.send({ type: "job-report", jobId, event: { kind: "start" } });
+      const deployed = { ...NO_RELEASE, releaseTag: "r-7", retainedReleases: ["r-7"] };
+      const event = { kind: "exit", code: 0, signal: null, deploy: deployed };
+      daemon.send({ type: "job-report", jobId, event });
+      await vi.waitUntil(async () => (await actionsNow()) !== null);
       // `deploy.start` writes hostnames directly and must move a future alarm forward to reconcile them.
       const alarmAfterDeploy = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable.storage.getAlarm(),

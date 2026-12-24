@@ -408,11 +408,6 @@ export const PreviewLimitsWire = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 16 * 1024 * 1024, maximum: 512 * 1024 ** 3 })),
   ),
 });
-/** The fields of a preview deploy, on both deploy paths. */
-export const previewDeployFields = {
-  previewGroup: Schema.optionalKey(CardId),
-  previewLimits: Schema.optionalKey(PreviewLimitsWire),
-};
 /** How a Compose app checks that a new slot serves. */
 export const Healthcheck = HealthcheckSchema;
 export type Healthcheck = typeof Healthcheck.Type;
@@ -462,7 +457,8 @@ export const ComposeBundleInput = Schema.Struct({
   dump: Schema.NullOr(
     Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
   ),
-  ...previewDeployFields,
+  previewGroup: Schema.optionalKey(CardId),
+  previewLimits: Schema.optionalKey(PreviewLimitsWire),
   /** Missing: `recreate`. */
   strategy: Schema.optionalKey(DeployStrategy),
   healthcheck: Schema.optionalKey(Healthcheck),
