@@ -1,5 +1,6 @@
 // K-632: the tunnel's edge pin. cloudflared connects to two edge regions, and from some ISPs region 2 lands far
-// away; every visitor of a card then takes that detour. The daemon measures both regions and pins the near one.
+// away; every visitor of a card then takes that detour. kitshn 2 measured both regions and pinned the near one, and a machine
+// keeps such a pin.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";

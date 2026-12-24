@@ -1,4 +1,4 @@
-// K-1801 to K-1808: the logs of Compose and Worker cards. Shared by the Worker, the map and the daemon.
+// K-1801 to K-1807: the logs of Compose and Worker cards. Shared by the Worker, the map and the daemon.
 
 /** One log line. `source` names the Compose service or the Worker event, such as `web-1` or `GET /`. */
 export interface LogLine {
@@ -19,7 +19,7 @@ export const LOG_LINES = 500;
 
 /**
  * K-1801: `matched` counts every line that matched, also the ones beyond `LOG_LINES`. `cut` is true when the
- * daemon stopped the search at its time limit, so the newest lines of the range may be missing (K-1804).
+ * daemon stopped the search at its time limit, so the newest lines of the range may be missing.
  */
 export type LogAnswer =
   | {

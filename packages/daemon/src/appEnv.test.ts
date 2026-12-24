@@ -3,7 +3,7 @@ import { withAppEnv } from "./appEnv.ts";
 
 const notify = { url: "https://kit.example.com/notify", token: "secret-token" };
 
-describe("withAppEnv (K-1908, K-822)", () => {
+describe("withAppEnv (K-822)", () => {
   it("gives every service the address and the token from the environment, and leaves the token in no field", () => {
     const config = {
       name: "money",
